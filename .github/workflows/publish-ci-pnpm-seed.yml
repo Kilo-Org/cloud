@@ -1,0 +1,196 @@
+# Publishes the immutable pnpm store seed that warm-runner jobs use instead of
+# downloading the archive from the public registry through Cloud NAT. Only
+# main runs publish, preparation has no cloud identity, and publication moves
+# the current pointer last. The repository variable KWF_CI_SEED_PUBLISH gates
+# both jobs; production is '0' until the first manual proof flips it to '1'.
+#
+# Publication rules:
+# - A key names a dependency state. The first complete, validated seed published
+#   for a key wins and is immutable. A later run for the same key uploads
+#   nothing and reuses the existing manifest after checking that the blob it
+#   names exists.
+# - v1/current.json names a key and carries its own ordering value: the GitHub
+#   run id of the publishing run. Run ids grow across new runs, and a re-run of
+#   an old run keeps its old run id, so it cannot raise the pointer above a
+#   newer run. The pointer's ordering value is not the manifest's generation.
+# - v1/current.json is read and validated before any blob or manifest write; a
+#   lower or equal ordering value returns stale with zero writes. The final
+#   pointer update also checks the precondition so an overtake gives stale.
+# - The prepare job publishes the exact artifact name as a job output and the
+#   publish job downloads that output, so a rerun of publish alone can reuse
+#   the prepare artifact from the earlier attempt within its retention.
+# - A stale or wrong pointer can only make a host miss, never use wrong
+#   packages: the consumer compares the pointer key with the checkout key.
+name: publish-ci-pnpm-seed
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .nvmrc
+      - .npmrc
+      - .pnpmfile.cjs
+      - .pnpmfile.mjs
+      - package.json
+      - '**/package.json'
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - patches/**
+      - scripts/affected-workspaces.mjs
+      - scripts/ci/pnpm-seed-key.mjs
+      - scripts/ci/publish-pnpm-seed.mjs
+      - .github/workflows/publish-ci-pnpm-seed.yml
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+concurrency:
+  group: publish-ci-pnpm-seed
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: >-
+      ${{
+        github.repository == 'Kilo-Org/cloud' &&
+        github.ref == 'refs/heads/main' &&
+        vars.KWF_CI_SEED_PUBLISH == '1'
+      }}
+    # Linux x64 runner: RUNNER_MEDIUM_LABEL points at ARM64 in production.
+    runs-on: ${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      artifact_name: ${{ steps.artifact_name.outputs.name }}
+    steps:
+      - name: Checkout trusted main
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Verify seed toolchain
+        run: |
+          set -euo pipefail
+          test "$(node -p 'process.versions.node')" = '24.24.0'
+          test "$(pnpm --version)" = '11.1.2'
+          test "$(uname -s)" = 'Linux'
+          test "$(uname -m)" = 'x86_64'
+          node -e "if (!process.report.getReport().header.glibcVersionRuntime) process.exit(1)"
+
+      - name: Fetch clean pnpm store
+        run: |
+          set -euo pipefail
+          store="$RUNNER_TEMP/seed-store"
+          rm -rf "$store"
+          mkdir -p "$store"
+          pnpm_config_store_dir="$store" \
+          pnpm_config_side_effects_cache=false \
+          pnpm fetch --ignore-scripts --ignore-pnpmfile
+
+      - name: Pack verified seed archive and manifest
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/seed"
+          rm -rf "$out"
+          mkdir -p "$out"
+          node scripts/ci/publish-pnpm-seed.mjs prepare \
+            --store "$RUNNER_TEMP/seed-store" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --source-sha "$GITHUB_SHA" \
+            --generation "$GITHUB_RUN_ID" \
+            --archive-out "$out/archive.tar.zst" \
+            --manifest-out "$out/manifest.json"
+          (cd "$out" && sha256sum archive.tar.zst manifest.json > SHA256SUMS)
+
+      - name: Validate completeness with offline frozen installs
+        run: |
+          set -euo pipefail
+          node scripts/ci/publish-pnpm-seed.mjs validate \
+            --archive "$RUNNER_TEMP/seed/archive.tar.zst" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --scratch "$RUNNER_TEMP/seed-validation"
+
+      - name: Name seed artifact
+        id: artifact_name
+        run: echo "name=pnpm-seed-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload verified seed artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.artifact_name.outputs.name }}
+          path: ${{ runner.temp }}/seed
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+  publish:
+    needs: prepare
+    if: >-
+      ${{
+        needs.prepare.result == 'success' &&
+        github.repository == 'Kilo-Org/cloud' &&
+        github.ref == 'refs/heads/main' &&
+        vars.KWF_CI_SEED_PUBLISH == '1'
+      }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout trusted main
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Download verified seed artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: ${{ runner.temp }}/seed
+
+      - name: Re-verify artifact digests
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/seed"
+          sha256sum --check --strict SHA256SUMS
+
+      - name: Authenticate seed publisher
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/kwf-ci-seed/providers/github-cloud-ci-seed
+          service_account: kwf-ci-seed-publisher@kilocode.iam.gserviceaccount.com
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Publish verified pnpm seed to both buckets
+        env:
+          SEED_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+        run: |
+          set -euo pipefail
+          node scripts/ci/publish-pnpm-seed.mjs publish \
+            --manifest "$RUNNER_TEMP/seed/manifest.json" \
+            --archive "$RUNNER_TEMP/seed/archive.tar.zst" \
+            --order "$GITHUB_RUN_ID" \
+            --bucket kwf-ci-seed-merge-kilocode \
+            --bucket kwf-ci-seed-pr-kilocode

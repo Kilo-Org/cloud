@@ -29,7 +29,9 @@ const SNAPSHOT: StoredModelsByProvider = {
             variant: 'free',
             is_free: true,
             pricing: { prompt: '0.000001', completion: '0.000005' },
-            data_policy: { training: true, retainsPrompts: false, safetyRetention: true },
+            // A training offering retains prompts to train on, so it has
+            // neither guarantee (and no ZDR for safety retention to qualify).
+            data_policy: { training: true, retainsPrompts: true },
             vercel_inference_regions: ['us', 'eu'],
             openrouter_required: true,
           },
@@ -90,11 +92,11 @@ describe('modelProviderDetails', () => {
       headquarters: 'US',
       byokOnly: false,
       // Aggregated from the offerings, not the provider policy: Zeta's only
-      // routable model trains (offering override), so the provider does not
-      // report no-training even though its own policy guarantees it.
+      // routable model trains (offering override), so the provider reports
+      // neither guarantee even though its own policy claims both.
       noTraining: false,
-      zdr: true,
-      safetyRetention: true,
+      zdr: false,
+      safetyRetention: false,
     });
     // The endpoint-less model cannot be routed to, so it has no offering.
     expect(zeta?.models).toEqual([
@@ -108,10 +110,10 @@ describe('modelProviderDetails', () => {
         outputModalities: ['text'],
         promptPrice: '$1.00/1M',
         completionPrice: '$5.00/1M',
-        // The offering's own `training: true` overrides the provider guarantee.
+        // The offering's own policy overrides the provider guarantees.
         noTraining: false,
-        zdr: true,
-        safetyRetention: true,
+        zdr: false,
+        safetyRetention: false,
         openRouterRequired: true,
         inferenceRegions: ['us', 'eu'],
       },
@@ -185,10 +187,10 @@ describe('modelProviderDetails', () => {
     ]);
   });
 
-  test('aggregates a mixed provider: one training model clears noTraining, one safety model sets safetyRetention', () => {
+  test('aggregates a mixed provider: one training model clears both guarantees, one safety model sets safetyRetention', () => {
     const model = (
       slug: string,
-      dataPolicy?: { training?: boolean; safetyRetention?: boolean }
+      dataPolicy?: { training?: boolean; retainsPrompts?: boolean; safetyRetention?: boolean }
     ) => ({
       slug,
       name: slug,
@@ -217,8 +219,10 @@ describe('modelProviderDetails', () => {
           slug: 'mixed',
           dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
           models: [
-            model('mixed/clean'),
-            model('mixed/trainer', { training: true, safetyRetention: true }),
+            // Safety retention qualifies a real ZDR offering: no training,
+            // no routine retention, prompts kept only for abuse monitoring.
+            model('mixed/clean', { training: false, retainsPrompts: false, safetyRetention: true }),
+            model('mixed/trainer', { training: true, retainsPrompts: true }),
           ],
         },
       ],
@@ -226,10 +230,24 @@ describe('modelProviderDetails', () => {
 
     expect(result.providers[0]).toMatchObject({
       noTraining: false,
-      // Neither offering retains prompts, so ZDR still holds for all.
-      zdr: true,
+      // The training offering retains prompts, so ZDR does not hold for all.
+      zdr: false,
       safetyRetention: true,
     });
+    expect(result.providers[0]?.models).toEqual([
+      expect.objectContaining({
+        modelId: 'mixed/clean',
+        noTraining: true,
+        zdr: true,
+        safetyRetention: true,
+      }),
+      expect.objectContaining({
+        modelId: 'mixed/trainer',
+        noTraining: false,
+        zdr: false,
+        safetyRetention: false,
+      }),
+    ]);
   });
 
   test('omits a provider with no routable offering', () => {
@@ -262,6 +280,124 @@ describe('modelProviderDetails', () => {
     });
 
     expect(result).toEqual({ providers: [] });
+  });
+
+  test('merges providers that normalize to one slug before aggregating', () => {
+    const model = (slug: string, training: boolean) => ({
+      slug,
+      name: slug,
+      author: 'deepinfra',
+      description: '',
+      context_length: 1_000,
+      input_modalities: ['text'],
+      output_modalities: ['text'],
+      group: 'deepinfra',
+      updated_at: null,
+      endpoint: {
+        provider_display_name: 'DeepInfra',
+        is_free: false,
+        pricing: { prompt: '0.000001', completion: '0.000001' },
+        data_policy: { training, retainsPrompts: training },
+      },
+    });
+    const result = modelProviderDetails({
+      total_providers: 2,
+      total_models: 2,
+      generated_at: '2026-12-28T00:00:00.000Z',
+      providers: [
+        {
+          name: 'DeepInfra',
+          displayName: 'DeepInfra',
+          slug: 'deepinfra',
+          dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+          models: [model('deepinfra/clean', false)],
+        },
+        {
+          name: 'DeepInfra Turbo',
+          displayName: 'DeepInfra Turbo',
+          slug: 'DeepInfra/turbo',
+          headquarters: 'US',
+          dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+          models: [model('deepinfra/trainer', true)],
+        },
+      ],
+    });
+
+    // One entry under the normalized slug, first display name kept, later
+    // headquarters filled in, and the merged trainer clears the guarantees
+    // the first provider's offerings alone would have reported.
+    expect(result.providers).toHaveLength(1);
+    expect(result.providers[0]).toMatchObject({
+      slug: 'deepinfra',
+      displayName: 'DeepInfra',
+      headquarters: 'US',
+      noTraining: false,
+      zdr: false,
+    });
+    expect(result.providers[0]?.models.map(m => m.modelId)).toEqual([
+      'deepinfra/clean',
+      'deepinfra/trainer',
+    ]);
+  });
+
+  test('normalizes icon URLs and drops untrusted ones', () => {
+    const provider = (slug: string, icon?: { url: string; darkUrl?: string }) => ({
+      name: slug,
+      displayName: slug,
+      slug,
+      ...(icon !== undefined && { icon }),
+      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      models: [
+        {
+          slug: `${slug}/model`,
+          name: 'Model',
+          author: slug,
+          description: '',
+          context_length: 1_000,
+          input_modalities: ['text'],
+          output_modalities: ['text'],
+          group: slug,
+          updated_at: null,
+          endpoint: {
+            provider_display_name: slug,
+            is_free: false,
+            pricing: { prompt: '0.000001', completion: '0.000001' },
+          },
+        },
+      ],
+    });
+    const result = modelProviderDetails({
+      total_providers: 4,
+      total_models: 4,
+      generated_at: '2026-12-28T00:00:00.000Z',
+      providers: [
+        provider('relative', { url: '/images/mono.svg', darkUrl: '/images/mono-dark.svg' }),
+        provider('allowlisted', { url: 'https://openrouter.ai/images/icons/OpenAI.svg' }),
+        provider('untrusted', { url: 'https://attacker.invalid/pixel.png' }),
+        provider('insecure', {
+          url: 'https://t0.gstatic.com/favicon.ico',
+          darkUrl: 'http://openrouter.ai/images/mono-dark.svg',
+        }),
+      ],
+    });
+    const bySlug = new Map(result.providers.map(p => [p.slug, p]));
+
+    expect(bySlug.get('relative')?.icon).toEqual({
+      url: 'https://openrouter.ai/images/mono.svg',
+      darkUrl: 'https://openrouter.ai/images/mono-dark.svg',
+    });
+    expect(bySlug.get('allowlisted')?.icon).toEqual({
+      url: 'https://openrouter.ai/images/icons/OpenAI.svg',
+    });
+    expect(bySlug.get('untrusted')).not.toHaveProperty('icon');
+    // Only the rejected darkUrl drops; the allowlisted url stays.
+    expect(bySlug.get('insecure')?.icon).toEqual({ url: 'https://t0.gstatic.com/favicon.ico' });
+  });
+
+  test('returns the same projection object for the same snapshot object', () => {
+    expect(modelProviderDetails(SNAPSHOT)).toBe(modelProviderDetails(SNAPSHOT));
+    // A different snapshot object (the next TTL refresh) projects afresh.
+    expect(modelProviderDetails({ ...SNAPSHOT })).not.toBe(modelProviderDetails(SNAPSHOT));
   });
 
   test('orders providers by normalized slug regardless of snapshot order', () => {

@@ -4,6 +4,7 @@ import {
   fromCatalogProviderDataPolicy,
   OrganizationDataRegionSchema,
   type OpenRouterModel,
+  type StoredCatalogProvider,
   type StoredModelsByProvider,
 } from '@kilocode/db/schema-types';
 import {
@@ -13,6 +14,7 @@ import {
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { getOfferingDataPolicy } from '@/components/organizations/providers-and-models/offeringDataPolicy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
+import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
 
 /**
  * The provider/model pricing and data-policy details a client renders in its
@@ -84,6 +86,27 @@ export const ModelProviderDetailsOutput = z.object({
 
 export type ModelProviderDetails = z.infer<typeof ModelProviderDetailsOutput>;
 
+type ProviderDetails = ModelProviderDetails['providers'][number];
+
+/**
+ * The icon a client may render: the same allowlisted-HTTPS resolution web
+ * applies (`normalizeProviderIconUrl`), so a relative OpenRouter path or an
+ * unvetted catalog URL never reaches a client verbatim. An icon whose `url`
+ * is rejected is omitted entirely; a rejected `darkUrl` drops only itself.
+ */
+function projectedIcon(icon: StoredCatalogProvider['icon']): ProviderDetails['icon'] {
+  if (icon === undefined) return undefined;
+  const url = normalizeProviderIconUrl(icon.url);
+  if (url === null) return undefined;
+  const darkUrl = normalizeProviderIconUrl(icon.darkUrl);
+  return {
+    url,
+    ...(icon.className !== undefined && { className: icon.className }),
+    ...(icon.treatment !== undefined && { treatment: icon.treatment }),
+    ...(darkUrl !== null && { darkUrl }),
+  };
+}
+
 /**
  * Projects the stored catalog snapshot into {@link ModelProviderDetails}.
  *
@@ -93,13 +116,32 @@ export type ModelProviderDetails = z.infer<typeof ModelProviderDetailsOutput>;
  * catalog page applies to the same body. A `null` snapshot means no catalog
  * has been stored yet; the caller then shows no providers rather than
  * failing, as `models.providerNames` does.
+ *
+ * `normalizeInferenceProviderId` is many-to-one (`deepinfra` and
+ * `DeepInfra/turbo` are one provider to a model), so snapshot providers that
+ * normalize to one slug merge into a single entry — offerings combined
+ * before the policy aggregation, first provider's metadata kept — and
+ * `providers[].slug` stays unique for a client keying on it.
+ *
+ * The snapshot object is the shared TTL-cached catalog, so the projection
+ * is memoized on its identity: repeat calls within one snapshot's lifetime
+ * return the same object instead of reformatting every price and policy.
  */
+const projectionBySnapshot = new WeakMap<StoredModelsByProvider, ModelProviderDetails>();
+
 export function modelProviderDetails(
   snapshot: StoredModelsByProvider | null
 ): ModelProviderDetails {
   if (!snapshot) return { providers: [] };
+  const cached = projectionBySnapshot.get(snapshot);
+  if (cached !== undefined) return cached;
+  const projected = projectModelProviderDetails(snapshot);
+  projectionBySnapshot.set(snapshot, projected);
+  return projected;
+}
 
-  const providers: ModelProviderDetails['providers'] = [];
+function projectModelProviderDetails(snapshot: StoredModelsByProvider): ModelProviderDetails {
+  const providersBySlug = new Map<string, ProviderDetails>();
   for (const provider of snapshot.providers) {
     const dataPolicy = fromCatalogProviderDataPolicy(provider.dataPolicy);
     const models: ModelProviderDetails['providers'][number]['models'] = [];
@@ -128,24 +170,46 @@ export function modelProviderDetails(
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
       });
     }
+    const slug = normalizeInferenceProviderId(provider.slug);
+    const icon = projectedIcon(provider.icon);
+    const existing = providersBySlug.get(slug);
+    if (existing === undefined) {
+      providersBySlug.set(slug, {
+        slug,
+        displayName: provider.displayName,
+        ...(provider.headquarters !== undefined && { headquarters: provider.headquarters }),
+        byokOnly: provider.byokOnly === true,
+        // Recomputed from the merged offerings below.
+        noTraining: false,
+        zdr: false,
+        safetyRetention: false,
+        ...(icon !== undefined && { icon }),
+        models,
+      });
+    } else {
+      if (existing.headquarters === undefined && provider.headquarters !== undefined) {
+        existing.headquarters = provider.headquarters;
+      }
+      if (existing.icon === undefined && icon !== undefined) {
+        existing.icon = icon;
+      }
+      existing.models.push(...models);
+    }
+  }
+
+  const providers: ProviderDetails[] = [];
+  for (const provider of providersBySlug.values()) {
     // As in web `buildProviderRows`, a provider with no routable offering
     // has no detail sheet to show.
-    if (models.length === 0) continue;
-    providers.push({
-      slug: normalizeInferenceProviderId(provider.slug),
-      displayName: provider.displayName,
-      ...(provider.headquarters !== undefined && { headquarters: provider.headquarters }),
-      byokOnly: provider.byokOnly === true,
-      // Aggregated from the offerings, as `buildProviderRows` does: the raw
-      // provider policy can overstate both (offering overrides, and the
-      // virtual provider's placeholder policy that `getOfferingDataPolicy`
-      // suppresses per offering).
-      noTraining: models.every(model => model.noTraining),
-      zdr: models.every(model => model.zdr),
-      safetyRetention: models.some(model => model.safetyRetention),
-      ...(provider.icon !== undefined && { icon: provider.icon }),
-      models,
-    });
+    if (provider.models.length === 0) continue;
+    // Aggregated from the (merged) offerings, as `buildProviderRows` does:
+    // the raw provider policy can overstate both (offering overrides, and
+    // the virtual provider's placeholder policy that `getOfferingDataPolicy`
+    // suppresses per offering).
+    provider.noTraining = provider.models.every(model => model.noTraining);
+    provider.zdr = provider.models.every(model => model.zdr);
+    provider.safetyRetention = provider.models.some(model => model.safetyRetention);
+    providers.push(provider);
   }
 
   // Code-unit order, not `localeCompare`, so the list a client renders does

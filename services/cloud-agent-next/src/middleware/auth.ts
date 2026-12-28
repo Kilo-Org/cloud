@@ -807,6 +807,20 @@ function resolveScopedRoute(input: {
   if (pathname === '/trpc/getPreviewOptions') return cloudAgentRoutePlan('getPreviewOptions');
   const environmentBuildRead = PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname];
   if (environmentBuildRead !== undefined) {
+    if (environmentBuildRead === 'getEnvironmentBuildStatus') {
+      const routing = family === 'uts' && token !== null ? readRoutingClaims(token) : undefined;
+      if (routing?.audienceHint === 'kilo-api') {
+        if (url.searchParams.has('batch')) return { kind: 'none' };
+        const sessionReaderRoute = 'sessions.read' as const;
+        return routePlan({
+          gate: { name: 'kilo-api', route: sessionReaderRoute },
+          observeRoute: sessionReaderRoute,
+          ssoOrganizationId: callerOrg => callerOrg ?? requestOrg ?? null,
+          bind: (c, admitted) =>
+            bindSessionReaderContext(c, admitted, { kiloApiRoute: sessionReaderRoute }),
+        });
+      }
+    }
     return routePlan({
       gate: { name: 'cloud-agent', route: environmentBuildRead },
       observeRoute: environmentBuildRead,

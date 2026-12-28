@@ -2707,16 +2707,48 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
 });
 
 const cloudAgentFullRows = [
-  'unit-1+unit-2',
-  'unit-3+unit-4',
-  'unit-5+unit-6',
-  'unit-7+unit-8',
-  ...Array.from({ length: 24 }, (_, index) => `workers-${index * 2 + 1}+workers-${index * 2 + 2}`),
+  'unit-1+unit-7',
+  'unit-2+unit-3+unit-8',
+  'unit-4+unit-6',
+  'unit-5',
+  'workers-1',
+  'workers-2+workers-44',
+  'workers-3',
+  'workers-4+workers-12',
+  'workers-5+workers-9',
+  'workers-6',
+  'workers-7+workers-36',
+  'workers-8',
+  'workers-10+workers-40',
+  'workers-11',
+  'workers-13',
+  'workers-14+workers-31',
+  'workers-15',
+  'workers-16+workers-43',
+  'workers-17',
+  'workers-18+workers-29',
+  'workers-19',
+  'workers-20',
+  'workers-21',
+  'workers-22+workers-34',
+  'workers-23+workers-24',
+  'workers-25',
+  'workers-26+workers-48',
+  'workers-27',
+  'workers-28+workers-46',
+  'workers-30',
+  'workers-32',
+  'workers-33+workers-38',
+  'workers-35',
+  'workers-37',
+  'workers-39',
+  'workers-41+workers-42',
+  'workers-45',
+  'workers-47',
   'wrapper-process',
-  'wrapper-other-1+wrapper-other-2',
-  'wrapper-other-3+wrapper-other-4',
-  'wrapper-other-5+wrapper-other-6',
-  'wrapper-other-7+wrapper-other-8',
+  'wrapper-other-1+wrapper-other-3+wrapper-other-5',
+  'wrapper-other-2+wrapper-other-4',
+  'wrapper-other-6+wrapper-other-7+wrapper-other-8',
   'other',
   'other-pg-1',
   'other-pg-2',
@@ -2916,20 +2948,21 @@ function killCloudAgentTestProcesses(child, pids = []) {
 test('packed cloud-agent-next rows run every logical part with its original command', () => {
   for (const scenario of [
     {
-      row: 'workers-1+workers-2',
+      row: 'workers-2+workers-44',
       expectedCalls: [
-        'workers-1\tpnpm\t--filter cloud-agent-next run test:integration --shard=1/48',
         'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/48',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/48',
       ],
-      logical: ['workers-1', 'workers-2'],
+      logical: ['workers-2', 'workers-44'],
     },
     {
-      row: 'unit-3+unit-4',
+      row: 'unit-2+unit-3+unit-8',
       expectedCalls: [
+        'unit-2\tpnpm\t--filter cloud-agent-next test --shard=2/8',
         'unit-3\tpnpm\t--filter cloud-agent-next test --shard=3/8',
-        'unit-4\tpnpm\t--filter cloud-agent-next test --shard=4/8',
+        'unit-8\tpnpm\t--filter cloud-agent-next test --shard=8/8',
       ],
-      logical: ['unit-3', 'unit-4'],
+      logical: ['unit-2', 'unit-3', 'unit-8'],
     },
   ]) {
     const root = mkdtempSync(join(tmpdir(), 'cloud-agent-packed-'));
@@ -2942,7 +2975,7 @@ test('packed cloud-agent-next rows run every logical part with its original comm
         assert.match(
           run.summary,
           new RegExp(
-            `\\| cloud-agent-next \\(${scenario.row.replace('+', '\\+')}\\) \\| \`${logical}\` \\| passed \\|`
+            `\\| cloud-agent-next \\(${scenario.row.replaceAll('+', '\\+')}\\) \\| \`${logical}\` \\| passed \\|`
           )
         );
       }
@@ -2964,22 +2997,22 @@ test('packed cloud-agent-next rows run every logical part with its original comm
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-'));
   try {
     const run = runCloudAgentStep({
-      row: 'wrapper-other-1+wrapper-other-2',
+      row: 'wrapper-other-1+wrapper-other-3+wrapper-other-5',
       root,
     });
     assert.equal(run.result.status, 0, run.result.stderr);
     assert.deepEqual(
       run.calls,
-      [1, 2].map(shard => `wrapper-other-${shard}\tbun\ttest ${shardFiles(shard).join(' ')}`)
+      [1, 3, 5].map(shard => `wrapper-other-${shard}\tbun\ttest ${shardFiles(shard).join(' ')}`)
     );
-    assert.match(
-      run.summary,
-      /\| cloud-agent-next \(wrapper-other-1\+wrapper-other-2\) \| `wrapper-other-1` \| passed \|/
-    );
-    assert.match(
-      run.summary,
-      /\| cloud-agent-next \(wrapper-other-1\+wrapper-other-2\) \| `wrapper-other-2` \| passed \|/
-    );
+    for (const shard of [1, 3, 5]) {
+      assert.match(
+        run.summary,
+        new RegExp(
+          `\\| cloud-agent-next \\(wrapper-other-1\\+wrapper-other-3\\+wrapper-other-5\\) \\| \`wrapper-other-${shard}\` \\| passed \\|`
+        )
+      );
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -3002,38 +3035,38 @@ test('packed cloud-agent-next rows run every logical part with its original comm
 
 test('a failed first cloud-agent-next part does not stop the second and fails the job', () => {
   for (const [failPart, expectedStatuses] of [
-    ['workers-1', ['failed (exit 3)', 'passed']],
-    ['workers-2', ['passed', 'failed (exit 3)']],
+    ['workers-2', ['failed (exit 3)', 'passed']],
+    ['workers-44', ['passed', 'failed (exit 3)']],
   ]) {
     const root = mkdtempSync(join(tmpdir(), 'cloud-agent-fail-'));
     try {
       const run = runCloudAgentStep({
-        row: 'workers-1+workers-2',
+        row: 'workers-2+workers-44',
         root,
         env: { CLOUD_AGENT_FAIL_PART: failPart },
       });
       assert.equal(run.result.status, 1, run.result.stderr);
       assert.deepEqual(run.calls, [
-        'workers-1\tpnpm\t--filter cloud-agent-next run test:integration --shard=1/48',
         'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/48',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/48',
       ]);
       assert.ok(
-        run.result.stdout.includes(`Cloud Agent logical part workers-1: ${expectedStatuses[0]}`),
+        run.result.stdout.includes(`Cloud Agent logical part workers-2: ${expectedStatuses[0]}`),
         run.result.stdout
       );
       assert.ok(
-        run.result.stdout.includes(`Cloud Agent logical part workers-2: ${expectedStatuses[1]}`),
+        run.result.stdout.includes(`Cloud Agent logical part workers-44: ${expectedStatuses[1]}`),
         run.result.stdout
       );
       assert.ok(
         run.summary.includes(
-          `| cloud-agent-next (workers-1+workers-2) | \`workers-1\` | ${expectedStatuses[0]} |`
+          `| cloud-agent-next (workers-2+workers-44) | \`workers-2\` | ${expectedStatuses[0]} |`
         ),
         run.summary
       );
       assert.ok(
         run.summary.includes(
-          `| cloud-agent-next (workers-1+workers-2) | \`workers-2\` | ${expectedStatuses[1]} |`
+          `| cloud-agent-next (workers-2+workers-44) | \`workers-44\` | ${expectedStatuses[1]} |`
         ),
         run.summary
       );
@@ -3050,8 +3083,8 @@ test('cancellation stops a no-handler child on SIGINT and SIGTERM and records th
   ]) {
     const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-'));
     const context = cloudAgentStepEnv(root, {
-      ROW: 'workers-1+workers-2',
-      CLOUD_AGENT_SLEEP_PART: 'workers-1',
+      ROW: 'workers-2+workers-44',
+      CLOUD_AGENT_SLEEP_PART: 'workers-2',
     });
     const runner = startCloudAgentRunnerStep(root, context);
     let childPid;
@@ -3071,20 +3104,20 @@ test('cancellation stops a no-handler child on SIGINT and SIGTERM and records th
       );
       const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
       assert.equal(calls.length, 1);
-      assert.match(calls[0], /^workers-1\tpnpm\t/);
+      assert.match(calls[0], /^workers-2\tpnpm\t/);
       assert.ok(
-        runner.stdout().includes(`Cloud Agent logical part workers-1: cancelled (${signal})`),
+        runner.stdout().includes(`Cloud Agent logical part workers-2: cancelled (${signal})`),
         `cancelled part line missing: ${runner.stdout()}${runner.stderr()}`
       );
-      assert.ok(!runner.stdout().includes('workers-2'), 'the second logical part must not start');
+      assert.ok(!runner.stdout().includes('workers-44'), 'the second logical part must not start');
       const summary = readFileSync(context.summary, 'utf8');
       assert.ok(
         summary.includes(
-          `| cloud-agent-next (workers-1+workers-2) | \`workers-1\` | cancelled (${signal}) |`
+          `| cloud-agent-next (workers-2+workers-44) | \`workers-2\` | cancelled (${signal}) |`
         ),
         summary
       );
-      assert.ok(!summary.includes('`workers-2`'), 'the second logical part has no result row');
+      assert.ok(!summary.includes('`workers-44`'), 'the second logical part has no result row');
     } finally {
       killCloudAgentTestProcesses(runner.child, childPid ? [childPid] : []);
       rmSync(root, { recursive: true, force: true });
@@ -3095,8 +3128,8 @@ test('cancellation stops a no-handler child on SIGINT and SIGTERM and records th
 test('cancellation stops a child with a grandchild and leaves no process behind', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-grandchild-'));
   const context = cloudAgentStepEnv(root, {
-    ROW: 'workers-1+workers-2',
-    CLOUD_AGENT_SLEEP_PART: 'workers-1',
+    ROW: 'workers-2+workers-44',
+    CLOUD_AGENT_SLEEP_PART: 'workers-2',
     CLOUD_AGENT_SPAWN_GRANDCHILD: 'true',
   });
   const runner = startCloudAgentRunnerStep(root, context);
@@ -3121,20 +3154,20 @@ test('cancellation stops a child with a grandchild and leaves no process behind'
     );
     const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
     assert.equal(calls.length, 1);
-    assert.match(calls[0], /^workers-1\tpnpm\t/);
+    assert.match(calls[0], /^workers-2\tpnpm\t/);
     assert.ok(
-      runner.stdout().includes('Cloud Agent logical part workers-1: cancelled (SIGINT)'),
+      runner.stdout().includes('Cloud Agent logical part workers-2: cancelled (SIGINT)'),
       `cancelled part line missing: ${runner.stdout()}${runner.stderr()}`
     );
-    assert.ok(!runner.stdout().includes('workers-2'), 'the second logical part must not start');
+    assert.ok(!runner.stdout().includes('workers-44'), 'the second logical part must not start');
     const summary = readFileSync(context.summary, 'utf8');
     assert.ok(
       summary.includes(
-        '| cloud-agent-next (workers-1+workers-2) | `workers-1` | cancelled (SIGINT) |'
+        '| cloud-agent-next (workers-2+workers-44) | `workers-2` | cancelled (SIGINT) |'
       ),
       summary
     );
-    assert.ok(!summary.includes('`workers-2`'), 'the second logical part has no result row');
+    assert.ok(!summary.includes('`workers-44`'), 'the second logical part has no result row');
   } finally {
     killCloudAgentTestProcesses(
       runner.child,
@@ -3147,12 +3180,12 @@ test('cancellation stops a child with a grandchild and leaves no process behind'
 test('a second cancellation signal keeps the first status and the cancelled result', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-cancel-second-signal-'));
   const context = cloudAgentStepEnv(root, {
-    ROW: 'workers-1+workers-2',
-    CLOUD_AGENT_IGNORE_TERM_PART: 'workers-1',
+    ROW: 'workers-2+workers-44',
+    CLOUD_AGENT_IGNORE_TERM_PART: 'workers-2',
   });
   const runner = startCloudAgentRunnerStep(root, context);
   let childPid;
-  const cancelledLine = 'Cloud Agent logical part workers-1: cancelled (SIGINT)';
+  const cancelledLine = 'Cloud Agent logical part workers-2: cancelled (SIGINT)';
   try {
     await waitForCloudAgentFile(context.started);
     childPid = Number(await waitForCloudAgentFile(context.childPid));
@@ -3174,17 +3207,17 @@ test('a second cancellation signal keeps the first status and the cancelled resu
     );
     const calls = readFileSync(context.calls, 'utf8').trim().split('\n').filter(Boolean);
     assert.equal(calls.length, 1);
-    assert.match(calls[0], /^workers-1\tpnpm\t/);
-    assert.ok(!runner.stdout().includes('workers-2'), 'the second logical part must not start');
+    assert.match(calls[0], /^workers-2\tpnpm\t/);
+    assert.ok(!runner.stdout().includes('workers-44'), 'the second logical part must not start');
     const summary = readFileSync(context.summary, 'utf8');
     const cancelledRow =
-      '| cloud-agent-next (workers-1+workers-2) | `workers-1` | cancelled (SIGINT) |';
+      '| cloud-agent-next (workers-2+workers-44) | `workers-2` | cancelled (SIGINT) |';
     assert.equal(
       summary.split(cancelledRow).length - 1,
       1,
       `cancelled summary row must appear once: ${summary}`
     );
-    assert.ok(!summary.includes('`workers-2`'), 'the second logical part has no result row');
+    assert.ok(!summary.includes('`workers-44`'), 'the second logical part has no result row');
   } finally {
     killCloudAgentTestProcesses(runner.child, childPid ? [childPid] : []);
     rmSync(root, { recursive: true, force: true });
@@ -3207,10 +3240,9 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
   );
   const recordedByLogical = new Map();
   for (const row of [
-    'wrapper-other-1+wrapper-other-2',
-    'wrapper-other-3+wrapper-other-4',
-    'wrapper-other-5+wrapper-other-6',
-    'wrapper-other-7+wrapper-other-8',
+    'wrapper-other-1+wrapper-other-3+wrapper-other-5',
+    'wrapper-other-2+wrapper-other-4',
+    'wrapper-other-6+wrapper-other-7+wrapper-other-8',
   ]) {
     const root = mkdtempSync(join(tmpdir(), 'cloud-agent-wrapper-inventory-'));
     try {
@@ -3311,6 +3343,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
     ['unit-1+unit-targeted', /Invalid Cloud Agent row/],
     ['workers-targeted+workers-1', /Invalid Cloud Agent row/],
     ['workers-1+workers-targeted', /Invalid Cloud Agent row/],
+    ['workers-1+workers-2', /Invalid Cloud Agent row/],
     ['workers-1+workers-3', /Invalid Cloud Agent row/],
     ['unit-1+workers-2', /Invalid Cloud Agent row/],
     ['other-pg-1+other-pg-2', /Invalid Cloud Agent row/],
@@ -3326,7 +3359,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 37);
+  assert.equal(cloudAgentFullRows.length, 46);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });

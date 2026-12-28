@@ -34,13 +34,104 @@ export const CLOUD_AGENT_TARGETED_PARTS = Object.freeze([
   'wrapper-targeted',
 ]);
 
+// Median seconds per logical part inside the row runner step, from six
+// successful merge-group runs that ran the full plan (2026-12-28): a part's
+// seconds run from the step start, or the previous part's terminal line, to
+// its own terminal line. A part with no entry packs at the default.
+export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
+  'unit-1': 26,
+  'unit-2': 23,
+  'unit-3': 26,
+  'unit-4': 27,
+  'unit-5': 24,
+  'unit-6': 29,
+  'unit-7': 27,
+  'unit-8': 26,
+  'workers-1': 54,
+  'workers-2': 32,
+  'workers-3': 48,
+  'workers-4': 46,
+  'workers-5': 44,
+  'workers-6': 58,
+  'workers-7': 42,
+  'workers-8': 46,
+  'workers-9': 31,
+  'workers-10': 36,
+  'workers-11': 46,
+  'workers-12': 28,
+  'workers-13': 52,
+  'workers-14': 32,
+  'workers-15': 46,
+  'workers-16': 42,
+  'workers-17': 54,
+  'workers-18': 37,
+  'workers-19': 58,
+  'workers-20': 46,
+  'workers-21': 64,
+  'workers-22': 34,
+  'workers-23': 35,
+  'workers-24': 35,
+  'workers-25': 62,
+  'workers-26': 30,
+  'workers-27': 46,
+  'workers-28': 32,
+  'workers-29': 37,
+  'workers-30': 52,
+  'workers-31': 42,
+  'workers-32': 61,
+  'workers-33': 44,
+  'workers-34': 30,
+  'workers-35': 60,
+  'workers-36': 33,
+  'workers-37': 46,
+  'workers-38': 31,
+  'workers-39': 54,
+  'workers-40': 36,
+  'workers-41': 49,
+  'workers-42': 26,
+  'workers-43': 33,
+  'workers-44': 43,
+  'workers-45': 51,
+  'workers-46': 42,
+  'workers-47': 66,
+  'workers-48': 45,
+  'wrapper-process': 5,
+  'wrapper-other-1': 27,
+  'wrapper-other-2': 42,
+  'wrapper-other-3': 17,
+  'wrapper-other-4': 31,
+  'wrapper-other-5': 31,
+  'wrapper-other-6': 7,
+  'wrapper-other-7': 9,
+  'wrapper-other-8': 23,
+  other: 50,
+  'other-pg-1': 31,
+  'other-pg-2': 40,
+  'other-pg-3': 34,
+});
+export const CLOUD_AGENT_DEFAULT_PART_SECONDS = 45;
+export const CLOUD_AGENT_ROW_CAP_SECONDS = 75;
+
+export function cloudAgentPartSeconds(part) {
+  return CLOUD_AGENT_PART_SECONDS[part] ?? CLOUD_AGENT_DEFAULT_PART_SECONDS;
+}
+
+export function cloudAgentRowSeconds(row) {
+  if (!isValidCloudAgentRows([row])) return Number.POSITIVE_INFINITY;
+  return row.split('+').reduce((total, part) => total + cloudAgentPartSeconds(part), 0);
+}
+
 const ALL_CLOUD_AGENT_PARTS = new Set([...CLOUD_AGENT_FULL_PARTS, ...CLOUD_AGENT_TARGETED_PARTS]);
-const PAIRED_FAMILIES = new Map([
-  ['unit', CLOUD_AGENT_UNIT_PARTS.length],
-  ['workers', 48],
-  ['wrapper-other', 8],
-]);
 const CANONICAL_CLOUD_AGENT_PARTS = [...CLOUD_AGENT_FULL_PARTS, ...CLOUD_AGENT_TARGETED_PARTS];
+const CANONICAL_PART_INDEX = new Map(
+  CANONICAL_CLOUD_AGENT_PARTS.map((part, index) => [part, index])
+);
+const PACKABLE_PART_RE = /^(unit|workers|wrapper-other)-\d+$/;
+
+function packableFamily(part) {
+  const match = PACKABLE_PART_RE.exec(part);
+  return match ? match[1] : null;
+}
 
 export function isCloudAgentOwnPath(file) {
   return typeof file === 'string' && file.startsWith(CLOUD_AGENT_OWN_PREFIX);
@@ -54,20 +145,19 @@ export function isValidCloudAgentParts(parts) {
   );
 }
 
-function isPairRow(row) {
-  const members = typeof row === 'string' ? row.split('+') : [];
-  if (members.length !== 2 || !isValidCloudAgentParts(members)) return false;
-  const first = /^(unit|workers|wrapper-other)-(\d+)$/.exec(members[0]);
-  const second = /^(unit|workers|wrapper-other)-(\d+)$/.exec(members[1]);
-  if (!first || !second || first[1] !== second[1]) return false;
-  const family = first[1];
-  const number = Number(first[2]);
-  return (
-    row === `${members[0]}+${members[1]}` &&
-    number % 2 === 1 &&
-    number < PAIRED_FAMILIES.get(family) &&
-    Number(second[2]) === number + 1
-  );
+function isValidCloudAgentRow(row) {
+  if (typeof row !== 'string') return false;
+  const members = row.split('+');
+  if (!isValidCloudAgentParts(members)) return false;
+  const indices = members.map(part => CANONICAL_PART_INDEX.get(part));
+  if (indices.some((index, position) => position > 0 && index <= indices[position - 1])) {
+    return false;
+  }
+  if (members.length === 1) return true;
+  const family = packableFamily(members[0]);
+  if (family === null || members.some(part => packableFamily(part) !== family)) return false;
+  const seconds = members.reduce((total, part) => total + cloudAgentPartSeconds(part), 0);
+  return seconds <= CLOUD_AGENT_ROW_CAP_SECONDS;
 }
 
 export function isValidCloudAgentRows(rows) {
@@ -77,14 +167,8 @@ export function isValidCloudAgentRows(rows) {
   if (new Set(rows).size !== rows.length) return false;
   const covered = new Set();
   for (const row of rows) {
-    const members = row.split('+');
-    if (members.length > 2) return false;
-    if (members.length === 2) {
-      if (!isPairRow(row)) return false;
-    } else if (!isValidCloudAgentParts(members)) {
-      return false;
-    }
-    for (const member of members) {
+    if (!isValidCloudAgentRow(row)) return false;
+    for (const member of row.split('+')) {
       if (covered.has(member)) return false;
       covered.add(member);
     }
@@ -92,37 +176,51 @@ export function isValidCloudAgentRows(rows) {
   return true;
 }
 
-// Keep the selected logical parts as the source of truth and pack compatible
-// rows only for execution: adjacent numeric shards inside one family share one
-// physical job. A selected part without its partner stays alone, so packing
+// Keep the selected logical parts as the source of truth and pack them only
+// for execution. Numeric shards of one family share the runner's per-row
+// setup and services, so packing stays inside a family. Longest first, each
+// part joins the fullest row that stays at or under the cap, which keeps the
+// longest row near the cap with as few rows as the cap allows. A single part
+// over the cap runs alone. Packing covers exactly the selected parts, so it
 // never widens a partial selection.
 export function packCloudAgentParts(parts) {
   if (!isValidCloudAgentParts(parts)) return [];
   const selected = new Set(parts);
-  const consumed = new Set();
-  const rows = [];
-  for (const part of CANONICAL_CLOUD_AGENT_PARTS) {
-    if (!selected.has(part) || consumed.has(part)) continue;
-    const match = /^(unit|workers|wrapper-other)-(\d+)$/.exec(part);
-    if (match) {
-      const number = Number(match[2]);
-      const partner = `${match[1]}-${number + 1}`;
-      if (
-        number % 2 === 1 &&
-        number < PAIRED_FAMILIES.get(match[1]) &&
-        selected.has(partner) &&
-        !consumed.has(partner)
-      ) {
-        rows.push(`${part}+${partner}`);
-        consumed.add(part);
-        consumed.add(partner);
-        continue;
+  const groups = [];
+  for (const family of ['unit', 'workers', 'wrapper-other']) {
+    const members = CANONICAL_CLOUD_AGENT_PARTS.filter(
+      part => selected.has(part) && packableFamily(part) === family
+    );
+    const longestFirst = [...members].sort(
+      (a, b) =>
+        cloudAgentPartSeconds(b) - cloudAgentPartSeconds(a) ||
+        CANONICAL_PART_INDEX.get(a) - CANONICAL_PART_INDEX.get(b)
+    );
+    const bins = [];
+    for (const part of longestFirst) {
+      const seconds = cloudAgentPartSeconds(part);
+      let fullest = null;
+      for (const bin of bins) {
+        if (bin.total + seconds > CLOUD_AGENT_ROW_CAP_SECONDS) continue;
+        if (fullest === null || bin.total > fullest.total) fullest = bin;
+      }
+      if (fullest === null) {
+        bins.push({ parts: [part], total: seconds });
+      } else {
+        fullest.parts.push(part);
+        fullest.total += seconds;
       }
     }
-    rows.push(part);
-    consumed.add(part);
+    groups.push(...bins.map(bin => bin.parts));
   }
-  return rows;
+  for (const part of CANONICAL_CLOUD_AGENT_PARTS) {
+    if (selected.has(part) && packableFamily(part) === null) groups.push([part]);
+  }
+  for (const group of groups) {
+    group.sort((a, b) => CANONICAL_PART_INDEX.get(a) - CANONICAL_PART_INDEX.get(b));
+  }
+  groups.sort((a, b) => CANONICAL_PART_INDEX.get(a[0]) - CANONICAL_PART_INDEX.get(b[0]));
+  return groups.map(group => group.join('+'));
 }
 
 export function cloudAgentLogicalPartsOfRows(rows) {

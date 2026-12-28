@@ -189,8 +189,12 @@ async function fetchCustomRouterProbe(
     return { ok: false };
   }
   // An older deployment does not expose the probe route yet; absence is expected.
-  if (res.status === 404) return { ok: false };
+  if (res.status === 404) {
+    await res.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
   if (!res.ok) {
+    await res.body?.cancel().catch(() => undefined);
     warnCustomRouterProbeFailed(probe, 'http_status', res.status);
     return { ok: false };
   }

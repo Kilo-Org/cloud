@@ -388,11 +388,14 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     'treats a 404 %s probe as an absent endpoint without warning',
     async probe => {
       const { env, fetch } = routingTablesEnv();
-      fetch.mockResolvedValue(new Response('not found', { status: 404 }));
+      const response = new Response('not found', { status: 404 });
+      const cancel = vi.spyOn(response.body!, 'cancel');
+      fetch.mockResolvedValue(response);
 
       await expect(invokeProbe(origin, env, probe)).resolves.toBeNull();
 
       expect(fetch).toHaveBeenCalledTimes(1);
+      expect(cancel).toHaveBeenCalled();
       expect(probeWarnings()).toEqual([]);
     }
   );
@@ -413,10 +416,13 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     'warns with the HTTP status when the %s probe fails',
     async probe => {
       const { env, fetch } = routingTablesEnv();
-      fetch.mockResolvedValue(new Response('synthetic-sensitive-response-body', { status: 503 }));
+      const response = new Response('synthetic-sensitive-response-body', { status: 503 });
+      const cancel = vi.spyOn(response.body!, 'cancel');
+      fetch.mockResolvedValue(response);
 
       await expect(invokeProbe(origin, env, probe)).resolves.toBeNull();
 
+      expect(cancel).toHaveBeenCalled();
       const warnings = probeWarnings();
       expect(warnings).toHaveLength(1);
       expect(warnings[0]?.parsed).toEqual({

@@ -282,4 +282,63 @@ describe('KFactory transition and assertion route contract', () => {
       }
     );
   });
+
+  it('forwards workspace owner and acting user separately when advancing a transition', async () => {
+    const ownerId = 'org:workspace-owner';
+    const actorUserId = 'member-actor';
+    const input = {
+      target: { kind: 'task' as const },
+      transitionId: 'complete',
+      expectedVersion: 1,
+    };
+    const response = {
+      fired: true as const,
+      taskId,
+      taskVersion: 2,
+      currentRevisionId: '7d567b62-4b9a-4a5e-a65e-4d4d478b1a2a',
+      target: { kind: 'task' as const },
+      transition: { id: 'complete', from: 'open', to: 'done', priority: 1 },
+      state: 'done',
+      taskState: 'done',
+      unitVersion: null,
+      firedAt: '2026-12-24T19:21:00.000Z',
+      evidence: [],
+      dependencyWaitingReasons: [],
+      drift: [],
+    };
+    jest.mocked(admitKFactoryApiRequest).mockResolvedValue({
+      ...allowedAdmission,
+      ownerId,
+      actorUserId,
+      workspace: {
+        kind: 'organization',
+        ownerId: 'org:workspace-owner',
+        organizationId: 'org-1',
+      },
+    });
+    jest.mocked(advanceKFactoryTransitionForOwner).mockResolvedValue({
+      status: 'applied',
+      response,
+    });
+
+    const result = await postTransitions(
+      postRequest(
+        `https://app.kilo.ai/api/kfactory/tasks/${taskId}/transitions`,
+        input,
+        'key-actor'
+      ),
+      context()
+    );
+
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual(response);
+    expect(advanceKFactoryTransitionForOwner).toHaveBeenCalledTimes(1);
+    expect(advanceKFactoryTransitionForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      taskId,
+      'key-actor',
+      input
+    );
+  });
 });

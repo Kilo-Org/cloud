@@ -410,10 +410,10 @@ export function validateRequestAgainstPolicy(request, policy) {
     if (from < spec.min || from > spec.max || to < spec.min || to > spec.max) {
       return fail('Request value is outside the allowed range for this attribute.');
     }
-    if (spec.transition === 'increase' && to <= from) {
+    if (from === to) return fail('Request must change the attribute value.');
+    if (spec.transition === 'increase' && to < from) {
       return fail('Request value must increase for this attribute.');
     }
-    if (from === to) return fail('Request must change the attribute value.');
   } else {
     return fail('Requests for this attribute kind are not implemented yet.');
   }

@@ -535,7 +535,7 @@ test('change-policy mode refuses substituted objects, nested siblings and multip
         ...updateChange(resource, d1Before(), d1After()),
         address: 'cloudflare_d1_database.all["other"]',
       }),
-      /requested change is missing/,
+      /outside the approved request/,
     ],
     [
       policyPlan(

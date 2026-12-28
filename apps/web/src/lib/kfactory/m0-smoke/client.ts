@@ -69,6 +69,11 @@ function defaultFetch(url: string, init: SmokeFetchInit): Promise<Response> {
   return fetch(url, init);
 }
 
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  const lower = name.toLowerCase();
+  return Object.keys(headers).some(key => key.toLowerCase() === lower);
+}
+
 function buildQuery(query: SmokeRequestOptions['query']): string {
   if (!query) return '';
   const params = new URLSearchParams();
@@ -168,7 +173,11 @@ export function createSmokeClient(options: {
       (method === 'GET' || method === 'HEAD' || !!requestOptions.idempotencyKey);
     const url = `${options.baseUrl}${path}${buildQuery(requestOptions.query)}`;
     const headers: Record<string, string> = { ...rawHeaders };
-    if (options.token && !requestOptions.omitAuthorization && !('authorization' in headers)) {
+    if (
+      options.token &&
+      !requestOptions.omitAuthorization &&
+      !hasHeader(headers, 'authorization')
+    ) {
       headers.authorization = `Bearer ${options.token}`;
     }
     const info: SmokeRequestInfo = {
@@ -225,10 +234,7 @@ export function createSmokeClient(options: {
   }
 
   function baseHeaders(extraHeaders: Record<string, string> | undefined): Record<string, string> {
-    const headers: Record<string, string> = {};
-    if (options.token) headers.authorization = `Bearer ${options.token}`;
-    if (extraHeaders) Object.assign(headers, extraHeaders);
-    return headers;
+    return extraHeaders ? { ...extraHeaders } : {};
   }
 
   function scopedHeaders(
@@ -262,13 +268,7 @@ export function createSmokeClient(options: {
       requestOptions: SmokeRequestOptions & { headers: Record<string, string> }
     ) {
       const headers = { ...requestOptions.headers };
-      if (options.token && !requestOptions.omitAuthorization && !('authorization' in headers)) {
-        headers.authorization = `Bearer ${options.token}`;
-      }
-      const hasScopeHeader = Object.keys(headers).some(
-        key => key.toLowerCase() === 'x-kilocode-organizationid'
-      );
-      const scopeHeader = hasScopeHeader ? 'sent' : 'omitted';
+      const scopeHeader = hasHeader(headers, 'x-kilocode-organizationid') ? 'sent' : 'omitted';
       return execute<T>(path, requestOptions, headers, scopeHeader);
     },
     getRequests() {

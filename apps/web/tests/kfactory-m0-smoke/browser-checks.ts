@@ -76,11 +76,17 @@ export async function recordBrowserCase(
   }
 }
 
-function openSection(page: Page, name: string) {
-  return page
+async function openSection(page: Page, name: string) {
+  const summary = page
     .locator('summary')
     .filter({ hasText: new RegExp(`^${name}$`) })
-    .click();
+    .first();
+  const details = summary.locator('xpath=ancestor::details[1]');
+  await expect(details).toBeVisible();
+  if (!(await details.evaluate(node => (node as HTMLDetailsElement).open))) {
+    await summary.click();
+  }
+  await expect(details).toHaveJSProperty('open', true);
 }
 
 function rowWithText(root: Page | Locator, text: string): Locator {
@@ -95,14 +101,40 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function documentViewerUrl(
+  viewerPath: string,
+  taskId: string,
+  document: SmokeTaskManifest['documents'][number],
+  revisionId?: string
+): string {
+  const params = new URLSearchParams({ task: taskId, document: document.id });
+  if (document.scope === 'unit' && document.scopeId) params.set('unit', document.scopeId);
+  if (document.scope === 'milestone' && document.scopeId) {
+    params.set('milestone', document.scopeId);
+  }
+  if (revisionId) params.set('documentRevision', revisionId);
+  return `${viewerPath}?${params.toString()}`;
+}
+
 function promptFragments(manifest: SmokeManifest): string[] {
   const fragments = new Set<string>();
+  const add = (value: string) => {
+    const normalized = normalizeText(value);
+    if (normalized.length >= 12) fragments.add(normalized.slice(0, 60));
+  };
   for (const workspace of Object.values(manifest.workspaces)) {
     if (!workspace) continue;
     for (const task of workspace.tasks) {
       for (const value of [task.currentPrompt, ...task.historical.map(item => item.prompt)]) {
-        const normalized = normalizeText(value);
-        if (normalized.length >= 12) fragments.add(normalized.slice(0, 60));
+        add(value);
+      }
+    }
+    for (const configuration of workspace.configurations) {
+      add(configuration.current.prompt);
+      for (const skill of configuration.current.skills) add(skill.text);
+      for (const revision of configuration.historical) {
+        add(revision.prompt);
+        for (const skill of revision.skills) add(skill.text);
       }
     }
   }
@@ -276,7 +308,7 @@ async function checkTaskContent(
 
   if (!options.light) {
     for (const document of task.documents) {
-      await gotoHydratedAppPage(page, `${viewerPath}?task=${task.id}&document=${document.id}`);
+      await gotoHydratedAppPage(page, documentViewerUrl(viewerPath, task.id, document));
       const contentLabel = page.getByLabel('Document content');
       if (document.current.content.length > 0) {
         await expect(contentLabel).toHaveText(document.current.content);
@@ -286,7 +318,7 @@ async function checkTaskContent(
       if (oldDocument) {
         await gotoHydratedAppPage(
           page,
-          `${viewerPath}?task=${task.id}&document=${document.id}&documentRevision=${oldDocument.revisionId}`
+          documentViewerUrl(viewerPath, task.id, document, oldDocument.revisionId)
         );
         await expect(contentLabel).toHaveText(oldDocument.content);
         await reloadHydratedAppPage(page);
@@ -432,13 +464,23 @@ export async function checkCrossWorkspaceViewer(args: {
   deniedOrgPaths?: string[];
 }): Promise<{ actual: string; details: SmokeEvidence }> {
   const { page, manifest, workspace, screenshotDir } = args;
-  const deniedTaskId = workspace.deniedTaskIds[0];
   let checked = 0;
-  if (deniedTaskId) {
+  for (const deniedTaskId of workspace.deniedTaskIds) {
     await gotoHydratedAppPage(page, `${workspace.viewerPath}?task=${deniedTaskId}`);
     await expect(page.locator('body')).toContainText(/not available|not found/i);
     await expectNoPromptContent(page, manifest, `${workspace.workspaceKey} cross-workspace link`);
     await expect(page.locator('body')).not.toContainText(deniedTaskId);
+    checked += 1;
+  }
+  for (const deniedConfigurationId of workspace.deniedConfigurationIds) {
+    const params = new URLSearchParams({
+      section: 'profiles',
+      configuration: deniedConfigurationId,
+    });
+    await gotoHydratedAppPage(page, `${workspace.viewerPath}?${params.toString()}`);
+    await expect(page.locator('body')).toContainText(/not available|not found/i);
+    await expectNoPromptContent(page, manifest, `${workspace.workspaceKey} denied profile link`);
+    await expect(page.locator('body')).not.toContainText(deniedConfigurationId);
     checked += 1;
   }
   await captureViewerScreenshot(

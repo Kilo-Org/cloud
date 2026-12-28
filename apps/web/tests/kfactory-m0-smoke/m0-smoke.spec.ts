@@ -158,11 +158,11 @@ test('ungranted account cannot open the deployed viewer while ordinary Cloud pag
 });
 
 const superadminWorkspaces = workspacesForActor(manifest, 'superadmin');
-test.skip(
-  superadminWorkspaces.length === 0,
-  'no superadmin workspaces are present in the manifest'
-);
 test('superadmin workspaces read the deployed viewer', async ({ browser }) => {
+  test.skip(
+    superadminWorkspaces.length === 0,
+    'no superadmin workspaces are present in the manifest'
+  );
   const { context, page, writes } = await openActorContext(browser, 'superadmin');
   try {
     for (const workspace of superadminWorkspaces) {

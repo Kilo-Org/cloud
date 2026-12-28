@@ -478,7 +478,13 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         { workflow: quickFixWorkflow },
         201
       );
-      runner.addCleanup('a-personal', 'configuration', quickSummary.id, 'quick configuration');
+      const quickTracked = trackConfig(
+        'a-personal',
+        aPersonal,
+        quickSummary.id,
+        'quick configuration',
+        [quickSummary.currentRevisionId]
+      );
       const quickReplay = await postIdempotent<ConfigurationSummary>(
         aPersonal,
         '/api/kfactory/configurations',
@@ -539,6 +545,7 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         2,
         'quick configuration did not advance to version 2'
       );
+      quickTracked.revisionIds.push(quickV2Summary.currentRevisionId);
       const quickV2 = (
         await aPersonal.request<ConfigurationRevision>(
           `/api/kfactory/configurations/${quickSummary.id}/revisions/${quickV2Summary.currentRevisionId}`
@@ -603,7 +610,13 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         { workflow: prdDrivenWorkflow },
         201
       );
-      runner.addCleanup('a-personal', 'configuration', featureSummary.id, 'feature configuration');
+      const featureTracked = trackConfig(
+        'a-personal',
+        aPersonal,
+        featureSummary.id,
+        'feature configuration',
+        [featureSummary.currentRevisionId]
+      );
       const featureV1 = (
         await aPersonal.request<ConfigurationRevision>(
           `/api/kfactory/configurations/${featureSummary.id}/revisions/${featureSummary.currentRevisionId}`
@@ -636,6 +649,7 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         200
       );
       assertSmokeEqual(featureV2Summary.version, 2, 'feature configuration did not advance');
+      featureTracked.revisionIds.push(featureV2Summary.currentRevisionId);
       const featureV2 = (
         await aPersonal.request<ConfigurationRevision>(
           `/api/kfactory/configurations/${featureSummary.id}/revisions/${featureV2Summary.currentRevisionId}`
@@ -667,12 +681,9 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         { workflow: maximumSafeParallelWorkflow },
         201
       );
-      runner.addCleanup(
-        'a-personal',
-        'configuration',
-        parallelSummary.id,
-        'parallel configuration'
-      );
+      trackConfig('a-personal', aPersonal, parallelSummary.id, 'parallel configuration', [
+        parallelSummary.currentRevisionId,
+      ]);
       const parallelV1 = (
         await aPersonal.request<ConfigurationRevision>(
           `/api/kfactory/configurations/${parallelSummary.id}/revisions/${parallelSummary.currentRevisionId}`
@@ -2409,6 +2420,7 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         'PRD_V2',
         'CONTRACT_V1',
         'CONTRACT_V2',
+        'FEATURE_TASK_PROMPT',
         'FEATURE_PROMPT_V3',
       ]) {
         assertSmoke(
@@ -5069,6 +5081,11 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         }
       }
 
+      const personalConfigRevisions = new Map([
+        [personalConfigs.quick.id, personalConfigs.quick.revisions.map(item => item.id)],
+        [personalConfigs.feature.id, personalConfigs.feature.revisions.map(item => item.id)],
+        [personalConfigs.parallel.id, personalConfigs.parallel.revisions.map(item => item.id)],
+      ]);
       const configTargets: Array<{
         id: string;
         label: string;
@@ -5080,21 +5097,8 @@ export async function runApiSmoke(options: ApiSmokeOptions): Promise<void> {
         label: item.label,
         workspaceKey: item.workspaceKey,
         client: item.client,
-        revisionIds: [...item.revisionIds],
+        revisionIds: personalConfigRevisions.get(item.id) ?? [...item.revisionIds],
       }));
-      for (const entry of [
-        { summary: personalConfigs.quick, label: 'quick configuration' },
-        { summary: personalConfigs.feature, label: 'feature configuration' },
-        { summary: personalConfigs.parallel, label: 'parallel configuration' },
-      ]) {
-        configTargets.push({
-          id: entry.summary.id,
-          label: entry.label,
-          workspaceKey: 'a-personal',
-          client: aPersonal,
-          revisionIds: entry.summary.revisions.map(revision => revision.id),
-        });
-      }
       const orgConfigRevisions = [
         {
           summary: orgConfigs.quick,

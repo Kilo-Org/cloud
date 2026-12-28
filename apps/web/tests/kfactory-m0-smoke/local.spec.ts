@@ -19,11 +19,13 @@ import {
   type ViewerScenario,
 } from '../kfactory-viewer/fixture';
 import { writeBrowserCases } from '../../src/lib/kfactory/m0-smoke/report';
+import type { TaskTransitionsRead } from '../../src/lib/kfactory/m0-smoke/api-types';
 import type {
   SmokeCaseResult,
   SmokeConfigurationManifest,
   SmokeManifest,
   SmokeTaskManifest,
+  SmokeTransitionTargetManifest,
 } from '../../src/lib/kfactory/m0-smoke/types';
 import {
   DESKTOP_VIEWPORT,
@@ -75,6 +77,24 @@ function journalEntries(entries: JournalResponse['entries']) {
     actorUserId: entry.actor?.userId ?? null,
     version: entry.version ?? null,
   }));
+}
+
+function transitionManifests(transitions: TaskTransitionsRead): SmokeTransitionTargetManifest[] {
+  const mapTarget = (target: TaskTransitionsRead['task']): SmokeTransitionTargetManifest => ({
+    target:
+      target.target.kind === 'unit'
+        ? { kind: 'unit', unitId: target.target.unitId ?? '' }
+        : { kind: 'task' },
+    state: target.state,
+    readyTransitions: [...target.readyTransitions],
+    waitingReasons: target.waitingReasons.map(reason => ({
+      kind: reason.kind,
+      conditionId: reason.conditionId ?? null,
+      status: reason.status ?? null,
+      reason: reason.reason ?? null,
+    })),
+  });
+  return [mapTarget(transitions.task), ...transitions.units.map(mapTarget)];
 }
 
 function configurationManifest(
@@ -137,6 +157,16 @@ async function buildManifest(
     'GET',
     `/api/kfactory/tasks/${scenario.featureTaskV1.id}/messages?limit=100`
   );
+  const quickTransitions = await apiCall<TaskTransitionsRead>(
+    api,
+    'GET',
+    `/api/kfactory/tasks/${scenario.quickTaskV1.id}/transitions`
+  );
+  const featureTransitions = await apiCall<TaskTransitionsRead>(
+    api,
+    'GET',
+    `/api/kfactory/tasks/${scenario.featureTaskV1.id}/transitions`
+  );
   const bodyById = new Map<string, string>();
   bodyById.set(scenario.question.id, viewerText.questionBody);
   bodyById.set(scenario.openQuestion.id, viewerText.openQuestionBody);
@@ -176,7 +206,7 @@ async function buildManifest(
     documents: [],
     handoffs: [],
     messages: [],
-    transitions: [],
+    transitions: transitionManifests(quickTransitions),
     journalEntries: journalEntries(quickJournal.entries),
     journalNextCursor: null,
   };
@@ -310,7 +340,7 @@ async function buildManifest(
         sourceUnitId: message.sourceUnitId,
         targetUnitId: message.targetUnitId,
       })),
-    transitions: [],
+    transitions: transitionManifests(featureTransitions),
     journalEntries: journalEntries(featureJournal.entries),
     journalNextCursor: null,
   };
@@ -337,6 +367,20 @@ async function buildManifest(
     },
     scopeHeaders
   );
+  const orgJournal = await apiCall<JournalResponse>(
+    api,
+    'GET',
+    `/api/kfactory/tasks/${orgTask.id}/journal?limit=100`,
+    undefined,
+    scopeHeaders
+  );
+  const orgTransitions = await apiCall<TaskTransitionsRead>(
+    api,
+    'GET',
+    `/api/kfactory/tasks/${orgTask.id}/transitions`,
+    undefined,
+    scopeHeaders
+  );
   const orgTaskManifest: SmokeTaskManifest = {
     id: orgTask.id,
     label: 'organization task',
@@ -361,8 +405,8 @@ async function buildManifest(
     documents: [],
     handoffs: [],
     messages: [],
-    transitions: [],
-    journalEntries: [],
+    transitions: transitionManifests(orgTransitions),
+    journalEntries: journalEntries(orgJournal.entries),
     journalNextCursor: null,
   };
 
@@ -383,7 +427,7 @@ async function buildManifest(
         configurations: [configurationManifest('a-personal')],
         tasks: [quickTask, featureTask],
         deniedTaskIds: [orgTask.id],
-        deniedConfigurationIds: [],
+        deniedConfigurationIds: [orgConfiguration.id],
       },
       'a-x': {
         workspaceKey: 'a-x',
@@ -392,7 +436,7 @@ async function buildManifest(
         configurations: [],
         tasks: [orgTaskManifest],
         deniedTaskIds: [quickTask.id, featureTask.id],
-        deniedConfigurationIds: [],
+        deniedConfigurationIds: [scenario.quickConfiguration.id, scenario.featureConfiguration.id],
       },
     },
   };
@@ -484,6 +528,7 @@ test('local cross-workspace deep links deny foreign tasks without leaking conten
     viewport: DESKTOP_VIEWPORT,
   });
   const page = await context.newPage();
+  const writes = trackKFactoryApiWrites(context);
   try {
     for (const workspace of Object.values(manifest.workspaces)) {
       if (!workspace) continue;
@@ -507,6 +552,7 @@ test('local cross-workspace deep links deny foreign tasks without leaking conten
         }
       );
     }
+    expect(writes).toEqual([]);
   } finally {
     await context.close();
   }

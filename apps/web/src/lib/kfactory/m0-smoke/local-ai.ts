@@ -58,6 +58,29 @@ export type LocalAiSessionRunner = {
 };
 
 const LOCAL_AI_TIMEOUT_MS = 20 * 60 * 1000;
+const SESSION_ENV_ALLOWLIST = [
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'TERM',
+  'COLORTERM',
+  'NO_COLOR',
+  'FORCE_COLOR',
+  'XDG_CONFIG_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_DATA_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+] as const;
 const PROMPT_FILES = {
   clarify: '01-clarify.md',
   quick: '02-quick.md',
@@ -168,7 +191,7 @@ Ask one targeted question to unit \`B\` about the contract or handoff by POSTing
 
 You are a fresh local AI session with no previous transcript. Find the newest task with a final handoff for unit \`A\` in this Personal workspace.
 
-List the open questions on that task, read the question body, and reply to it from unit \`B\` (kind \`reply\`, replyToMessageId set to the question id, sourceUnitId \`B\`, targetUnitId \`A\`). Post one task-wide \`update\` message (no unit fields) summarizing the answer. Create one context link from unit \`A\` to unit \`B\`. Re-read the older handoff revision to confirm it remains readable. Do not modify the task, documents, configuration or publications.`;
+List the open questions on that task, read the question body, and reply to it from unit \`B\` (kind \`reply\`, replyToMessageId set to the question id, sourceUnitId \`B\`, targetUnitId \`A\`). Post one task-wide \`update\` message (no unit fields) summarizing the answer. Create one context link from unit \`A\` to unit \`B\` by POSTing to \`/api/kfactory/tasks/{taskId}/context-links\` with \`{ sourceUnitId: \`A\`, targetKind: \`unit\`, targetUnitId: \`B\` }\` and a fresh \`Idempotency-Key\` header. Re-read the older handoff revision to confirm it remains readable. Do not modify the task, documents, configuration or publications.`;
 }
 
 export async function prepareLocalAi(options: {
@@ -196,20 +219,20 @@ export async function prepareLocalAi(options: {
     method: 'POST',
     idempotencyKey: `m0-ai-${runTag}-quick-config`,
     body: { workflow: quickFixWorkflow },
-    expectedStatus: 201,
+    expectedStatus: [200, 201],
   });
+  const quick = quickSummary.body;
+  runner.addCleanup('a-personal', 'configuration', quick.id, 'local-ai quick configuration');
   const featureSummary = await client.request<ConfigurationSummary>(
     '/api/kfactory/configurations',
     {
       method: 'POST',
       idempotencyKey: `m0-ai-${runTag}-feature-config`,
       body: { workflow: prdDrivenWorkflow },
-      expectedStatus: 201,
+      expectedStatus: [200, 201],
     }
   );
-  const quick = quickSummary.body;
   const feature = featureSummary.body;
-  runner.addCleanup('a-personal', 'configuration', quick.id, 'local-ai quick configuration');
   runner.addCleanup('a-personal', 'configuration', feature.id, 'local-ai feature configuration');
   const plan: LocalAiPlan = {
     version: 1,
@@ -237,12 +260,16 @@ export async function prepareLocalAi(options: {
   return plan;
 }
 
-function sessionEnv(config: SmokeConfig, token: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.startsWith('KFACTORY_M0_')) delete env[key];
+export function buildLocalAiSessionEnv(
+  config: SmokeConfig,
+  token: string,
+  sourceEnv: Record<string, string | undefined> = process.env
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {};
+  for (const key of SESSION_ENV_ALLOWLIST) {
+    const value = sourceEnv[key];
+    if (value !== undefined) env[key] = value;
   }
-  delete env.KFACTORY_ORGANIZATION_ID;
   env.KFACTORY_BASE_URL = config.baseUrl;
   env.KFACTORY_TOKEN = token;
   return env;
@@ -273,7 +300,7 @@ export async function runLocalAiSession(
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       const child = spawn(config.localAiCommand, args, {
         cwd: plan.workspaceDir,
-        env: sessionEnv(config, token),
+        env: buildLocalAiSessionEnv(config, token) as NodeJS.ProcessEnv,
         stdio: ['ignore', logFd, logFd],
       });
       const timer = setTimeout(() => {
@@ -666,6 +693,59 @@ function renderQuestionPrompt(plan: LocalAiPlan, feature: FeatureValidation): st
 The feature task id is \`${feature.taskId}\`. The contract document id is \`${feature.contractId}\` and its current revision id is \`${feature.contractRevisionId}\`. The producer handoff id is \`${feature.handoffId}\`.`;
 }
 
+async function registerLocalAiCleanups(
+  runner: SmokeRunner,
+  client: SmokeClient,
+  plan: LocalAiPlan
+): Promise<void> {
+  const tasks = (await listPersonalTasks(client)).filter(
+    task =>
+      task.configurationId === plan.quickConfig.id || task.configurationId === plan.featureConfig.id
+  );
+  for (const task of tasks) {
+    const label =
+      task.configurationId === plan.quickConfig.id
+        ? 'local-ai quick task'
+        : 'local-ai feature task';
+    runner.addCleanup('a-personal', 'task', task.id, label);
+    const documents = await client.request<{ documents: DocumentSummary[] }>(
+      `/api/kfactory/tasks/${task.id}/documents`,
+      { query: { status: 'all', limit: 100 } }
+    );
+    for (const document of documents.body.documents) {
+      runner.addCleanup('a-personal', 'document', document.id, `${label} document`);
+    }
+    const handoffs = await client.request<{ handoffs: HandoffSummary[] }>(
+      `/api/kfactory/tasks/${task.id}/handoffs`,
+      { query: { limit: 100 } }
+    );
+    for (const handoff of handoffs.body.handoffs) {
+      runner.addCleanup('a-personal', 'handoff', handoff.id, `${label} handoff`);
+    }
+    const messages = await client.request<{ messages: MessageSummary[] }>(
+      `/api/kfactory/tasks/${task.id}/messages`,
+      { query: { limit: 100 } }
+    );
+    for (const message of messages.body.messages) {
+      runner.addCleanup('a-personal', 'message', message.id, `${label} message`);
+    }
+    const artifacts = await client.request<{ artifacts: PublicationSummary[] }>(
+      `/api/kfactory/tasks/${task.id}/artifacts`,
+      { query: { limit: 100 } }
+    );
+    for (const publication of artifacts.body.artifacts) {
+      runner.addCleanup('a-personal', 'publication', publication.id, `${label} publication`);
+    }
+    const links = await client.request<{ contextLinks: ContextLink[] }>(
+      `/api/kfactory/tasks/${task.id}/context-links`,
+      { query: { limit: 100 } }
+    );
+    for (const link of links.body.contextLinks) {
+      runner.addCleanup('a-personal', 'context-link', link.id, `${label} context link`);
+    }
+  }
+}
+
 async function upsertLocalAiManifests(
   runner: SmokeRunner,
   client: SmokeClient,
@@ -674,6 +754,7 @@ async function upsertLocalAiManifests(
   feature: FeatureValidation,
   communication: CommunicationValidation
 ): Promise<void> {
+  runner.ensureWorkspace('a-personal', { kind: 'personal' });
   const configurations = await listPersonalConfigurations(client);
   const featureSummary = configurations.find(item => item.id === plan.featureConfig.id);
   assertSmoke(featureSummary !== undefined, 'local-ai feature configuration disappeared');
@@ -707,8 +788,6 @@ async function upsertLocalAiManifests(
     'a-personal',
     toTaskManifest(communication.snapshot, 'a-personal', 'local-ai feature task')
   );
-  runner.addCleanup('a-personal', 'task', quick.taskId, 'local-ai quick task');
-  runner.addCleanup('a-personal', 'task', feature.taskId, 'local-ai feature task');
 }
 
 export async function runLocalAi(options: {
@@ -723,11 +802,22 @@ export async function runLocalAi(options: {
     key: PromptKey,
     promptOverride?: string
   ): Promise<LocalAiSessionRunner> => {
-    const result = await runLocalAiSession(config, plan, key, promptOverride);
-    runner.addOperatorAction(
-      `local-ai session ${PROMPT_FILES[key]} exited 0 in ${result.durationMs}ms`
-    );
-    return result;
+    try {
+      const result = await runLocalAiSession(config, plan, key, promptOverride);
+      runner.addOperatorAction(
+        `local-ai session ${PROMPT_FILES[key]} exited 0 in ${result.durationMs}ms`
+      );
+      return result;
+    } catch (error) {
+      try {
+        await registerLocalAiCleanups(runner, client, plan);
+      } catch (cleanupError) {
+        runner.addOperatorAction(
+          `local-ai cleanup inventory refresh failed after session failure: ${cleanupError instanceof Error ? cleanupError.name : 'unknown'}`
+        );
+      }
+      throw error;
+    }
   };
 
   await runner.runCase(
@@ -764,6 +854,7 @@ export async function runLocalAi(options: {
     },
     async () => {
       const session = await runSessionCase('quick');
+      await registerLocalAiCleanups(runner, client, plan);
       const validated = await validateQuickTask(client, plan);
       return {
         value: validated,
@@ -783,6 +874,7 @@ export async function runLocalAi(options: {
     },
     async () => {
       const session = await runSessionCase('feature');
+      await registerLocalAiCleanups(runner, client, plan);
       const validated = await validateFeatureTask(client, plan);
       return {
         value: validated,
@@ -803,6 +895,7 @@ export async function runLocalAi(options: {
     async () => {
       const prompt = renderQuestionPrompt(plan, feature);
       const session = await runSessionCase('question', prompt);
+      await registerLocalAiCleanups(runner, client, plan);
       const messages = await client.request<{ messages: MessageSummary[] }>(
         `/api/kfactory/tasks/${feature.taskId}/messages`,
         { query: { limit: 100 } }
@@ -831,6 +924,7 @@ export async function runLocalAi(options: {
     },
     async () => {
       const session = await runSessionCase('reply');
+      await registerLocalAiCleanups(runner, client, plan);
       const validated = await validateCommunication(client, feature);
       return {
         value: validated,
@@ -849,6 +943,7 @@ export async function runLocalAi(options: {
         'local-AI quick/feature configurations and tasks captured for fresh-session and hard-reloaded viewer checks',
     },
     async () => {
+      await registerLocalAiCleanups(runner, client, plan);
       await upsertLocalAiManifests(runner, client, plan, quick, feature, communication);
       return {
         value: undefined,
@@ -926,6 +1021,7 @@ export async function verifyLocalAi(options: {
         'local-AI tasks and configuration revisions available to the fresh-session and viewer checks',
     },
     async () => {
+      await registerLocalAiCleanups(runner, client, plan);
       await upsertLocalAiManifests(runner, client, plan, quick, feature, communication);
       return {
         value: undefined,

@@ -303,7 +303,7 @@ async function captureJournal(
         action: entry.action,
         actorKind: entry.actor.kind,
         actorUserId: entry.actor.userId ?? null,
-        version: entry.version,
+        version: entry.version ?? null,
       });
     }
     cursor = response.body.nextCursor;
@@ -338,7 +338,7 @@ export async function captureTaskSnapshot(
     .filter(item => item.index.id !== task.currentRevisionId)
     .sort((left, right) => left.revision.version - right.revision.version)
     .map(item => ({
-      revisionId: item.revision.currentRevisionId,
+      revisionId: item.index.id,
       version: item.revision.version,
       prompt: item.revision.prompt,
       state: item.revision.state,

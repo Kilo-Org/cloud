@@ -353,11 +353,25 @@ export async function runVerifySmoke(options: VerifySmokeOptions): Promise<void>
             `A X task changed after B membership removal: ${mismatches.slice(0, 5).join(', ')}`
           );
         }
+        for (const configuration of xWorkspace.configurations) {
+          const mismatches = await compareConfigurationManifest(aX, configuration);
+          assertSmoke(
+            mismatches.length === 0,
+            `A X configuration changed after B membership removal: ${mismatches.slice(0, 5).join(', ')}`
+          );
+        }
         for (const task of aPersonalWorkspace.tasks) {
           const mismatches = await compareTaskManifest(aPersonal, task);
           assertSmoke(
             mismatches.length === 0,
             `A Personal task changed after membership removal: ${mismatches.slice(0, 5).join(', ')}`
+          );
+        }
+        for (const configuration of aPersonalWorkspace.configurations) {
+          const mismatches = await compareConfigurationManifest(aPersonal, configuration);
+          assertSmoke(
+            mismatches.length === 0,
+            `A Personal configuration changed after membership removal: ${mismatches.slice(0, 5).join(', ')}`
           );
         }
         return {
@@ -381,7 +395,7 @@ export async function runVerifySmoke(options: VerifySmokeOptions): Promise<void>
       area: 'verify',
       title: 'Verify A old device sessions are denied after KFactory grant revocation',
       expected:
-        'A lists, reads, journals, messages and downloads are empty 404; B X remains intact',
+        'A lists, reads, journals, messages, downloads and writes are empty 404; B X remains intact',
     },
     async () => {
       const aPersonalWorkspace = state.manifest.workspaces['a-personal'];
@@ -411,42 +425,40 @@ export async function runVerifySmoke(options: VerifySmokeOptions): Promise<void>
           })
         );
       }
-      for (const task of aPersonalWorkspace.tasks) {
-        await expectEmptyDenied(
-          aPersonal.request<string>(`/api/kfactory/tasks/${task.id}`, {
-            expectedStatus: 404,
-            responseType: 'text',
-          })
-        );
-        await expectEmptyDenied(
-          aPersonal.request<string>(`/api/kfactory/tasks/${task.id}/journal`, {
-            expectedStatus: 404,
-            responseType: 'text',
-          })
-        );
-        await expectEmptyDenied(
-          aPersonal.request<string>(`/api/kfactory/tasks/${task.id}/messages`, {
-            expectedStatus: 404,
-            responseType: 'text',
-          })
-        );
-      }
-      for (const task of xWorkspace.tasks) {
-        await expectEmptyDenied(
-          aX.request<string>(`/api/kfactory/tasks/${task.id}`, {
-            expectedStatus: 404,
-            responseType: 'text',
-          })
-        );
-      }
-      for (const task of yWorkspace.tasks) {
-        await expectEmptyDenied(
-          aY.request<string>(`/api/kfactory/tasks/${task.id}`, {
-            expectedStatus: 404,
-            responseType: 'text',
-          })
-        );
-      }
+      const denyTaskReads = async (client: SmokeClient, tasks: SmokeWorkspaceManifest['tasks']) => {
+        for (const task of tasks) {
+          await expectEmptyDenied(
+            client.request<string>(`/api/kfactory/tasks/${task.id}`, {
+              expectedStatus: 404,
+              responseType: 'text',
+            })
+          );
+          await expectEmptyDenied(
+            client.request<string>(`/api/kfactory/tasks/${task.id}/journal`, {
+              expectedStatus: 404,
+              responseType: 'text',
+            })
+          );
+          await expectEmptyDenied(
+            client.request<string>(`/api/kfactory/tasks/${task.id}/messages`, {
+              expectedStatus: 404,
+              responseType: 'text',
+            })
+          );
+          await expectEmptyDenied(
+            client.request<string>(`/api/kfactory/tasks/${task.id}`, {
+              method: 'PATCH',
+              idempotencyKey: `revoked-write-${crypto.randomUUID()}`,
+              body: { expectedVersion: 1, prompt: 'revoked write' },
+              expectedStatus: 404,
+              responseType: 'text',
+            })
+          );
+        }
+      };
+      await denyTaskReads(aPersonal, aPersonalWorkspace.tasks);
+      await denyTaskReads(aX, xWorkspace.tasks);
+      await denyTaskReads(aY, yWorkspace.tasks);
       const personalDocument = aPersonalWorkspace.tasks
         .flatMap(task => task.documents.map(document => ({ taskId: task.id, document })))
         .at(0);
@@ -467,15 +479,6 @@ export async function runVerifySmoke(options: VerifySmokeOptions): Promise<void>
           { expectedStatus: 404, responseType: 'text' }
         )
       );
-      await expectEmptyDenied(
-        aPersonal.request<string>(`/api/kfactory/tasks/${personalDocument.taskId}`, {
-          method: 'PATCH',
-          idempotencyKey: `revoked-write-${crypto.randomUUID()}`,
-          body: { expectedVersion: 1, prompt: 'revoked write' },
-          expectedStatus: 404,
-          responseType: 'text',
-        })
-      );
 
       const bX = makeClient('b', tokenB, xScope);
       for (const task of xWorkspace.tasks) {
@@ -485,10 +488,17 @@ export async function runVerifySmoke(options: VerifySmokeOptions): Promise<void>
           `B X task changed after A revocation: ${mismatches.slice(0, 5).join(', ')}`
         );
       }
+      for (const configuration of xWorkspace.configurations) {
+        const mismatches = await compareConfigurationManifest(bX, configuration);
+        assertSmoke(
+          mismatches.length === 0,
+          `B X configuration changed after A revocation: ${mismatches.slice(0, 5).join(', ')}`
+        );
+      }
       return {
         value: undefined,
         actual:
-          'A old sessions denied on Personal/X/Y lists, reads, journals, messages and downloads; B X intact',
+          'A old sessions denied on Personal/X/Y lists, reads, journals, messages, downloads and writes; B X intact',
         details: {
           deniedPersonalTasks: aPersonalWorkspace.tasks.length,
           deniedXTasks: xWorkspace.tasks.length,
@@ -505,7 +515,7 @@ export async function runVerifySmoke(options: VerifySmokeOptions): Promise<void>
         id: 'verify.revoked-a-fresh-session',
         area: 'verify',
         title: 'Verify a fresh A device session is denied after revocation',
-        expected: 'fresh A Personal/X reads and downloads are empty 404',
+        expected: 'fresh A Personal/X lists, reads and downloads are empty 404',
       },
       'KFACTORY_M0_TOKEN_A_FRESH was not provided'
     );
@@ -557,6 +567,16 @@ export async function runVerifySmoke(options: VerifySmokeOptions): Promise<void>
           })
         );
       }
+      const personalDocument = aPersonalWorkspace.tasks
+        .flatMap(task => task.documents.map(document => ({ taskId: task.id, document })))
+        .at(0);
+      assertSmoke(personalDocument !== undefined, 'A Personal manifest lacks a document');
+      await expectEmptyDenied(
+        freshPersonal.request<string>(
+          `/api/kfactory/tasks/${personalDocument.taskId}/documents/${personalDocument.document.id}/revisions/${personalDocument.document.current.revisionId}/download`,
+          { expectedStatus: 404, responseType: 'text' }
+        )
+      );
       const xDocument = xWorkspace.tasks
         .flatMap(task => task.documents.map(document => ({ taskId: task.id, document })))
         .at(0);

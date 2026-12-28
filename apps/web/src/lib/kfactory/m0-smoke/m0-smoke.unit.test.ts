@@ -20,6 +20,7 @@ import {
   writeSmokeReport,
 } from './report';
 import { createSmokeRunner, SmokeFlowAbort } from './runner';
+import { buildLocalAiSessionEnv } from './local-ai';
 import type { SmokeCaseResult, SmokeTaskManifest } from './types';
 
 const TOKEN_A = 'test-token-a-1234567890';
@@ -30,8 +31,11 @@ const FRESH_TOKEN = 'test-fresh-a-zyxwvutsrq';
 function baseEnv(
   overrides: Record<string, string | undefined> = {}
 ): Record<string, string | undefined> {
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith('KFACTORY_M0_'))
+  );
   return {
-    ...process.env,
+    ...inherited,
     KFACTORY_M0_BASE_URL: 'https://app.kilo.ai',
     KFACTORY_M0_ORG_X_ID: '11111111-1111-4111-8111-111111111111',
     KFACTORY_M0_ORG_Y_ID: '22222222-2222-4222-8222-222222222222',
@@ -237,6 +241,14 @@ describe('KFactory M0 smoke harness unit behavior', () => {
     expect(headersSeen.at(-1)?.headers.authorization).toBe('Bearer custom');
     expect(orgClient.getRequests().at(-1)?.scopeHeader).toBe('sent');
 
+    await personalClient.request('/api/kfactory/tasks/anonymous', { omitAuthorization: true });
+    expect(headersSeen.at(-1)?.headers.authorization).toBeUndefined();
+    await personalClient.request('/api/kfactory/tasks/custom-authorization', {
+      headers: { Authorization: 'Bearer custom-upper' },
+    });
+    expect(headersSeen.at(-1)?.headers.authorization).toBeUndefined();
+    expect(headersSeen.at(-1)?.headers.Authorization).toBe('Bearer custom-upper');
+
     expect(compareSmokeContent('héllo', 'héllo').matched).toBe(true);
     const mismatch = compareSmokeContent('héllo', 'hello');
     expect(mismatch.matched).toBe(false);
@@ -357,6 +369,44 @@ describe('KFactory M0 smoke harness unit behavior', () => {
       }).cases.filter(item => item.phase === 'api')
     ).toHaveLength(runner.cases.length);
 
+    const verifyState = mergePhaseRun(merged, {
+      phase: 'verify',
+      cases: [
+        {
+          ...manualCase,
+          id: 'verify.tasks',
+          phase: 'verify',
+          outcome: 'failed',
+          failureEvidence: 'failed',
+          actual: 'failed',
+        },
+      ],
+      cleanup: [],
+      operatorActions: [],
+      operatorFollowUps: [],
+    });
+    const mergedVerify = mergePhaseRun(verifyState, {
+      phase: 'verify',
+      cases: [
+        {
+          ...manualCase,
+          id: 'verify.membership-removed-b',
+          phase: 'verify',
+          outcome: 'passed',
+          failureEvidence: null,
+          actual: 'passed',
+        },
+      ],
+      cleanup: [],
+      operatorActions: [],
+      operatorFollowUps: [],
+    });
+    expect(mergedVerify.cases.filter(item => item.id === 'verify.tasks')).toHaveLength(1);
+    expect(
+      mergedVerify.cases.filter(item => item.id === 'verify.membership-removed-b')
+    ).toHaveLength(1);
+    expect(mergedVerify.phases.verify?.outcome).toBe('failed');
+
     saveSmokeState(reportDir, merged);
     const loaded = loadSmokeState(reportDir);
     expect(loaded?.runId).toBe(manifest.runId);
@@ -434,5 +484,27 @@ describe('KFactory M0 smoke harness unit behavior', () => {
       runId: manifest.runId,
     });
     expect(readFileSync(report.markdownPath, 'utf8')).toContain('api.sample');
+  });
+
+  it('builds the local-AI session environment from an explicit allowlist', () => {
+    const config = loadSmokeConfig(baseEnv(), { requireTokens: true, cwd: process.cwd() });
+    const env = buildLocalAiSessionEnv(config, TOKEN_A, {
+      PATH: '/usr/bin',
+      HOME: '/tmp/home',
+      TMPDIR: '/tmp',
+      POSTGRES_URL: 'postgres://secret',
+      GITHUB_TOKEN: 'secret-token',
+      KFACTORY_ORGANIZATION_ID: '22222222-2222-4222-8222-222222222222',
+      KFACTORY_M0_TOKEN_A: TOKEN_B,
+      KFACTORY_BASE_URL: 'https://spoofed.example',
+      KFACTORY_TOKEN: TOKEN_B,
+    });
+    expect(env).toEqual({
+      PATH: '/usr/bin',
+      HOME: '/tmp/home',
+      TMPDIR: '/tmp',
+      KFACTORY_BASE_URL: config.baseUrl,
+      KFACTORY_TOKEN: TOKEN_A,
+    });
   });
 });

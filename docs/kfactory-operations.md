@@ -614,7 +614,8 @@ the whole proof.
    pnpm --filter web kfactory:m0-smoke -- local-ai verify
    ```
    The harness spawns real `kilo run --pure --auto --dir <workspace>` sessions with only the
-   `KFACTORY_BASE_URL` and `KFACTORY_TOKEN` environment variables (no organization header). The
+   minimal non-secret process settings, `KFACTORY_BASE_URL` and `KFACTORY_TOKEN` environment
+   variables (no organization header or other operator environment inheritance). The
    prompts instruct the AI to clarify a typo without writing, create and edit a no-PRD one-unit
    task, create a structured task with milestones, PRD/contract/JSON documents, revisions,
    retirement, plan/checklist edits, a newer profile revision with explicit preview and repin,

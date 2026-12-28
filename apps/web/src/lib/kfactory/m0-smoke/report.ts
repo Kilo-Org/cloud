@@ -117,15 +117,17 @@ export function mergePhaseRun(
     operatorFollowUps: SmokeOperatorFollowUp[];
   }
 ): SmokeRunState {
-  const cases = [...state.cases.filter(item => item.phase !== input.phase), ...input.cases];
-  const failed = input.cases.some(item => item.outcome === 'failed');
-  const blocked = input.cases.some(item => item.outcome === 'blocked');
-  const skipped = input.cases.some(item => item.outcome === 'skipped');
+  const incomingIds = new Set(input.cases.map(item => item.id));
+  const cases = [...state.cases.filter(item => !incomingIds.has(item.id)), ...input.cases];
+  const phaseCases = cases.filter(item => item.phase === input.phase);
+  const failed = phaseCases.some(item => item.outcome === 'failed');
+  const blocked = phaseCases.some(item => item.outcome === 'blocked');
+  const skipped = phaseCases.some(item => item.outcome === 'skipped');
   const outcome: SmokePhaseStatus['outcome'] = failed
     ? 'failed'
     : blocked
       ? 'blocked'
-      : skipped || input.cases.length === 0
+      : skipped || phaseCases.length === 0
         ? 'partial'
         : 'passed';
   return {

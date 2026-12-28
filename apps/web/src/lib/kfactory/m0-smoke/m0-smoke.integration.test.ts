@@ -435,9 +435,12 @@ describe('KFactory M0 smoke harness', () => {
     const tokenB = await createDeviceToken(memberB);
     const tokenUngranted = await createDeviceToken(ungranted);
     const reportDir = mkdtempSync(path.join(os.tmpdir(), 'kfactory-m0-smoke-'));
+    const inheritedEnv = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith('KFACTORY_M0_'))
+    );
     const config = loadSmokeConfig(
       {
-        ...process.env,
+        ...inheritedEnv,
         KFACTORY_M0_BASE_URL: `http://127.0.0.1:${port}`,
         KFACTORY_M0_ORG_X_ID: orgX.id,
         KFACTORY_M0_ORG_Y_ID: orgY.id,
@@ -486,6 +489,18 @@ describe('KFactory M0 smoke harness', () => {
       operatorActions: apiRunner.operatorActions,
       operatorFollowUps: apiRunner.operatorFollowUps,
     });
+    for (const workspace of Object.values(state.manifest.workspaces)) {
+      if (!workspace) continue;
+      for (const task of workspace.tasks) {
+        for (const historical of task.historical) {
+          expect(typeof historical.revisionId).toBe('string');
+          expect(historical.revisionId).not.toBe('');
+        }
+        for (const entry of task.journalEntries) {
+          expect(entry.version === null || typeof entry.version === 'number').toBe(true);
+        }
+      }
+    }
 
     const verifyRunner = createSmokeRunner({
       phase: 'verify',

@@ -44,6 +44,7 @@ import { lockSubjectShared, tryLockSubjectShared } from '../../subjects/authorit
 import {
   browserSessionSatisfiesOrgSsoById,
   orgAuthorityIsCurrent,
+  effectiveSessionSso,
   orgProofMatches,
   originalConnectionLive,
   selectedOrgSsoFromBrowser,
@@ -154,24 +155,6 @@ export class DeviceAuthorityPrefetchMissing extends Error {
   ) {
     super('the device grant authority was not prefetched');
   }
-}
-
-export function effectiveDeviceSessionSso(
-  sessionSso: OrgAuthority | null | undefined,
-  authority: OrgAuthorityAnswer | null
-): OrgAuthority | null | undefined {
-  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
-    return sessionSso;
-  // An organization-resolved authority proves a live connection even when the org holds no
-  // verified domain (for non-CLI scopes where IdP-initiated domain routing is not required).
-  if (
-    sessionSso.kind !== 'unavailable' &&
-    authority?.kind === 'member' &&
-    authority.sso.kind === 'ok'
-  ) {
-    return authority.sso;
-  }
-  return sessionSso;
 }
 
 export async function exchangeDeviceCode(
@@ -496,7 +479,7 @@ export async function exchangeDeviceCode(
       connection: stored.selectedSsoConnection,
       organization: stored.selectedSsoOrganization,
     };
-    if (!originalConnectionLive(effectiveDeviceSessionSso(sessionSso, authority), orgProof))
+    if (!originalConnectionLive(effectiveSessionSso(sessionSso, authority), orgProof))
       return { outcome: 'invalid_grant', feedEntries: [] };
     if (selectedOrgSsoRequirement(authority) === 'not_member')
       return { outcome: 'invalid_grant', feedEntries: [] };
@@ -779,7 +762,7 @@ async function exchangeThirdPartyDeviceCode(
     // the browser session that approved it instead, so re-check that same session's SSO proof
     // against the organization's current connection (the join is activation-bound).
     if (
-      !originalConnectionLive(effectiveDeviceSessionSso(sessionSso, authority), {
+      !originalConnectionLive(effectiveSessionSso(sessionSso, authority), {
         connection: family.connection,
         organization: family.organization,
       })

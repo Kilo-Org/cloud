@@ -39,6 +39,7 @@ import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSsoLocked,
   cliOrgProofMatches,
+  effectiveSessionSso,
   isCliOrgPermissionPolicy,
   orgAuthorityIsCurrent,
   orgProofMatches,
@@ -534,16 +535,11 @@ export async function exchangeCode(
   // the organization's SSO policy is optional. An unavailable session authority stays retryable
   // inside `originalConnectionLive`; any other non-live session answer falls back to an
   // organization-resolved authority that proves a live connection, matching device sessions.
-  if (code.orgId !== null) {
-    const effectiveSessionSso =
-      sessionSso?.kind === 'ok' || sessionSso?.kind === 'unavailable'
-        ? sessionSso
-        : authority?.kind === 'member' && authority.sso.kind === 'ok'
-          ? authority.sso
-          : sessionSso;
-    if (!originalConnectionLive(effectiveSessionSso, codeOrg))
-      return { outcome: 'invalid_grant', feedEntries: [] };
-  }
+  if (
+    code.orgId !== null &&
+    !originalConnectionLive(effectiveSessionSso(sessionSso, authority), codeOrg)
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   if (binding.kind === 'first_party' && !(await consumeProof(tx, binding.proof))) {
     return { outcome: 'dpop_replay', feedEntries: [] };
   }

@@ -9,7 +9,51 @@ import { createAwsCloudformationClient } from '@kilocode/worker-utils/aws-cloudf
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { assumeAwsKiloRole } from './aws-account-access.js';
 import { AwsSetupError, isTransientAwsRequestError } from './aws-errors.js';
+import { logger } from '../logger.js';
 import type { CloudAgentNextSecretsEnv } from '../secrets.js';
+import { errorDetails } from '../telemetry/error-diagnostics.js';
+
+export const AWS_SETUP_FAILED_LOG_TAG = 'cloud_agent_byoc_aws_setup_failed';
+
+type AwsSetupFailureStage =
+  | 'kilo_role'
+  | 'customer_role'
+  | 'customer_role_probe'
+  | 'stack'
+  | 'published_template';
+
+const AWS_ERROR_CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/;
+
+function setupFailureCause(error: unknown): {
+  errorName: string;
+  httpStatus?: number;
+  awsCode?: string;
+} {
+  const { errorName } = errorDetails(error);
+  if (!(error instanceof AwsRequestError)) return { errorName };
+  return {
+    errorName,
+    ...(Number.isInteger(error.status) && error.status >= 0 && error.status <= 599
+      ? { httpStatus: error.status }
+      : {}),
+    ...(AWS_ERROR_CODE.test(error.code) ? { awsCode: error.code } : {}),
+  };
+}
+
+function reportSetupFailure(
+  stage: AwsSetupFailureStage,
+  code: AwsSetupError['code'],
+  error?: unknown
+): void {
+  logger
+    .withFields({
+      logTag: AWS_SETUP_FAILED_LOG_TAG,
+      stage,
+      code,
+      ...(error === undefined ? { errorName: 'AwsSetupError' } : setupFailureCause(error)),
+    })
+    .warn('AWS BYOC setup failed');
+}
 
 async function safeRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
   for (let attempt = 0; ; attempt++) {
@@ -40,7 +84,8 @@ export function createAwsSetupService(
   async function kilo(signal: AbortSignal) {
     try {
       return await safeRead(() => assumeAwsKiloRole(env, input.ctx, fetcher, signal), signal);
-    } catch {
+    } catch (error) {
+      reportSetupFailure('kilo_role', 'byoc_aws_setup_unavailable', error);
       throw new AwsSetupError('byoc_aws_setup_unavailable');
     }
   }
@@ -64,9 +109,12 @@ export function createAwsSetupService(
       granted = await safeRead(() => role(externalId), signal);
     } catch (error) {
       // A timeout or AWS outage is not a trust-policy problem the customer can fix.
-      if (signal.aborted || isTransientAwsRequestError(error))
-        throw new AwsSetupError('byoc_aws_setup_unavailable');
-      throw new AwsSetupError('byoc_aws_role_unavailable');
+      const code =
+        signal.aborted || isTransientAwsRequestError(error)
+          ? 'byoc_aws_setup_unavailable'
+          : 'byoc_aws_role_unavailable';
+      reportSetupFailure('customer_role', code, error);
+      throw new AwsSetupError(code);
     }
     const bytes = crypto.getRandomValues(new Uint8Array(64));
     let wrongId = Array.from(bytes, value => (value % 16).toString(16))
@@ -78,21 +126,29 @@ export function createAwsSetupService(
       safeRead(() => role(), signal),
       safeRead(() => role(wrongId), signal),
     ]);
-    if (probes.some(probe => probe.status === 'fulfilled'))
+    const rejected = probes.filter(
+      (probe): probe is PromiseRejectedResult => probe.status === 'rejected'
+    );
+    if (probes.some(probe => probe.status === 'fulfilled')) {
+      reportSetupFailure('customer_role_probe', 'byoc_aws_external_id_not_enforced');
       throw new AwsSetupError('byoc_aws_external_id_not_enforced');
-    if (
-      signal.aborted ||
-      probes.some(probe => probe.status === 'rejected' && isTransientAwsRequestError(probe.reason))
-    )
+    }
+    const transient = rejected.find(probe => isTransientAwsRequestError(probe.reason));
+    if (signal.aborted || transient !== undefined) {
+      reportSetupFailure(
+        'customer_role_probe',
+        'byoc_aws_setup_unavailable',
+        transient?.reason ?? rejected[0]?.reason
+      );
       throw new AwsSetupError('byoc_aws_setup_unavailable');
-    if (
-      probes.some(
-        probe =>
-          probe.status === 'rejected' &&
-          !(probe.reason instanceof AwsRequestError && probe.reason.status === 403)
-      )
-    )
+    }
+    const unexpected = rejected.find(
+      probe => !(probe.reason instanceof AwsRequestError && probe.reason.status === 403)
+    );
+    if (unexpected !== undefined) {
+      reportSetupFailure('customer_role_probe', 'byoc_aws_role_unavailable', unexpected.reason);
       throw new AwsSetupError('byoc_aws_role_unavailable');
+    }
     signal.throwIfAborted();
     return granted;
   }
@@ -107,7 +163,8 @@ export function createAwsSetupService(
           }).describeStack(identity, signal),
         signal
       );
-    } catch {
+    } catch (error) {
+      reportSetupFailure('stack', 'byoc_aws_stack_unavailable', error);
       throw new AwsSetupError('byoc_aws_stack_unavailable');
     }
   }
@@ -132,7 +189,8 @@ export function createAwsSetupService(
       if ((await checksum(bytes)) !== template.sha256)
         throw new Error('Template checksum mismatch');
       return url;
-    } catch {
+    } catch (error) {
+      reportSetupFailure('published_template', 'byoc_aws_setup_unavailable', error);
       throw new AwsSetupError('byoc_aws_setup_unavailable');
     }
   }

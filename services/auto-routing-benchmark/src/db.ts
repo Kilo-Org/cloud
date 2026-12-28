@@ -85,6 +85,7 @@ import {
   PAID_CASE_UNUSABLE_REASON,
   canonicalRequestCaseDisplayTransitionSql,
   canonicalTerminalRequestCaseValuesSql,
+  hasUncoveredLivePlatformCaseRuns,
   liveRequestCaseRunJoinSql,
   mutableRequestCaseDisplayGuardSql,
   platformCoverageStatements,
@@ -111,7 +112,14 @@ import {
   type BenchmarkLaneFailureClass,
   type ProfileFailure,
 } from './profile-failure';
-import { CASE_RESULT_COLUMNS, copiedCaseSlotKeys } from './profile-failure-history';
+import {
+  CASE_RESULT_COLUMNS,
+  copiedCaseSlotKeys,
+  isValidNewCaseResult,
+  legacyCopiedValidCaseSlotsStatement,
+  parseLegacyCopiedValidCaseSlots,
+  type CopiedCaseSlotRow,
+} from './profile-failure-history';
 
 export type CaseResultRow = typeof caseResults.$inferSelect;
 export type RunRow = typeof benchmarkRuns.$inferSelect;
@@ -807,8 +815,10 @@ function caseResultParams(row: CaseResultRow): Array<string | number | null> {
     if (typeof value === 'number' || typeof value === 'string') return value;
     throw new Error(`Unsupported case result value type: ${typeof value}`);
   };
+  // Fresh measurements store their own run id as provenance; NULL is reserved for
+  // legacy rows written before provenance tracking so settlement can detect them.
   return CASE_RESULT_COLUMNS.map(column =>
-    column === 'copied_from_run_id' ? null : bind(row[column])
+    column === 'copied_from_run_id' ? (row.copied_from_run_id ?? row.run_id) : bind(row[column])
   );
 }
 
@@ -2229,16 +2239,25 @@ export async function getCaseResults(db: D1Database, runId: string): Promise<Cas
 }
 
 /**
- * This run's case results together with its copied valid slots, read in one statement.
- * Copy provenance is persisted on each row (`copied_from_run_id`), so copied slots are
- * derived from the run's own rows without rescanning historical `case_results`.
+ * This run's case results together with its copied valid slots. Copy provenance is
+ * persisted on each row (`copied_from_run_id`), so copied slots are derived from the run's
+ * own rows without rescanning historical `case_results`. Only a row with NULL provenance
+ * (written before provenance tracking or by an older Worker during the deploy overlap)
+ * falls back to the equality-based historical scan.
  */
 export async function getCaseResultsWithCopiedSlots(
   db: D1Database,
   input: { runId: string; router: AutoRouter; engineIdentity: string }
 ): Promise<{ rows: CaseResultRow[]; copiedSlots: Set<string> }> {
   const rows = await getCaseResults(db, input.runId);
-  return { rows, copiedSlots: copiedCaseSlotKeys(rows) };
+  const copiedSlots = copiedCaseSlotKeys(rows);
+  if (rows.some(row => row.copied_from_run_id === null && isValidNewCaseResult(row))) {
+    const legacyRows = (
+      await legacyCopiedValidCaseSlotsStatement(db, input).all<CopiedCaseSlotRow>()
+    ).results;
+    for (const slot of parseLegacyCopiedValidCaseSlots(legacyRows)) copiedSlots.add(slot);
+  }
+  return { rows, copiedSlots };
 }
 
 export async function getRoutingCaseResultsForEntries(
@@ -4312,21 +4331,34 @@ export async function syncPlatformRegistryRows(
   for (const pair of added) {
     stmts.push(claimPlatformRequestedStatement(orm, pair, current, nowIso));
   }
-  // Coverage latches in the SAME D1 transaction as the membership writes. Under
-  // just-in-time billing a case request between two batches could be charged to a user the
-  // platform had already assigned to itself (or vice versa); one transaction makes the
-  // join-versus-assignment race resolve to a single ordering.
-  const coverage = added.flatMap(pair =>
-    platformCoverageStatements(db, {
-      membership: {
-        router: current.router ?? 'efficient',
-        engineIdentity: current.engineIdentity,
+  // Latch coverage for EVERY desired live pair, not only newly added ones: a queued row
+  // staged for a platform member must be covered before a request close can cancel it as
+  // user work. An idle sync (no membership change and no uncovered live row) stays
+  // write-free; when anything needs latching, all desired pairs ride the same transaction
+  // as any membership writes so the join-versus-assignment race resolves to one ordering.
+  const needsCoverage =
+    released.length > 0 ||
+    added.length > 0 ||
+    (await hasUncoveredLivePlatformCaseRuns(db, {
+      engineIdentity: current.engineIdentity,
+      pairs: desired.map(pair => ({
         model: pair.model,
         variant: variantToStorage(pair.variant ?? null),
-        repetitions: current.repetitions,
-      },
-    })
-  );
+      })),
+    }));
+  const coverage = needsCoverage
+    ? desired.flatMap(pair =>
+        platformCoverageStatements(db, {
+          membership: {
+            router: current.router ?? 'efficient',
+            engineIdentity: current.engineIdentity,
+            model: pair.model,
+            variant: variantToStorage(pair.variant ?? null),
+            repetitions: current.repetitions,
+          },
+        })
+      )
+    : [];
   if (stmts.length === 0 && coverage.length === 0) return;
   // Drizzle and the store's prepared statements cannot share `orm.batch`, so both are
   // compiled to D1 statements and run as one `db.batch` transaction.

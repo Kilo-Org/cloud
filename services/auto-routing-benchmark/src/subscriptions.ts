@@ -15,7 +15,7 @@ import { platformRegistryEntries, type BenchmarkModelCatalogSchema } from './pla
 import { getBenchmarkConfig } from './config';
 import { listReadyCurrentProfilesForEntries } from './db';
 import { hasMeasuringRun } from './profile-readiness';
-import { platformCoverageStatements } from './paid-case-store';
+import { hasUncoveredLivePlatformCaseRuns, platformCoverageStatements } from './paid-case-store';
 import { variantToStorage } from './reasoning-effort';
 import { currentProfileContextFromConfig } from './profiles';
 
@@ -202,7 +202,7 @@ type SnapshotUpdateOutcome =
  * Shared bounded compare-and-swap update for one owner's snapshot. A prefetched row is used
  * only on attempt 0; later attempts re-read. `build` returns null when there is nothing to
  * write. A changed snapshot's pairs are admitted before returning; an unchanged snapshot
- * revision keeps its existing admission.
+ * revision keeps its existing admission but still latches any live uncovered case run.
  */
 async function updateSubscriptionSnapshot(
   env: Env,
@@ -235,8 +235,17 @@ async function updateSubscriptionSnapshot(
       current ? stored : undefined
     );
     if (!revision) continue;
-    if (admit && revision !== previousRevision)
-      await admitSubscriptionPairs(env.BENCH_DB, config, owner, snapshotPairs(snapshot), revision);
+    if (admit) {
+      if (revision !== previousRevision)
+        await admitSubscriptionPairs(
+          env.BENCH_DB,
+          config,
+          owner,
+          snapshotPairs(snapshot),
+          revision
+        );
+      else await latchSubscriptionPairCoverage(env.BENCH_DB, config, snapshotPairs(snapshot));
+    }
     return { status: 'updated', snapshot };
   }
   return { status: 'exhausted' };
@@ -338,6 +347,41 @@ export async function previewSubscriptionSnapshot(
     ? [...stored.previousEntries, ...stored.entries]
     : stored.entries;
   return resolveSnapshotEntries(env, config, models, old, options);
+}
+
+/**
+ * Latch platform coverage on live uncovered case runs of an unchanged snapshot's pairs.
+ * Returning without a batch when nothing is uncovered keeps an idle snapshot sync
+ * write-free without leaving a queued row uncovered for an already-enrolled pair.
+ */
+async function latchSubscriptionPairCoverage(
+  db: D1Database,
+  config: BenchmarkConfig,
+  pairs: readonly BenchmarkPair[]
+): Promise<void> {
+  if (!pairs.length) return;
+  const { engineIdentity, repetitions } = currentProfileContextFromConfig(config);
+  const needsCoverage = await hasUncoveredLivePlatformCaseRuns(db, {
+    engineIdentity,
+    pairs: pairs.map(pair => ({
+      model: pair.model,
+      variant: variantToStorage(pair.variant),
+    })),
+  });
+  if (!needsCoverage) return;
+  await db.batch(
+    pairs.flatMap(pair =>
+      platformCoverageStatements(db, {
+        membership: {
+          router: config.router,
+          engineIdentity,
+          model: pair.model,
+          variant: variantToStorage(pair.variant),
+          repetitions,
+        },
+      })
+    )
+  );
 }
 
 /**

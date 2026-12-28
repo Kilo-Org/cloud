@@ -156,6 +156,7 @@ export const benchmarkRuns = sqliteTable(
     plan_fingerprint: text('plan_fingerprint'),
     // Final case tallies persisted on the terminal transition so admin run lists
     // read totals from the run row instead of re-aggregating immutable case results.
+    // Migration triggers refresh them when a late result lands on a terminal run.
     // Null on legacy rows and while a run is still running.
     total_cost_usd: real('total_cost_usd'),
     measured_cases: integer('measured_cases'),
@@ -282,8 +283,10 @@ export const caseResults = sqliteTable(
     timed_out: integer('timed_out').notNull().default(0),
     // Measurement revision (src/measurement-revision.ts) of the call that produced this result.
     prompt_revision: integer('prompt_revision').notNull().default(1),
-    // Provenance of a copied result: the original run that first measured this slot.
-    // Null for a fresh measurement; copy paths preserve the source's original run id.
+    // Provenance of a result: the original run that first measured this slot.
+    // A fresh measurement stores its own run id and copy paths preserve the source's
+    // original run id. Null only on legacy rows written before provenance tracking,
+    // which settlement resolves with the equality-based fallback.
     copied_from_run_id: text('copied_from_run_id'),
   },
   // The composite PK's leftmost column already serves run_id-prefix lookups

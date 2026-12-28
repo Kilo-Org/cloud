@@ -889,6 +889,40 @@ describe('profile failure history (production migrations and real SQLite)', () =
     });
   });
 
+  it('falls back to equality detection for legacy rows with null provenance', async () => {
+    insertRun('source', iso(T0), 'completed');
+    insertResult('source', { latency_ms: 7 });
+    insertRun('legacy-copy', iso(T0 + HOUR));
+    // Simulates a row copied before migration 0061 or by an older Worker during the
+    // deploy overlap: the provenance column is still NULL.
+    insertResult('legacy-copy', { latency_ms: 7, copied_from_run_id: null });
+
+    const snapshot = await getCaseResultsWithCopiedSlots(db, {
+      runId: 'legacy-copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+    });
+    expect(snapshot.rows[0]).toMatchObject({ copied_from_run_id: null });
+    expect(snapshot.copiedSlots.size).toBe(1);
+
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'legacy-copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: snapshot.rows,
+      copiedSlots: snapshot.copiedSlots,
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(settled[0]).toMatchObject({
+      outcome: 'skip',
+      reason: 'copied_only',
+      freshValid: 0,
+      copiedValid: 1,
+    });
+  });
+
   it('keeps the original source run across chained copies', async () => {
     insertRun('source', iso(T0), 'completed');
     insertResult('source', { latency_ms: 7 });

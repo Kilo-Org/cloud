@@ -226,15 +226,56 @@ describe('admin run totals', () => {
     ]);
   });
 
-  it('omits runs with zero persisted cases while keeping legacy and running fallbacks', async () => {
-    insertRun('run-zero');
+  it('refreshes persisted totals when a late result lands on a terminal run', async () => {
+    insertRun('run-zero', { status: 'running' });
+    await markRunCompleted(db, 'run-zero');
+    expect(await listRunTotals(db, ['run-zero'])).toEqual([]);
+
+    // A late graded result (pending-output recovery after completion) must make the run
+    // visible with exact tallies instead of staying omitted as persisted-zero.
+    insertCase('run-zero', { caseId: 'late-1', cost: 0.5, error: 'late failure' });
+    expect(await listRunTotals(db, ['run-zero'])).toEqual([
+      { runId: 'run-zero', totalCostUsd: 0.5, measuredCases: 1, erroredCases: 1 },
+    ]);
+    const page = await listAdminRunsPage(db, 20, { router: 'efficient' }, 'efficient');
+    expect(page.totals).toContainEqual({
+      runId: 'run-zero',
+      totalCostUsd: 0.5,
+      measuredCases: 1,
+      erroredCases: 1,
+    });
+
+    // A late upsert into an existing slot and a new timed-out slot both refresh.
     sqlite
-      .prepare('UPDATE benchmark_runs SET measured_cases = 0, errored_cases = 0 WHERE id = ?')
-      .run('run-zero');
-    // Even a stray row does not resurrect a persisted-zero run.
-    insertCase('run-zero', { cost: 1 });
+      .prepare(
+        "UPDATE case_results SET cost_usd = 0.1 WHERE run_id = 'run-zero' AND case_id = 'late-1'"
+      )
+      .run();
+    insertCase('run-zero', { caseId: 'late-2', cost: null, timedOut: 1 });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT total_cost_usd, measured_cases, errored_cases
+           FROM benchmark_runs WHERE id = 'run-zero'`
+        )
+        .get()
+    ).toEqual({ total_cost_usd: 0.1, measured_cases: 2, errored_cases: 2 });
+    expect(await listRunTotals(db, ['run-zero'])).toEqual([
+      { runId: 'run-zero', totalCostUsd: 0.1, measuredCases: 2, erroredCases: 2 },
+    ]);
+  });
+
+  it('omits empty persisted-zero runs and keeps the legacy null-tally fallback', async () => {
+    insertRun('run-zero', { status: 'running' });
+    await markRunCompleted(db, 'run-zero');
     insertRun('run-legacy');
     insertCase('run-legacy', { cost: 0.03 });
+    // Clear the trigger-maintained tallies to mirror a pre-migration terminal row.
+    sqlite
+      .prepare(
+        'UPDATE benchmark_runs SET total_cost_usd = NULL, measured_cases = NULL, errored_cases = NULL WHERE id = ?'
+      )
+      .run('run-legacy');
 
     expect(await listRunTotals(db, ['run-zero'])).toEqual([]);
     expect(await listRunTotals(db, ['run-legacy'])).toEqual([

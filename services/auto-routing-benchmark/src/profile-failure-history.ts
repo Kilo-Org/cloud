@@ -7,7 +7,11 @@ import { and, eq, getTableColumns, sql, type SQL } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
 import { benchmarkProfiles, caseResults, profileAttemptHistory } from './db-schema';
-import { isUsableGradedResult } from './case-reuse-predicates';
+import {
+  deciderRunScopeSql,
+  isUsableGradedResult,
+  usableGradedResultSql,
+} from './case-reuse-predicates';
 import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
   GATEWAY_MISCONFIGURED_FAILURE_CLASS,
@@ -87,16 +91,87 @@ export function copiedCaseSlotKey(
 
 /**
  * Valid slots of one run that carry copy provenance, derived from the run's own rows.
- * A row copied from an earlier run (or from another copy) persists the original source
- * run id, so no historical `case_results` scan is needed to recognize it.
+ * A fresh measurement stores its own run id; a row copied from an earlier run (or from
+ * another copy) persists the original source run id, so no historical `case_results`
+ * scan is needed to recognize it.
  */
 export function copiedCaseSlotKeys(rows: readonly CaseResultRow[]): Set<string> {
   const keys = new Set<string>();
   for (const row of rows) {
-    if (!row.copied_from_run_id || !isValidNewCaseResult(row)) continue;
+    if (
+      row.copied_from_run_id === null ||
+      row.copied_from_run_id === row.run_id ||
+      !isValidNewCaseResult(row)
+    )
+      continue;
     keys.add(copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep));
   }
   return keys;
+}
+
+/** `case_results` identity beyond `run_id`: one measured slot of one pair. */
+export type CopiedCaseSlotRow = Pick<CaseResultRow, 'model' | 'variant' | 'case_id' | 'rep'>;
+
+/**
+ * Every copied column compared between the current run's row and the candidate source
+ * row. Derived from {@link COPIED_CASE_RESULT_COLUMNS}, so a future result column cannot
+ * escape copy detection here.
+ */
+const COPIED_COLUMNS_MATCH_SQL = COPIED_CASE_RESULT_COLUMNS.map(
+  column => `prev.${column} IS curr.${column}`
+).join('\n      AND ');
+
+/**
+ * Legacy copy detection for rows written before `copied_from_run_id` existed (including
+ * rows an older Worker copies during the migration-to-Worker deploy overlap). Those rows
+ * have NULL provenance, so the run's own rows alone cannot tell them from fresh work.
+ * Applied only to NULL-provenance rows of the current run; once provenance is populated,
+ * settlement never runs this historical scan.
+ *
+ * Binds, in order: the current `run_id` (pair source), `router`, `engine_identity`, the
+ * current `run_id` (comparison anchor), the current `run_id` (current run's rows).
+ */
+export const LEGACY_COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MATERIALIZED (
+    SELECT DISTINCT model, variant
+    FROM case_results
+    WHERE case_results.run_id = ? AND ${usableGradedResultSql('case_results')}
+      AND case_results.copied_from_run_id IS NULL
+  )
+  SELECT DISTINCT curr.model, curr.variant, curr.case_id, curr.rep
+  FROM benchmark_runs AS prev_run
+  CROSS JOIN run_pairs AS pair
+  CROSS JOIN case_results AS prev
+  CROSS JOIN case_results AS curr
+  WHERE ${deciderRunScopeSql({ runAlias: 'prev_run', routerSql: '?', engineIdentitySql: '?' })}
+    AND (prev_run.started_at, prev_run.id) < (
+      SELECT started_at, id FROM benchmark_runs WHERE id = ?
+    )
+    AND prev.run_id = prev_run.id
+    AND prev.model = pair.model
+    AND prev.variant = pair.variant
+    AND ${usableGradedResultSql('prev')}
+    AND curr.run_id = ?
+    AND curr.model = prev.model
+    AND curr.variant = prev.variant
+    AND curr.case_id = prev.case_id
+    AND curr.rep = prev.rep
+    AND curr.copied_from_run_id IS NULL
+    AND ${usableGradedResultSql('curr')}
+    AND ${COPIED_COLUMNS_MATCH_SQL}`;
+
+/** The legacy copied-slot statement, read only for a run with NULL-provenance rows. */
+export function legacyCopiedValidCaseSlotsStatement(
+  db: D1Database,
+  input: { runId: string; router: AutoRouter; engineIdentity: string }
+): D1PreparedStatement {
+  return db
+    .prepare(LEGACY_COPIED_VALID_CASE_SLOTS_SQL)
+    .bind(input.runId, input.router, input.engineIdentity, input.runId, input.runId);
+}
+
+/** Set of {@link copiedCaseSlotKey} values from the legacy slots statement's rows. */
+export function parseLegacyCopiedValidCaseSlots(rows: readonly CopiedCaseSlotRow[]): Set<string> {
+  return new Set(rows.map(row => copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep)));
 }
 
 /**
@@ -380,7 +455,8 @@ export type SettleProfileRunAttemptsInput = {
   rows: readonly CaseResultRow[];
   /**
    * Valid slots copied from earlier runs. When omitted, settling derives them from
-   * `rows` using their persisted `copied_from_run_id` provenance, with no extra read.
+   * `rows` using their persisted `copied_from_run_id` provenance (callers that read the
+   * results through `getCaseResultsWithCopiedSlots` already resolved legacy rows).
    */
   copiedSlots?: ReadonlySet<string>;
   /** Every enqueued entry of the run, with its settled failure if it has one. */

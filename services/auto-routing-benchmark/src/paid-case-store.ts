@@ -2729,6 +2729,27 @@ export function platformCoverageStatements(
   ];
 }
 
+/**
+ * Whether any queued/running uncovered case run exists for one of the given exact pairs
+ * at this engine identity. Registry sync uses it to stay write-free when nothing needs a
+ * coverage latch while still latching live rows for every current platform member.
+ */
+export async function hasUncoveredLivePlatformCaseRuns(
+  db: D1Database,
+  input: { engineIdentity: string; pairs: readonly { model: string; variant: string }[] }
+): Promise<boolean> {
+  if (input.pairs.length === 0) return false;
+  const pairKeys = new Set(input.pairs.map(pair => `${pair.model}\u001f${pair.variant}`));
+  const rows = await db
+    .prepare(
+      `SELECT DISTINCT model, variant FROM benchmark_case_runs
+      WHERE engine_identity = ? AND status IN ('queued', 'running') AND platform_covered = 0`
+    )
+    .bind(input.engineIdentity)
+    .all<{ model: string; variant: string }>();
+  return rows.results.some(row => pairKeys.has(`${row.model}\u001f${row.variant}`));
+}
+
 /** Read the stored model request (state, assignment, signed gateway identity). */
 export async function readPaidModelRequest(
   db: D1Database,

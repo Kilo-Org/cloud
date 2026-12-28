@@ -277,6 +277,7 @@ describe('reuseDeciderCaseResults (real SQLite)', () => {
       cached_input_tokens: 60,
       output_tokens: 30,
       reasoning_tokens: 10,
+      copied_from_run_id: 'destination',
     });
     const remaining = pending(sqlite, 'destination');
     expect(remaining).toHaveLength(3);

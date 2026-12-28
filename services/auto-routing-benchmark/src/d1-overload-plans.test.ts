@@ -61,6 +61,7 @@ import {
   pendingRegisterUpsertStatement,
 } from './profiles';
 import { applyProbeActivations } from './probe-activation';
+import { LEGACY_COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
 import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { dispatchScheduler, paidRunIdForRequest } from './run';
@@ -1105,7 +1106,7 @@ describe('benchmark profile current-engine query plans', () => {
     expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
   });
 
-  it('emits no write batch on an idle platform registry sync and latches only newly added pairs', async () => {
+  it('latches coverage for live pairs without idle membership writes', async () => {
     const captured: string[] = [];
     const batches: D1PreparedStatement[][] = [];
     const db = capturingD1(captured, batches);
@@ -1114,17 +1115,32 @@ describe('benchmark profile current-engine query plans', () => {
     insertCaseRun({ model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
     insertCaseRun({ model: 'vendor/beta', caseId: 'case-b', status: 'queued' });
 
-    // Unchanged membership: only the flagged-row read, no claim/coverage write batch.
+    // Unchanged membership still latches the queued run of an already-flagged pair, so a
+    // request close before claim cannot cancel it as user work. No membership row changes.
     await syncPlatformRegistryRows(db, current, [{ model: 'vendor/alpha', variant: null }], AT);
-    expect(batches).toHaveLength(0);
+    expect(batches).toHaveLength(1);
+    const coverageCheck = captured.find(
+      sql => sql.includes('benchmark_case_runs') && sql.includes('platform_covered = 0')
+    );
+    expect(coverageCheck).toBeDefined();
+    expect(plan(coverageCheck as string)).toContain('IX_benchmark_case_runs_uncovered');
     expect(
       sqlite
         .prepare("SELECT platform_covered FROM benchmark_case_runs WHERE model = 'vendor/alpha'")
         .get()
-    ).toEqual({ platform_covered: 0 });
+    ).toEqual({ platform_covered: 1 });
+    expect(
+      sqlite
+        .prepare('SELECT model, platform_requested FROM benchmark_profiles ORDER BY model')
+        .all()
+    ).toEqual([{ model: 'vendor/alpha', platform_requested: 1 }]);
+
+    // Once nothing is uncovered, the same sync is truly idle: no write batch at all.
+    await syncPlatformRegistryRows(db, current, [{ model: 'vendor/alpha', variant: null }], AT);
+    expect(batches).toHaveLength(1);
 
     // Adding a pair claims it and latches its live case run in one batch; the existing
-    // pair is left untouched.
+    // pair keeps its coverage.
     await syncPlatformRegistryRows(
       db,
       current,
@@ -1134,7 +1150,7 @@ describe('benchmark profile current-engine query plans', () => {
       ],
       AT
     );
-    expect(batches).toHaveLength(1);
+    expect(batches).toHaveLength(2);
     expect(
       sqlite
         .prepare('SELECT model, platform_requested FROM benchmark_profiles ORDER BY model')
@@ -1146,13 +1162,13 @@ describe('benchmark profile current-engine query plans', () => {
     expect(
       sqlite.prepare('SELECT model, platform_covered FROM benchmark_case_runs ORDER BY model').all()
     ).toEqual([
-      { model: 'vendor/alpha', platform_covered: 0 },
+      { model: 'vendor/alpha', platform_covered: 1 },
       { model: 'vendor/beta', platform_covered: 1 },
     ]);
 
     // Removing a pair releases only that pair in one batch.
     await syncPlatformRegistryRows(db, current, [{ model: 'vendor/beta', variant: null }], AT);
-    expect(batches).toHaveLength(2);
+    expect(batches).toHaveLength(3);
     expect(
       sqlite
         .prepare('SELECT model, platform_requested FROM benchmark_profiles ORDER BY model')
@@ -2197,13 +2213,34 @@ describe('profile settlement query plans', () => {
   it('reads copied slots from the run’s own rows with one run_id seek', () => {
     const detail = plan(
       `SELECT model, variant, case_id, rep FROM case_results
-       WHERE run_id = 'run-1' AND copied_from_run_id IS NOT NULL AND error IS NULL
+       WHERE run_id = 'run-1' AND copied_from_run_id IS NOT NULL
+         AND copied_from_run_id != run_id AND error IS NULL
          AND timed_out = 0 AND exit_code = 0`
     );
     expect(detail).toContain(
       'SEARCH case_results USING INDEX sqlite_autoindex_case_results_1 (run_id=?)'
     );
     expect(detail).not.toMatch(/\bSCAN case_results\b/);
+  });
+
+  it('keeps the legacy NULL-provenance fallback bounded by the same case indexes', () => {
+    const detail = plan(LEGACY_COPIED_VALID_CASE_SLOTS_SQL);
+    expect(detail).toContain(
+      'SEARCH case_results USING INDEX sqlite_autoindex_case_results_1 (run_id=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH prev_run USING COVERING INDEX IX_benchmark_runs_decider_settled_engine_started ' +
+        '(router=? AND engine_identity=? AND started_at<?)'
+    );
+    expect(detail).toContain(
+      'SEARCH prev USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH curr USING INDEX sqlite_autoindex_case_results_1 ' +
+        '(run_id=? AND model=? AND variant=? AND case_id=? AND rep=?)'
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:prev|curr)\b/);
+    expect(detail).not.toMatch(/VIRTUAL TABLE/);
   });
 });
 

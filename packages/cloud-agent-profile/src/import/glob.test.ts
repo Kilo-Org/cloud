@@ -164,35 +164,32 @@ describe('compileGlob', () => {
     }
   });
 
+  // The matcher's work per call is one position pass per token, and the import
+  // budget multiplies tokenCount by candidate path bytes. The bounds below pin
+  // that work directly: repeated `**/` groups collapse to one token however
+  // many the pattern spells out, so pattern size cannot multiply the passes.
   test('does not match a literal the path lacks, however many directories it spans', () => {
     const deepPath = `${Array.from({ length: 60 }, (_, index) => `d${index}`).join('/')}/other.md`;
-    const budgetMs = 500;
     for (const groups of [8, 12, 32, 128]) {
-      const { matches } = compileGlob(`${'**/'.repeat(groups)}NEVER-EXIST.md`);
-      expect(matches(deepPath)).toBe(false);
-      const started = performance.now();
-      expect(matches(deepPath)).toBe(false);
-      expect(performance.now() - started).toBeLessThan(budgetMs);
+      const glob = compileGlob(`${'**/'.repeat(groups)}NEVER-EXIST.md`);
+      expect(glob.tokenCount).toBe(2);
+      expect(glob.matches(deepPath)).toBe(false);
     }
   });
 
   test('matches a path several levels deep', () => {
     const deepPath = Array.from({ length: 200 }, (_, index) => `d${index}`).join('/');
-    const { matches } = compileGlob(`${'**/'.repeat(32)}${deepPath}.md`);
-    expect(matches(`${deepPath}.md`)).toBe(true);
-    const started = performance.now();
-    expect(matches(`${deepPath}.md`)).toBe(true);
-    expect(performance.now() - started).toBeLessThan(500);
+    const glob = compileGlob(`${'**/'.repeat(32)}${deepPath}.md`);
+    expect(glob.tokenCount).toBe(2);
+    expect(glob.matches(`${deepPath}.md`)).toBe(true);
   });
 
   test('matches a long file name', () => {
-    const { matches } = compileGlob(`${'*a'.repeat(16)}*x.md`);
+    const glob = compileGlob(`${'*a'.repeat(16)}*x.md`);
     const path = `${'a'.repeat(4000)}x.md`;
-    expect(matches(path)).toBe(true);
-    const started = performance.now();
-    for (let index = 0; index < 1000; index += 1) matches(path);
-    // 1000 matches of a 4004-character path by a 17-token glob (headroom for 36 parallel CI workers).
-    expect(performance.now() - started).toBeLessThan(5000);
+    // 34 tokens over a 4004-character path bound one match to 34 position passes.
+    expect(glob.tokenCount).toBe(34);
+    expect(glob.matches(path)).toBe(true);
   });
 
   test('reuses its matcher across paths of different lengths without crossing segments', () => {

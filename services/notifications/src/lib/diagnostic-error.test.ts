@@ -53,4 +53,18 @@ describe('diagnostic labels', () => {
     expect(expoReceiptErrorLabel('ExponentPushToken[abc]')).toBe('other');
     expect(expoReceiptErrorLabel(undefined)).toBe('none');
   });
+
+  it('uses the internal dispatch push stage for unrecognized rejections', () => {
+    expect(diagnosticMessageAcrossRpc('internal_dispatch_push', new Error('secret abc'))).toBe(
+      'notifications_internal_dispatch_push_failed (Error)'
+    );
+    expect(
+      diagnosticMessageAcrossRpc(
+        'internal_dispatch_push',
+        new Error(
+          'NotificationDiagnosticError: notifications_expo_send_failed (TypeError; status=403)'
+        )
+      )
+    ).toBe('notifications_expo_send_failed (TypeError; status=403)');
+  });
 });

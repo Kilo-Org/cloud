@@ -1,7 +1,10 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveCloudflareCatalogReferences } from '../src/policy/resolve-cloudflare-catalog.mjs';
+import {
+  resolveCloudflareCatalogReferences,
+  resolveCloudflareDerivedScriptTags,
+} from '../src/policy/resolve-cloudflare-catalog.mjs';
 
 const serviceRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const policyDir = join(serviceRoot, 'policy');
@@ -169,6 +172,7 @@ async function compilePolicies() {
     resolveCloudflareCatalogReferences(document, catalog);
     documents[file] = document;
   }
+  resolveCloudflareDerivedScriptTags(documents);
   writeFileSync(compiledPoliciesPath, `${JSON.stringify(documents, null, 2)}\n`);
   writeFileSync(
     workerSecretsPath,

@@ -2596,6 +2596,7 @@ export const apiHandler = {
       const identity = await verifyKiloSessionToken({
         webBaseUrl: env.WEB_BASE_URL,
         token: props.kiloToken,
+        trace: extractTraceContext(undefined, request),
       });
       if (
         !identity?.cloudAgentAuthority ||
@@ -2664,6 +2665,7 @@ export async function resolveExternalToken(
   const identity = await verifyKiloSessionToken({
     webBaseUrl: input.env.WEB_BASE_URL,
     token: input.token,
+    trace: extractTraceContext(undefined, input.request),
   });
   if (!identity) return null;
 

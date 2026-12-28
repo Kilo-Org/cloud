@@ -36,7 +36,7 @@ export const SHARED_AUTH_ERRORS: Readonly<
     title: 'Account Already Linked',
     body: {
       kind: 'text',
-      text: 'This account is already linked to another user. Please use a different account or contact support if you believe this is an error.',
+      text: 'This account is or was linked to another Kilo account. Use a different account.',
     },
   },
   [PENDING_LINK_FAILURES.providerAlreadyLinked]: {

@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Slug del model de la passarel·la",
       "mappingCustomModel": "Nom del desplegament",
       "addMapping": "Afegeix una assignació",
-      "removeMapping": "Elimina l'assignació {{number}}"
+      "removeMapping": "Elimina l'assignació {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Utilitza els crèdits de Kilo com a alternativa",
+        "descriptionEnabled": "Les sol·licituds que les claus BYOK de l'organització, les connexions de ChatGPT dels membres o l'enllaç de Claude no poden atendre (per límit de freqüència, quota exhaurida o error) continuen amb els proveïdors propis de Kilo i es carreguen als crèdits de Kilo de l'organització.",
+        "descriptionDisabled": "Les sol·licituds que les claus BYOK de l'organització, les connexions de ChatGPT dels membres o l'enllaç de Claude no poden atendre (per límit de freqüència, quota exhaurida o error) fallen amb un error. Els crèdits de Kilo de l'organització no s'utilitzen mai per a aquestes sol·licituds.",
+        "scopeNote": "Les sol·licituds per a models sense ruta BYOK, o les claus i connexions dels quals estan desconnectades o completament desactivades, sempre utilitzen crèdits de Kilo. Els models automàtics sempre utilitzen els crèdits de Kilo com a alternativa.",
+        "readOnly": "Només els propietaris i administradors de l'organització poden canviar aquesta configuració.",
+        "loadFailed": "No s'ha pogut carregar aquesta configuració."
+      }
     },
     "dataExport": {
       "title": "Les teves dades",
@@ -5162,7 +5170,9 @@
       "largeSandbox": "Entorn aïllat gran",
       "earlierActivity": "Activitat anterior",
       "now": "ara",
-      "loadFailed": "No s'han pogut carregar els càrrecs de computació."
+      "loadFailed": "No s'han pogut carregar els càrrecs de computació.",
+      "noCharge": "Sense càrrec",
+      "additionalUncharged": "La computació addicional es va executar sense càrrec."
     },
     "preview": {
       "title": "Obre la previsualització",
@@ -5776,5 +5786,20 @@
       "disconnectAll": "Desconnecta-les totes",
       "sessions": "Sessions SSH"
     }
+  },
+  "support": {
+    "title": "Suport",
+    "helpDescription": "Necessites ajuda, vols sol·licitar una funció o vols xatejar? Envia'ns un correu i et respondrem.",
+    "email": "Envia un correu al suport",
+    "emailAddress": "Contacta amb nosaltres a {{email}}",
+    "installTitle": "Instal·la Kilo",
+    "desktop": "Descarrega Kilo Desktop",
+    "desktopSubtitle": "Descàrrega gratuïta per a macOS, Windows i Linux.",
+    "vscode": "Extensió de VS Code",
+    "vscodeSubtitle": "Instal·la l'extensió de Kilo Code des del marketplace.",
+    "jetbrains": "IDE de JetBrains",
+    "jetbrainsSubtitle": "Instal·la el connector de Kilo Code per als IDE de JetBrains.",
+    "cliSubtitle": "Instal·la la CLI de Kilo.",
+    "allOptions": "Mostra totes les opcions d'instal·lació"
   }
 }

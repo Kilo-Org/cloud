@@ -30,6 +30,7 @@ export const PROMPT_CONTEXT_TAGS = {
   linearComment: 'linear_comment',
   userMessage: 'user_message',
   cloudAgentResult: 'cloud_agent_result',
+  gitlabRepositoryContext: 'gitlab_repository_context',
 } as const;
 
 /**
@@ -50,6 +51,16 @@ export const UNTRUSTED_CONVERSATION_CONTEXT_TAGS = [
 export function escapeClosingTag(tag: string, text: string): string {
   const replacement = `<\\/${tag}`;
   return text.replace(new RegExp(`</${tag}`, 'gi'), () => replacement);
+}
+
+/**
+ * Wrap provider-supplied context in a named untrusted block. The body is data,
+ * closing-tag sequences are escaped, and an empty body produces no block at all.
+ */
+export function formatUntrustedContextBlock(tag: string, body: string): string {
+  const trimmed = body.trim();
+  if (!trimmed) return '';
+  return `<${tag}>\n${escapeClosingTag(tag, trimmed)}\n</${tag}>`;
 }
 
 /**

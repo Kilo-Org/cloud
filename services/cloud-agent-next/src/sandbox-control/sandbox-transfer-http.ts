@@ -23,38 +23,128 @@ export function mediaType(header: string | null | undefined): string | undefined
 }
 
 const INITIAL_BODY_BYTES = 16 * 1024;
+export const SANDBOX_TRANSFER_BODY_READ_DEADLINE_MS = 30_000;
+
+export type BoundedBodyReadFailureReason = 'timeout' | 'aborted' | 'read_failed';
+
+export class BoundedBodyReadError extends Error {
+  readonly reason: BoundedBodyReadFailureReason;
+  readonly cause?: unknown;
+
+  constructor(reason: BoundedBodyReadFailureReason, cause?: unknown) {
+    super(`Bounded body read failed: ${reason}`);
+    this.name = 'BoundedBodyReadError';
+    this.reason = reason;
+    this.cause = cause;
+  }
+}
+
+export function boundedBodyReadFailureResponse(
+  c: Context<HonoContext>,
+  error: unknown,
+  fallback: string
+): Response {
+  if (error instanceof BoundedBodyReadError) {
+    if (error.reason === 'timeout') return c.text('Request timeout', 408);
+    if (error.reason === 'aborted') {
+      return new Response('Request aborted', {
+        status: 499,
+        headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
+      });
+    }
+  }
+  return c.text(fallback, 400);
+}
 
 /**
  * Reads a body up to `maxBytes` into one growing buffer. The sender picks the chunk sizes, so no
- * chunk is retained: a body of one-byte chunks costs its byte length, not an object per byte.
+ * chunk is retained: a body of one-byte chunks costs its byte length, not an object per byte. The
+ * read is bounded by both a total deadline and the request signal so a stalled or aborted upload
+ * releases its stream instead of hanging.
  */
 export async function readBoundedBytes(
   request: Request,
-  maxBytes: number
+  maxBytes: number,
+  deadlineMs = SANDBOX_TRANSFER_BODY_READ_DEADLINE_MS
 ): Promise<Uint8Array | undefined> {
   const stream: ReadableStream<Uint8Array> | null = request.body;
+  const signal: AbortSignal | undefined = request.signal;
+  if (signal?.aborted) {
+    void stream?.cancel().catch(() => undefined);
+    throw new BoundedBodyReadError('aborted');
+  }
   if (!stream) return new Uint8Array();
-  const reader = stream.getReader();
-  let bytes = new Uint8Array(Math.min(INITIAL_BODY_BYTES, maxBytes));
-  let length = 0;
-  try {
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let interrupted: 'timeout' | 'aborted' | null = null;
+  let rejectInterruption!: (error: BoundedBodyReadError) => void;
+  // One interruption promise races the whole read loop, never individual chunks, so listener
+  // reactions cannot accumulate per chunk while a slow sender streams.
+  const interruption = new Promise<never>((_, reject) => {
+    rejectInterruption = reject;
+  });
+  interruption.catch(() => undefined);
+
+  const cancelStream = (reason: 'timeout' | 'aborted') => {
+    if (interrupted !== null) return;
+    interrupted = reason;
+    if (reader !== undefined) void reader.cancel().catch(() => undefined);
+    else void stream.cancel().catch(() => undefined);
+    rejectInterruption(new BoundedBodyReadError(reason));
+  };
+  const abortHandler = () => cancelStream('aborted');
+  signal?.addEventListener('abort', abortHandler, { once: true });
+  const deadlineTimer = setTimeout(() => cancelStream('timeout'), deadlineMs);
+
+  const readStream = async (
+    activeReader: ReadableStreamDefaultReader<Uint8Array>
+  ): Promise<Uint8Array | undefined> => {
+    let bytes = new Uint8Array(Math.min(INITIAL_BODY_BYTES, maxBytes));
+    let length = 0;
     while (true) {
-      const { value, done } = await reader.read();
+      if (interrupted !== null) throw new BoundedBodyReadError(interrupted);
+      if (signal?.aborted) {
+        cancelStream('aborted');
+        throw new BoundedBodyReadError('aborted');
+      }
+      const { value, done } = await activeReader.read();
+      if (interrupted !== null) throw new BoundedBodyReadError(interrupted);
+      if (signal?.aborted) {
+        cancelStream('aborted');
+        throw new BoundedBodyReadError('aborted');
+      }
       if (done) break;
-      const required = length + value.byteLength;
+      const required = length + (value?.byteLength ?? 0);
       if (required > maxBytes) return undefined;
       if (required > bytes.byteLength) {
         const grown = new Uint8Array(Math.min(maxBytes, Math.max(required, bytes.byteLength * 2)));
         grown.set(bytes.subarray(0, length));
         bytes = grown;
       }
-      bytes.set(value, length);
-      length = required;
+      if (value) {
+        bytes.set(value, length);
+        length = required;
+      }
     }
+    return length === bytes.byteLength ? bytes : bytes.slice(0, length);
+  };
+
+  try {
+    reader = stream.getReader();
+    return await Promise.race([readStream(reader), interruption]);
+  } catch (error) {
+    if (error instanceof BoundedBodyReadError) throw error;
+    if (interrupted === 'timeout') throw new BoundedBodyReadError('timeout', error);
+    if (interrupted === 'aborted' || signal?.aborted) {
+      throw new BoundedBodyReadError('aborted', error);
+    }
+    throw new BoundedBodyReadError('read_failed', error);
   } finally {
-    void reader.cancel().catch(() => undefined);
+    clearTimeout(deadlineTimer);
+    signal?.removeEventListener('abort', abortHandler);
+    if (reader !== undefined) void reader.cancel().catch(() => undefined);
+    else void stream.cancel().catch(() => undefined);
   }
-  return length === bytes.byteLength ? bytes : bytes.slice(0, length);
 }
 
 export function declaredLength(header: string | null | undefined): number | undefined | 'invalid' {

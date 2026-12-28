@@ -250,7 +250,7 @@ const SessionRow = memo(function SessionRow({
     }
   };
 
-  const isV2 = session.sessionId.startsWith('ses_');
+  const isV2 = isNewSession(session.sessionId);
   const sidebarStatus = getSidebarSessionStatus(session);
   const sessionActivityIndicatorKind = getSessionActivityIndicatorKind(sidebarStatus);
   const shouldReplaceTime = isLive || sessionActivityIndicatorKind !== null;

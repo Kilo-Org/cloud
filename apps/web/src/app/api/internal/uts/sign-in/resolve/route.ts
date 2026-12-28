@@ -91,6 +91,7 @@ import {
 } from '@kilocode/web-shared/lib/user/account-status';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
+import { prepareOpenAiIdentityHasher } from '@/lib/user/blocked-openai-identities';
 import { ssoClaimsJsonAgg } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
@@ -713,9 +714,10 @@ async function reconcileWorkosSignIn(
   // A mailbox UTS already holds for another sign-up must never be adopted by this one.
   // Precompute the deletion HMAC alongside the reservation check so periodic STS revalidation
   // never stalls inside the locked writer transaction.
-  const [reserved, precomputedHmac] = await Promise.all([
+  const [reserved, precomputedHmac, hashOpenAiIdentity] = await Promise.all([
     webMirrorAccountOperator()?.emailReserved(accountId, deliveredEmail),
     precomputeDeletionEmailHmac(deliveredEmail),
+    prepareOpenAiIdentityHasher(),
   ]);
   if (reserved !== false)
     return reserved ? { outcome: 'refused', reason: 'email_reserved' } : retry;
@@ -927,7 +929,11 @@ async function reconcileWorkosSignIn(
                   normalizeSsoDomain(input.domain) ?? input.domain.trim().toLowerCase(),
                 display_name: null,
               },
-              { proof, workosConnectionId: proof.workosConnectionId ?? null }
+              {
+                proof,
+                workosConnectionId: proof.workosConnectionId ?? null,
+                hashOpenAiIdentity,
+              }
             );
         if (alreadyLinked) {
           await persistUtsSignInProof(

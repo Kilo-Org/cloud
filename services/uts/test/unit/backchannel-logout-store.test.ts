@@ -8,6 +8,7 @@ import type * as GrantsEnd from '../../src/grants/end';
 import type * as RevocationStore from '../../src/revocation/store';
 import type { VerifiedLogoutToken } from '../../src/signin/providers/backchannel-logout';
 import { applyBackchannelLogout } from '../../src/signin/providers/backchannel-logout-store';
+import { SUBJECT_REVOCATION_RETENTION_MINUTES } from '../../src/subjects/revocation-cutoff';
 
 const mocks = vi.hoisted(() => ({
   writeAuditEvent: vi.fn(),
@@ -454,7 +455,7 @@ describe('backchannel logout session revocation', () => {
         statement.params?.includes('acct-a')
     );
     expect(subjectCutoff).toBeDefined();
-    expect(subjectCutoff?.params).toContain(70);
+    expect(subjectCutoff?.params).toContain(SUBJECT_REVOCATION_RETENTION_MINUTES);
     expect(
       state.statements.find(
         statement => statement.kind === 'update' && statement.table === 'accounts'

@@ -12,6 +12,7 @@ import {
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_UTS_SCOPES,
   ORGANIZATION_ID_HEADER,
   UTS_AUTOMATION_REQUEST_HEADER,
   isInteractiveLegacyCredential,
@@ -89,11 +90,12 @@ const cloudAgentOperationRoutes = {
 } as const satisfies Record<string, UtsUserRoute>;
 
 /**
- * The Web receivers forward the caller's `kilo-api` grant, not a Worker token. These are the only
- * two `kilo-api` scopes the Worker admits, and only on the Cloud Agent procedures they name; every
- * other route stays on the `cloud-agent-next` gate.
+ * Web forwards the caller's `kilo-api` grant, not a Worker token. Each operation admits only
+ * its own scope; every other route stays on the `cloud-agent-next` gate.
  */
 const kiloApiOperationRoutes = {
+  'allocation-offers.org': operationRoute(KILO_API_UTS_SCOPES.cloudAgentSessionsRead, 'required'),
+  'review-offers.org': operationRoute(KILO_API_UTS_SCOPES.codeReviewsWrite, 'required'),
   'sessions.read': operationRoute('kilo-api:cloud-agent.sessions.read', 'forbidden'),
   'sessions.write': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
   // Preparation is the one write with no session yet; it carries the same write grant and the
@@ -628,7 +630,8 @@ function resolveScopedRoute(input: {
         : method === 'GET'
           ? readRoute !== null
             ? 'sessions.read'
-            : pathname === '/trpc/getSessionMessagesPage'
+            : pathname === '/trpc/getSessionMessagesPage' ||
+                pathname === '/trpc/getSessionToolPartDetail'
               ? 'sessions.history.hydrate'
               : null
           : null;
@@ -774,15 +777,28 @@ function resolveScopedRoute(input: {
     });
   }
   if (pathname === '/trpc/getSandboxSelectionOptions') {
+    const routing = family === 'uts' && token !== null ? readRoutingClaims(token) : undefined;
+    const gate: ScopedRoutePlan['gate'] =
+      routing?.audienceHint === 'kilo-api'
+        ? {
+            name: 'kilo-api',
+            route:
+              routing.claims?.scope === KILO_API_UTS_SCOPES.codeReviewsWrite
+                ? 'review-offers.org'
+                : 'allocation-offers.org',
+            requestOrg,
+          }
+        : { name: 'cloud-agent', route: 'getSandboxSelectionOptions' };
     return routePlan({
-      gate: { name: 'cloud-agent', route: 'getSandboxSelectionOptions' },
-      observeRoute: 'getSandboxSelectionOptions',
+      gate,
+      observeRoute: gate.route,
       bind: (c, admitted) => {
         if (admitted.callerOrg === null) {
           return buildTrpcErrorResponse(403, 'Offers access denied', procedureName ?? undefined);
         }
         c.set('utsAllocationOffersUserId', admitted.userId);
         c.set('utsAllocationOffersOrganizationId', admitted.callerOrg);
+        if (gate.route === 'review-offers.org') c.set('utsReviewOffersOnly', true);
         return null;
       },
     });

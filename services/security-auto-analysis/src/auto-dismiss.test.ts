@@ -23,7 +23,7 @@ function makeFinding(overrides: Partial<SecurityFinding> = {}): SecurityFinding 
     provider_repository_id: null,
     source: 'dependabot',
     source_id: '42',
-    severity: 'high',
+    severity: 'low',
     ghsa_id: 'GHSA-1234-5678',
     cve_id: 'CVE-2026-1234',
     package_name: 'example-package',
@@ -552,6 +552,133 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
 
       expect(state.transactionCalls).toBe(0);
       expect(state.finding.status).toBe('open');
+      expect(state.auditRows).toEqual([]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each<[string, Record<string, unknown>]>([
+    ['high severity runtime', { severity: 'high', dependency_scope: 'runtime' }],
+    ['critical severity runtime', { severity: 'critical', dependency_scope: 'runtime' }],
+    ['unknown severity', { severity: 'unknown', dependency_scope: 'runtime' }],
+    ['missing severity', { severity: null, dependency_scope: 'runtime' }],
+    ['mixed-case high severity', { severity: ' HiGh ', dependency_scope: 'runtime' }],
+    ['medium severity runtime', { severity: 'medium', dependency_scope: 'runtime' }],
+    ['medium severity unknown scope', { severity: 'medium', dependency_scope: null }],
+    ['high severity development', { severity: 'high', dependency_scope: 'development' }],
+  ])(
+    'keeps %s findings open when sandbox extraction recommends dismiss',
+    async (_label, findingOverrides) => {
+      const finding = { ...makeFinding(), ...findingOverrides } as SecurityFinding;
+      const { db, state } = createDbHarness({ finding });
+      const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      vi.stubGlobal('fetch', fetchSpy);
+
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env: {
+          GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+        } as unknown as CloudflareEnv,
+        findingId: FINDING_ID,
+        finding: finding as never,
+        analysis: sandboxAnalysis('correlation-guardrail-open'),
+      });
+
+      expect(state.transactionCalls).toBe(0);
+      expect(state.finding.status).toBe('open');
+      expect(state.auditRows).toEqual([]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['low severity runtime', { severity: 'low', dependency_scope: 'runtime' }],
+    ['medium severity development', { severity: 'medium', dependency_scope: 'development' }],
+  ])(
+    'auto-dismisses %s findings when sandbox extraction recommends dismiss',
+    async (_label, findingOverrides) => {
+      const finding = makeFinding(findingOverrides);
+      const { db, state } = createDbHarness({ finding });
+      const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      vi.stubGlobal('fetch', fetchSpy);
+
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env: {
+          GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+        } as unknown as CloudflareEnv,
+        findingId: FINDING_ID,
+        finding: finding as never,
+        analysis: sandboxAnalysis('correlation-guardrail-dismiss'),
+      });
+
+      expect(state.finding).toMatchObject({
+        status: 'ignored',
+        ignored_reason: 'not_used',
+        ignored_by: 'auto-sandbox',
+      });
+      expect(state.auditRows).toHaveLength(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('re-checks current finding metadata inside the dismissal transaction', async () => {
+    const snapshot = makeFinding({ severity: 'low', dependency_scope: 'runtime' });
+    const { db, state } = createDbHarness({
+      finding: makeFinding({ severity: 'high', dependency_scope: 'runtime' }),
+    });
+    const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await maybeAutoDismissCompletedAnalysis({
+      db: db as never,
+      env: {
+        GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+      } as unknown as CloudflareEnv,
+      findingId: FINDING_ID,
+      finding: snapshot as never,
+      analysis: sandboxAnalysis('correlation-stale-snapshot'),
+    });
+
+    expect(state.finding.status).toBe('open');
+    expect(state.committedUpdates).toEqual([]);
+    expect(state.auditRows).toEqual([]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['high severity runtime', { severity: 'high', dependency_scope: 'runtime' }],
+    ['medium severity runtime', { severity: 'medium', dependency_scope: 'runtime' }],
+  ])(
+    'keeps %s triage findings open when triage recommends dismiss',
+    async (_label, findingOverrides) => {
+      const finding = { ...makeFinding(), ...findingOverrides } as SecurityFinding;
+      const { db, state } = createDbHarness({ finding });
+      const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+      vi.stubGlobal('fetch', fetchSpy);
+
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env: {
+          GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+        } as unknown as CloudflareEnv,
+        findingId: FINDING_ID,
+        finding: finding as never,
+        analysis: {
+          analyzedAt: '2026-05-18T10:00:00.000Z',
+          correlationId: 'correlation-triage-guardrail',
+          triage: {
+            needsSandboxAnalysis: false,
+            needsSandboxReasoning: 'No relevant runtime path.',
+            suggestedAction: 'dismiss',
+            confidence: 'high',
+            triageAt: '2026-05-18T09:59:00.000Z',
+          },
+        },
+      });
+
+      expect(state.finding.status).toBe('open');
+      expect(state.committedUpdates).toEqual([]);
       expect(state.auditRows).toEqual([]);
       expect(fetchSpy).not.toHaveBeenCalled();
     }

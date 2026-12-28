@@ -1,4 +1,5 @@
 import { timingSafeEqual } from '@kilocode/encryption';
+import { WORKSPACE_SESSION_ID_PREFIX } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
 import {
@@ -215,7 +216,7 @@ export function createSandboxTerminalBridge(options: SandboxTerminalBridgeOption
       record.ptyId !== ptyId ||
       record.ownerId !== metadata.identity.userId ||
       record.sessionId !== metadata.identity.sessionId ||
-      !record.sessionId.startsWith('workspace_') ||
+      !record.sessionId.startsWith(WORKSPACE_SESSION_ID_PREFIX) ||
       record.kiloSessionId !== metadata.auth.kiloSessionId ||
       record.sandboxId !== metadata.workspace?.sandboxId ||
       (record.organizationId ?? null) !== (metadata.identity.orgId ?? null) ||

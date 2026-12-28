@@ -74,15 +74,34 @@ describe('ProfileCreditsCounter', () => {
     expect(mockUseQuery).toHaveBeenCalledTimes(1);
     expect(mockUseQuery.mock.calls[0]?.[0]).toBe(mockQueryOptions.mock.results[0]?.value);
     expect(markup).toContain('data-dollars="12.345678"');
+    expect(markup).toContain('tabular-nums');
   });
 
-  it('renders an invisible placeholder while pending or failed', async () => {
+  it('renders a loading skeleton while pending', async () => {
     ({ default: ProfileCreditsCounter } = await import('./ProfileCreditsCounter'));
     mockQueryState.isPending = true;
 
     const markup = renderToStaticMarkup(React.createElement(ProfileCreditsCounter));
 
-    expect(markup).toContain('invisible');
+    expect(markup).toContain('data-testid="profile-credits-loading"');
+    expect(markup).toContain('data-slot="skeleton"');
+    expect(markup).toContain('role="status"');
+    expect(markup).toContain('aria-label="Loading credit balance"');
+    expect(markup).not.toContain('invisible');
+    expect(markup).not.toContain('data-dollars');
+  });
+
+  it('renders a visible error fallback when the query fails', async () => {
+    ({ default: ProfileCreditsCounter } = await import('./ProfileCreditsCounter'));
+    mockQueryState.error = new Error('failed');
+
+    const markup = renderToStaticMarkup(React.createElement(ProfileCreditsCounter));
+
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain('<span aria-hidden="true">—</span>');
+    expect(markup).toContain('<span class="sr-only">Credit balance unavailable</span>');
+    expect(markup).not.toContain('invisible');
+    expect(markup).not.toContain('data-testid="profile-credits-loading"');
     expect(markup).not.toContain('data-dollars');
   });
 });

@@ -189,6 +189,37 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
     ]);
   });
 
+  it('leaves an already-flagged row untouched instead of rewriting it', () => {
+    const orm = drizzle({} as D1Database);
+    const current = { engineIdentity: 'v-test:engine', repetitions: 1 };
+    seedClaim('m/already-flagged', null, LONG_AGO, 1);
+    exec(
+      `UPDATE benchmark_profiles
+       SET requested_at = ?, platform_requested = 1
+       WHERE model = 'm/already-flagged'`,
+      [LONG_AGO]
+    );
+    const before = db
+      .prepare(
+        "SELECT status, requested_at, updated_at, platform_requested FROM benchmark_profiles WHERE model = 'm/already-flagged'"
+      )
+      .get();
+    const query = claimPlatformRequestedStatement(
+      orm,
+      { model: 'm/already-flagged', variant: null },
+      current,
+      NOW
+    ).toSQL();
+    exec(query.sql, query.params);
+    expect(
+      db
+        .prepare(
+          "SELECT status, requested_at, updated_at, platform_requested FROM benchmark_profiles WHERE model = 'm/already-flagged'"
+        )
+        .get()
+    ).toEqual(before);
+  });
+
   it('reaps a claim whose run row was never written', () => {
     // startRun claims the registry rows before it writes the run. A failure in
     // between leaves rows pointing at a run id that does not exist, and a

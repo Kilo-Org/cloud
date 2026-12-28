@@ -534,6 +534,21 @@ export function originalConnectionLive(
 }
 
 /**
+ * The session SSO authority an exchange should check against a stored proof. An `ok` or
+ * `unavailable` session answer is kept (the latter stays retryable inside
+ * `originalConnectionLive`); any other non-live answer falls back to an organization-resolved
+ * authority that proves a live connection.
+ */
+export function effectiveSessionSso(
+  sessionSso: OrgAuthority | null | undefined,
+  authority: OrgAuthorityAnswer | null
+): OrgAuthority | null | undefined {
+  if (sessionSso?.kind === 'ok' || sessionSso?.kind === 'unavailable') return sessionSso;
+  if (authority?.kind === 'member' && authority.sso.kind === 'ok') return authority.sso;
+  return sessionSso;
+}
+
+/**
  * Whether a live browser session admits the account to the selected organization. A membership
  * that no longer holds admits nobody; an organization that does not require SSO admits the member
  * on the caller's membership check alone; a required one admits only a session whose SSO proof

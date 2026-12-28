@@ -142,6 +142,19 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
   };
 });
 
+// Counts server-side legacy token mints; the mint itself stays real.
+const mockGenerateApiToken = jest.fn();
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual<typeof KiloTokenSigning>('@/lib/auth/kilo-token-signing');
+  return {
+    ...actual,
+    generateApiToken: (...args: Parameters<typeof actual.generateApiToken>) => {
+      mockGenerateApiToken(...args);
+      return actual.generateApiToken(...args);
+    },
+  };
+});
+
 const mockPage = jest.fn();
 jest.mock('@/lib/session-ingest-client', () => ({
   ...jest.requireActual('@/lib/session-ingest-client'),
@@ -160,6 +173,8 @@ import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
 import { POST as widgetPushToken } from '@/app/api/mobile/widgets/push-token/route';
 import { lockActivityToken } from '@/lib/activity-token-lock';
+import { getAgentConfig } from '@/lib/agent-config/db/agent-configs';
+import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import { widgetRetirementSession } from '@/lib/activity-token-store';
 import { GRANT_LIVENESS_DEADLINE_MS, lockPushToken } from '@/lib/delivery-registration-owners';
 import type { HomeWidgetPrincipal } from '@/lib/auth/home-widget-uts-receiver';
@@ -220,6 +235,7 @@ import type * as EventService from '@kilocode/event-service';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import jwt from 'jsonwebtoken';
 import { rootRouter } from '@/routers/root-router';
 import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
@@ -430,6 +446,43 @@ test.each(UTS_SCOPE_SAMPLES)(
   }
 );
 
+test.each([
+  'autoRouting.customRouterDecide',
+  'autoRouting.customRouterEvalPlan',
+  'autoRouting.customRouterEvalCase',
+  'autoRouting.customRouterEvalResult',
+])(
+  '%s refuses a mobile auto-routing write token at the gate and mints no Worker credential',
+  async path => {
+    useRegisteredPolicy();
+    const subject = crypto.randomUUID();
+    // An admitted token stops at the post-verification account lookup (503); the gate
+    // refusal (403) therefore precedes the handler that mints the Worker credential.
+    mockFailingAccountReads.add(subject);
+    mockGenerateApiToken.mockClear();
+    const scope = KILO_API_UTS_SCOPES.autoRoutingWrite;
+    const tokenFor = (clientId: string) =>
+      policyFixture.token({ sub: subject, client_id: clientId, sid: crypto.randomUUID(), scope });
+    const refused = await trpcPostBatch([path], [null], await tokenFor(KILO_MOBILE_CLIENT_ID));
+    expect(refused.status).toBe(403);
+    const [item] = (await refused.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    for (const clientId of [KILO_CLI_CLIENT_ID, 'kilo-web']) {
+      const admitted = await trpcPostBatch([path], [null], await tokenFor(clientId));
+      expect(admitted.status).toBe(503);
+    }
+    // A settings write in the same batch does not widen the proxy back to mobile.
+    const mixed = await trpcPostBatch(
+      ['autoRouting.createCustomRouter', path],
+      [null, null],
+      await tokenFor(KILO_MOBILE_CLIENT_ID)
+    );
+    expect(mixed.status).toBe(403);
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+  }
+);
+
 test('an undeclared procedure refuses a signed UTS bearer without running it', async () => {
   const user = await insertTestUser();
   const token = await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.profileRead });
@@ -618,6 +671,14 @@ describe('organization pending interactions with a scoped bearer', () => {
   );
 });
 
+const storedTool = {
+  kind: 'found',
+  source: { version: 'v1' },
+  revision: 1,
+  part: { output: 'complete stored output' },
+};
+const toolLookup = { messageId: 'msg_1', partId: 'prt_1', callId: 'call_1' };
+
 describe('/api/trpc managed personal history', () => {
   const origin = 'https://cloud-agent-next.kilosessions.ai';
   const cloud = 'workspace_00000000-0000-4000-8000-000000000002';
@@ -670,6 +731,8 @@ describe('/api/trpc managed personal history', () => {
           return Response.json({ result: { data: [] } });
         case '/trpc/getSessionMessagesPage':
           return Response.json({ result: { data: null } });
+        case '/trpc/getSessionToolPartDetail':
+          return Response.json({ result: { data: storedTool } });
         default:
           throw new Error('Unexpected forwarding request');
       }
@@ -776,6 +839,24 @@ describe('/api/trpc managed personal history', () => {
     }
   );
 
+  test('reads a personal tool part with the owning mobile hydration grant', async () => {
+    const path = 'cloudAgentNext.getSessionToolPartDetail';
+    const input = { sessionId: cloud, ...toolLookup };
+    const bearer = await historyToken(owner, hydrateScope);
+    const response = await trpcBatch([path], bearer, {}, { 0: input });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([{ result: { data: storedTool } }]);
+    expect(forwardedPaths(bearer)).toEqual([`${origin}/trpc/getSessionToolPartDetail`]);
+    upstream.mockClear();
+    const other = await historyToken(await insertTestUser(), hydrateScope);
+    expect((await trpcBatch([path], other, {}, { 0: input })).status).toBe(403);
+    expect(
+      (await trpcBatch([path], await historyToken(owner, readScope), {}, { 0: input })).status
+    ).toBe(403);
+    expect((await trpcBatch([path], null, {}, { 0: input })).status).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
   test('forwards the separately scoped mobile bearer for personal history hydration', async () => {
     const token = await historyToken(owner, hydrateScope);
     const response = await trpcBatch([hydratePath], token, {}, { 0: { sessionId: cloud } });
@@ -821,6 +902,12 @@ describe('/api/trpc managed organization history', () => {
   const path = 'organizations.cloudAgentNext.getSessionMessagesPage';
   const readScope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
   const orgHydrateScope = KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate;
+  const offersPath = 'organizations.cloudAgentNext.getSandboxSelectionOptions';
+  const detailPath = 'organizations.cloudAgentNext.getSessionToolPartDetail';
+  const capabilities = {
+    enabled: true,
+    options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
+  };
   let owner: User;
   let organization: { id: string };
   let upstream: jest.SpiedFunction<typeof fetch>;
@@ -853,6 +940,12 @@ describe('/api/trpc managed organization history', () => {
       if (pathname === '/trpc/getSessionMessagesPage') {
         return Response.json({ result: { data: null } });
       }
+      if (pathname === '/trpc/getSessionToolPartDetail') {
+        return Response.json({ result: { data: storedTool } });
+      }
+      if (pathname === '/trpc/getSandboxSelectionOptions') {
+        return Response.json({ result: { data: capabilities } });
+      }
       throw new Error('Unexpected forwarding request');
     });
   });
@@ -870,6 +963,165 @@ describe('/api/trpc managed organization history', () => {
       ...(bound && { org: organization.id }),
     });
   }
+
+  function mobileToken(scope: KiloApiUtsScope, org?: string, sub = owner.id) {
+    return policyFixture.token({
+      sub,
+      scope,
+      client_id: KILO_MOBILE_CLIENT_ID,
+      sid: crypto.randomUUID(),
+      ...(org && { org }),
+    });
+  }
+
+  function expectForwarded(bearer: string, procedure: string, input: object) {
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const [url, init] = upstream.mock.calls[0]!;
+    const request = new Request(url, init);
+    expect(request.headers.get('authorization') === `Bearer ${bearer}`).toBe(true);
+    expect(request.headers.has('x-internal-api-key')).toBe(false);
+    expect(request.redirect).toBe('error');
+    const target = new URL(request.url);
+    expect(target.origin + target.pathname).toBe(`${origin}/trpc/${procedure}`);
+    expect(JSON.parse(target.searchParams.get('input') ?? '{}')).toEqual(input);
+  }
+
+  test.each([
+    [detailPath, orgHydrateScope, { sessionId: cloud, ...toolLookup }, storedTool],
+    [offersPath, readScope, { capability: 'review', repositoryType: 'github' }, capabilities],
+    [
+      offersPath,
+      readScope,
+      { repositoryType: 'github', repositoryFullName: 'org/repo' },
+      capabilities,
+    ],
+  ] as const)(
+    'forwards only a tenant-bound mobile grant on %s',
+    async (procedure, scope, fields, data) => {
+      const organizationId = organization.id;
+      const input = { organizationId, ...fields };
+      for (const org of [undefined, crypto.randomUUID()]) {
+        const denied = await trpcBatch(
+          [procedure],
+          await mobileToken(scope, org),
+          {},
+          { 0: input }
+        );
+        expect(denied.status).toBe(403);
+      }
+      expect(upstream).not.toHaveBeenCalled();
+      const bearer = await mobileToken(scope, organizationId);
+      const response = await trpcBatch([procedure], bearer, {}, { 0: input });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([{ result: { data } }]);
+      if (procedure === detailPath) {
+        expectForwarded(bearer, 'getSessionToolPartDetail', input);
+      } else {
+        expectForwarded(bearer, 'getSandboxSelectionOptions', {
+          kilocodeOrganizationId: organizationId,
+          ...fields,
+        });
+      }
+    }
+  );
+
+  test('a personal mobile grant cannot read its own organization tool part', async () => {
+    const bearer = await mobileToken(KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate);
+    const response = await trpcBatch(
+      ['cloudAgentNext.getSessionToolPartDetail'],
+      bearer,
+      {},
+      { 0: { sessionId: cloud, ...toolLookup } }
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  test.each(['patchReviewConfig', 'saveReviewConfig'])(
+    'checks live review offers before a mobile %s',
+    async method => {
+      const { id: organizationId } = await createTestOrganization(
+        `review-${crypto.randomUUID()}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const member = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: organizationId,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+      const procedure = `organizations.reviewAgent.${method}`;
+      const input = {
+        organizationId,
+        platform: 'github',
+        ...(method === 'saveReviewConfig' && {
+          reviewStyle: 'balanced',
+          focusAreas: [],
+          modelSlug: 'anthropic/claude-sonnet-5',
+        }),
+        sandboxAllocation: 'aws-ec2-4g',
+      };
+      const scope = KILO_API_UTS_SCOPES.codeReviewsWrite;
+      const bearer = await mobileToken(scope, organizationId);
+      for (const org of [undefined, organization.id]) {
+        const denied = await trpcPostBatch([procedure], [input], await mobileToken(scope, org));
+        expect(denied.status).toBe(403);
+      }
+      const memberToken = await mobileToken(scope, organizationId, member.id);
+      expect((await trpcPostBatch([procedure], [input], memberToken)).status).toBe(401);
+      expect(await getAgentConfig(organizationId, 'code_review', 'github')).toBeNull();
+      expect(upstream).not.toHaveBeenCalled();
+      const result = await trpcPostBatch([procedure], [input], bearer);
+      expect(result.status).toBe(200);
+      expectForwarded(bearer, 'getSandboxSelectionOptions', {
+        kilocodeOrganizationId: organizationId,
+        repositoryType: 'github',
+        capability: 'review',
+      });
+      const refused = await trpcPostBatch(
+        [procedure],
+        [{ ...input, sandboxAllocation: 'aws-ec2-8g' }],
+        bearer
+      );
+      expect(refused.status).toBe(400);
+      const stored = async () =>
+        (await getAgentConfig(organizationId, 'code_review', 'github'))?.config;
+      const before = await stored();
+      expect(before).toMatchObject({ sandbox_allocation: 'aws-ec2-4g' });
+
+      upstream.mockClear();
+      const personal = await mobileToken(scope);
+      const clear = { ...input, sandboxAllocation: null };
+      expect((await trpcPostBatch([procedure], [clear], personal)).status).toBe(403);
+      expect(await stored()).toEqual(before);
+
+      const omitted = {
+        organizationId,
+        platform: 'github',
+        reviewStyle: 'strict',
+        focusAreas: [],
+        modelSlug: 'anthropic/claude-sonnet-5',
+      };
+      const response = await trpcPostBatch([procedure], [omitted], personal);
+      if (method === 'patchReviewConfig') {
+        expect(response.status).toBe(200);
+        expect(await stored()).toMatchObject({
+          review_style: 'strict',
+          sandbox_allocation: 'aws-ec2-4g',
+        });
+      } else {
+        expect(response.status).toBe(403);
+        expect(await stored()).toEqual(before);
+      }
+
+      expect((await trpcPostBatch([procedure], [clear], bearer)).status).toBe(200);
+      expect(await stored()).toMatchObject({ sandbox_allocation: null });
+      expect(upstream).not.toHaveBeenCalled();
+    }
+  );
 
   test('forwards an organization-bound extension grant under its organization hydration scope', async () => {
     const bearer = await token(orgHydrateScope, true);

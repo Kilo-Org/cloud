@@ -27,7 +27,12 @@ import {
 import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
-import { decryptGitTokenKmsEnvelope } from './kms-envelope.js';
+import {
+  decryptGitTokenKmsEnvelope,
+  gitTokenKmsDekCacheScope,
+  gitTokenKmsDekCacheStoreFor,
+  invalidateGitTokenKmsDekCacheScope,
+} from './kms-envelope.js';
 import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
 
 export type BitbucketWorkspaceAccessTokenAuthorizationCandidate = {
@@ -631,6 +636,9 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     } catch {
       return;
     }
+    invalidateGitTokenKmsDekCacheScope(
+      gitTokenKmsDekCacheScope('bitbucket-workspace', authorization.credentialId)
+    );
   }
 
   private getStore(): BitbucketWorkspaceAccessTokenAuthorizationStore | null {
@@ -662,7 +670,11 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
       // disabled version; the client cannot tell them apart, so it asks for a
       // reconnect without invalidating. Every outage, identity refusal, wrong
       // CryptoKey, or unusable Cloud KMS answer is temporarily unavailable.
-      const result = await decryptGitTokenKmsEnvelope(this.env, candidate.tokenEncrypted, aad);
+      const result = await decryptGitTokenKmsEnvelope(this.env, candidate.tokenEncrypted, aad, {
+        dekCacheStore: gitTokenKmsDekCacheStoreFor(
+          gitTokenKmsDekCacheScope('bitbucket-workspace', candidate.credentialId)
+        ),
+      });
       if (result.status === 'configuration_error' || result.status === 'temporarily_unavailable') {
         return temporarilyUnavailable(`kms_${result.status}`);
       }
@@ -748,5 +760,8 @@ export class BitbucketWorkspaceAccessTokenAuthorizationService {
     } catch {
       return;
     }
+    invalidateGitTokenKmsDekCacheScope(
+      gitTokenKmsDekCacheScope('bitbucket-workspace', candidate.credentialId)
+    );
   }
 }

@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import type { Kilo2Message } from '@kilocode/session-ingest-contracts';
+import {
+  KILO_SESSION_ID_PREFIX_PATTERN,
+  type Kilo2Message,
+} from '@kilocode/session-ingest-contracts';
 import type { ToolPart } from './types';
 
 const common = {
@@ -20,7 +23,7 @@ export const backgroundResultSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('subagent'),
     ...common,
-    childID: z.string().regex(/^ses_[\w-]+$/),
+    childID: z.string().regex(new RegExp(`^${KILO_SESSION_ID_PREFIX_PATTERN}[\\w-]+$`)),
     agent: z.string(),
   }),
   z.object({ kind: z.literal('notice'), ...common }),

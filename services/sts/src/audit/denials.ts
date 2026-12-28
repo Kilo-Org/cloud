@@ -362,16 +362,26 @@ const DENIAL_SCHEMAS = Object.values(DENIAL_KIND_CONTRACTS).map(
 
 export const DenialSchema: z.ZodType<Denial> = z.union(DENIAL_SCHEMAS);
 
+type DenialContractView = {
+  highCardinalityReasons: readonly string[];
+  key: (denial: Denial) => unknown[];
+  overflowBucketPrefix: (denial: Denial) => string;
+  overflowDenial: (denial: Denial) => Denial;
+};
+
+/** Looks up the contract for a denial, mapping legacy kind-less rows to `bundle`. */
+function denialContractFor(denial: Denial): DenialContractView {
+  const kind: unknown = (denial as { kind?: unknown }).kind;
+  const resolved = kind === undefined ? 'bundle' : kind;
+  if (typeof resolved !== 'string' || !Object.hasOwn(DENIAL_KIND_CONTRACTS, resolved)) {
+    throw new Error(`sts: unknown denial kind: ${denialKindLabel(kind)}`);
+  }
+  return DENIAL_KIND_CONTRACTS[resolved as DenialKind] as unknown as DenialContractView;
+}
+
 /** Identical denials in one minute merge into one row; this is the identity they merge on. */
 export function denialKey(denial: Denial): string {
-  return withDenialKind<string>(denial, {
-    bundle: value => JSON.stringify(DENIAL_KIND_CONTRACTS.bundle.key(value)),
-    token: value => JSON.stringify(DENIAL_KIND_CONTRACTS.token.key(value)),
-    deploy_token: value => JSON.stringify(DENIAL_KIND_CONTRACTS.deploy_token.key(value)),
-    github_app_token: value => JSON.stringify(DENIAL_KIND_CONTRACTS.github_app_token.key(value)),
-    db_migration_lease: value =>
-      JSON.stringify(DENIAL_KIND_CONTRACTS.db_migration_lease.key(value)),
-  });
+  return JSON.stringify(denialContractFor(denial).key(denial));
 }
 
 /**
@@ -385,23 +395,9 @@ export const HIGH_CARDINALITY_DENIAL_REASONS: Record<string, true> = Object.from
   )
 );
 
-function isHighCardinalityReason<K extends DenialKind>(
-  kind: K,
-  reason: DenialByKind[K]['reason']
-): boolean {
-  const reasons: readonly string[] = DENIAL_KIND_CONTRACTS[kind].highCardinalityReasons;
-  return reasons.includes(reason);
-}
-
 /** Whether this denial's reason carries a caller-chosen id and must never take a named row. */
 export function isHighCardinalityDenial(denial: Denial): boolean {
-  return withDenialKind<boolean>(denial, {
-    bundle: value => isHighCardinalityReason('bundle', value.reason),
-    token: value => isHighCardinalityReason('token', value.reason),
-    deploy_token: value => isHighCardinalityReason('deploy_token', value.reason),
-    github_app_token: value => isHighCardinalityReason('github_app_token', value.reason),
-    db_migration_lease: value => isHighCardinalityReason('db_migration_lease', value.reason),
-  });
+  return denialContractFor(denial).highCardinalityReasons.includes(denial.reason);
 }
 
 /** Distinct named denials one actor may file per channel per minute before overflow. */
@@ -418,14 +414,7 @@ export const MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE = 20;
 
 /** The prefix shared by every overflow row key of one bucket, ending at the actor segment. */
 export function overflowBucketPrefix(denial: Denial): string {
-  return withDenialKind<string>(denial, {
-    bundle: value => DENIAL_KIND_CONTRACTS.bundle.overflowBucketPrefix(value),
-    token: value => DENIAL_KIND_CONTRACTS.token.overflowBucketPrefix(value),
-    deploy_token: value => DENIAL_KIND_CONTRACTS.deploy_token.overflowBucketPrefix(value),
-    github_app_token: value => DENIAL_KIND_CONTRACTS.github_app_token.overflowBucketPrefix(value),
-    db_migration_lease: value =>
-      DENIAL_KIND_CONTRACTS.db_migration_lease.overflowBucketPrefix(value),
-  });
+  return denialContractFor(denial).overflowBucketPrefix(denial);
 }
 
 export function overflowBucketRange(denial: Denial): { start: string; end: string } {
@@ -447,13 +436,7 @@ export const collapsedOverflowDenial = (denial: Denial): Denial =>
 
 /** What an overflow row records: kind, channel, reason and the verified actor, no caller ids. */
 export function overflowDenial(denial: Denial): Denial {
-  return withDenialKind<Denial>(denial, {
-    bundle: value => DENIAL_KIND_CONTRACTS.bundle.overflowDenial(value),
-    token: value => DENIAL_KIND_CONTRACTS.token.overflowDenial(value),
-    deploy_token: value => DENIAL_KIND_CONTRACTS.deploy_token.overflowDenial(value),
-    github_app_token: value => DENIAL_KIND_CONTRACTS.github_app_token.overflowDenial(value),
-    db_migration_lease: value => DENIAL_KIND_CONTRACTS.db_migration_lease.overflowDenial(value),
-  });
+  return denialContractFor(denial).overflowDenial(denial);
 }
 
 /** Distinct denials one isolate sends per minute before it counts the rest as overflow. */

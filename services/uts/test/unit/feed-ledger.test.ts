@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   FEED_HEAD_TYPE,
+  FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
   feedKid,
@@ -109,6 +110,17 @@ describe('vouching', () => {
     const ledger = backfilled();
     expect(ledger.vouches(T0 + FEED_BACKFILL_MAX_AGE_MS - 1)).toBe(true);
     expect(ledger.vouches(T0 + FEED_BACKFILL_MAX_AGE_MS)).toBe(false);
+  });
+
+  it('stops vouching and signing when the emitted whole-second iat reaches the verifier limit', async () => {
+    expect(FEED_BACKFILL_MAX_AGE_MS).toBe(FEED_MAX_FETCHED_HEAD_AGE_MS);
+    const midSecond = T0 + 999;
+    const ledger = backfilled([], midSecond);
+    expect(ledger.vouches(T0 + FEED_MAX_FETCHED_HEAD_AGE_MS - 1)).toBe(true);
+    expect(ledger.vouches(T0 + FEED_MAX_FETCHED_HEAD_AGE_MS)).toBe(false);
+    expect(await ledger.head(signer, T0 + FEED_MAX_FETCHED_HEAD_AGE_MS)).toEqual({
+      status: 'refused',
+    });
   });
 
   it('never moves the last good time back for a read that ends late', () => {

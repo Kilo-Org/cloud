@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Textarea } from '@/components/ui/textarea';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import { AutoFreeConfigSchema, type AutoFreeConfig } from '@kilocode/db/schema-types';
 import { deepStrict } from '@/lib/zod/deep-strict';
 import { formatZodError } from '@/lib/zod/format-zod-error';
@@ -106,18 +106,15 @@ export function AutoFreeContent() {
             more likely to be selected. Set it to <code>0</code> to pause the model, even for
             existing sessions.
           </p>
-          <Textarea
+          <JsonConfigEditor
             value={json}
-            onChange={event => {
-              setJson(event.target.value);
+            onChange={value => {
+              setJson(value);
               setValidationError(null);
               setHasChanges(true);
             }}
-            aria-label="Auto Free configuration JSON"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            className="h-[420px] resize-y font-mono text-sm"
+            height="420px"
+            ariaLabel="Auto Free configuration JSON"
           />
 
           {validationError && (

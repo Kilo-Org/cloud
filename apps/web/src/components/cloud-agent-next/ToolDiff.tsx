@@ -14,10 +14,13 @@ import {
   type ToolFileChanges,
 } from './toolDiffUtils';
 
-const DiffEditor = dynamic(() => import('@monaco-editor/react').then(module => module.DiffEditor), {
-  ssr: false,
-  loading: () => <div className="text-muted-foreground p-2 text-xs">Loading diff…</div>,
-});
+const DiffEditor = dynamic(
+  () => import('@/components/monaco/monaco-react').then(module => module.DiffEditor),
+  {
+    ssr: false,
+    loading: () => <div className="text-muted-foreground p-2 text-xs">Loading diff…</div>,
+  }
+);
 
 function MountedDiffEditor(props: DiffEditorProps) {
   const editorRef = useRef<Parameters<DiffOnMount>[0] | null>(null);

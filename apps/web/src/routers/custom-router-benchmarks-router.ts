@@ -26,6 +26,7 @@ import {
   startPaidBenchmark,
   type PaidBenchmarkWorkerError,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import type { CustomRouterOwner } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import {
   baseProcedure,
@@ -205,6 +206,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
    * the target base router. It never admits or spends; a previously saved model stays in the pool.
    */
   blockedModels: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
     .input(BlockedModelsInput)
     .output(CustomRouterBlockedModelsResponseSchema)
     .query(async ({ ctx, input }) => {

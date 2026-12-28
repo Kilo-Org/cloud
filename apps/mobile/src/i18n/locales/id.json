@@ -440,7 +440,15 @@
       "mappingGatewayModel": "Slug model gateway",
       "mappingCustomModel": "Nama deployment",
       "addMapping": "Tambah pemetaan",
-      "removeMapping": "Hapus pemetaan {{number}}"
+      "removeMapping": "Hapus pemetaan {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Beralih ke kredit Kilo",
+        "descriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK organisasi, koneksi ChatGPT anggota, atau tautan Claude (terkena batas laju, kuota habis, atau gagal) akan dilanjutkan pada penyedia milik Kilo sendiri dan dibebankan ke kredit Kilo organisasi.",
+        "descriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK organisasi, koneksi ChatGPT anggota, atau tautan Claude (terkena batas laju, kuota habis, atau gagal) sebagai gantinya akan gagal dengan error. Kredit Kilo organisasi tidak pernah digunakan untuk permintaan tersebut.",
+        "scopeNote": "Permintaan untuk model tanpa rute BYOK, atau yang kunci dan koneksinya terputus atau semuanya dimatikan, selalu menggunakan kredit Kilo. Model otomatis selalu beralih ke kredit Kilo.",
+        "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah pengaturan ini.",
+        "loadFailed": "Pengaturan ini tidak dapat dimuat."
+      }
     },
     "dataExport": {
       "title": "Datamu",
@@ -4984,7 +4992,9 @@
       "largeSandbox": "Sandbox besar",
       "earlierActivity": "Aktivitas sebelumnya",
       "now": "sekarang",
-      "loadFailed": "Biaya compute gagal dimuat."
+      "loadFailed": "Biaya compute gagal dimuat.",
+      "noCharge": "Tanpa biaya",
+      "additionalUncharged": "Compute tambahan berjalan tanpa biaya."
     },
     "preview": {
       "title": "Buka pratinjau",
@@ -5598,5 +5608,20 @@
       "disconnectAll": "Putuskan semua",
       "sessions": "Sesi SSH"
     }
+  },
+  "support": {
+    "title": "Dukungan",
+    "helpDescription": "Butuh bantuan, punya permintaan fitur, atau ingin mengobrol? Kirim email kepada kami dan kami akan menghubungi Anda kembali.",
+    "email": "Email dukungan",
+    "emailAddress": "Hubungi kami di {{email}}",
+    "installTitle": "Pasang Kilo",
+    "desktop": "Unduh Kilo Desktop",
+    "desktopSubtitle": "Gratis diunduh untuk macOS, Windows, dan Linux.",
+    "vscode": "Ekstensi VS Code",
+    "vscodeSubtitle": "Pasang ekstensi Kilo Code dari marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
+    "cliSubtitle": "Pasang Kilo CLI.",
+    "allOptions": "Lihat semua opsi pemasangan"
   }
 }

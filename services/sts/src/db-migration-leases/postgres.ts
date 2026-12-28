@@ -529,6 +529,28 @@ export function classifyDbError(error: unknown): {
   return { status: 'refused', errorClass, sqlState: state, detail };
 }
 
+/**
+ * Shares the client lifecycle: assigned before `connect()` so a refused connect still closes the
+ * socket, `body` rejections are classified, and `closeClient` always waits in `finally`.
+ */
+async function withConnectedClient<T, E = ReturnType<typeof classifyDbError>>(
+  connection: DbMigrationIssuerConnection,
+  deadlineMs: number | undefined,
+  body: (client: pg.Client) => Promise<T>,
+  onError: (classified: ReturnType<typeof classifyDbError>) => E = classified => classified as E
+): Promise<T | E> {
+  let client: pg.Client | null = null;
+  try {
+    client = await PgDbMigrationClient.createClient(connection, deadlineMs);
+    await client.connect();
+    return await body(client);
+  } catch (error) {
+    return onError(classifyDbError(error));
+  } finally {
+    await closeClient(client);
+  }
+}
+
 /** Default Postgres client using `pg` over Hyperdrive or direct `cloudflare:sockets`. */
 export class PgDbMigrationClient implements DbMigrationPostgresClient {
   /** Seam for worker tests, which cannot open a socket; production builds a real `pg.Client`. */
@@ -552,12 +574,7 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
             : 'operator lease statement timeout is out of range';
       return { status: 'refused', detail };
     }
-    let client: pg.Client | null = null;
-    try {
-      client = await PgDbMigrationClient.createClient(connection, deadlineMs);
-      // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
-      await client.connect();
-      const connected = client;
+    return await withConnectedClient(connection, deadlineMs, async connected => {
       await inTransaction(connected, deadlineMs, () =>
         operatorTarget !== undefined
           ? runQuery(
@@ -579,12 +596,8 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
               deadlineMs
             )
       );
-      return { status: 'ok' };
-    } catch (error) {
-      return classifyDbError(error);
-    } finally {
-      await closeClient(client);
-    }
+      return { status: 'ok' as const };
+    });
   }
 
   /**
@@ -600,49 +613,35 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
     roleName: string,
     deadlineMs?: number
   ): Promise<DropLeaseOutcome> {
-    let client: pg.Client | null = null;
-    try {
-      client = await PgDbMigrationClient.createClient(connection, deadlineMs);
-      // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
-      await client.connect();
-      const connected = client;
-      // Two transactions, each committed on its own: the block holds even when the drop fails.
-      await inTransaction(connected, deadlineMs, () =>
-        runQuery(connected, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs)
-      );
-      const result = await inTransaction(connected, deadlineMs, () =>
-        runQuery(
-          connected,
-          'SELECT kilo_mig_lease.drop_lease($1) AS outcome',
-          [roleName],
-          deadlineMs
-        )
-      );
-      const { outcome } = DropRowSchema.parse(result.rows[0]);
-      if (outcome === 'dropped') return { status: 'dropped' };
-      if (outcome === 'gone') return { status: 'gone' };
-      return { status: 'kept', detail: 'role kept without login; drop failed in database' };
-    } catch (error) {
-      const classified = classifyDbError(error);
-      if (classified.status === 'auth_failed') {
-        return {
-          status: 'auth_failed',
-          errorClass: classified.errorClass,
-          ...(classified.sqlState === undefined ? {} : { sqlState: classified.sqlState }),
-          ...(classified.errno === undefined ? {} : { errno: classified.errno }),
-          detail: classified.detail,
-        };
-      }
-      return {
-        status: 'unavailable',
+    return await withConnectedClient(
+      connection,
+      deadlineMs,
+      async (connected): Promise<DropLeaseOutcome> => {
+        // Two transactions, each committed on its own: the block holds even when the drop fails.
+        await inTransaction(connected, deadlineMs, () =>
+          runQuery(connected, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs)
+        );
+        const result = await inTransaction(connected, deadlineMs, () =>
+          runQuery(
+            connected,
+            'SELECT kilo_mig_lease.drop_lease($1) AS outcome',
+            [roleName],
+            deadlineMs
+          )
+        );
+        const { outcome } = DropRowSchema.parse(result.rows[0]);
+        if (outcome === 'dropped') return { status: 'dropped' };
+        if (outcome === 'gone') return { status: 'gone' };
+        return { status: 'kept', detail: 'role kept without login; drop failed in database' };
+      },
+      (classified): DropLeaseOutcome => ({
+        status: classified.status === 'auth_failed' ? 'auth_failed' : 'unavailable',
         errorClass: classified.errorClass,
+        detail: classified.detail,
         ...(classified.sqlState === undefined ? {} : { sqlState: classified.sqlState }),
         ...(classified.errno === undefined ? {} : { errno: classified.errno }),
-        detail: classified.detail,
-      };
-    } finally {
-      await closeClient(client);
-    }
+      })
+    );
   }
 }
 

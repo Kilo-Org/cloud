@@ -506,13 +506,24 @@ test('scheduled history scan with pinned TruffleHog', async t => {
         mode: 0o755,
       }
     );
-  await t.test('rejects git log killed after two commits', () => {
+  await t.test('rejects git log killed after two commits', t => {
+    // Git dies with SIGPIPE (141) only if it is still writing when awk exits
+    // at the third commit. A patch smaller than the pipe capacity lets a
+    // fast machine's git finish into the buffer and exit 0 first, so this
+    // test uses its own repository whose third commit's patch is several
+    // MiB: larger than any default pipe capacity (1 MiB on kernels with
+    // 64 KiB pages), which makes git block on the full pipe until awk exits.
+    const killed = makeRepo(t);
+    commitFile(killed, '.github/trufflehog-exclude-paths.txt', '^ignored/\n', 'exclusions');
+    commitFile(killed, 'history.txt', 'sample\n'.repeat(1_000_000), 'add history');
+    commitFile(killed, 'hello.txt', 'hello from clean history\n', 'add greeting');
+    commitFile(killed, 'binary.dat', Buffer.from([1, 0, 2, 3]), 'add binary');
     wrapper(`if [[ $3 == log && $4 == --patch ]]; then
   "$git" "$@" | awk '/^commit / && ++n == 3 {exit 42} {print}'
   echo "\${PIPESTATUS[*]}" > "\${0%/*}/status"
   kill -KILL $$
 fi`);
-    const scan = runScheduledScan(repo, bin);
+    const scan = runScheduledScan(killed, bin);
     assert.equal(readFileSync(join(bin, 'status'), 'utf8'), '141 42\n');
     assert.equal(scan.status, 1);
     assert.match(scan.stdout, /scanner exit status: 0\ngit wait failures: 1\n/);

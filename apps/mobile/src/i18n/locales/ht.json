@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug modèl gateway",
       "mappingCustomModel": "Non deplwaman",
       "addMapping": "Ajoute korespondans",
-      "removeMapping": "Retire korespondans {{number}}"
+      "removeMapping": "Retire korespondans {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Retounen sou kredi Kilo",
+        "descriptionEnabled": "Demann ke kle BYOK òganizasyon an, koneksyon ChatGPT manm yo oswa lyen Claude pa ka sèvi (limit vitès, fini kota, oswa ap echwe) kontinye sou founisè pwòp Kilo yo epi yo faktire sou kredi Kilo òganizasyon an.",
+        "descriptionDisabled": "Demann ke kle BYOK òganizasyon an, koneksyon ChatGPT manm yo oswa lyen Claude pa ka sèvi (limit vitès, fini kota, oswa ap echwe) echwe ak yon erè pito. Yo pa janm sèvi ak kredi Kilo òganizasyon an pou yo.",
+        "scopeNote": "Demann pou modèl ki pa gen wout BYOK, oswa ki gen kle yo ak koneksyon yo dekonekte oswa tout etenn, toujou sèvi ak kredi Kilo. Modèl Auto toujou retounen sou kredi Kilo.",
+        "readOnly": "Sèlman pwopriyetè ak admin òganizasyon an ka chanje paramèt sa a.",
+        "loadFailed": "Nou pa t ka chaje paramèt sa a."
+      }
     },
     "dataExport": {
       "title": "Done ou yo",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Gwo sandbox",
       "earlierActivity": "Aktivite pi bonè",
       "now": "kounye a",
-      "loadFailed": "Frè Compute yo pa t ka chaje."
+      "loadFailed": "Frè Compute yo pa t ka chaje.",
+      "noCharge": "Pa gen frè",
+      "additionalUncharged": "Compute siplemantè te egzekite san frè."
     },
     "preview": {
       "title": "Louvri apèsi",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Dekonekte tout",
       "sessions": "Sesyon SSH"
     }
+  },
+  "support": {
+    "title": "Sipò",
+    "helpDescription": "Bezwen èd, gen yon demand pou yon fonksyonalite, oswa vle pale? Voye yon imèl ba nou epi n ap reponn ou.",
+    "email": "Sipò pa imèl",
+    "emailAddress": "Kontakte nou nan {{email}}",
+    "installTitle": "Enstale Kilo",
+    "desktop": "Telechaje Kilo Desktop",
+    "desktopSubtitle": "Gratis pou telechaje pou macOS, Windows, ak Linux.",
+    "vscode": "Ekstansyon VS Code",
+    "vscodeSubtitle": "Enstale ekstansyon Kilo Code a soti nan marketplace la.",
+    "jetbrains": "IDE JetBrains yo",
+    "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
+    "cliSubtitle": "Enstale Kilo CLI a.",
+    "allOptions": "Wè tout opsyon enstalasyon yo"
   }
 }

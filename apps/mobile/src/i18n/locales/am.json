@@ -441,7 +441,15 @@
       "mappingGatewayModel": "የGateway ሞዴል slug",
       "mappingCustomModel": "የDeployment ስም",
       "addMapping": "ማዛመጃ አክል",
-      "removeMapping": "ማዛመጃ {{number}} አስወግድ"
+      "removeMapping": "ማዛመጃ {{number}} አስወግድ",
+      "kiloCreditsFallback": {
+        "title": "ወደ Kilo ክሬዲት መመለስ",
+        "descriptionEnabled": "የድርጅቱ BYOK ቁልፎች፣ የአባላት ChatGPT ግንኙነቶች ወይም Claude አገናኝ ማገልገል የማይችሉት ጥያቄዎች (በፍጥነት የተገደቡ፣ ኮታ ያለቀባቸው ወይም እየተሳካላቸው ያልሆኑ) በKilo የራሱ አቅራቢዎች ላይ ይቀጥላሉ፣ እና ወደ ድርጅቱ Kilo ክሬዲት ይከፈላሉ።",
+        "descriptionDisabled": "የድርጅቱ BYOK ቁልፎች፣ የአባላት ChatGPT ግንኙነቶች ወይም Claude አገናኝ ማገልገል የማይችሉት ጥያቄዎች (በፍጥነት የተገደቡ፣ ኮታ ያለቀባቸው ወይም እየተሳካላቸው ያልሆኑ) በምትኩ በስህተት ይወድቃሉ። የድርጅቱ Kilo ክሬዲት ለእነዚህ ጥያቄዎች ፈጽሞ አይጠቀምም።",
+        "scopeNote": "BYOK መንገድ የሌላቸው ሞዴሎች ጥያቄዎች፣ ወይም ቁልፎቻቸውና ግንኙነቶቻቸው የተቋረጡ ወይም ሁሉም የጠፉት፣ ሁልጊዜ Kilo ክሬዲት ይጠቀማሉ። የAuto ሞዴሎች ሁልጊዜ ወደ Kilo ክሬዲት ይመለሳሉ።",
+        "readOnly": "የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ይህን ቅንብር መቀየር ይችላሉ።",
+        "loadFailed": "ይህ ቅንብር ሊጫን አልተቻለም።"
+      }
     },
     "dataExport": {
       "title": "የእርስዎ ውሂብ",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "ትልቅ sandbox",
       "earlierActivity": "ቀደም ያለ እንቅስቃሴ",
       "now": "አሁን",
-      "loadFailed": "የCompute ክፍያዎችን መጫን አልተቻለም።"
+      "loadFailed": "የCompute ክፍያዎችን መጫን አልተቻለም።",
+      "noCharge": "ክፍያ የለም",
+      "additionalUncharged": "ተጨማሪ Compute ያለ ክፍያ ተሠርቷል።"
     },
     "preview": {
       "title": "ቅድመ እይታ ክፈት",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "ሁሉንም አቋርጥ",
       "sessions": "የSSH ክፍለ ጊዜዎች"
     }
+  },
+  "support": {
+    "title": "ድጋፍ",
+    "helpDescription": "እርዳታ ይፈልጋሉ፣ የባህሪ ጥያቄ አለዎት ወይም ማውራት ይፈልጋሉ? በኢሜይል ያግኙን እና እንመልስልዎታለን።",
+    "email": "ድጋፍን በኢሜይል ያግኙ",
+    "emailAddress": "በ{{email}} ያግኙን",
+    "installTitle": "Kiloን ይጫኑ",
+    "desktop": "Kilo Desktopን ያውርዱ",
+    "desktopSubtitle": "ለmacOS፣ Windows እና Linux በነጻ ማውረድ ይችላሉ።",
+    "vscode": "የVS Code ቅጥያ",
+    "vscodeSubtitle": "የKilo Code ቅጥያን ከገበያ ቦታ ይጫኑ።",
+    "jetbrains": "JetBrains IDEዎች",
+    "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
+    "cliSubtitle": "Kilo CLIን ይጫኑ።",
+    "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
   }
 }

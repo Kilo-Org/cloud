@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import {
+  FILTERED_VALUE,
   MAX_REDACTED_TEXT_LENGTH,
   redactSecretValues,
   scrubSecretRecord,
@@ -510,15 +511,33 @@ describe('redactSecretValues', () => {
   //   work per character, so a pattern that rescans a window of a few thousand
   //   characters or backtracks a lot on each fragment fails too, although its
   //   growth is linear.
-  // Measure process CPU time (not wall clock) across warmed runs and compare the
-  // minimum clean sample for each input: noise from GC or parallel Jest worker
-  // scheduling is strictly positive, whereas an O(n^2) or backtracking regression
-  // slows every run of `large` by ~SIZE_FACTOR regardless of noise.
+  // Every span redacts 100,000 characters in total, which floors each sample
+  // far above the microsecond resolution of `process.cpuUsage` (smallest of
+  // the 177 span samples measured under full CPU load: 742 µs). Each span's
+  // sample is the minimum over RUNS repetitions, with the three spans interleaved per
+  // round: load and GC only ever add CPU time to a sample, so the minimum is
+  // the cleanest span, and no span is measured in a different load window
+  // from the others.
+  // Transformation is asserted separately below: exact marker counts, byte
+  // identity for near misses, and a fixed point — a second pass over
+  // already-redacted text finds nothing new, which is what nested error
+  // reports rely on.
   const LARGE_SIZE = 100_000;
   const SIZE_FACTOR = 16;
   const MAX_GROWTH_RATIO = 4;
   const MAX_COST_RATIO = 16;
   const RUNS = 5;
+  const redactionTime = (input: string, count: number) => {
+    const started = process.cpuUsage();
+    for (let run = 0; run < count; run++) {
+      redactSecretValues(input, input.length);
+    }
+    const elapsed = process.cpuUsage(started);
+    return elapsed.user + elapsed.system;
+  };
+  const plain = 'The quick brown fox jumps over the lazy dog. '.repeat(
+    Math.ceil(LARGE_SIZE / 'The quick brown fox jumps over the lazy dog. '.length)
+  );
   type Build = (size: number) => string;
   const nearMatches =
     (fragment: string, suffix = ''): Build =>
@@ -528,15 +547,27 @@ describe('redactSecretValues', () => {
     (prefix: string, unit = 'a'): Build =>
     size =>
       prefix + unit.repeat(Math.ceil(size / unit.length));
-  const redactionTime = (input: string, count: number) => {
-    const started = process.cpuUsage();
-    for (let run = 0; run < count; run++) {
-      redactSecretValues(input, input.length);
-    }
-    const elapsed = process.cpuUsage(started);
-    return elapsed.user + elapsed.system;
+  // The exact marker count each transforming case produces at LARGE_SIZE: a
+  // function of how many secret-shaped fragments its builder lays down, so a
+  // pattern that stops matching (or starts over-matching) at scale fails here
+  // by count, not by timing. Cases absent from this table must not transform.
+  const EXPECTED_MARKERS: Record<string, number> = {
+    'JSON pair: repeated number pairs': 12_500,
+    'escaped JSON pair: repeated number pairs': 10_000,
+    'header line: one unterminated quoted authorization value': 1,
+    'header line: one unterminated quoted value after a scheme': 1,
+    'header line: repeated credential names': 4_545,
+    'header line: repeated inline authorization fields': 1,
+    'header line: repeated inline cookie fields': 1,
+    'header line: repeated schemes': 6_667,
+    'inspect pair: repeated credential keys': 5_000,
+    'parameter: repeated sensitive pairs': 12_500,
+    'private key: headers with short bodies': 3_125,
+    'private key: repeated headers': 3_704,
+    'webhook: a long Slack path': 1,
+    'webhook: repeated Discord URLs': 1_515,
+    'webhook: repeated Slack URLs': 2_083,
   };
-  const plain = nearMatches('The quick brown fox jumps over the lazy dog. ')(LARGE_SIZE);
   test.each<[string, Build]>([
     ['value: repeated JWT starts', nearMatches('eyJ-')],
     ['value: repeated JWT starts after one dot', longValue('eyJ.', 'eyJ-')],
@@ -600,11 +631,23 @@ describe('redactSecretValues', () => {
       'header line: one unterminated quoted value after a scheme',
       longValue(' authorization: Bearer "'),
     ],
-  ])('redacts %s in linear time', (_name, build) => {
-    const small = build(LARGE_SIZE / SIZE_FACTOR);
+  ])('redacts %s in linear time at scale', (name, build) => {
     const large = build(LARGE_SIZE);
+    const redacted = redactSecretValues(large, large.length);
+    // Completion alone does not show redaction happened: a pass that returned
+    // its input (or skipped large inputs) would also finish and be a fixed
+    // point. Cases whose near-miss fragments do form secrets at scale must
+    // carry exactly the markers those fragments produce; every other case
+    // must come through byte-identical, so no pattern fires on near misses.
+    const markers = redacted.split(FILTERED_VALUE).length - 1;
+    expect(markers).toBe(EXPECTED_MARKERS[name] ?? 0);
+    if (markers === 0) {
+      expect(redacted).toBe(large);
+    }
+    expect(redactSecretValues(redacted, redacted.length)).toBe(redacted);
+
+    const small = build(LARGE_SIZE / SIZE_FACTOR);
     redactSecretValues(small, small.length);
-    redactSecretValues(large, large.length);
     redactSecretValues(plain, plain.length);
     let minSmall = Number.POSITIVE_INFINITY;
     let minLarge = Number.POSITIVE_INFINITY;

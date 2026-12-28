@@ -166,6 +166,9 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
+vi.mock('@/components/account/byok-kilo-credits-fallback-card', () => ({
+  ByokKiloCreditsFallbackCard: 'ByokKiloCreditsFallbackCard',
+}));
 vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Plus: 'Plus' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
@@ -198,6 +201,7 @@ const SWITCH = 'Switch' as ElementType;
 const BUTTON = 'Button' as ElementType;
 const ICON_BUTTON = 'IconButton' as ElementType;
 const STATE_ACTION = 'StateAction' as ElementType;
+const FALLBACK_CARD = 'ByokKiloCreditsFallbackCard' as ElementType;
 
 let renderer: ReactTestRenderer | undefined = undefined;
 
@@ -576,6 +580,28 @@ describe('ProviderKeysScreen', () => {
       pathname: '/(app)/(tabs)/(3_profile)/provider-key-add',
       params: { org: 'org_1' },
     });
+  });
+
+  it('shows the organization fallback card below its keys and hides it for personal keys', async () => {
+    const personal = await mount();
+    expect(personal.findAll(node => Object.is(node.type, FALLBACK_CARD))).toEqual([]);
+
+    act(() => {
+      renderer?.unmount();
+    });
+    renderer = undefined;
+
+    const organization = await mount('org_1');
+    const cards = organization.findAll(node => Object.is(node.type, FALLBACK_CARD));
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.props).toMatchObject({ organizationId: 'org_1', canEdit: true });
+  });
+
+  it('marks the organization fallback read-only for a billing manager', async () => {
+    state.role = 'billing_manager';
+    const root = await mount('org_1');
+
+    expect(root.find(node => Object.is(node.type, FALLBACK_CARD)).props.canEdit).toBe(false);
   });
 
   it('reads an organization’s keys without offering a member any write', async () => {

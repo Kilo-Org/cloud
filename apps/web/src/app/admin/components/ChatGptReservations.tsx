@@ -49,8 +49,9 @@ export function ChatGptReservations() {
   return (
     <div className="flex w-full min-w-0 max-w-3xl flex-col gap-6">
       <p id="reservation-help" className="text-muted-foreground text-sm">
-        To prevent account pooling, Kilo reserves the ChatGPT identity when a blocked account is
-        deleted. Copy <code>reservationId</code> from an{' '}
+        To prevent account pooling, Kilo reserves a ChatGPT identity when it is unlinked or its
+        account is deleted. Only the account it was unlinked from can link it again. Copy{' '}
+        <code>reservationId</code> from an{' '}
         <code className="break-all">auth.chatgpt_reservation_enforced</code> log entry.
       </p>
       <form

@@ -1015,7 +1015,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | Workload | STS environment | GitHub environment | Workflow file | Events | Secrets |
 |---|---|---|---|---|---|
 | `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` |
-| `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
+| `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
 | `ci-cloud-extension-release` | production | `release` | `extension-store-release.yml` | `workflow_dispatch` | `AXIOM_ANNOTATION_TOKEN` (plus a `github-app-token` grant) |
 | `ci-kilo-app-release-preflight` | production | `release-expo-preflight` | `kilo-app-release.yml` | `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
@@ -1051,12 +1051,11 @@ reusable workflow: the reader job lives in a file of its own, and
 callers run on `workflow_run`, `schedule` and `workflow_dispatch`, which the policy accepts under
 the D53/M112 carve-out (manager ruling M112, extending D53):
 `D53_M112_CI_BUNDLE_CARVE_OUT` in `src/policy/schema.ts` lists exactly
-`promote-vercel-deployment.yml` and `cloud-agent-sentry-sourcemaps.yml`, and admits a policy only
-when it is a `Kilo-Org/cloud` policy on `refs/heads/main`, binds a GitHub environment, names exactly
-one of those files, accepts no event beyond those three, holds at least one secret, and grants no
-token, dynamic grant or environment grant. These jobs already received the same values as GitHub
-secrets on the same triggers; the environments `production` and `release` admit deployments from
-`main` only (read back 2026-11-27).
+`promote-vercel-deployment.yml`, and admits a policy only when it is a `Kilo-Org/cloud` policy on
+`refs/heads/main`, binds a GitHub environment, names that file, accepts no event beyond those
+three, holds at least one secret, and grants no token, dynamic grant or environment grant. These
+jobs already received the same values as GitHub secrets on the same triggers; the environments
+`production` and `release` admit deployments from `main` only (read back 2026-11-27).
 
 Out-of-band alerting stays outside STS, like its bootstrap credentials:
 
@@ -1689,11 +1688,19 @@ Rules the loader enforces (`src/policy/schema.ts`):
 - **Operator targets (`app-readonly`, `app-dml`):** there is no shared operator role.
   `sql/setup-lease-issuer-app.sql` grants the ephemeral `kilo_ro_*` / `kilo_op_*` login its own
   `USAGE` on schema `public`, `SELECT` on ordinary and partitioned base tables in `public` minus
-  `web_browser_authorities` / `web_browser_continuations` / `uts_guided_subject_reservations`
-  (`SELECT, INSERT, UPDATE, DELETE` for `kilo_op_*`), and for `kilo_op_*` `USAGE, SELECT` on
-  `public` sequences. Every operator login is `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION
-  LIMIT 4` with **zero role memberships**, so `CURRENT_USER` is the login itself and its own direct
-  grants are the whole of its access. Setup fails closed unless `PUBLIC` holds no privilege on any
+  `web_browser_authorities` / `web_browser_continuations` / `web_session_revoked_sessions` /
+  `web_session_signout_attempts` / `play_integrity_decode_budget` /
+  `uts_guided_subject_reservations` (`SELECT, INSERT, UPDATE, DELETE` for `kilo_op_*`), and for
+  `kilo_op_*` `USAGE, SELECT` on `public` sequences. `create_operator_lease` takes one snapshot
+  of the `public` base tables for both validation and grants: it refuses to issue a lease when a
+  `web_browser_*`, `web_session_*`, or `play_integrity_*` table is not classified in its exclusion
+  list, and grants only the relations from that same snapshot, so a table created concurrently
+  after it is neither rejected by this lease nor granted by it. Each snapshotted relation is
+  locked under `ACCESS SHARE` and re-validated by its current name before granting, so a
+  concurrent rename into a protected prefix cannot receive grants. Every operator login is
+  `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 4` with **zero role memberships**,
+  so `CURRENT_USER` is the login itself and its own direct grants are the whole of its access.
+  Setup fails closed unless `PUBLIC` holds no privilege on any
   `public` table, partitioned table, view, matview, sequence, or column, no `CREATE` on `public`,
   no `USAGE`/`CREATE` on `drizzle` or `kilo_mig_lease`, no `EXECUTE` on a `SECURITY DEFINER`
   function in `public`, and every other connectable database grants no `CONNECT` to `PUBLIC`.
@@ -2216,7 +2223,7 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-sts` | production | `production` | `deploy-sts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `sts`; Queues Write; Workers Routes Write and Zone Read on `kilo-sts.dev` | 30 min, 2 active, 12/h, 2 per run |
 | `ci-deploy-uts` | production | `production` | `deploy-uts.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-uts-feed` | production | `production` | `deploy-uts-feed.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `uts-feed`; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
-| `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
+| `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 30/h |

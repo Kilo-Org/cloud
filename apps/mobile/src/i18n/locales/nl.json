@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug van gatewaymodel",
       "mappingCustomModel": "Deploymentnaam",
       "addMapping": "Koppeling toevoegen",
-      "removeMapping": "Koppeling {{number}} verwijderen"
+      "removeMapping": "Koppeling {{number}} verwijderen",
+      "kiloCreditsFallback": {
+        "title": "Terugvallen op Kilo-tegoed",
+        "descriptionEnabled": "Verzoeken die niet kunnen worden afgehandeld door de BYOK-sleutels van de organisatie, de ChatGPT-verbindingen van leden of de Claude-koppeling (snelheidslimiet, quotum overschreden of storing), worden voortgezet via Kilo's eigen providers en worden afgeschreven van het Kilo-tegoed van de organisatie.",
+        "descriptionDisabled": "Verzoeken die niet kunnen worden afgehandeld door de BYOK-sleutels van de organisatie, de ChatGPT-verbindingen van leden of de Claude-koppeling (snelheidslimiet, quotum overschreden of storing), mislukken in plaats daarvan met een fout. Het Kilo-tegoed van de organisatie wordt er nooit voor gebruikt.",
+        "scopeNote": "Verzoeken voor modellen zonder BYOK-route, of waarvan de sleutels en verbindingen losgekoppeld of allemaal uitgeschakeld zijn, gebruiken altijd Kilo-tegoed. Automatische modellen vallen altijd terug op Kilo-tegoed.",
+        "readOnly": "Alleen eigenaren en beheerders van de organisatie kunnen deze instelling wijzigen.",
+        "loadFailed": "Deze instelling kon niet worden geladen."
+      }
     },
     "dataExport": {
       "title": "Je gegevens",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Grote sandbox",
       "earlierActivity": "Eerdere activiteit",
       "now": "nu",
-      "loadFailed": "Compute-kosten konden niet worden geladen."
+      "loadFailed": "Compute-kosten konden niet worden geladen.",
+      "noCharge": "Geen kosten",
+      "additionalUncharged": "Aanvullende compute is zonder kosten uitgevoerd."
     },
     "preview": {
       "title": "Preview openen",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Alles verbreken",
       "sessions": "SSH-sessies"
     }
+  },
+  "support": {
+    "title": "Ondersteuning",
+    "helpDescription": "Hulp nodig, heb je een functieverzoek of wil je even praten? Stuur ons een e-mail en we nemen contact met je op.",
+    "email": "E-mail ondersteuning",
+    "emailAddress": "Neem contact met ons op via {{email}}",
+    "installTitle": "Kilo installeren",
+    "desktop": "Download Kilo Desktop",
+    "desktopSubtitle": "Gratis te downloaden voor macOS, Windows en Linux.",
+    "vscode": "VS Code-extensie",
+    "vscodeSubtitle": "Installeer de Kilo Code-extensie vanuit de marketplace.",
+    "jetbrains": "JetBrains IDE's",
+    "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
+    "cliSubtitle": "Installeer de Kilo CLI.",
+    "allOptions": "Alle installatieopties bekijken"
   }
 }

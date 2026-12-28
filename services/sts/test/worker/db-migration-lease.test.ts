@@ -392,7 +392,7 @@ describe('db-migration-lease policy validation', () => {
         environment: 'production',
         refs: [MAIN],
         jobWorkflowRefs: [PROD_APP_WF],
-        events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+        events: ['schedule', 'workflow_dispatch'],
       },
     });
   });

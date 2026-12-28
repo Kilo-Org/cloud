@@ -182,7 +182,11 @@ describe('KFactory organization workspace routes and lifecycle', () => {
     return organization.id;
   }
 
-  async function addMember(organizationId: string, userId: string, role: 'owner' | 'member') {
+  async function addMember(
+    organizationId: string,
+    userId: string,
+    role: 'owner' | 'admin' | 'member' | 'billing_manager'
+  ) {
     await cloudDb.insert(organization_memberships).values({
       organization_id: organizationId,
       kilo_user_id: userId,
@@ -875,6 +879,90 @@ describe('KFactory organization workspace routes and lifecycle', () => {
     expect([...objects.values()]).toEqual(
       expect.arrayContaining(['ORG_Y_SECRET_CONTENT', 'PERSONAL_SECRET_CONTENT'])
     );
+  });
+
+  it('restricts organization workspaces to qualifying direct memberships', async () => {
+    const { store } = memoryStore();
+    useFactory(databaseName, store);
+
+    const createUser = (label: string) =>
+      insertTestUser({
+        is_admin: false,
+        can_access_factory: true,
+        google_user_email: `${label}-${randomUUID()}@example.com`,
+      });
+    const [
+      directOwner,
+      directAdmin,
+      directMember,
+      directBillingManager,
+      parentOwner,
+      parentAdmin,
+      parentBillingManager,
+      parentBillingWithDirectMember,
+    ] = await Promise.all(
+      [
+        'direct-owner',
+        'direct-admin',
+        'direct-member',
+        'direct-billing',
+        'parent-owner',
+        'parent-admin',
+        'parent-billing',
+        'hybrid-member',
+      ].map(createUser)
+    );
+
+    const parentOrganizationId = await createOrganization(`Parent ${randomUUID()}`);
+    const organizationId = await createOrganization(`Child ${randomUUID()}`);
+    await cloudDb
+      .update(organizations)
+      .set({ parent_organization_id: parentOrganizationId })
+      .where(eq(organizations.id, organizationId));
+
+    await addMember(organizationId, directOwner.id, 'owner');
+    await addMember(organizationId, directAdmin.id, 'admin');
+    await addMember(organizationId, directMember.id, 'member');
+    await addMember(organizationId, directBillingManager.id, 'billing_manager');
+    await addMember(parentOrganizationId, parentOwner.id, 'owner');
+    await addMember(parentOrganizationId, parentAdmin.id, 'admin');
+    await addMember(parentOrganizationId, parentBillingManager.id, 'billing_manager');
+    await addMember(parentOrganizationId, parentBillingWithDirectMember.id, 'billing_manager');
+    await addMember(organizationId, parentBillingWithDirectMember.id, 'member');
+
+    const tokenFor = async (user: Awaited<ReturnType<typeof createUser>>) =>
+      createDeviceToken(user);
+    const tasksRoute = await import('@/app/api/kfactory/tasks/route');
+    const expectAllowed = async (user: Awaited<ReturnType<typeof createUser>>) => {
+      const response = await tasksRoute.GET(
+        apiRequest(await tokenFor(user), 'GET', '/tasks', { organizationId })
+      );
+      expect(response.status).toBe(200);
+    };
+    const expectDenied = async (user: Awaited<ReturnType<typeof createUser>>) => {
+      const response = await tasksRoute.GET(
+        apiRequest(await tokenFor(user), 'GET', '/tasks', { organizationId })
+      );
+      expect(response.status).toBe(404);
+      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      await expect(response.text()).resolves.toBe('');
+    };
+
+    await expectAllowed(directOwner);
+    await expectAllowed(directAdmin);
+    await expectAllowed(directMember);
+    await expectDenied(directBillingManager);
+    await expectDenied(parentOwner);
+    await expectDenied(parentAdmin);
+    await expectDenied(parentBillingManager);
+    await expectAllowed(parentBillingWithDirectMember);
+
+    await cloudDb
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, organizationId));
+    await expectDenied(directOwner);
+    await expectDenied(parentBillingWithDirectMember);
   });
 
   it('fails closed for an organization whose effective SSO policy refuses device credentials', async () => {

@@ -1773,9 +1773,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */
   getSessionToolPartDetail: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate })
     .input(baseGetSessionToolPartDetailNextSchema)
     .output(baseGetSessionToolPartDetailNextOutputSchema)
     .query(async ({ ctx, input }) => {
+      if (ctx.userBearerFamily === 'uts') {
+        await assertUserOwnsSession(ctx.user.id, input.sessionId);
+        return createNativeUtsSessionClient(ctx).getSessionToolPartDetail(input);
+      }
       const { authToken } = await authorizeSessionWithControlToken(ctx, input.sessionId);
       return createCloudAgentNextClient(authToken).getSessionToolPartDetail(input);
     }),

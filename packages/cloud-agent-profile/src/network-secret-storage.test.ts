@@ -136,10 +136,11 @@ describe('networkSecretWrites', () => {
       pinned
     );
     const db = {
-      select: () => ({
+      select: (fields: Record<string, unknown>) => ({
         from: (table: unknown) => {
           const query: CapturedQuery = { table, joins: [] };
           queries.push(query);
+          const returnsRunParameters = Object.prototype.hasOwnProperty.call(fields, 'parameters');
           const builder = {
             innerJoin: (joinTable: unknown, on: SQL) => {
               query.joins.push({ table: joinTable, on });
@@ -147,7 +148,9 @@ describe('networkSecretWrites', () => {
             },
             where: async (condition: SQL) => {
               query.where = condition;
-              return referenced.map(text => ({ text }));
+              return referenced.map(parameter =>
+                returnsRunParameters ? { parameters: [parameter] } : { parameter }
+              );
             },
           };
           return builder;
@@ -172,7 +175,7 @@ describe('networkSecretWrites', () => {
 
   it('removes a retired parameter after commit unless a stored value still names it', async () => {
     const draftCopy = ref('e2b');
-    const { writes, removed, db } = fixture([JSON.stringify({ aws: draftCopy })]);
+    const { writes, removed, db } = fixture([draftCopy.parameter]);
     writes.retire(ref('e1a'));
     writes.retire(draftCopy);
     await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
@@ -224,15 +227,44 @@ describe('networkSecretWrites', () => {
     const varsSql = varsWhere.sql.toLowerCase();
     expect(varsSql).toContain(`"cloud_agent_environments"."${column}"`);
     expect(varsSql).toContain('"is_secret"');
-    expect(varsSql).toContain('strpos');
+    expect(varsSql).toContain('"delivery"');
+    expect(varsSql).toContain('substring(');
+    expect(varsSql).toContain('is not null');
+    expect(varsSql).not.toContain('strpos');
     expect(varsWhere.params).toContain(owner.id);
+    expect(varsWhere.params).toContain('network');
+    expect(varsWhere.params).toContain(true);
+    expect(varsWhere.params).toContain(ref('e1a').parameter);
 
     const runsWhere = dialect.sqlToQuery(runsQuery!.where as SQL);
     const runsSql = runsWhere.sql.toLowerCase();
     expect(runsSql).toContain(`"cloud_agent_environment_setup_runs"."${column}"`);
-    expect(runsSql).toMatch(/"data"\s*->\s*'previous_configuration'\s*->\s*'vars'/);
-    expect(runsSql).toMatch(/->>\s*'previous_configuration'/);
-    expect(runsSql).not.toContain('"data"::text');
+    expect(runsSql).toMatch(/"data"\s*->>\s*'previous_configuration'\s+is not null/);
+    expect(runsSql).toMatch(/jsonb_typeof\([^)]*\)\s*=\s*'array'/);
+    expect(runsSql).toContain('jsonb_path_query_array(');
+    expect(runsSql).toContain('@.issecret == true');
+    expect(runsSql).not.toContain('@.delivery');
+    expect(runsSql).toContain('chr(1)');
+    expect(runsSql).not.toContain('[^"]*');
+    expect(runsSql).toContain('&&');
+    expect(runsSql).toContain('::text[]');
+    expect(runsSql).not.toContain('strpos');
+    expect(runsSql).not.toMatch(/"data"\s*::\s*text/);
     expect(runsWhere.params).toContain(owner.id);
+    expect(runsWhere.params).toContain(ref('e1a').parameter);
+  });
+
+  it('skips reference queries when no parameter is retired', async () => {
+    const { writes, removed, db, queries } = fixture();
+    await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
+    expect(queries).toHaveLength(0);
+    expect(removed).toEqual([]);
+  });
+
+  it('matches referenced parameters exactly instead of matching prefixes', async () => {
+    const { writes, removed, db } = fixture([`${ref('e1a').parameter}0`]);
+    writes.retire(ref('e1a'));
+    await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
+    expect(removed).toEqual([[ref('e1a').parameter]]);
   });
 });

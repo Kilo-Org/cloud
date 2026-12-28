@@ -18,6 +18,7 @@ import {
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
 
 import { i18n } from '@/i18n';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type TrialRefusalBillingStep, trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
@@ -185,6 +186,43 @@ function copyKeyFor(
   }
 }
 
+function mobileUtsErrorFrom(error: unknown): MobileUtsError | undefined {
+  if (error instanceof MobileUtsError) {
+    return error;
+  }
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause instanceof MobileUtsError ? cause : undefined;
+}
+
+/**
+ * Whether `error` (or its wrapped `TRPCClientError` cause) is a non-retryable organization
+ * token-mint refusal (`access_denied` for missing membership or `interaction_required` for
+ * unsatisfied organization SSO).
+ */
+function isTerminalOrgMintRefusal(error: unknown): boolean {
+  const uts = mobileUtsErrorFrom(error);
+  return uts?.code === 'access_denied' || uts?.code === 'interaction_required';
+}
+
+/**
+ * Whether `error` (or its wrapped `TRPCClientError` cause) is a deterministic UTS token-mint
+ * refusal that cannot succeed on retry (`access_denied`, `interaction_required`, `invalid_scope`,
+ * `invalid_request`, or `invalid_target`).
+ */
+export function isNonRetryableUtsRefusal(error: unknown): boolean {
+  const uts = mobileUtsErrorFrom(error);
+  if (uts === undefined) {
+    return false;
+  }
+  return (
+    uts.code === 'access_denied' ||
+    uts.code === 'interaction_required' ||
+    uts.code === 'invalid_scope' ||
+    uts.code === 'invalid_request' ||
+    uts.code === 'invalid_target'
+  );
+}
+
 /**
  * The catalog key for a server sentence the app explains, or `null` when it has
  * none. Surfaces that persist a failure (or re-translate it after a language
@@ -199,6 +237,9 @@ export function knownServerErrorCopyKey(
   canManageBilling = false,
   billingStep: TrialRefusalBillingStep = 'offered'
 ): string | null {
+  if (isTerminalOrgMintRefusal(error)) {
+    return 'agentChat.newSession.checkOrganizationAccess';
+  }
   const message = readTrpcErrorField(error, 'message');
   return message == null ? null : (copyKeyFor(message, canManageBilling, billingStep) ?? null);
 }

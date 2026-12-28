@@ -18,7 +18,7 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, posix } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -41,7 +41,7 @@ import {
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
 import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
-import { evaluateFilters } from './ci/match-path-filters.mjs';
+import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -2381,6 +2381,22 @@ test('the affected detector reads the resolved base SHA from the base step', () 
   }
 });
 
+test('the full-inventory shadow step stays isolated and lets the script judge the gate value', () => {
+  const steps = ciJobs.changes.steps;
+  const step = steps.find(candidate => candidate.name === 'Compute full inventory in shadow');
+  assert.ok(step, 'changes: full-inventory shadow step is missing');
+  assert.equal(
+    step,
+    steps.at(-1),
+    'the shadow step must stay last so it can delay nothing upstream'
+  );
+  assert.equal(step.if, "${{ vars.CI_DEPLOY_GATE != '' }}");
+  assert.equal(step['continue-on-error'], true, 'shadow compute must never fail the run');
+  assert.equal(step['timeout-minutes'], 1);
+  assert.equal(step.id, undefined, 'no change output may read the shadow step');
+  assert.match(step.run, /timeout 30 node scripts\/ci\/full-inventory\.mjs/);
+});
+
 // The matrix step reuses the document the detector step published: dropping the
 // env makes scripts/changed-workspaces.sh select the repository a second time.
 test('the matrix step decides from the document the affected step published', () => {
@@ -2451,7 +2467,7 @@ test('the extension changes job carries the dependency-input install gate', () =
     'extension-ci filters the shared dependency inputs'
   );
   assert.equal(filter['continue-on-error'], true);
-  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure'");
+  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure' && !inputs.force_full");
   assert.equal(retry.with.filters, filter.with.filters);
   assert.equal(retry['continue-on-error'], undefined);
   assert.match(base.run, /module\.isDependencyInput/);
@@ -2471,7 +2487,7 @@ test('the extension changes job carries the dependency-input install gate', () =
   );
   assert.equal(
     workflows['extension-ci.yml'].jobs.changes.outputs.extension,
-    "${{ steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
+    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
     'the gate leaves the job output that the three downstream jobs read'
   );
 });
@@ -2517,10 +2533,18 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     'web-test shards come from changes outputs'
   );
   assert.match(job.name, /web-test \(\{0\}\/36\)/);
-  assert.match(job.name, /web-test \(related \{0\}\/16\)/);
+  assert.match(
+    job.name,
+    /web-test \(related \{0\}\/\{1\}\)', matrix\.shard, needs\.changes\.outputs\.web_test_shard_count\)/
+  );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
-  assert.match(run.run, /--shard="\$SHARD\/16"/);
+  assert.match(run.run, /--shard="\$SHARD\/\$SHARD_TOTAL"/);
+  assert.equal(
+    run.env.SHARD_TOTAL,
+    '${{ needs.changes.outputs.web_test_shard_count }}',
+    'the related shard total comes from changes outputs'
+  );
   assert.match(run.run, /pnpm --filter web test "\$\{cache_args\[@\]\}" --shard="\$SHARD\/36"/);
 });
 
@@ -2822,6 +2846,15 @@ async function waitForCloudAgentFile(file, timeoutMs = 5000) {
 }
 
 function cloudAgentPidAlive(pid) {
+  try {
+    // Orphaned grandchildren can exit but linger as zombies when the container
+    // init does not reap them, and kill(pid, 0) still succeeds for zombies.
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen !== -1 && stat[closeParen + 2] === 'Z') return false;
+  } catch {
+    // /proc is unavailable (non-Linux) or the process is already gone.
+  }
   try {
     process.kill(pid, 0);
     return true;
@@ -3400,6 +3433,7 @@ const scriptSuiteInputs = [
   'apps/web/ai-gateway-rewrites.mjs',
   'apps/web/ai-gateway-rewrites.d.mts',
   'apps/extension/scripts/resolve-e2e-ports.mjs',
+  'apps/ai-gateway/scripts/dev.sh',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
   'apps/web/src/app/api/gateway/route.ts',
@@ -3759,7 +3793,8 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'apps/extension/**',
       '.github/workflows/extension-ci.yml',
       'packages/app-shared/**',
-      'packages/cloud-agent-sdk/**',
+      'packages/cloud-agent-sdk/package.json',
+      'packages/cloud-agent-sdk/tsconfig.json',
       'packages/session-ingest-contracts/**',
       'packages/sts-contracts/package.json',
       'packages/sts-contracts/src/assertion-keys.ts',
@@ -3778,7 +3813,8 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   for (const path of [
     'apps/extension/src/shared/auth.ts',
     'packages/app-shared/src/model-variants.ts',
-    'packages/cloud-agent-sdk/src/session.ts',
+    'packages/cloud-agent-sdk/package.json',
+    'packages/cloud-agent-sdk/tsconfig.json',
     'packages/session-ingest-contracts/src/index.ts',
     'packages/sts-contracts/package.json',
     'packages/sts-contracts/src/assertion-keys.ts',
@@ -3794,14 +3830,23 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     '.oxlintrc.json',
     'apps/mobile/src/app/index.tsx',
     'packages/sts-contracts/src/internal-read-proxy.ts',
+    'packages/cloud-agent-sdk/jest.config.mjs',
+    'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
+    'packages/cloud-agent-sdk/src/session.test.ts',
+    'packages/cloud-agent-sdk/src/__fixtures__/session.ts',
+    'packages/cloud-agent-sdk/src/test-helpers.ts',
   ]) {
     assert.equal(matches(filter.extension_e2e, path), false, `not a shard input: ${path}`);
   }
+  assert.ok(
+    !changes.steps.some(step => step.id === 'filter' && String(step.with.filters).includes('!')),
+    'the path filter uses no negation patterns'
+  );
 
   assert.equal(
     changes.outputs.extension_e2e,
-    "${{ steps.filter.outputs.extension_e2e == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
-    'the shard output reads the filter alone, because the detector answers for the web sources too, and fails closed to the full set when a merge group base is unresolved'
+    "${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the shard output reads the filter and the cloud-agent-sdk runtime probe, because the detector answers for the web sources too, and fails closed to the full set when a merge group base is unresolved'
   );
   assert.equal(
     jobs['e2e-chrome-shard'].if,
@@ -3824,17 +3869,172 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
 test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
   const changes = workflows['extension-ci.yml'].jobs.changes;
   const expression = changes.outputs.extension_e2e;
-  const context = ({ event = 'merge_group', filterHit = 'false', base = '' } = {}) => ({
+  const context = ({
+    event = 'merge_group',
+    filterHit = 'false',
+    runtime = 'false',
+    base = '',
+  } = {}) => ({
     github: { event_name: event },
     steps: {
       filter: { outputs: { extension_e2e: filterHit } },
+      cloud_agent_sdk_runtime: { outputs: { runtime } },
       base: { outputs: { base_sha: base } },
     },
   });
   assert.equal(evaluateTemplate(expression, context()), true);
   assert.equal(evaluateTemplate(expression, context({ filterHit: 'true' })), true);
   assert.equal(evaluateTemplate(expression, context({ base: 'a'.repeat(40) })), false);
+  assert.equal(
+    evaluateTemplate(expression, context({ base: 'a'.repeat(40), runtime: 'true' })),
+    true
+  );
   assert.equal(evaluateTemplate(expression, context({ event: 'pull_request' })), false);
+  assert.equal(
+    evaluateTemplate(expression, context({ event: 'pull_request', runtime: 'true' })),
+    true
+  );
+});
+
+test('the cloud-agent-sdk runtime probe skips test, fixture and config files and fails closed', t => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const step = changes.steps.find(candidate => candidate.id === 'cloud_agent_sdk_runtime');
+  assert.ok(step, 'the changes job runs a cloud-agent-sdk runtime probe');
+  assert.equal(
+    step.if,
+    "steps.main_reuse.outputs.reused != 'true' && steps.filter.outputs.extension_e2e != 'true' && !inputs.force_full",
+    'the probe runs only when the reuse check and the path filter have not already answered'
+  );
+  assert.deepEqual(step.env, { BASE_SHA: '${{ steps.base.outputs.base_sha }}' });
+
+  const work = mkdtempSync(join(tmpdir(), 'cloud-agent-sdk-runtime-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: work, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git('init', '-q');
+  git('config', 'user.email', ['fixture', 'example.com'].join('@'));
+  git('config', 'user.name', 'Fixture');
+  const write = (path, content = 'x') => {
+    mkdirSync(dirname(join(work, path)), { recursive: true });
+    writeFileSync(join(work, path), content);
+  };
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '--allow-empty', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const runProbe = (baseSha, extraEnv = {}) => {
+    const output = join(work, 'output');
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+      cwd: work,
+      encoding: 'utf8',
+      env: { ...process.env, ...extraEnv, BASE_SHA: baseSha, GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(output, 'utf8').trim();
+  };
+
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime');
+  const base = commit('base');
+
+  for (const path of [
+    'packages/cloud-agent-sdk/jest.config.mjs',
+    'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
+    'packages/cloud-agent-sdk/src/session.test.ts',
+    'packages/cloud-agent-sdk/src/__fixtures__/fixture.ts',
+    'packages/cloud-agent-sdk/src/test-helpers.ts',
+  ]) {
+    write(path, 'changed');
+  }
+  commit('non-runtime changes');
+  assert.equal(
+    runProbe(base),
+    'runtime=false',
+    'config, bench, tests, fixtures and helpers skip the shards'
+  );
+
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime changed');
+  const runtimeBase = commit('runtime change');
+  assert.equal(
+    runProbe(runtimeBase),
+    'runtime=false',
+    'a commit without further changes is not a runtime change'
+  );
+
+  write('packages/cloud-agent-sdk/src/new-runtime.ts', 'runtime');
+  commit('new runtime file');
+  assert.equal(runProbe(runtimeBase), 'runtime=true', 'a new runtime source triggers the shards');
+
+  const mixedBase = commit('before mixed');
+  write('packages/cloud-agent-sdk/src/session.test.ts', 'more test');
+  write('packages/cloud-agent-sdk/src/session.ts', 'runtime again');
+  commit('mixed changes');
+  assert.equal(
+    runProbe(mixedBase),
+    'runtime=true',
+    'mixed test and runtime changes trigger the shards'
+  );
+
+  const renameBase = commit('before rename');
+  git(
+    'mv',
+    'packages/cloud-agent-sdk/src/new-runtime.ts',
+    'packages/cloud-agent-sdk/src/new-runtime.test.ts'
+  );
+  commit('rename runtime to test');
+  assert.equal(
+    runProbe(renameBase),
+    'runtime=true',
+    'renaming a runtime file to a test triggers the shards'
+  );
+
+  assert.equal(runProbe(''), 'runtime=true', 'an empty base fails closed');
+  assert.equal(runProbe('f'.repeat(40)), 'runtime=true', 'an unreachable base fails closed');
+
+  const outsideRepo = mkdtempSync(join(tmpdir(), 'cloud-agent-sdk-runtime-nogit-'));
+  t.after(() => rmSync(outsideRepo, { recursive: true, force: true }));
+  const output = join(outsideRepo, 'output');
+  writeFileSync(output, '');
+  const failed = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
+    cwd: outsideRepo,
+    encoding: 'utf8',
+    env: { ...process.env, BASE_SHA: base, GITHUB_OUTPUT: output },
+  });
+  assert.equal(failed.status, 0, failed.stderr);
+  assert.equal(
+    readFileSync(output, 'utf8').trim(),
+    'runtime=true',
+    'a non-git directory fails closed'
+  );
+
+  // The outsideRepo case exits at the cat-file guard, so it cannot cover the
+  // failing-diff fallback. Stub git in a valid repo: cat-file delegates to
+  // real git (and succeeds for HEAD), while diff exits 1. A successful diff
+  // against HEAD would report runtime=false, so runtime=true can only come
+  // from the failing-diff fallback.
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' });
+  assert.equal(realGit.status, 0, realGit.stderr);
+  const stubBin = join(work, 'stub-bin');
+  mkdirSync(stubBin);
+  writeFileSync(
+    join(stubBin, 'git'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "diff" ]; then exit 1; fi',
+      `exec "${realGit.stdout.trim()}" "$@"`,
+      '',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  assert.equal(
+    runProbe(git('rev-parse', 'HEAD'), { PATH: `${stubBin}:${process.env.PATH}` }),
+    'runtime=true',
+    'a failing diff fails closed'
+  );
 });
 
 test('the extension explicit filter uses the resolved merge group base', () => {
@@ -4030,49 +4230,324 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 
-// The account database job runs the root `drizzle` script, which executes
-// drizzle-kit inside packages/db, and one session-sync suite whose workspace
-// imports are @kilocode/db and @kilocode/worker-utils, both declared by the
-// service. The install names those closures, and packages/db stays listed
-// because the migrate step resolves drizzle-kit there. A step that starts
-// reading another workspace widens the filter; it does not restore the full
+// The account database job runs both Postgres suites: the root `drizzle`
+// script executes drizzle-kit inside packages/db, session-sync's workspace
+// imports are @kilocode/db and @kilocode/worker-utils, and the auto-routing
+// label store test imports @kilocode/db, @kilocode/worker-utils and its two
+// contracts packages. The install names both closures and the database
+// closure the migrate step resolves in packages/db. The session suite keeps
+// the default `postgres` database; the label store gets its own migrated
+// `manual_request_labels_test` database through a step-scoped URL. The
+// database root imports reach app-shared, its transitive workspace packages
+// and the other lookup contracts, while the migration command and CI inputs
+// live at the root. Those paths are all part of the label store selector.
+// Widen a filter when a step reads another workspace; do not restore the full
 // install.
 const sessionSyncPostgresInstall =
-  "pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+const autoRoutingFilterPaths = [
+  'services/auto-routing/**',
+  'packages/db/**',
+  'packages/ai-gateway-secure-proxy-contracts/**',
+  'packages/app-shared/**',
+  'packages/auto-routing-contracts/**',
+  'packages/kiloclaw-instance-tiers/**',
+  'packages/organization-entitlement/**',
+  'packages/session-ingest-contracts/**',
+  'packages/usage-contracts/**',
+  'packages/worker-utils/**',
+  '.github/actions/pnpm-store/**',
+  '.github/workflows/ci.yml',
+  '.nvmrc',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'patches/**',
+];
 
-test('the session-sync Postgres job installs the closure its steps read', () => {
+test('the shared Postgres job selects each suite from its own paths and database', () => {
   const job = ciJobs['session-sync-postgres'];
+  assert.equal(
+    job.if,
+    "needs.changes.outputs.session_sync == 'true' || needs.changes.outputs.auto_routing_postgres == 'true'",
+    'the shared job runs for either filter'
+  );
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
     [sessionSyncPostgresInstall],
-    'one install links the session-sync closure, the database closure and the root project'
+    'one install links both closures, the database closure and the root project'
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}"
+    "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}"
+  );
+  const postgresImage = String(job.services.postgres.image);
+  assert.match(
+    postgresImage,
+    /^\$\{\{ \(needs\.changes\.outputs\.auto_routing_postgres == 'true' \|\| !\(/,
+    'label tests always launch the job-owned PG16 service container'
   );
   assert.match(
-    String(job.services.postgres.image),
-    /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\) && 'pgvector\/pgvector@sha256:[0-9a-f]+' \|\| '' \}\}$/,
-    'the warm-postgres sidecar serves the warm branch and the service launches off it'
+    postgresImage,
+    /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\)\) && 'pgvector\/pgvector@sha256:[0-9a-f]+' \|\| '' \}\}$/,
+    'the session-only warm sidecar keeps the empty warm image'
   );
   assert.equal(
     job.steps.find(step => step.name === 'Fast warm checkout')?.if,
-    "${{ startsWith(runner.name, 'kwf-spot-') }}",
+    "${{ needs.changes.outputs.auto_routing_postgres != 'true' && startsWith(runner.name, 'kwf-spot-') }}",
     'the warm branch checks out from the host mirror'
   );
   assert.equal(
     job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
-    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+    "${{ needs.changes.outputs.auto_routing_postgres == 'true' || !startsWith(runner.name, 'kwf-spot-') }}",
     'the Blacksmith fallback checks out only off warm hosts'
   );
-  const run = job.steps.find(step => step.name === 'Run session-sync account database tests');
+  assert.deepEqual(job.services.postgres.env, { POSTGRES_HOST_AUTH_METHOD: 'trust' });
   assert.equal(
-    run.run,
-    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
-    'the migrate and suite commands are unchanged'
+    job.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/postgres',
+    'the session database stays the job-level target'
   );
+
+  const sessionRun = job.steps.find(
+    step => step.name === 'Run session-sync account database tests'
+  );
+  assert.equal(sessionRun.if, "needs.changes.outputs.session_sync == 'true'");
+  assert.equal(
+    sessionRun.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
+    'the session migrate and suite commands are unchanged'
+  );
+
+  const createDatabase = job.steps.find(
+    step => step.name === 'Create the manual request label test database'
+  );
+  assert.equal(createDatabase.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
+  assert.equal(createDatabase.env.POSTGRES_CONTAINER, '${{ job.services.postgres.id }}');
+  assert.equal(
+    createDatabase.run,
+    'docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test',
+    'the label store database is separate from the session database'
+  );
+
+  const autoRoutingRun = job.steps.find(
+    step => step.name === 'Run auto-routing manual request label tests'
+  );
+  assert.equal(autoRoutingRun.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
+  assert.equal(
+    autoRoutingRun.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test',
+    'only the auto-routing step targets its migrated database'
+  );
+  assert.equal(
+    autoRoutingRun.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres',
+    'the shared DB change migrates and runs the label store suite'
+  );
+  assert.ok(
+    job.steps.indexOf(sessionRun) < job.steps.indexOf(autoRoutingRun),
+    'shared DB changes run the session suite then the label store suite'
+  );
+
+  assert.equal(ciJobs['auto-routing-postgres'], undefined, 'no separate auto-routing job remains');
+  assert.ok(
+    ciJobs.test.needs.includes('session-sync-postgres'),
+    'either suite failure fails the required test check'
+  );
+  assert.equal(
+    ciJobs.test.needs.includes('auto-routing-postgres'),
+    false,
+    'the removed job is not required'
+  );
+
+  for (const step of [sessionRun, createDatabase, autoRoutingRun]) {
+    assert.notEqual(
+      step['continue-on-error'],
+      true,
+      'either suite or provisioning failure must fail the shared job'
+    );
+  }
+
+  const postgresScenario = ({
+    sessionSync,
+    autoRouting,
+    runner = 'kwf-spot-7',
+    event = 'pull_request',
+    warmLabels = true,
+  }) => {
+    const base = ciJobContext({
+      runner,
+      event,
+      needsChanges: { session_sync: sessionSync, auto_routing_postgres: autoRouting },
+    });
+    const context = {
+      ...base,
+      github: {
+        ...base.github,
+        ref: event === 'push' ? 'refs/heads/main' : 'refs/pull/1/merge',
+        event: { pull_request: { head: { repo: { full_name: 'Kilo-Org/cloud' } } } },
+      },
+      vars: {
+        KWF_WARM_RUNNER_LABEL: warmLabels ? 'kwf-warm-runner' : '',
+        KWF_PR_WARM_RUNNER_LABEL: warmLabels ? 'kwf-pr-warm-runner' : '',
+        RUNNER_MEDIUM_LABEL: 'cold-medium',
+      },
+    };
+    const evaluate = condition => evaluateStepCondition(condition, context);
+    return {
+      runs: evaluate(job.if),
+      runner: renderGha(job['runs-on'], context),
+      image: renderGha(job.services.postgres.image, context),
+      warmCheckout: evaluate(job.steps.find(step => step.name === 'Fast warm checkout')?.if),
+      coldCheckout: evaluate(
+        job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if
+      ),
+      session: evaluate(sessionRun.if),
+      createDatabase: evaluate(createDatabase.if),
+      autoRouting: evaluate(autoRoutingRun.if),
+    };
+  };
+  const pg16 =
+    'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f';
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'true', autoRouting: 'false' }),
+    {
+      runs: true,
+      runner: 'kwf-pr-warm-runner',
+      image: '',
+      warmCheckout: true,
+      coldCheckout: false,
+      session: true,
+      createDatabase: false,
+      autoRouting: false,
+    },
+    'session-only keeps the warm runner, warm sidecar and warm checkout with no label database'
+  );
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'false', autoRouting: 'true' }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: false,
+      createDatabase: true,
+      autoRouting: true,
+    },
+    'label-only forces the cold runner, job-owned PG16 service and Blacksmith checkout'
+  );
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'true', autoRouting: 'true' }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: true,
+      createDatabase: true,
+      autoRouting: true,
+    },
+    'combined selectors use the cold job-owned service for both suites sequentially'
+  );
+  assert.deepEqual(
+    postgresScenario({
+      sessionSync: 'true',
+      autoRouting: 'false',
+      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      warmLabels: false,
+    }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: true,
+      createDatabase: false,
+      autoRouting: false,
+    },
+    'ordinary hosted runs keep the cold runner, pinned PG16 service and Blacksmith checkout'
+  );
+  const none = postgresScenario({ sessionSync: 'false', autoRouting: 'false' });
+  assert.equal(none.runs, false, 'no selector keeps the shared job disabled');
+  assert.equal(none.session, false, 'no selector runs no session suite');
+  assert.equal(none.createDatabase, false, 'no selector provisions no label database');
+  assert.equal(none.autoRouting, false, 'no selector runs no label suite');
+
+  const manifestFilters = JSON.parse(
+    readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(
+    manifestFilters.auto_routing_postgres,
+    autoRoutingFilterPaths,
+    'the local filter starts the label store suite for the service, the database and the packages it reads'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.auto_routing_postgres,
+    '${{ steps.filters.outputs.auto_routing_postgres }}'
+  );
+  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
+  const sessionPaths = manifestFilters.session_sync;
+  assert.equal(matches(sessionPaths, 'services/session-sync/src/auth.ts'), true);
+  assert.equal(
+    matches(manifestFilters.auto_routing_postgres, 'services/session-sync/src/auth.ts'),
+    false
+  );
+  assert.equal(
+    matches(
+      manifestFilters.auto_routing_postgres,
+      'services/auto-routing/src/manual-request-label-store.ts'
+    ),
+    true
+  );
+  assert.equal(
+    matches(sessionPaths, 'services/auto-routing/src/manual-request-label-store.ts'),
+    false
+  );
+  for (const path of [
+    'packages/db/src/schema.ts',
+    'packages/worker-utils/src/usage-id.ts',
+    '.github/workflows/ci.yml',
+    'pnpm-lock.yaml',
+  ]) {
+    assert.equal(matches(sessionPaths, path), true, `session input: ${path}`);
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      true,
+      `label store input: ${path}`
+    );
+  }
+  for (const path of [
+    'packages/app-shared/package.json',
+    'packages/app-shared/src/moderation/types.ts',
+    'packages/app-shared/src/organizations/index.ts',
+    'packages/ai-gateway-secure-proxy-contracts/src/index.ts',
+    'packages/kiloclaw-instance-tiers/src/catalog.ts',
+    'packages/organization-entitlement/src/index.ts',
+    'packages/session-ingest-contracts/src/index.ts',
+    '.github/actions/pnpm-store/action.yml',
+    '.nvmrc',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'patches/example.patch',
+  ]) {
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      true,
+      `label store closure input: ${path}`
+    );
+  }
+  for (const path of ['apps/web/src/app/page.tsx', 'packages/trpc/src/index.ts']) {
+    assert.equal(matches(sessionPaths, path), false, `unrelated to session-sync: ${path}`);
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      false,
+      `unrelated to the label store: ${path}`
+    );
+  }
 });
 
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,
@@ -4122,14 +4597,7 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
     matrix: {
-      suite: [
-        'identity-store-1',
-        'identity-store-2',
-        'identity-store-3',
-        'identity-store-4',
-        'migration-gate',
-        'issuance-receipts',
-      ],
+      suite: '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}',
     },
   });
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
@@ -4329,6 +4797,70 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.ok(oldIdentityStep.if !== undefined && oldIdentityStep.if.includes('identity-store-'));
   assert.ok(oldIssuanceStep.if !== undefined && oldIssuanceStep.if.includes('issuance-receipts'));
   assert.match(oldIssuanceStep.run, /docker exec -i "\$UTS_PG_CONTAINER" psql/);
+});
+
+test('the UTS migration-gate row is selected by the changes job matrix', () => {
+  const job = ciJobs['uts-postgres'];
+  // The row set is computed by utsPostgresSuites in
+  // scripts/ci/match-path-filters.mjs, whose cases (gate row only for
+  // migration inputs, always on a UTS push, cumulative in merge groups) are
+  // covered there. Here the workflow must consume exactly that output, and
+  // an empty row set must skip the job instead of failing on an empty matrix.
+  assert.equal(
+    ciJobs.changes.outputs.uts_migration_gate,
+    '${{ steps.filters.outputs.uts_migration_gate }}'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.uts_postgres_suites,
+    '${{ steps.filters.outputs.uts_postgres_suites }}'
+  );
+  assert.equal(job.if, "needs.changes.outputs.uts_postgres_suites != '[]'");
+  assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: { changes: { outputs: { uts_postgres_suites: '["migration-gate"]' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateStepCondition(job.if, {
+      needs: { changes: { outputs: { uts_postgres_suites: '[]' } } },
+    }),
+    false
+  );
+  assert.equal(
+    job.strategy.matrix.suite,
+    '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}'
+  );
+  // The required aggregate passes when this job is skipped and fails when a
+  // needed job fails.
+  assert.ok(ciJobs.test.needs.includes('uts-postgres'));
+  const check = ciJobs.test.steps.find(step => step.name === 'Check test results');
+  assert.ok(check, 'missing Check test results step');
+  assert.match(check.run, /== "success" or \. == "skipped"/);
+});
+
+test('every local action the UTS Postgres job uses selects the migration gate', () => {
+  const job = ciJobs['uts-postgres'];
+  const localActions = [
+    ...new Set(
+      (job.steps ?? [])
+        .map(step => step.uses)
+        .filter(
+          uses => typeof uses === 'string' && (uses.startsWith('./') || uses.startsWith('$/'))
+        )
+    ),
+  ];
+  assert.ok(localActions.length > 0, 'the job uses at least one local action to check');
+  const patterns = loadFilters().uts_migration_gate;
+  for (const uses of localActions) {
+    const dir = uses.replace(/^(?:\.|\$)\//, '');
+    for (const probe of [`${dir}/action.yml`, `${dir}/nested/script.cjs`]) {
+      assert.ok(
+        patterns.some(pattern => matchesFilterPattern(probe, pattern)),
+        `uts_migration_gate must cover local action ${uses} (${probe})`
+      );
+    }
+  }
 });
 
 test('the UTS Postgres warm-pool predicate agrees across every run-time surface', () => {
@@ -5444,6 +5976,11 @@ const wiringInstall =
   'pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo';
 
 test('the ci-wiring job installs its closure in one pass', () => {
+  assert.equal(
+    ciJobs['ci-wiring']['runs-on'],
+    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}",
+    'ci-wiring stays on the vendor runner until its memory use is measured'
+  );
   const steps = ciJobs['ci-wiring'].steps;
   const installs = steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
@@ -5467,10 +6004,11 @@ test('the ci-wiring job installs its closure in one pass', () => {
 // of that job, so the job installs the app closure too. When a measurement moves
 // a job below the bar, name it here; a step that starts importing another
 // workspace widens its job's filter, and no job restores the full install to
-// hide an undeclared import. Dependency postinstalls stay enabled across these
-// jobs.
+// hide an undeclared import. Install scripts are skipped across these jobs:
+// none of them reads a script product, and the native artefacts two of the
+// app's postinstalls download serve only the native build.
 const appClosureInstall =
-  "pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --ignore-scripts --filter 'kilo-app...' --filter kilocode-monorepo";
 
 test('the kilo-app CI consumers install the app closure', () => {
   // The producer jobs install their own build closure, and the catalog audit
@@ -5512,46 +6050,40 @@ test('the kilo-app CI consumers install the app closure', () => {
 
 // The mobile app's install-time native downloads are needed only when a job
 // builds or prebuilds a native application. The Linux lint, typecheck, unused
-// export and unit-test jobs read JavaScript and sources only, so they use the
-// upstream skip variables through one repository switch that turns the skip off
-// without a code change. Jobs that install with --ignore-scripts never run the
-// install hooks; native builds and release jobs keep the downloads.
-test('the Linux mobile checks skip native asset downloads under the repository switch', () => {
+// export and unit-test jobs read JavaScript and sources only, so their
+// installs skip every lifecycle script: no step in them reads a script
+// product. Native builds and release jobs keep the downloads, and no job
+// needs the upstream per-package skip variables any more.
+test('the Linux mobile checks install without scripts, so no native asset downloads', () => {
   const skipJobs = ['mobile-typecheck', 'mobile-lint', 'check-unused', 'mobile-test'];
-  const switchValue = "vars.KILO_MOBILE_SKIP_NATIVE_ASSETS == '1'";
   const expectedEnv = {
-    RNLLAMA_SKIP_POSTINSTALL: `\${{ ${switchValue} && '1' || '' }}`,
-    ENRICHED_MARKDOWN_ENABLE_CODE_HIGHLIGHT: `\${{ ${switchValue} && '0' || '' }}`,
-    ENRICHED_MARKDOWN_ENABLE_MATH: `\${{ ${switchValue} && '0' || '' }}`,
+    RNLLAMA_SKIP_POSTINSTALL: undefined,
+    ENRICHED_MARKDOWN_ENABLE_CODE_HIGHLIGHT: undefined,
+    ENRICHED_MARKDOWN_ENABLE_MATH: undefined,
   };
 
   for (const name of skipJobs) {
     const install = kiloAppJobs[name].steps.find(step => step.name === 'Install dependencies');
     assert.match(install.run, /--filter 'kilo-app\.\.\.'/, `${name} installs the mobile closure`);
-    assert.doesNotMatch(install.run, /--ignore-scripts/, `${name} runs install scripts`);
-    for (const [key, value] of Object.entries(expectedEnv)) {
-      assert.equal(
-        kiloAppJobs[name].env?.[key],
-        value,
-        `${name} maps ${key} to the repository switch`
-      );
+    assert.match(install.run, /--ignore-scripts/, `${name} skips install scripts`);
+    for (const key of Object.keys(expectedEnv)) {
+      assert.equal(kiloAppJobs[name].env?.[key], undefined, `${name} does not set ${key}`);
     }
     assert.equal(
       (kiloAppJobs[name].steps ?? []).some(step =>
         Object.keys(expectedEnv).some(key => step.env && key in step.env)
       ),
       false,
-      `${name} sets the skip once on the job, not on a step`
+      `${name} does not set a skip variable on a step`
     );
   }
   assert.deepEqual(
     kiloAppJobs['mobile-test'].strategy.matrix.shard,
     [1, 2, 3, 4, 5, 6],
-    'all six shards share the job setting'
+    'all six shards share the job install'
   );
 
-  // Only the listed jobs in kilo-app CI name the skip variables, and no other
-  // workflow sets them.
+  // No workflow sets the upstream skip variables any more.
   const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
   const allWorkflows = Object.fromEntries(
     readdirSync(workflowDirectory)
@@ -5575,11 +6107,7 @@ test('the Linux mobile checks skip native asset downloads under the repository s
       }
     }
   }
-  assert.deepEqual(
-    assignments.sort(),
-    skipJobs.map(name => `kilo-app-ci.yml:${name}`).sort(),
-    'exactly the Linux mobile check jobs set the skip variables'
-  );
+  assert.deepEqual(assignments, [], 'no workflow sets the upstream skip variables');
 
   // Jobs that must keep the native downloads, or never run the hooks, do not
   // set the skip variables.
@@ -5606,37 +6134,16 @@ test('the Linux mobile checks skip native asset downloads under the repository s
     }
   }
 
-  // The off switch is declared as a repository variable in the manifest. Both
-  // values are valid: '0' is the rollback and must not fail this suite.
+  // The repository switch that used to gate the skip is retired with it: the
+  // installs skip the scripts unconditionally, so no variable gates them.
   const githubEnv = load(
     readFileSync(new URL('../config/env/github.yaml', import.meta.url), 'utf8')
   );
-  assert.ok(
-    ['0', '1'].includes(githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS.production),
-    'the repository switch is 0 or 1'
+  assert.equal(
+    githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS,
+    undefined,
+    'the retired repository switch stays out of the manifest'
   );
-  assert.deepEqual(githubEnv.vars.KILO_MOBILE_SKIP_NATIVE_ASSETS.targets, ['github:repo']);
-
-  // react-native-enriched-markdown honors these environment fallbacks only when
-  // the consuming package manifest leaves the options undefined. A manifest
-  // that turns either feature on explicitly keeps the download even with the
-  // variables set. The llama.rn skip variable has no manifest condition.
-  for (const manifestPath of ['package.json', 'apps/mobile/package.json']) {
-    const manifest = JSON.parse(
-      readFileSync(new URL(`../${manifestPath}`, import.meta.url), 'utf8')
-    );
-    const config = manifest['enriched-markdown'] ?? {};
-    assert.notEqual(
-      config.enableCodeHighlight,
-      true,
-      `${manifestPath} must not enable code highlighting over the skip variable`
-    );
-    assert.notEqual(
-      config.enableMath,
-      true,
-      `${manifestPath} must not enable math over the skip variable`
-    );
-  }
 });
 
 // The extension's unit suite runs in extension-ci.yml for a pull request, main
@@ -5683,7 +6190,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.deepEqual(
     Object.keys(extensionCi.on).sort(),
-    ['merge_group', 'pull_request', 'push'],
+    ['merge_group', 'pull_request', 'push', 'workflow_call'],
     'extension CI covers pull requests, the merge queue and main pushes'
   );
   const verify = extensionCi.jobs.verify.steps.find(
@@ -5710,7 +6217,7 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
     assert.ok(reuse, `${file}: ${jobName} verifies merge-queue tree reuse`);
     assert.equal(
       reuse.if,
-      "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'"
+      "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && !inputs.force_full"
     );
     assert.equal(reuse.env.GH_TOKEN, '${{ github.token }}');
     assert.equal(reuse.env.WORKFLOW_FILE, workflow);
@@ -5739,6 +6246,423 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
     '${{ steps.base.outputs.base_sha }}',
     'the extension workspace matrix reads the resolved base SHA on merge groups'
   );
+});
+
+test('force_full runs every mobile and extension job and changes nothing when false', () => {
+  const mobileDoc = workflows['kilo-app-ci.yml'];
+  const extensionDoc = workflows['extension-ci.yml'];
+  for (const [doc, description] of [
+    [mobileDoc, 'Run the complete mobile suite without change-based narrowing'],
+    [extensionDoc, 'Run complete extension verification without change-based narrowing'],
+  ]) {
+    assert.deepEqual(doc.on.workflow_call.inputs.force_full, {
+      description,
+      required: false,
+      default: false,
+      type: 'boolean',
+    });
+  }
+  const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDirectory).filter(entry => /\.ya?ml$/.test(entry))) {
+    const doc = loadWorkflow(readFileSync(new URL(file, workflowDirectory), 'utf8'));
+    for (const job of Object.values(doc.jobs ?? {})) {
+      assert.equal(job.with?.force_full, undefined, 'no caller requests force_full yet');
+    }
+  }
+  const pullRequest = {
+    github: {
+      workflow: 'caller',
+      event_name: 'pull_request',
+      event: { pull_request: { number: 7 } },
+      run_id: 42,
+    },
+  };
+  for (const [doc, prefix] of [
+    [mobileDoc, 'mobile-full-'],
+    [extensionDoc, 'extension-full-'],
+  ]) {
+    assert.equal(renderGha(doc.concurrency.group, pullRequest), 'caller-7');
+    assert.equal(evaluateTemplate(doc.concurrency['cancel-in-progress'], pullRequest), true);
+    const forced = { ...pullRequest, inputs: { force_full: true } };
+    assert.equal(renderGha(doc.concurrency.group, forced), `${prefix}caller-42`);
+    assert.equal(evaluateTemplate(doc.concurrency['cancel-in-progress'], forced), false);
+  }
+  const ciDoc = workflows['ci.yml'];
+  for (const eventName of ['push', 'merge_group', 'pull_request']) {
+    const context = {
+      github: {
+        workflow: 'CI',
+        event_name: eventName,
+        event: { pull_request: { number: 7 } },
+        run_id: 42,
+      },
+    };
+    const suffix = eventName === 'pull_request' ? '7' : '42';
+    for (const doc of [mobileDoc, extensionDoc]) {
+      assert.equal(
+        renderGha(doc.concurrency.group, context),
+        `CI-${suffix}`,
+        `unforced group is today's string on ${eventName}`
+      );
+      assert.equal(
+        renderGha(doc.concurrency.group, { ...context, inputs: { force_full: false } }),
+        `CI-${suffix}`,
+        `explicitly false group is today's string on ${eventName}`
+      );
+    }
+    const forcedContext = { ...context, inputs: { force_full: true } };
+    const groups = [
+      renderGha(ciDoc.concurrency.group, context),
+      renderGha(mobileDoc.concurrency.group, forcedContext),
+      renderGha(extensionDoc.concurrency.group, forcedContext),
+    ];
+    assert.deepEqual(
+      groups,
+      [`CI-${suffix}`, 'mobile-full-CI-42', 'extension-full-CI-42'],
+      `forced groups are caller-qualified per workflow on ${eventName}`
+    );
+    assert.equal(new Set(groups).size, 3, `no concurrency collision on ${eventName}`);
+  }
+  const pushMain = {
+    github: {
+      event_name: 'push',
+      ref: 'refs/heads/main',
+      repository: 'Kilo-Org/cloud',
+      event: { pull_request: { number: 7 } },
+    },
+  };
+  for (const [doc, jobName] of [
+    [mobileDoc, 'mobile-changes'],
+    [extensionDoc, 'changes'],
+  ]) {
+    const reuse = doc.jobs[jobName].steps.find(step => step.id === 'main_reuse');
+    assert.equal(evaluateStepCondition(reuse.if, pushMain), true);
+    assert.equal(
+      evaluateStepCondition(reuse.if, { ...pushMain, inputs: { force_full: false } }),
+      true
+    );
+    assert.equal(
+      evaluateStepCondition(reuse.if, { ...pushMain, inputs: { force_full: true } }),
+      false
+    );
+  }
+  const forcedMobile = {
+    inputs: { force_full: true },
+    needs: {
+      'mobile-changes': {
+        outputs: { mobile: 'true', lint_only: 'false', trpc_only: 'false', catalogs: 'true' },
+      },
+      'prepare-trpc': { outputs: { types_changed: 'false' } },
+    },
+  };
+  for (const [name, job] of Object.entries(mobileDoc.jobs)) {
+    assert.equal(
+      evaluateStepCondition(job.if, forcedMobile),
+      true,
+      `mobile job ${name} runs under force_full`
+    );
+  }
+  const extensionChanges = extensionDoc.jobs.changes;
+  const emptyDetection = {
+    github: { event_name: 'push' },
+    steps: {
+      filter: { outputs: { extension: 'false', extension_e2e: 'false' } },
+      workspaces: { outputs: { extension: 'false' } },
+      cloud_agent_sdk_runtime: { outputs: { runtime: 'false' } },
+      base: { outputs: { base_sha: 'a'.repeat(40) } },
+    },
+  };
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension, emptyDetection), false);
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension_e2e, emptyDetection), false);
+  const forcedDetection = { ...emptyDetection, inputs: { force_full: true } };
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension, forcedDetection), true);
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension_e2e, forcedDetection), true);
+  const forcedExtension = {
+    inputs: { force_full: true },
+    needs: { changes: { outputs: { extension: 'true', extension_e2e: 'true' } } },
+  };
+  for (const [name, job] of Object.entries(extensionDoc.jobs)) {
+    assert.equal(
+      evaluateStepCondition(job.if, forcedExtension),
+      true,
+      `extension job ${name} runs under force_full`
+    );
+  }
+  const catalogs = mobileDoc.jobs['i18n-catalogs'];
+  for (const catalogsOut of ['true', 'false']) {
+    for (const mobileOut of ['true', 'false']) {
+      for (const trpcOnly of ['true', 'false']) {
+        const context = {
+          inputs: { force_full: false },
+          needs: {
+            'mobile-changes': {
+              outputs: { catalogs: catalogsOut, mobile: mobileOut, trpc_only: trpcOnly },
+            },
+          },
+        };
+        assert.equal(
+          evaluateStepCondition(catalogs.if, context),
+          catalogsOut === 'true' && (mobileOut !== 'true' || trpcOnly === 'true'),
+          `i18n-catalogs is unchanged without force_full for ${catalogsOut}/${mobileOut}/${trpcOnly}`
+        );
+      }
+    }
+  }
+  const selectionVars = { vars: { BLACKSMITH_TEST_SELECTION: '1' } };
+  assert.equal(
+    evaluateTemplate(mobileDoc.jobs['mobile-test'].env.BLACKSMITH_TEST_SELECTION, {
+      ...selectionVars,
+      ...pullRequest,
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+      inputs: { force_full: true },
+    }),
+    '0'
+  );
+  const verifyStep = extensionDoc.jobs.verify.steps.find(step =>
+    step.run?.includes('kilo-extension verify')
+  );
+  assert.equal(
+    evaluateTemplate(verifyStep.env.BLACKSMITH_TEST_SELECTION, {
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+      inputs: { force_full: true },
+    }),
+    '0'
+  );
+  assert.equal(
+    evaluateTemplate(verifyStep.env.BLACKSMITH_TEST_SELECTION, {
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+    }),
+    '1'
+  );
+  assert.deepEqual(mobileDoc.jobs['mobile-test'].strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
+});
+
+const isInfraStep = step =>
+  step.name === 'Fast warm checkout' ||
+  (step.uses ?? '').includes('checkout@') ||
+  (step.uses ?? '').startsWith('actions/setup-node@') ||
+  (step.uses ?? '').startsWith('pnpm/action-setup@') ||
+  step.uses === './.github/actions/pnpm-store';
+
+test('force_full skips every extension detection step and keeps false-case conditions', () => {
+  const steps = workflows['extension-ci.yml'].jobs.changes.steps;
+  const detection = steps.filter(step => !isInfraStep(step));
+  assert.deepEqual(
+    detection.map(step => step.id ?? step.name),
+    [
+      'main_reuse',
+      'base',
+      'filter_resources',
+      'filter_resources_retry',
+      'resources_base',
+      'Install root dependencies',
+      'filter',
+      'cloud_agent_sdk_runtime',
+      'workspaces',
+    ],
+    'every non-infrastructure step of the changes job is enumerated as detection'
+  );
+  const notReused = c => c.reused !== 'true';
+  const original = {
+    main_reuse: c => c.event === 'push',
+    base: notReused,
+    filter_resources: notReused,
+    filter_resources_retry: c => c.outcome === 'failure',
+    resources_base: notReused,
+    'Install root dependencies': c =>
+      notReused(c) &&
+      (c.resources === 'true' || c.retryResources === 'true' || c.manifests === 'true'),
+    filter: notReused,
+    cloud_agent_sdk_runtime: c => notReused(c) && c.e2e !== 'true',
+    workspaces: notReused,
+  };
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    for (const reused of ['true', 'false', '']) {
+      for (const outcome of ['failure', 'success']) {
+        for (const resources of ['true', 'false']) {
+          for (const manifests of ['true', 'false']) {
+            for (const e2e of ['true', 'false']) {
+              const combo = {
+                event,
+                reused,
+                outcome,
+                resources,
+                retryResources: resources,
+                manifests,
+                e2e,
+              };
+              const context = inputs => ({
+                ...(inputs ? { inputs } : {}),
+                github: {
+                  event_name: event,
+                  ref: 'refs/heads/main',
+                  repository: 'Kilo-Org/cloud',
+                },
+                steps: {
+                  main_reuse: { outputs: { reused } },
+                  filter_resources: { outcome, outputs: { resources } },
+                  filter_resources_retry: { outputs: { resources } },
+                  resources_base: { outputs: { manifests } },
+                  filter: { outputs: { extension_e2e: e2e } },
+                },
+              });
+              for (const step of detection) {
+                const key = step.id ?? step.name;
+                const label = `${key} on ${event} ${JSON.stringify({ reused, outcome, resources, manifests, e2e })}`;
+                assert.equal(
+                  evaluateStepCondition(step.if, context()),
+                  original[key](combo),
+                  `absent: ${label}`
+                );
+                assert.equal(
+                  evaluateStepCondition(step.if, context({ force_full: false })),
+                  original[key](combo),
+                  `false: ${label}`
+                );
+                assert.equal(
+                  evaluateStepCondition(step.if, context({ force_full: true })),
+                  false,
+                  `forced: ${label}`
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('force_full leaves only infrastructure before the mobile force block', () => {
+  const steps = workflows['kilo-app-ci.yml'].jobs['mobile-changes'].steps;
+  assert.deepEqual(
+    steps.map(step => step.id ?? step.name ?? step.uses),
+    [
+      'Fast warm checkout',
+      'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8',
+      'Setup Node',
+      'main_reuse',
+      'detect',
+    ],
+    'every mobile-changes step is enumerated'
+  );
+  for (const step of steps) {
+    if (step.id === 'detect') continue;
+    if (isInfraStep(step)) continue;
+    assert.equal(step.id, 'main_reuse');
+    assert.equal(
+      evaluateStepCondition(step.if, {
+        inputs: { force_full: true },
+        github: { event_name: 'push', ref: 'refs/heads/main', repository: 'Kilo-Org/cloud' },
+      }),
+      false,
+      'the only non-infrastructure step before detect is skipped under force_full'
+    );
+  }
+  const detect = steps.find(step => step.id === 'detect');
+  const forceAt = detect.run.indexOf('FORCE_FULL');
+  assert.ok(forceAt >= 0 && forceAt < detect.run.indexOf('MAIN_REUSED'));
+  assert.ok(forceAt < detect.run.indexOf('git '), 'the force block precedes any git work');
+  assert.ok(forceAt < detect.run.indexOf('node scripts'), 'the force block precedes any node work');
+});
+
+test('merge-gating jobs with no Docker, service or sudo need do not use a plain vendor runner', () => {
+  // A job in the required `test` fan-in that runs only on a plain vendor
+  // label makes the merge queue wait on the vendor's pickup queue. Jobs
+  // that cannot run in an own-pool container (no Docker, no sudo, no
+  // service containers, no toolchain the vendor image alone ships) stay
+  // on the vendor and are named here with the reason; every other fan-in
+  // job must select an own pool for trusted events. `uts-postgres` is not
+  // plain: its non-migration-gate rows already select the warm pool.
+  // `vercel-firewall-rules` has no runs-on: it calls a reusable workflow
+  // pinned to `@main`.
+  const vendorOnly = {
+    'browser-acl': 'check-browser-acl.sh runs Postgres with docker run (pgvector/pgvector:pg18)',
+    'ci-wiring':
+      'its suites exceeded the fast lane memory limit on the merge pool; to be moved after a memory measurement',
+    'mobile-diagram-host':
+      'Playwright Chromium system libraries can require apt through playwright install-deps, which needs sudo',
+    'mobile-ssh-rust':
+      'needs the Rust toolchain (rustup), which the organisation runner image does not ship',
+    'mobile-ssh-rust-integration': 'builds and runs Docker SSH fixture containers',
+    'sts-db-lease-postgres': 'uses GitHub service containers for Postgres 15 and 17',
+    'vercel-firewall-rules':
+      'reusable workflow pinned to @main so a PR branch cannot modify the OIDC-holding verifier',
+  };
+  // A memory exception names a job whose own steps carry no vendor-capability
+  // signal: its suites do not fit the small own-pool lane. It stays strict:
+  // the job must be named here and its reason must name memory.
+  const memoryVendorOnly = new Set(['ci-wiring']);
+  const plainVendor = [];
+  for (const id of ciJobs.test.needs) {
+    const job = ciJobs[id];
+    assert.ok(job, `test needs ${id}`);
+    if (job.uses) {
+      assert.ok(vendorOnly[id], `${id} is a reusable-workflow job named in the allow-list`);
+      continue;
+    }
+    const runsOn = String(job['runs-on'] ?? '');
+    const stepText = (job.steps ?? [])
+      .map(step => {
+        const run = String(step.run ?? '');
+        // A step that only invokes a repository script carries its Docker
+        // need in that script, so read the script it names.
+        const script = run.match(/(?:^|\s)(?:bash|sh)\s+([\w./-]+\.sh)\b/)?.[1];
+        if (!script) return run;
+        const url = new URL(`../${script}`, import.meta.url);
+        return existsSync(url) ? `${run}\n${readFileSync(url, 'utf8')}` : run;
+      })
+      .join('\n');
+    const needsVendorCapability =
+      job.services !== undefined || /\bdocker\b|\bsudo\b|install-deps|\brustup\b/.test(stepText);
+    if (/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(runsOn)) {
+      assert.ok(!vendorOnly[id], `${id} selects an own pool and leaves the allow-list`);
+      continue;
+    }
+    plainVendor.push(id);
+    assert.ok(
+      typeof vendorOnly[id] === 'string' && vendorOnly[id].length > 0,
+      `${id} uses a plain vendor runner; move it to an own pool or allow-list it with a reason`
+    );
+    assert.ok(
+      needsVendorCapability || (memoryVendorOnly.has(id) && /memory/.test(vendorOnly[id])),
+      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain, and it carries no memory exception`
+    );
+  }
+  assert.deepEqual(
+    plainVendor.sort(),
+    Object.keys(vendorOnly)
+      .filter(id => !ciJobs[id].uses)
+      .sort(),
+    'the vendor-only allow-list names exactly the plain-vendor fan-in jobs'
+  );
+});
+
+test('a run step before checkout does not inherit a working directory inside the repository', () => {
+  // A job-level `defaults.run.working-directory` inside the repository does
+  // not exist in the empty workspace a job starts with, so a `run` step
+  // that executes before a checkout populates the workspace (the warm
+  // checkout step itself included) fails to start at all. A checkout
+  // action step is not a `run` step and never had this failure, which is
+  // why the class appears only when a job gains the warm `run` checkout.
+  for (const [id, job] of Object.entries(ciJobs)) {
+    if (!/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(String(job['runs-on'] ?? ''))) continue;
+    const jobDefault = job.defaults?.run?.['working-directory'];
+    if (jobDefault === undefined || jobDefault === '${{ github.workspace }}') continue;
+    const steps = job.steps ?? [];
+    const populates = step =>
+      step.name === 'Fast warm checkout' || /checkout@/.test(String(step.uses ?? ''));
+    steps.forEach((step, index) => {
+      if (!step.run || steps.slice(0, index).some(populates)) return;
+      assert.equal(
+        step['working-directory'],
+        '${{ github.workspace }}',
+        `${id} step ${index} (${step.name ?? 'unnamed'}) runs before checkout and must not ` +
+          `inherit the job default working directory ${jobDefault}`
+      );
+    });
+  }
 });
 
 test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {

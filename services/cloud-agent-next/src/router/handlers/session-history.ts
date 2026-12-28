@@ -3,7 +3,10 @@ import {
   cloudAgentSessionIdSchema,
   toolPartDetailRequestSchema,
 } from '@kilocode/session-ingest-contracts';
-import { cloudAgentManagedProcedure, cloudAgentSessionHistoryHydrateProcedure } from '../auth.js';
+import {
+  cloudAgentToolDetailHydrateProcedure,
+  cloudAgentSessionHistoryHydrateProcedure,
+} from '../auth.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { canonicalOrganizationIdSchema, sameOrganizationId } from '../../shared/organization-id.js';
@@ -29,6 +32,42 @@ function historyTenant(ctx: TRPCContext, requestedOrganizationId: string | undef
   return expectedOrganizationId;
 }
 
+// Both reads can import stored history. Bind the input and stored session to the same
+// credential tenant, and restrict personal hydration to the current root.
+async function requireHistoryAccess(
+  ctx: TRPCContext,
+  input: { sessionId: string; organizationId?: string; kiloSessionId?: string }
+) {
+  const readerOrganizationId = ctx.utsSessionReaderOrganizationId;
+  const scopedPersonal =
+    ctx.utsSessionReaderUserId !== undefined && readerOrganizationId === undefined;
+  if (scopedPersonal && input.organizationId !== undefined) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+  if (
+    readerOrganizationId !== undefined &&
+    (input.organizationId === undefined ||
+      !sameOrganizationId(input.organizationId, readerOrganizationId))
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+  const access = await requireCurrentSessionAccess({
+    env: ctx.env,
+    kiloUserId: ctx.userId,
+    cloudAgentSessionId: input.sessionId,
+    validatedSessionAccess: ctx.validatedSessionAccess,
+    expectedOrganizationId: scopedPersonal ? null : historyTenant(ctx, input.organizationId),
+  });
+  if (
+    scopedPersonal &&
+    input.kiloSessionId !== undefined &&
+    input.kiloSessionId !== access.kiloSessionId
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+  return access;
+}
+
 export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
   .input(
     sessionHistoryPageInputSchema.omit({ expectedRootKiloSessionId: true }).extend({
@@ -37,37 +76,7 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
     })
   )
   .query(async ({ input, ctx }) => {
-    // Both reads may import stored history, so the session must match the caller's tenant: a
-    // scoped personal caller names none, an organization-bound scoped caller names exactly its
-    // credential organization, and a legacy bearer bound to an organization only reaches that
-    // organization's sessions. A scoped personal caller reads the root session only.
-    const readerOrganizationId = ctx.utsSessionReaderOrganizationId;
-    const scopedPersonal =
-      ctx.utsSessionReaderUserId !== undefined && readerOrganizationId === undefined;
-    if (scopedPersonal && input.organizationId !== undefined) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    }
-    if (
-      readerOrganizationId !== undefined &&
-      (input.organizationId === undefined ||
-        !sameOrganizationId(input.organizationId, readerOrganizationId))
-    ) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    }
-    const access = await requireCurrentSessionAccess({
-      env: ctx.env,
-      kiloUserId: ctx.userId,
-      cloudAgentSessionId: input.sessionId,
-      validatedSessionAccess: ctx.validatedSessionAccess,
-      expectedOrganizationId: scopedPersonal ? null : historyTenant(ctx, input.organizationId),
-    });
-    if (
-      scopedPersonal &&
-      input.kiloSessionId !== undefined &&
-      input.kiloSessionId !== access.kiloSessionId
-    ) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    }
+    const access = await requireHistoryAccess(ctx, input);
     if (input.cursor !== undefined) {
       let cursor: ReturnType<typeof decodeSessionHistoryCursor>;
       try {
@@ -119,7 +128,7 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
  * Complete stored details for one tool call shown as a preview. Authorized on
  * every read like a history page; a client's cached marker is only a lookup hint.
  */
-export const getSessionToolPartDetail = cloudAgentManagedProcedure
+export const getSessionToolPartDetail = cloudAgentToolDetailHydrateProcedure
   .input(
     toolPartDetailRequestSchema
       .extend({
@@ -129,13 +138,7 @@ export const getSessionToolPartDetail = cloudAgentManagedProcedure
       .strict()
   )
   .query(async ({ input, ctx }) => {
-    const access = await requireCurrentSessionAccess({
-      env: ctx.env,
-      kiloUserId: ctx.userId,
-      cloudAgentSessionId: input.sessionId,
-      validatedSessionAccess: ctx.validatedSessionAccess,
-      expectedOrganizationId: historyTenant(ctx, input.organizationId),
-    });
+    const access = await requireHistoryAccess(ctx, input);
     let detail: ToolPartDetail | null;
     try {
       // Stored JSON values do not narrow through the RPC stub's serializable types.

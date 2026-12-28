@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Anaran'ny deployment",
       "addMapping": "Ampio fampifandraisana",
-      "removeMapping": "Esory ny fampifandraisana {{number}}"
+      "removeMapping": "Esory ny fampifandraisana {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Miverina amin'ny kireditra Kilo",
+        "descriptionEnabled": "Ny fangatahana tsy zakon'ny fanalahidin'ny BYOK an'ny fikambanana, ny fifandraisana ChatGPT an'ny mpikambana na ny rohy Claude (voafetra ny tahan'ny fangatahana, lany ny kota, na tsy mandeha) dia manohy amin'ny mpanome tolotra manokana an'ny Kilo ary ampangaina amin'ny kireditra Kilo an'ny fikambanana.",
+        "descriptionDisabled": "Ny fangatahana tsy zakon'ny fanalahidin'ny BYOK an'ny fikambanana, ny fifandraisana ChatGPT an'ny mpikambana na ny rohy Claude (voafetra ny tahan'ny fangatahana, lany ny kota, na tsy mandeha) dia mifarana amin'ny fahadisoana kosa. Tsy ampiasaina mihitsy amin'izy ireo ny kireditra Kilo an'ny fikambanana.",
+        "scopeNote": "Ny fangatahana ho an'ny maodely tsy manana lalana BYOK, na izay tsy mifandray na tsy mandeha avokoa ny fanalahidiny sy ny fifandraisany, dia mampiasa kireditra Kilo mandrakariva. Ny maodely Auto dia miverina amin'ny kireditra Kilo mandrakariva.",
+        "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ity fandrindrana ity.",
+        "loadFailed": "Tsy voaray ity fandrindrana ity."
+      }
     },
     "dataExport": {
       "title": "Ny angonao",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Sandbox lehibe",
       "earlierActivity": "Hetsika teo aloha",
       "now": "izao",
-      "loadFailed": "Tsy nety nampidirina ny saran'ny Compute."
+      "loadFailed": "Tsy nety nampidirina ny saran'ny Compute.",
+      "noCharge": "Tsy misy sara",
+      "additionalUncharged": "Nihazakazaka tsy misy sara ny Compute fanampiny."
     },
     "preview": {
       "title": "Sokafy ny topi-maso",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Tapaho ny fifandraisana rehetra",
       "sessions": "Session SSH"
     }
+  },
+  "support": {
+    "title": "Fanohanana",
+    "helpDescription": "Mila fanampiana ve ianao, manana fangatahana endri-javatra, sa te hiresaka? Mandefasa mailaka aminay ary hamaly anao izahay.",
+    "email": "Fanohanana amin'ny mailaka",
+    "emailAddress": "Mifandraisa aminay amin'ny {{email}}",
+    "installTitle": "Apetraho ny Kilo",
+    "desktop": "Alaivo ny Kilo Desktop",
+    "desktopSubtitle": "Azo alaina maimaim-poana ho an'ny macOS, Windows, ary Linux.",
+    "vscode": "Fanitarana VS Code",
+    "vscodeSubtitle": "Apetraho ny fanitarana Kilo Code avy ao amin'ny marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
+    "cliSubtitle": "Apetraho ny Kilo CLI.",
+    "allOptions": "Jereo ny safidy fametrahana rehetra"
   }
 }

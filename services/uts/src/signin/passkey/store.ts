@@ -9,8 +9,8 @@ import {
   browserSessionTouchInterval,
   recentSignInInterval,
   recentSignInSql,
-  subjectNotRevoked,
 } from '../../bff/session-queries';
+import { browserSessionLivenessSql } from '../../subjects/predicates';
 import { browserSessionProofMatches, type OrgAuthority } from '../../sso-authority/ports';
 import { orgAuthorityUnavailable } from '../../subjects/selected-sso';
 import {
@@ -63,15 +63,19 @@ const sessionRefresh = sql<boolean>`${browserSessions.lastSeenAt} < now() - ${br
 const c = webauthnChallenges;
 const p = passkeyCredentials;
 
-function liveBrowserSessionWhere(tx: UtsDb, tokenHash: Uint8Array) {
+function liveBrowserSessionWhere(tokenHash: Uint8Array) {
   const b = browserSessions;
   return and(
     eq(b.tokenHash, bytes(tokenHash)),
-    eq(b.status, 'active'),
     eq(accounts.status, 'active'),
-    gt(b.idleExpiresAt, now),
-    gt(b.expiresAt, now),
-    subjectNotRevoked(tx, b.accountId, b.createdAt)
+    browserSessionLivenessSql({
+      status: b.status,
+      idleExpiresAt: b.idleExpiresAt,
+      expiresAt: b.expiresAt,
+      accountId: b.accountId,
+      issuedAt: b.createdAt,
+      accountRevokedBefore: accounts.revokedBefore,
+    })
   );
 }
 
@@ -120,7 +124,7 @@ export async function liveBrowserSession(
     })
     .from(b)
     .innerJoin(accounts, eq(accounts.id, b.accountId))
-    .where(liveBrowserSessionWhere(tx, tokenHash));
+    .where(liveBrowserSessionWhere(tokenHash));
   // A caller that already holds `lockAccount` re-reads with the session row locked FOR SHARE,
   // so a sign-out (which updates only `browser_sessions`) serializes against its writes:
   // accounts first, then the session row, matching the session-end order, so no cycle. The
@@ -397,7 +401,7 @@ export async function readAssertion(
         eq(p.accountId, c.accountId)
       )
     )
-    .where(liveBrowserSessionWhere(tx, input.sessionTokenHash));
+    .where(liveBrowserSessionWhere(input.sessionTokenHash));
   if (!row || !sessionSsoLive(row, sessionSso))
     return {
       outcome: input.expectedSessionId !== undefined ? 'session_mismatch' : 'unknown_challenge',

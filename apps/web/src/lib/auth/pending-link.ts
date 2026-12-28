@@ -129,13 +129,28 @@ export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
   await db.execute(sql`
     DELETE FROM ${uts_auth_import_handoffs} WHERE id IN (
       SELECT h.id FROM ${uts_auth_import_handoffs} AS h
-      WHERE h.expires_at <= now() AND h.settlement IS NULL AND (h.receipt_at IS NULL OR EXISTS (
-        SELECT 1 FROM ${uts_auth_import_handoffs} AS newer
-        WHERE newer.expires_at <= now() AND newer.receipt_provider = h.receipt_provider
-          AND newer.receipt_method = h.receipt_method
-          AND (newer.receipt_at, newer.id) > (h.receipt_at, h.id)
-      ))
+      WHERE h.expires_at <= now() AND h.settlement IS NULL AND h.receipt_at IS NULL
       ORDER BY h.expires_at LIMIT 128
+    ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.receipt_at} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
+  `);
+  await db.execute(sql`
+    DELETE FROM ${uts_auth_import_handoffs} WHERE id IN (
+      SELECT candidate.id FROM (
+        SELECT ranked.id, ranked.expires_at FROM (
+          SELECT h.id, h.expires_at,
+            row_number() OVER (
+              PARTITION BY h.receipt_provider, h.receipt_method
+              ORDER BY h.receipt_at DESC, h.id DESC
+            ) AS rn
+          FROM ${uts_auth_import_handoffs} AS h
+          WHERE h.expires_at <= now() AND h.receipt_at IS NOT NULL
+            AND h.receipt_provider IS NOT NULL AND h.receipt_method IS NOT NULL
+        ) AS ranked
+        WHERE ranked.rn > 1
+      ) AS candidate
+      JOIN ${uts_auth_import_handoffs} AS target_row ON target_row.id = candidate.id
+      WHERE target_row.settlement IS NULL
+      ORDER BY candidate.expires_at LIMIT 128
     ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
   `);
 

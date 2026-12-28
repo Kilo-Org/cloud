@@ -496,11 +496,15 @@ export function signUpCardPage(view: {
     view.siteKey === null
       ? ''
       : turnstileWidget(view.siteKey, 'interaction-only', TURNSTILE_CREATE_ACTION);
+  const chatGptNote =
+    view.provider === 'openai'
+      ? `<p class="hint">You can't use this ChatGPT account with a different Kilo account later.</p>\n`
+      : '';
   return render(
     'Create your Kilo account',
     'signup',
     `${notice}<p>Create your Kilo account with <strong>${escapeHtml(provider)}</strong> as ${escapeHtml(maskedAddress(view.email))}.</p>
-<form method="post" action="${UTS_SIGNUP_PATH}" id="signup-form" data-turnstile="required">
+${chatGptNote}<form method="post" action="${UTS_SIGNUP_PATH}" id="signup-form" data-turnstile="required">
 <input type="hidden" name="id" value="${escapeHtml(view.id)}">
 ${widget}<button type="submit">Create account and continue</button>
 </form>

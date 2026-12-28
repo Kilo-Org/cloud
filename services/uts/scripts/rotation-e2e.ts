@@ -51,7 +51,7 @@ import {
 } from '../src/rotation/config';
 import { LOGIN_SEED_NAMES } from '../src/rotation/secrets';
 import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
-import { openE2eStore } from './e2e-store';
+import { E2E_HYPERDRIVE_LOGINS, e2eHyperdriveEnv, openE2eStore } from './e2e-store';
 
 const PORT = z.coerce
   .number()
@@ -414,12 +414,12 @@ async function main(): Promise<void> {
       '--env-file',
       envFile,
     ],
-    env: {
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: localUrl('uts_app_a'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: localUrl('uts_pat_a'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA:
-        localUrl('uts_reader_a'),
-    },
+    env: e2eHyperdriveEnv({
+      app: localUrl(E2E_HYPERDRIVE_LOGINS.app),
+      pat: localUrl(E2E_HYPERDRIVE_LOGINS.pat),
+      reader: localUrl(E2E_HYPERDRIVE_LOGINS.reader),
+      import: store.urls.import,
+    }),
     workDir: WORK,
     logFile,
     lines: logLines,

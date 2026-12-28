@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import { ByokKiloCreditsFallbackCard } from '@/components/account/byok-kilo-credits-fallback-card';
 import { type ProviderKey, ProviderKeyRow } from '@/components/account/provider-key-row';
 import { EmptyState } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
@@ -27,6 +28,7 @@ import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
+  canEditKiloCreditsFallback,
   providerKeyAddHref,
   providerKeyNewHref,
   providerKeyPermissions,
@@ -698,6 +700,12 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
           <Text variant="muted">{t('profile.providerKeys.viewOnly')}</Text>
         ) : null}
         <View className={BODY_BAND_CLASS}>{body}</View>
+        {scope.kind === 'organization' ? (
+          <ByokKiloCreditsFallbackCard
+            organizationId={scope.organizationId}
+            canEdit={canEditKiloCreditsFallback(role)}
+          />
+        ) : null}
       </TabScreenScrollView>
       {dialog}
     </View>

@@ -98,6 +98,7 @@ function row(overrides: Partial<CaseResultRow> = {}): CaseResultRow {
     rep: 0,
     timed_out: 0,
     prompt_revision: 2,
+    copied_from_prior: null,
     ...overrides,
   };
 }
@@ -177,12 +178,14 @@ describe('profile attempt classification', () => {
 });
 
 describe('stored measurement signatures', () => {
-  it('covers every copied case_results column', () => {
+  it('covers every copied case_results column and excludes the provenance marker', () => {
     const identity = new Set(['run_id', 'model', 'variant', 'case_id', 'rep']);
     const columns = Object.keys(getTableColumns(caseResults))
-      .filter(column => !identity.has(column))
+      .filter(column => !identity.has(column) && column !== 'copied_from_prior')
       .sort();
     expect(columns).toEqual([...COPIED_CASE_RESULT_COLUMNS].sort());
+    expect(Object.keys(getTableColumns(caseResults))).toContain('copied_from_prior');
+    expect(COPIED_CASE_RESULT_COLUMNS).not.toContain('copied_from_prior');
   });
 });
 
@@ -258,8 +261,8 @@ describe('profile failure history (production migrations and real SQLite)', () =
           cost_usd, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, error,
           fallback_reason, route_hit, retried, exit_code, output_prefix, event_count,
           last_event_types, tool_calls, tool_names, step_count, final_finish_reason, rep,
-          timed_out, prompt_revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          timed_out, prompt_revision, copied_from_prior)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         result.run_id,
@@ -288,7 +291,8 @@ describe('profile failure history (production migrations and real SQLite)', () =
         result.final_finish_reason,
         result.rep,
         result.timed_out,
-        result.prompt_revision
+        result.prompt_revision,
+        result.copied_from_prior
       );
   }
 
@@ -998,6 +1002,74 @@ describe('profile failure history (production migrations and real SQLite)', () =
       attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
     });
     expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 3, copiedValid: 0 });
+  });
+
+  it('derives copied slots in memory from marked rows without another history read', async () => {
+    insertRun('source', iso(T0), 'completed');
+    insertResult('source', { latency_ms: 7 });
+    insertRun('copy', iso(T0 + HOUR));
+    await reuseDeciderCaseResults(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      entries: [{ model: MODEL, variant: null }],
+      minimumRevisions: {},
+    });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const snapshot = await getCaseResultsWithCopiedSlots(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+    });
+    expect(snapshot.rows[0]?.copied_from_prior).toBe(1);
+    const before = probe.statements.length;
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'copy',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: snapshot.rows,
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(probe.statements.slice(before).filter(sql => sql.includes('case_results'))).toHaveLength(
+      0
+    );
+    expect(settled[0]).toMatchObject({
+      outcome: 'skip',
+      reason: 'copied_only',
+      freshValid: 0,
+      copiedValid: 1,
+    });
+  });
+
+  it('trusts a fresh marker even when the measurement matches a prior run', async () => {
+    insertRun('prior', iso(T0), 'completed');
+    insertResult('prior', { latency_ms: 7 });
+    insertRun('current', iso(T0 + HOUR));
+    claimProfile('current');
+    // Same measurement content as the prior run, but explicitly freshly measured.
+    insertResult('current', { latency_ms: 7, copied_from_prior: 0 });
+
+    const probe = captureStatements();
+    db = probe.db;
+    const before = probe.statements.length;
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'current',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [row({ run_id: 'current', latency_ms: 7, copied_from_prior: 0 })],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
+    });
+    expect(probe.statements.slice(before).filter(sql => sql.includes('case_results'))).toHaveLength(
+      0
+    );
+    expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
   });
 
   it('reads no history at all when no attempt produced a valid row', async () => {

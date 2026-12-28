@@ -440,7 +440,15 @@
       "mappingGatewayModel": "slug ម៉ូដែល Gateway",
       "mappingCustomModel": "ឈ្មោះ deployment",
       "addMapping": "បន្ថែមការផ្គូផ្គង",
-      "removeMapping": "ដកការផ្គូផ្គង {{number}} ចេញ"
+      "removeMapping": "ដកការផ្គូផ្គង {{number}} ចេញ",
+      "kiloCreditsFallback": {
+        "title": "ត្រឡប់ទៅប្រើឥណទាន Kilo",
+        "descriptionEnabled": "សំណើដែលមិនអាចបម្រើបានដោយសោ BYOK របស់អង្គការ ការភ្ជាប់ ChatGPT របស់សមាជិក ឬតំណ Claude (ដែលជាប់កំណត់អត្រា អស់កូតា ឬកំពុងបរាជ័យ) នឹងបន្តលើអ្នកផ្តល់សេវាផ្ទាល់ខ្លួនរបស់ Kilo ហើយត្រូវបានគិតថ្លៃទៅឥណទាន Kilo របស់អង្គការ។",
+        "descriptionDisabled": "សំណើដែលមិនអាចបម្រើបានដោយសោ BYOK របស់អង្គការ ការភ្ជាប់ ChatGPT របស់សមាជិក ឬតំណ Claude (ដែលជាប់កំណត់អត្រា អស់កូតា ឬកំពុងបរាជ័យ) នឹងបរាជ័យជាមួយកំហុសជំនួសវិញ។ ឥណទាន Kilo របស់អង្គការមិនត្រូវបានប្រើសម្រាប់ពួកវាឡើយ។",
+        "scopeNote": "សំណើសម្រាប់ម៉ូដែលដែលគ្មានផ្លូវ BYOK ឬដែលសោ និងការភ្ជាប់របស់វាត្រូវបានផ្តាច់ ឬបិទទាំងអស់ តែងតែប្រើឥណទាន Kilo។ ម៉ូដែលស្វ័យប្រវត្តិតែងតែត្រឡប់ទៅប្រើឥណទាន Kilo។",
+        "readOnly": "មានតែម្ចាស់អង្គការ និងអ្នកគ្រប់គ្រងប៉ុណ្ណោះដែលអាចផ្លាស់ប្តូរការកំណត់នេះបាន។",
+        "loadFailed": "មិនអាចផ្ទុកការកំណត់នេះបានទេ។"
+      }
     },
     "dataExport": {
       "title": "ទិន្នន័យរបស់អ្នក",
@@ -4981,7 +4989,9 @@
       "largeSandbox": "Sandbox ធំ",
       "earlierActivity": "សកម្មភាពមុនៗ",
       "now": "ឥឡូវនេះ",
-      "loadFailed": "មិនអាចផ្ទុកថ្លៃ Compute បានទេ។"
+      "loadFailed": "មិនអាចផ្ទុកថ្លៃ Compute បានទេ។",
+      "noCharge": "មិនគិតថ្លៃ",
+      "additionalUncharged": "Compute បន្ថែមបានដំណើរការដោយមិនគិតថ្លៃ។"
     },
     "preview": {
       "title": "បើកការមើលជាមុន",
@@ -5595,5 +5605,20 @@
       "disconnectAll": "ផ្ដាច់ការតភ្ជាប់ទាំងអស់",
       "sessions": "សេសសុន SSH"
     }
+  },
+  "support": {
+    "title": "គាំទ្រ",
+    "helpDescription": "ត្រូវការជំនួយ មានសំណើមុខងារ ឬចង់ជជែក? ផ្ញើអ៊ីមែលមកយើង ហើយយើងនឹងឆ្លើយតបទៅអ្នកវិញ។",
+    "email": "គាំទ្រតាមអ៊ីមែល",
+    "emailAddress": "ទាក់ទងយើងតាម {{email}}",
+    "installTitle": "ដំឡើង Kilo",
+    "desktop": "ទាញយក Kilo Desktop",
+    "desktopSubtitle": "ទាញយកដោយឥតគិតថ្លៃសម្រាប់ macOS, Windows និង Linux។",
+    "vscode": "ផ្នែកបន្ថែម VS Code",
+    "vscodeSubtitle": "ដំឡើងផ្នែកបន្ថែម Kilo Code ពីផ្សារទំនើប។",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "ដំឡើងកម្មវិធីបន្ថែម Kilo Code សម្រាប់ JetBrains IDEs។",
+    "cliSubtitle": "ដំឡើង Kilo CLI។",
+    "allOptions": "មើលជម្រើសដំឡើងទាំងអស់"
   }
 }

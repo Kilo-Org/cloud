@@ -23,6 +23,7 @@ import {
   credentialRemovalFences,
   deviceSessions,
   emailCodes,
+  EMAIL_CODE_OPEN_STATUSES,
   EMAIL_SIGN_IN_PURPOSES,
   gatePasses,
   orgBotKeys,
@@ -39,11 +40,15 @@ import {
 } from '../db/schema';
 import { oidcTrustPolicies } from '../db/tables';
 import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
-import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
+import { credentialFeedExpiry, grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
-import { writeSubjectRevocationCutoff } from './revocation-cutoff';
+import {
+  DELETED_ACCOUNT_REVOCATION_RETENTION_MINUTES,
+  SUBJECT_REVOCATION_RETENTION_MINUTES,
+  writeSubjectRevocationCutoff,
+} from './revocation-cutoff';
 import {
   revokeServiceAccountBotKeys,
   revokeServiceAccountCredentials,
@@ -100,14 +105,16 @@ async function newFeedEntriesOfTransaction(
  */
 export const SSF_SIGNAL = { workload: 'ssf', reason: 'ssf_signal', actor: 'system:ssf' } as const;
 
+export const SSF_SESSION_OPERATIONS = ['end-browser-sessions', 'end-device-sessions'] as const;
+export const SSF_REVOKE_OPERATIONS = ['revoke'] as const;
+const SSF_OPERATIONS: ReadonlySet<string> = new Set([
+  ...SSF_REVOKE_OPERATIONS,
+  ...SSF_SESSION_OPERATIONS,
+]);
+
 export function operationAllowed({ workload, operation, reason }: OperationInput): boolean {
   if (workload !== SSF_SIGNAL.workload) return reasonAllowed(operation, reason);
-  return (
-    reason === SSF_SIGNAL.reason &&
-    (operation === 'revoke' ||
-      operation === 'end-browser-sessions' ||
-      operation === 'end-device-sessions')
-  );
+  return reason === SSF_SIGNAL.reason && SSF_OPERATIONS.has(operation);
 }
 
 const now = sql`now()`;
@@ -267,7 +274,7 @@ export async function revokePats(
   if (ended.length)
     await tx.execute(
       sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-    SELECT 'pat', id, now() + interval '15 minutes'
+    SELECT 'pat', id, ${credentialFeedExpiry}
     FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
     ON CONFLICT (kind, subject_id) DO NOTHING`
     );
@@ -484,7 +491,7 @@ export async function consumeSignInEmailCodesForAddresses(tx: UtsDb, addresses: 
     .where(
       and(
         inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
-        inArray(c.status, ['pending', 'exhausted']),
+        inArray(c.status, EMAIL_CODE_OPEN_STATUSES),
         inArray(c.email, [...addresses])
       )
     );
@@ -519,7 +526,7 @@ async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
     .where(
       and(
         inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
-        inArray(c.status, ['pending', 'exhausted']),
+        inArray(c.status, EMAIL_CODE_OPEN_STATUSES),
         sql`${c.email} IN (
           SELECT ${m.verifiedEmail} FROM ${m}
           WHERE ${m.accountId} = ${subject} AND ${m.provider} = 'email'
@@ -685,7 +692,7 @@ export async function revokeEverything(
       FROM unnest(${sql.param(thirdPartyFeedIds)}::text[]) AS ids(id)`);
   if (patIds.length !== 0)
     feedParts.push(sql`
-      SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
+      SELECT 'pat'::uts.revocation_kind, id, ${credentialFeedExpiry}
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)`);
   if (workflowGrantIds.length !== 0)
     feedParts.push(sql`
@@ -742,7 +749,7 @@ export async function revokeForMirrorNarrowing(
     tx,
     input.subject,
     operation.reason,
-    70,
+    SUBJECT_REVOCATION_RETENTION_MINUTES,
     { environment: input.environment },
     'conservative'
   );
@@ -883,7 +890,7 @@ async function applyUnheld(
         // 70-minute blocked_account row, because guard_revocation_progress forbids publishing
         // unblocked_account without an active uts.accounts row; subject cutoff immediately revokes
         // all existing tokens while allowing post-unblock tokens with newer iat to verify cleanly.
-        await writeSubjectRevocationCutoff(tx, subject, 70);
+        await writeSubjectRevocationCutoff(tx, subject, SUBJECT_REVOCATION_RETENTION_MINUTES);
         await audit(tx, input, 'subject.tombstoned', 3001, 99, {
           operation: dbOperation,
           ...(creds === null
@@ -938,7 +945,7 @@ async function applyUnheld(
           .where(target);
         await tx.execute(sql`
           INSERT INTO ${r} (kind, subject_id, feed_expires_at)
-          VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
+          VALUES ('unblocked_account', ${subject}, ${grantFeedExpiry})
           ON CONFLICT (kind, subject_id) DO UPDATE SET
             revoked_at = now(), feed_expires_at = excluded.feed_expires_at
         `);
@@ -964,7 +971,9 @@ async function applyUnheld(
             : deleting
               ? 'account_deleted'
               : 'account_recovery';
-        const keep = deleting ? 1440 : 70;
+        const keep = deleting
+          ? DELETED_ACCOUNT_REVOCATION_RETENTION_MINUTES
+          : SUBJECT_REVOCATION_RETENTION_MINUTES;
         counts = await revokeEverything(
           tx,
           subject,
@@ -1009,7 +1018,7 @@ async function applyUnheld(
       classUid = 3002;
       activityId = 2;
       if (reason === SSF_SIGNAL.reason) {
-        await writeSubjectRevocationCutoff(tx, subject, 70);
+        await writeSubjectRevocationCutoff(tx, subject, SUBJECT_REVOCATION_RETENTION_MINUTES);
         const ended = await endDeviceGrantsOf(tx, subject, 'session_ended', feedMode, 'all');
         const thirdPartyFamilies = (
           await revokeThirdPartyFamilies(

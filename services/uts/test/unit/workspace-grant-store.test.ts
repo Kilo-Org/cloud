@@ -200,6 +200,9 @@ function resolveSelect(
     const revoked =
       fieldSql.revoked?.includes('worktree_runtime_grant_revocations') === true &&
       state.worktreeRetired;
+    const retired =
+      fieldSql.retired?.includes('workspace_sidebar_grant_revocations') === true &&
+      state.sidebarRetired;
     if (tables.includes('worktree_runtime_grants')) {
       const row = state.worktreeStored;
       if (row === undefined) return [];
@@ -223,6 +226,7 @@ function resolveSelect(
           admissionMatches: sidebarAdmissionMatches(row),
           ssoConnectionId: browser.ssoConnectionId,
           ssoOrganizationId: browser.ssoOrganizationId,
+          retired,
           revoked,
           fenced,
         },
@@ -1226,7 +1230,7 @@ describe('sidebarGrant query and admission optimization', () => {
     expect(fenceIndex).toBeGreaterThan(lockIndex);
   });
 
-  it('revokes a live sidebar grant with a single returning update and no fallback select', async () => {
+  it('revokes a live sidebar grant by ending it and writing a tombstone with no fallback select', async () => {
     const source = { id: crypto.randomUUID(), issuedAt, kid };
     state.source = source;
     const { parent } = sidebarFixture();
@@ -1237,7 +1241,8 @@ describe('sidebarGrant query and admission optimization', () => {
     ).toBeNull();
     expect(countQueries('select', 'workspace_sidebar_grants')).toBe(0);
     expect(state.sidebarUpdateCalls).toBe(1);
-    expect(countQueries('insert', 'workspace_sidebar_grant_revocations')).toBe(0);
+    expect(countQueries('insert', 'workspace_sidebar_grant_revocations')).toBe(1);
+    expect(state.sidebarRetired).toBe(true);
     expect((state.sidebarStored as Row).endedAt).toBe('ended-at');
     const lock = state.queries.find(
       query => query.kind === 'execute' && query.sqlText.includes('workspace_sidebar_grant:')
@@ -1262,6 +1267,43 @@ describe('sidebarGrant query and admission optimization', () => {
     expect(countQueries('select', 'workspace_sidebar_grants')).toBe(0);
     expect(countQueries('insert', 'workspace_sidebar_grant_revocations')).toBe(1);
     expect(state.sidebarRetired).toBe(true);
+  });
+
+  it('refuses status, derive, and verify from the tombstone table without relying on ended_at', async () => {
+    const source = { id: crypto.randomUUID(), issuedAt, kid };
+    state.source = source;
+    state.browserRow = browserRow();
+    state.sidebarRetired = true;
+    const { parent } = sidebarFixture();
+    state.sidebarStored = sidebarStored({ parent, endedAt: null });
+
+    expect(
+      await sidebarGrant(store, environment, { action: 'status', parent }, undefined, null)
+    ).toEqual({ allowed: false });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'derive', parent, operation: { type: 'list' } },
+        undefined,
+        null
+      )
+    ).toBeNull();
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'verify', parent, operation: { type: 'list' }, proof: 'proof' },
+        undefined,
+        null,
+        kid,
+        Math.floor(issuedAt.getTime() / 1000) + 30
+      )
+    ).toBeNull();
+    const rowSelect = state.queries.find(
+      query => query.kind === 'select' && query.table === 'workspace_sidebar_grants'
+    );
+    expect(rowSelect?.sqlText).toContain('workspace_sidebar_grant_revocations');
   });
 
   it('honors personal-domain SSO mode on personal worktree and sidebar grants (observe allows with telemetry, enforce blocks)', async () => {

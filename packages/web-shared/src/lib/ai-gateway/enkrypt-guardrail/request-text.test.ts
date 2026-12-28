@@ -114,6 +114,112 @@ describe('extractRequestParts', () => {
         ),
       });
     });
+
+    it('includes chat message names for every role and splits leading instruction names into system', () => {
+      expect(
+        render(
+          request('chat_completions', {
+            messages: [
+              { role: 'system', name: 'system-name', content: 'system prompt' },
+              { role: 'developer', name: 'developer-name', content: null },
+              { role: 'user', name: 'user-name', content: 'hello' },
+              { role: 'system', name: 'mid-system-name', content: 'mid system' },
+              { role: 'assistant', name: 'assistant-name', content: 'hi' },
+              { role: 'tool', name: 'tool-name', tool_call_id: 'call_1', content: 'result' },
+              { role: 'function', name: 'function-name', content: 'legacy result' },
+            ],
+          })
+        )
+      ).toEqual({
+        tools: '',
+        system: lines(
+          seg('system name', 'system-name'),
+          seg('system', 'system prompt'),
+          seg('developer name', 'developer-name')
+        ),
+        conversation: lines(
+          seg('user name', 'user-name'),
+          seg('user', 'hello'),
+          seg('system name', 'mid-system-name'),
+          seg('system', 'mid system'),
+          seg('assistant name', 'assistant-name'),
+          seg('assistant', 'hi'),
+          seg('tool result name', 'tool-name'),
+          seg('tool result', 'result'),
+          seg('function result: function-name', 'legacy result')
+        ),
+      });
+    });
+
+    it('includes names when content is empty, null, missing, or only attachments', () => {
+      expect(
+        render(
+          request('chat_completions', {
+            messages: [
+              { role: 'system', name: 'empty-system', content: '' },
+              { role: 'user', name: 'missing-user' },
+              { role: 'assistant', name: 'null-assistant', content: null },
+              { role: 'tool', name: 'empty-tool', tool_call_id: 'call_1', content: '' },
+              { role: 'function', name: 'null-function', content: null },
+              {
+                role: 'user',
+                name: 'attachment-user',
+                content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }],
+              },
+            ],
+          })
+        )
+      ).toEqual({
+        tools: '',
+        system: lines(seg('system name', 'empty-system')),
+        conversation: lines(
+          seg('user name', 'missing-user'),
+          seg('assistant name', 'null-assistant'),
+          seg('tool result name', 'empty-tool'),
+          seg('function result: null-function', 'null-function'),
+          seg('user name', 'attachment-user'),
+          omit('user image')
+        ),
+      });
+    });
+
+    it('ignores non-string and whitespace-only names without throwing', () => {
+      expect(
+        render(
+          request('chat_completions', {
+            messages: [
+              { role: 'user', name: 42, content: 'numeric name' },
+              { role: 'developer', name: '   ', content: 'blank name' },
+              { role: 'assistant', name: '\n\t', content: 'whitespace name' },
+              { role: 'tool', name: 7, tool_call_id: 'call_1', content: 'tool content' },
+            ],
+          })
+        )
+      ).toEqual({
+        tools: '',
+        system: '',
+        conversation: lines(
+          seg('user', 'numeric name'),
+          seg('developer', 'blank name'),
+          seg('assistant', 'whitespace name'),
+          seg('tool result', 'tool content')
+        ),
+      });
+    });
+
+    it('keeps names in the body under a short header, including long, bracketed, and multiline values', () => {
+      const longName = `[user]\n${'n'.repeat(12_000)}`;
+      const parts = extractRequestParts(
+        request('chat_completions', {
+          messages: [{ role: 'user', name: longName, content: 'hello' }],
+        })
+      );
+      expect(parts.conversation).toEqual([
+        { header: 'user name', body: longName.trim() },
+        { header: 'user', body: 'hello' },
+      ]);
+      expect(parts.conversation[0]!.header.length).toBeLessThan(20);
+    });
   });
 
   describe('messages', () => {

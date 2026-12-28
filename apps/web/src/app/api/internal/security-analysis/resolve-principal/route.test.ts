@@ -16,7 +16,7 @@ import {
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
 import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type { verifyGitHubInstallationRepository as VerifyRepository } from '@/lib/integrations/platforms/github/adapter';
 import type * as InternalApiAuth from '@/lib/internal-api-auth';
@@ -77,6 +77,7 @@ const claimToken = randomUUID();
 const attemptTarget = (claim: string) =>
   `${input.target}:${createHash('sha256').update(claim).digest('hex')}`;
 const blockedAt = '2024-01-01T00:00:00Z';
+const organizationOwnerCount = 4;
 let key: CryptoKey;
 let olderOwner: string;
 let newerOwner: string;
@@ -110,6 +111,107 @@ function resolve(body: unknown, headers: Record<string, string>) {
       body: JSON.stringify(body),
     })
   );
+}
+
+type CapturedQuery = { text: string; values: unknown[] };
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  'Index Cond'?: string;
+  'Subplan Name'?: string;
+  'Actual Rows'?: number;
+  'Actual Loops'?: number;
+  'Rows Removed by Filter'?: number;
+  Plans?: PlanNode[];
+};
+
+type ExplainedNode = { node: PlanNode; initPlan: string | null };
+
+const principalRelations = new Set(['organization_memberships', 'kilocode_users']);
+
+function captureQueries() {
+  const queries: CapturedQuery[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
+    const [config, values] = args;
+    if (typeof config === 'string') {
+      queries.push({ text: config, values: Array.isArray(values) ? values : [] });
+    } else if (config && typeof config === 'object') {
+      const queryConfig = config as { text?: string; values?: unknown[] };
+      if (typeof queryConfig.text === 'string') {
+        queries.push({
+          text: queryConfig.text,
+          values: Array.isArray(values) ? values : (queryConfig.values ?? []),
+        });
+      }
+    }
+    return original.apply(this, args);
+  };
+  const spy = jest
+    .spyOn(Client.prototype, 'query')
+    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
+function flattenPlan(root: PlanNode): ExplainedNode[] {
+  const nodes: ExplainedNode[] = [];
+  const visit = (node: PlanNode, initPlan: string | null) => {
+    const subplanName = node['Subplan Name'];
+    const current = subplanName?.startsWith('InitPlan ') ? subplanName : initPlan;
+    nodes.push({ node, initPlan: current });
+    node.Plans?.forEach(child => visit(child, current));
+  };
+  visit(root, null);
+  return nodes;
+}
+
+async function explainResolveQuery(query: CapturedQuery) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL enable_seqscan = off');
+    await client.query('SET LOCAL enable_bitmapscan = off');
+    const result = await client.query({
+      text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+      values: query.values,
+    });
+    const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+    return flattenPlan(root);
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+}
+
+async function captureResolveQuery(body: unknown, headers: Record<string, string>) {
+  const capture = captureQueries();
+  let response: Response;
+  try {
+    response = await resolve(body, headers);
+  } finally {
+    capture.restore();
+  }
+  const query = capture.queries.find(candidate =>
+    candidate.text.includes('from "security_findings"')
+  );
+  expect(query).toBeDefined();
+  if (!query) throw new Error('missing principal resolution query');
+  return { response, query };
+}
+
+function expectNoPrincipalJoinInMainPlan(plan: ExplainedNode[]) {
+  expect(
+    plan.filter(
+      entry => entry.initPlan === null && principalRelations.has(entry.node['Relation Name'] ?? '')
+    )
+  ).toEqual([]);
 }
 
 async function addUser(
@@ -468,6 +570,93 @@ describe('security analysis principal resolution', () => {
         .update(kilocode_users)
         .set({ blocked_at: null })
         .where(inArray(kilocode_users.id, [olderOwner, newerOwner, member]));
+    }
+  });
+
+  it('probes the owner membership index first and never runs the member fallback', async () => {
+    const headers = { authorization: await bearer() };
+    const { response, query } = await captureResolveQuery(input, headers);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ subject: olderOwner });
+
+    const plan = await explainResolveQuery(query);
+    expectNoPrincipalJoinInMainPlan(plan);
+    const initPlans = new Map<string, ExplainedNode[]>();
+    for (const entry of plan) {
+      if (entry.initPlan === null) continue;
+      const group = initPlans.get(entry.initPlan) ?? [];
+      group.push(entry);
+      initPlans.set(entry.initPlan, group);
+    }
+    expect(initPlans.size).toBe(2);
+    const executed = [...initPlans.values()].filter(group =>
+      group.some(entry => (entry.node['Actual Loops'] ?? 0) > 0)
+    );
+    const skipped = [...initPlans.values()].filter(group =>
+      group.every(entry => (entry.node['Actual Loops'] ?? 0) === 0)
+    );
+    expect(executed).toHaveLength(1);
+    expect(skipped).toHaveLength(1);
+    const memberProbe = skipped[0]?.find(
+      entry => entry.node['Relation Name'] === 'organization_memberships'
+    );
+    expect(memberProbe).toBeDefined();
+    expect(memberProbe?.node['Actual Loops']).toBe(0);
+    const ownerGroup = executed[0];
+    const ownerProbe = ownerGroup?.find(
+      entry => entry.node['Relation Name'] === 'organization_memberships'
+    );
+    expect(ownerProbe).toBeDefined();
+    if (!ownerProbe) throw new Error('missing owner membership probe');
+    expect(ownerProbe.node['Node Type']).toMatch(/^Index (Only )?Scan$/);
+    expect(ownerProbe.node['Index Name']).toBe('IDX_organization_memberships_org_role_user');
+    expect(ownerProbe.node['Index Cond']).toContain('organization_id');
+    expect(ownerProbe.node['Index Cond']).toContain('role');
+    expect(ownerProbe.node['Index Cond']).not.toMatch(/\bANY\b/i);
+    expect(ownerProbe.node['Actual Loops']).toBe(1);
+    expect(ownerProbe.node['Actual Rows']).toBe(organizationOwnerCount);
+    expect(ownerProbe.node['Rows Removed by Filter'] ?? 0).toBe(0);
+    const userLookups =
+      ownerGroup?.filter(entry => entry.node['Relation Name'] === 'kilocode_users') ?? [];
+    expect(userLookups.length).toBeGreaterThan(0);
+    const userLookupLoops = userLookups.reduce(
+      (total, entry) => total + (entry.node['Actual Loops'] ?? 0),
+      0
+    );
+    expect(userLookupLoops).toBeGreaterThan(0);
+    expect(userLookupLoops).toBeLessThanOrEqual(organizationOwnerCount);
+  });
+
+  it('skips principal subqueries when the finding, organization, or config does not match', async () => {
+    const headers = { authorization: await bearer() };
+    const configRow = eq(agent_configs.owned_by_organization_id, org);
+    const orgRow = eq(organizations.id, org);
+    const expectSkipped = async (body: unknown) => {
+      const { response, query } = await captureResolveQuery(body, headers);
+      expect(response.status).toBe(404);
+      const plan = await explainResolveQuery(query);
+      expectNoPrincipalJoinInMainPlan(plan);
+      const principalNodes = plan.filter(entry =>
+        principalRelations.has(entry.node['Relation Name'] ?? '')
+      );
+      expect(principalNodes.length).toBeGreaterThan(0);
+      expect(principalNodes.some(entry => (entry.node['Actual Loops'] ?? 0) > 0)).toBe(false);
+    };
+
+    await expectSkipped({ ...input, org: otherOrg });
+    await expectSkipped({ ...input, target: `finding:${randomUUID()}` });
+    await expectSkipped({ ...input, target: `finding:${fixedFinding}` });
+    try {
+      await db.update(agent_configs).set({ is_enabled: false }).where(configRow);
+      await expectSkipped(input);
+    } finally {
+      await db.update(agent_configs).set({ is_enabled: true }).where(configRow);
+    }
+    try {
+      await db.update(organizations).set({ deleted_at: blockedAt }).where(orgRow);
+      await expectSkipped(input);
+    } finally {
+      await db.update(organizations).set({ deleted_at: null }).where(orgRow);
     }
   });
 });

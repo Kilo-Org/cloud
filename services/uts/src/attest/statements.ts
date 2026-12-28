@@ -1,4 +1,4 @@
-import { and, eq, lt, sql } from 'drizzle-orm';
+import { and, eq, lt, sql, type SQL } from 'drizzle-orm';
 import {
   PLAY_INTEGRITY_DAILY_DECODE_BUDGETS,
   isKeylessAttestationType,
@@ -18,6 +18,7 @@ import { ROW_MAINTENANCE_BATCH } from '../audit/row-maintenance';
 import type { AppAttestKey, ClaimInput, ClaimResult, SettleInput, SettleOutcome } from './store';
 
 const now = sql<string>`now()`;
+/** The claim lease cutoff the `guard_attestation_claim` trigger enforces. */
 const expiredLease = sql<string>`now() - interval '15 seconds'`;
 const claim = codeAttestations;
 const code = authorizationCodes;
@@ -43,33 +44,58 @@ type ClaimRow = {
 };
 
 const MAX_CLAIM_ATTEMPTS = 2;
+const NON_CLAIMED_OUTCOMES = [
+  'attested',
+  'proof_required',
+  'unknown_key',
+  'busy',
+  'refused',
+  'reused',
+  'invalid_grant',
+] as const;
+type NonClaimedOutcome = (typeof NON_CLAIMED_OUTCOMES)[number];
+
+function isNonClaimedOutcome(outcome: string): outcome is NonClaimedOutcome {
+  return (NON_CLAIMED_OUTCOMES as readonly string[]).includes(outcome);
+}
+
+function codeMatches(input: ClaimInput): SQL {
+  return sql`(c.expires_at > now() and c.client_kind = 'first_party'
+    and c.client_id = ${input.clientId} and c.redirect_uri = ${input.redirectUri}
+    and c.code_challenge = ${input.codeChallenge}
+    and c.dpop_jkt = ${bytes(input.dpopJkt)})`;
+}
+
+function claimDecision(proofType: string | null, tail: SQL): SQL {
+  return sql`case
+    when not b.code_found then 'invalid_grant'
+    when not b.matches then
+      case when b.code_status = 'consumed' then 'reused' else 'invalid_grant' end
+    when b.claim_state in ('attested', 'exempt') then 'attested'
+    when b.claim_state = 'refused' then 'refused'
+    when b.code_status = 'consumed' then 'invalid_grant'
+    when b.busy then 'busy'
+    when ${proofType}::text is null then 'proof_required'
+    ${tail}
+  end`;
+}
 
 function mapClaimRow(row: ClaimRow): ClaimResult {
-  switch (row.outcome) {
-    case 'claimed': {
-      if (row.accountId === null) {
-        throw new Error('claimCodeAttestation claimed without an account');
-      }
-      return {
-        outcome: 'claimed',
-        accountId: row.accountId,
-        storedKey:
-          row.publicKey === null
-            ? null
-            : { publicKey: row.publicKey, signCount: Number(row.signCount) },
-      };
+  if (row.outcome === 'claimed') {
+    if (row.accountId === null) {
+      throw new Error('claimCodeAttestation claimed without an account');
     }
-    case 'attested':
-    case 'proof_required':
-    case 'unknown_key':
-    case 'busy':
-    case 'refused':
-    case 'reused':
-    case 'invalid_grant':
-      return { outcome: row.outcome };
-    default:
-      throw new Error(`claimCodeAttestation returned unexpected outcome ${row.outcome}`);
+    return {
+      outcome: 'claimed',
+      accountId: row.accountId,
+      storedKey:
+        row.publicKey === null
+          ? null
+          : { publicKey: row.publicKey, signCount: Number(row.signCount) },
+    };
   }
+  if (isNonClaimedOutcome(row.outcome)) return { outcome: row.outcome };
+  throw new Error(`claimCodeAttestation returned unexpected outcome ${row.outcome}`);
 }
 
 /**
@@ -86,26 +112,23 @@ async function readClaimDecision(
   keyId: Buffer | null
 ): Promise<string> {
   const { rows } = await tx.execute<{ outcome: string }>(sql`
-    select
-      case
-        when c.code_hash is null then 'invalid_grant'
-        when (c.expires_at > now() and c.client_kind = 'first_party'
-          and c.client_id = ${input.clientId} and c.redirect_uri = ${input.redirectUri}
-          and c.code_challenge = ${input.codeChallenge}
-          and c.dpop_jkt = ${bytes(input.dpopJkt)}) is not true then
-          case when c.status::text = 'consumed' then 'reused' else 'invalid_grant' end
-        when a.state::text in ('attested', 'exempt') then 'attested'
-        when a.state::text = 'refused' then 'refused'
-        when c.status::text = 'consumed' then 'invalid_grant'
-        when a.claimed_at > now() - interval '15 seconds' then 'busy'
-        when ${proofType}::text is null then 'proof_required'
-        when ${proofType}::text = 'app_attest_assertion'
+    select ${claimDecision(
+      proofType,
+      sql`when ${proofType}::text = 'app_attest_assertion'
           and not exists (select 1 from ${key} k where k.key_id = ${keyId}) then 'unknown_key'
-        else 'claimable'
-      end as outcome
-    from (select 1) anchor
-    left join ${code} c on c.code_hash = ${hash}
-    left join ${claim} a on a.code_hash = ${hash}
+        else 'claimable'`
+    )} as outcome
+    from (
+      select
+        (c.code_hash is not null) as code_found,
+        ${codeMatches(input)} is true as matches,
+        c.status::text as code_status,
+        a.state::text as claim_state,
+        coalesce(a.claimed_at > ${expiredLease}, false) as busy
+      from (select 1) anchor
+      left join ${code} c on c.code_hash = ${hash}
+      left join ${claim} a on a.code_hash = ${hash}
+    ) b
   `);
   const row = rows[0];
   if (!row) throw new Error('claimCodeAttestation decision returned no row');
@@ -139,10 +162,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
       select
         c.status::text as status,
         c.account_id::text as account_id,
-        (c.expires_at > now() and c.client_kind = 'first_party'
-          and c.client_id = ${input.clientId} and c.redirect_uri = ${input.redirectUri}
-          and c.code_challenge = ${input.codeChallenge}
-          and c.dpop_jkt = ${bytes(input.dpopJkt)}) is true as matches
+        ${codeMatches(input)} is true as matches
       from ${code} c
       where c.code_hash = ${hash}
       for update of c
@@ -150,7 +170,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     locked_claim as materialized (
       select
         a.state::text as state,
-        (a.claimed_at > now() - interval '15 seconds') as busy
+        (a.claimed_at > ${expiredLease}) as busy
       from ${claim} a
       join locked_code c on c.matches
       where a.code_hash = ${hash}
@@ -168,17 +188,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     eligible as materialized (
       select
         b.account_id,
-        case
-          when not b.code_found then 'invalid_grant'
-          when not b.matches then
-            case when b.code_status = 'consumed' then 'reused' else 'invalid_grant' end
-          when b.claim_state in ('attested', 'exempt') then 'attested'
-          when b.claim_state = 'refused' then 'refused'
-          when b.code_status = 'consumed' then 'invalid_grant'
-          when b.busy then 'busy'
-          when ${proofType}::text is null then 'proof_required'
-          else 'check_key'
-        end as preliminary,
+        ${claimDecision(proofType, sql`else 'check_key'`)} as preliminary,
         (b.matches and b.code_status = 'consumed') as consumed_recheck
       from claim_base b
     ),
@@ -221,7 +231,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
         ${col(claim.claimId)} = excluded.claim_id,
         ${col(claim.claimedAt)} = now()
       where ${claim.state} = 'verifying'
-        and ${claim.claimedAt} <= now() - interval '15 seconds'
+        and ${claim.claimedAt} <= ${expiredLease}
       returning 1
     )
     select
@@ -248,17 +258,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
       if (attempt + 1 < MAX_CLAIM_ATTEMPTS) continue;
       return { outcome: 'busy' };
     }
-    if (
-      decision === 'invalid_grant' ||
-      decision === 'reused' ||
-      decision === 'attested' ||
-      decision === 'refused' ||
-      decision === 'busy' ||
-      decision === 'proof_required' ||
-      decision === 'unknown_key'
-    ) {
-      return { outcome: decision };
-    }
+    if (isNonClaimedOutcome(decision)) return { outcome: decision };
     throw new Error(`claimCodeAttestation returned unexpected outcome ${decision}`);
   }
 }

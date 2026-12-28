@@ -686,6 +686,7 @@ describe('create card post', () => {
 
   it.each([
     ['email_in_use', { outcome: 'email_in_use' as const }],
+    ['method_in_use', { outcome: 'method_in_use' as const }],
     ['sso_required', { outcome: 'sso_required' as const }],
     ['email_signup_disabled', { outcome: 'email_signup_disabled' as const }],
     ['invalid_email', { outcome: 'invalid_email' as const }],

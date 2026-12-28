@@ -64,6 +64,21 @@ const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 ];
 
+/**
+ * The narrow scopes `kilo-mobile` can mint silently for an organization using its primary
+ * account-scoped DPoP refresh grant. Every scope must already be held by the primary grant (no
+ * RFC 6749 §6 scope widening), never includes `kilo-api:cloud-agent.pending-interactions.read`
+ * (which keeps its dedicated selected-organization policy), and never admits child grants.
+ * Enterprise SSO-enforced organizations require `'sso'` AMR and live WorkOS proof matching the
+ * organization; grants without matching proof or misconfigured SSO policies return non-terminal
+ * `interaction_required` so the client keeps its healthy personal grant.
+ */
+const MOBILE_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
+  KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+  KILO_API_UTS_SCOPES.codeReviewsWrite,
+];
+
 type GrantAuthorityState = {
   storedAllowed: boolean;
   role: UtsOrgRole | null;
@@ -269,59 +284,98 @@ export async function refreshFirstParty(
     | { outcome: 'ok'; scopes: string[]; audiences: string[] }
     | { outcome: 'invalid_scope' | 'invalid_target' };
   if (silentOrgId !== null) {
-    if (grant.clientId !== KILO_CLI_CLIENT_ID || grant.orgId !== null) {
+    if (grant.orgId !== null || grant.parentId !== null) {
       return { outcome: 'invalid_request' };
     }
-    if (
-      !grant.scopes.includes(KILO_API_PROFILE_READ_SCOPE) ||
-      !grant.scopes.includes(KILO_GATEWAY_INFERENCE_SCOPE)
-    ) {
-      return { outcome: 'invalid_scope' };
+    if (grant.clientId === KILO_CLI_CLIENT_ID) {
+      if (
+        !grant.scopes.includes(KILO_API_PROFILE_READ_SCOPE) ||
+        !grant.scopes.includes(KILO_GATEWAY_INFERENCE_SCOPE)
+      ) {
+        return { outcome: 'invalid_scope' };
+      }
+      const allowedSilentScopes = [
+        KILO_API_UTS_SCOPES.permissionPolicyRead,
+        KILO_API_PROFILE_READ_SCOPE,
+        ...(grant.scopes.includes(SESSION_SYNC_GRANTS_EXCHANGE_SCOPE)
+          ? [SESSION_SYNC_GRANTS_EXCHANGE_SCOPE]
+          : []),
+        ...(grant.scopes.includes(KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
+          ? [KILO_API_UTS_SCOPES.cloudAgentSessionsRead]
+          : []),
+      ];
+      if (
+        input.scopes === null ||
+        input.scopes.length === 0 ||
+        input.scopes.some(scope => !CLI_SILENT_ORG_SCOPES.includes(scope)) ||
+        input.scopes.some(scope => !allowedSilentScopes.includes(scope))
+      ) {
+        return { outcome: 'invalid_scope' };
+      }
+      const cli = selectedCliOrgAuthority(authority);
+      if (cli.kind === 'not_member') return { outcome: 'org_denied' };
+      // Never answer terminal `invalid_grant` for an organization-side SSO misconfiguration; that
+      // would make `kilo-cli` discard its healthy personal refresh grant.
+      if (cli.kind === 'invalid_sso') {
+        return { outcome: 'interaction_required' };
+      }
+      // An SSO-enforced organization requires strict single-connection WorkOS proof. A personal
+      // grant minted through that exact connection already carries it (stamped from the approving
+      // browser session and re-checked for liveness above); non-SSO grants or proofs for another
+      // organization continue to answer `interaction_required`.
+      if (
+        cli.kind === 'required' &&
+        (!grant.amr.includes('sso') ||
+          !cliOrgProofMatches(cli, {
+            connection: grant.selectedSsoConnection,
+            organization: grant.selectedSsoOrganization,
+          }))
+      ) {
+        return { outcome: 'interaction_required' };
+      }
+      if (authority === null || authority.kind !== 'member') return { outcome: 'org_denied' };
+      mintedOrgId = authority.organization.id;
+      mintedOrgRole = authority.organization.role;
+      chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
+      if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
+    } else if (grant.clientId === KILO_MOBILE_CLIENT_ID) {
+      if (!grant.scopes.includes(KILO_API_PROFILE_READ_SCOPE)) {
+        return { outcome: 'invalid_scope' };
+      }
+      const allowedSilentScopes = MOBILE_SILENT_ORG_SCOPES.filter(scope =>
+        grant.scopes.includes(scope)
+      );
+      if (
+        input.scopes === null ||
+        input.scopes.length === 0 ||
+        input.scopes.some(scope => !allowedSilentScopes.includes(scope))
+      ) {
+        return { outcome: 'invalid_scope' };
+      }
+      authorityForBoundRow(silentOrgId, authority);
+      if (authority === null || authority.kind === 'unavailable') orgAuthorityUnavailable();
+      if (authority.kind === 'not_member') return { outcome: 'org_denied' };
+      // An SSO-enforced organization requires `'sso'` AMR and live WorkOS proof matching the
+      // organization. Missing proof, proof for another organization, or a misconfigured SSO
+      // policy all answer non-terminal `interaction_required` so the client keeps its healthy
+      // personal refresh grant.
+      if (
+        authority.organization.ssoEnforcement === 'required' &&
+        (!grant.amr.includes('sso') ||
+          !selectedOrgAuthorityIsCurrent(authority, {
+            connection: grant.selectedSsoConnection,
+            organization: grant.selectedSsoOrganization,
+          }))
+      ) {
+        return { outcome: 'interaction_required' };
+      }
+      mintedOrgId = authority.organization.id;
+      mintedOrgRole = authority.organization.role;
+      chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
+      if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
+    } else {
+      return { outcome: 'invalid_request' };
     }
-    const allowedSilentScopes = [
-      KILO_API_UTS_SCOPES.permissionPolicyRead,
-      KILO_API_PROFILE_READ_SCOPE,
-      ...(grant.scopes.includes(SESSION_SYNC_GRANTS_EXCHANGE_SCOPE)
-        ? [SESSION_SYNC_GRANTS_EXCHANGE_SCOPE]
-        : []),
-      ...(grant.scopes.includes(KILO_API_UTS_SCOPES.cloudAgentSessionsRead)
-        ? [KILO_API_UTS_SCOPES.cloudAgentSessionsRead]
-        : []),
-    ];
-    if (
-      input.scopes === null ||
-      input.scopes.length === 0 ||
-      input.scopes.some(scope => !CLI_SILENT_ORG_SCOPES.includes(scope)) ||
-      input.scopes.some(scope => !allowedSilentScopes.includes(scope))
-    ) {
-      return { outcome: 'invalid_scope' };
-    }
-    const cli = selectedCliOrgAuthority(authority);
-    if (cli.kind === 'not_member') return { outcome: 'org_denied' };
-    // Never answer terminal `invalid_grant` for an organization-side SSO misconfiguration; that
-    // would make `kilo-cli` discard its healthy personal refresh grant.
-    if (cli.kind === 'invalid_sso') {
-      return { outcome: 'interaction_required' };
-    }
-    // An SSO-enforced organization requires strict single-connection WorkOS proof. A personal
-    // grant minted through that exact connection already carries it (stamped from the approving
-    // browser session and re-checked for liveness above); non-SSO grants or proofs for another
-    // organization continue to answer `interaction_required`.
-    if (
-      cli.kind === 'required' &&
-      (!grant.amr.includes('sso') ||
-        !cliOrgProofMatches(cli, {
-          connection: grant.selectedSsoConnection,
-          organization: grant.selectedSsoOrganization,
-        }))
-    ) {
-      return { outcome: 'interaction_required' };
-    }
-    if (authority === null || authority.kind !== 'member') return { outcome: 'org_denied' };
-    mintedOrgId = authority.organization.id;
-    mintedOrgRole = authority.organization.role;
-    chosen = selectTokenScopes(allowedSilentScopes, input, mintedOrgRole);
-    if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   } else {
     const state = (authorityState ??= grantAuthorityState(grant, authority));
     if (!state.storedAllowed) return { outcome: 'invalid_grant' };

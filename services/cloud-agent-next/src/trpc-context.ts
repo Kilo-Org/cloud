@@ -22,6 +22,7 @@ export function createTrpcContext(_opts: unknown, c: Context<HonoContext>) {
     utsEnvironmentBuildReadUserId: c.get('utsEnvironmentBuildReadUserId'),
     utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
     utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
+    utsReviewOffersOnly: c.get('utsReviewOffersOnly'),
     utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
     worktreeChatAdmission: c.get('worktreeChatAdmission'),
     personalRuntimeControl: c.get('personalRuntimeControl'),

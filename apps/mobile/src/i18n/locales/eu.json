@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Atebideko ereduaren slug-a",
       "mappingCustomModel": "Inplementazio-izena",
       "addMapping": "Gehitu esleipena",
-      "removeMapping": "Kendu {{number}}. esleipena"
+      "removeMapping": "Kendu {{number}}. esleipena",
+      "kiloCreditsFallback": {
+        "title": "Erabili Kilo kredituak ordezko gisa",
+        "descriptionEnabled": "Erakundearen BYOK gakoek, kideen ChatGPT konexioek edo Claude estekak zerbitzatu ezin dituzten eskaerak Kiloren hornitzaile propioetan jarraituko dute eta erakundearen Kilo kredituei kargatuko zaizkie.",
+        "descriptionDisabled": "Erakundearen BYOK gakoek, kideen ChatGPT konexioek edo Claude estekak zerbitzatu ezin dituzten eskaerek, horren ordez, errore batekin huts egiten dute. Erakundearen Kilo kredituak ez dira inoiz haientzat erabiltzen.",
+        "scopeNote": "BYOK biderik ez duten modeloen eskaerek, edo gakoak eta konexioak deskonektatuta edo guztiak desaktibatuta dituzten modeloen eskaerek, beti Kilo kredituak erabiltzen dituzte. Auto modeloek beti Kilo kredituak erabiltzen dituzte ordezko gisa.",
+        "readOnly": "Erakundearen jabeek eta administratzaileek soilik alda dezakete ezarpen hau.",
+        "loadFailed": "Ezin izan da ezarpen hau kargatu."
+      }
     },
     "dataExport": {
       "title": "Zure datuak",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Sandbox handia",
       "earlierActivity": "Lehenagoko jarduera",
       "now": "orain",
-      "loadFailed": "Ezin izan dira Compute-kobrantzak kargatu."
+      "loadFailed": "Ezin izan dira Compute-kobrantzak kargatu.",
+      "noCharge": "Kobrantzarik ez",
+      "additionalUncharged": "Konputazio gehigarria kobrantzarik gabe exekutatu da."
     },
     "preview": {
       "title": "Ireki aurrebista",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Deskonektatu guztiak",
       "sessions": "SSH saioak"
     }
+  },
+  "support": {
+    "title": "Laguntza",
+    "helpDescription": "Laguntza behar duzu, funtzio-eskaeraren bat egin nahi duzu edo hitz egin nahi duzu? Idatzi guri mezu elektronikoa eta erantzungo dizugu.",
+    "email": "Laguntza posta elektronikoz",
+    "emailAddress": "Jarri gurekin harremanetan {{email}} helbidean",
+    "installTitle": "Instalatu Kilo",
+    "desktop": "Deskargatu Kilo Desktop",
+    "desktopSubtitle": "Doako deskarga macOS, Windows eta Linux sistemetarako.",
+    "vscode": "VS Code luzapena",
+    "vscodeSubtitle": "Instalatu Kilo Code luzapena merkatu-lekutik.",
+    "jetbrains": "JetBrains IDEak",
+    "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
+    "cliSubtitle": "Instalatu Kilo CLI.",
+    "allOptions": "Ikusi instalatzeko aukera guztiak"
   }
 }

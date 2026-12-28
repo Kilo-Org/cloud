@@ -350,6 +350,43 @@ describe('redactSensitive', () => {
     expect(redactSensitiveDeep({ note: pat })).toEqual({ note: '[secret]' });
   });
 
+  it.each([
+    [`${INTERNAL_READ_PROXY_TOKEN_PREFIX.toUpperCase()}axiom_${'A'.repeat(43)}`, '[secret]'],
+    [
+      `${contractPrefixes.irp.slice(0, 3).toUpperCase()}${contractPrefixes.irp.slice(3)}Axiom_partial`,
+      '[secret]',
+    ],
+    [`${PAT_PREFIX.toUpperCase()}${'a'.repeat(43)}Abcdef`, '[secret]'],
+    [
+      `${contractPrefixes.pat.slice(0, 3).toUpperCase()}${contractPrefixes.pat.slice(3)}Partial`,
+      '[secret]',
+    ],
+    [`${BOT_KEY_PREFIX.toUpperCase()}${'a'.repeat(43)}Abcdef`, '[secret]'],
+    [
+      `${contractPrefixes.bot.slice(0, 3).toUpperCase()}${contractPrefixes.bot.slice(3)}Partial`,
+      '[secret]',
+    ],
+    ['XAAT-0123abcd-4567-89ef', '[secret]'],
+    ['XaPt-0123abcd-4567-89ef', '[secret]'],
+    ['SNTRYS_eyJpYXQiOjE3MDB9_abc=', '[secret]'],
+    ['snTryU_0123456789abcdef', '[secret]'],
+    ['PHx_0123456789abcdef', '[secret]'],
+  ])('redacts upper-cased and mixed-case credential %s', (input, expected) => {
+    expect(redactSensitive(input)).toBe(expected);
+  });
+
+  it('keeps case-insensitive guards stateless across repeated redaction calls', () => {
+    const upper = `${INTERNAL_READ_PROXY_TOKEN_PREFIX.toUpperCase()}axiom_${'A'.repeat(43)}`;
+    const mixed = 'XaPt-0123abcd-4567-89ef';
+    expect(redactSensitive(`${upper} ${mixed}`)).toBe('[secret] [secret]');
+    expect(redactSensitive(`${upper} ${mixed}`)).toBe('[secret] [secret]');
+    expect(redactSensitiveDeep({ note: upper, nested: { pat: 'SNTRYS_abc' } })).toEqual({
+      note: '[secret]',
+      nested: { pat: '[secret]' },
+    });
+    expect(redactLiteralPreview(`SELECT ${upper}`)).toBe('SELECT [secret]');
+  });
+
   it('derives credential prefixes from the shared contract packages', () => {
     expect(INTERNAL_READ_PROXY_TOKEN_PREFIX).toBe(contractPrefixes.irp);
     expect(PAT_PREFIX).toBe(contractPrefixes.pat);

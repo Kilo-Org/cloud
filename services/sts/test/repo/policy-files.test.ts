@@ -259,7 +259,11 @@ describe('policy files', () => {
   it('grants only the assigned bundle secrets to each KWF workload', () => {
     const policies = loadPolicies(shippedPolicySources());
     const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];
-    const scannerOnly = ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'];
+    const scannerOnly = [
+      'KWF_ORCAROUTER_API_KEY',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'KWF_SLACK_FEED_WEBHOOK_URL',
+    ];
     const secretsOf = (workload: string) => {
       const policy = policies.get('production', workload);
       if (policy === null) throw new Error(`${workload}: missing production policy`);

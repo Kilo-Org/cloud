@@ -16,6 +16,7 @@ import {
 } from '../shared/control-diagnostics.js';
 import {
   authorizeTransfer,
+  boundedBodyReadFailureResponse,
   declaredLength,
   mediaType,
   readBoundedBytes,
@@ -203,7 +204,12 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     if (length !== undefined && length > CONTROL_LOG_MAX_ARCHIVE_BYTES) {
       return c.text('Body too large', 413);
     }
-    const body = await readBoundedBytes(c.req.raw, CONTROL_LOG_MAX_ARCHIVE_BYTES);
+    let body: Uint8Array | undefined;
+    try {
+      body = await readBoundedBytes(c.req.raw, CONTROL_LOG_MAX_ARCHIVE_BYTES);
+    } catch (error) {
+      return boundedBodyReadFailureResponse(c, error, 'Invalid request body');
+    }
     if (body === undefined) return c.text('Body too large', 413);
     if (body.byteLength === 0) return c.text('Missing request body', 400);
     const putStartedAt = Date.now();
@@ -252,8 +258,8 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
       parsed = JSON.parse(
         new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
       );
-    } catch {
-      return c.text('Invalid log batch', 400);
+    } catch (error) {
+      return boundedBodyReadFailureResponse(c, error, 'Invalid log batch');
     }
     const batch = controlLogBatchSchema.safeParse(parsed);
     if (!batch.success) return c.text('Invalid log batch', 400);

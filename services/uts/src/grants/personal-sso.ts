@@ -100,7 +100,9 @@ export async function resolvePersonalGrantSso(
       : ssoAuthorityForConnection(ports.sso, connectionId),
     binding.primaryEmail == null
       ? Promise.resolve(null)
-      : ssoAuthorityForDomain(ports.sso, mailboxDomain(binding.primaryEmail)),
+      : ssoAuthorityForDomain(ports.sso, mailboxDomain(binding.primaryEmail), {
+          allowCachedDomainMiss: true,
+        }),
   ]);
   return { mode, sessionSso, domainSso };
 }
@@ -127,21 +129,36 @@ export async function observePersonalDomainSso(
   }
 ): Promise<void> {
   const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
+  const controller = new AbortController();
   let domainSso: OrgAuthority;
+  let didTimeOut = false;
   const timedOut = Promise.withResolvers<typeof OBSERVE_TIMEOUT>();
-  const timer = setTimeout(() => timedOut.resolve(OBSERVE_TIMEOUT), timeoutMs);
+  const triggerTimeout = () => {
+    if (didTimeOut) return;
+    didTimeOut = true;
+    const error = new Error('Observe-mode personal domain SSO probe timed out');
+    error.name = 'TimeoutError';
+    controller.abort(error);
+    timedOut.resolve(OBSERVE_TIMEOUT);
+  };
+  const timer = setTimeout(triggerTimeout, timeoutMs);
   try {
     const lookup = Promise.resolve()
-      .then(() => ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail)))
-      .catch((): OrgAuthority => ({ kind: 'unavailable' }));
+      .then(() =>
+        ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail), {
+          signal: controller.signal,
+          timeoutMs,
+        })
+      )
+      .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {
+        if (error instanceof Error && error.name === 'TimeoutError') {
+          triggerTimeout();
+          return OBSERVE_TIMEOUT;
+        }
+        return { kind: 'unavailable' };
+      });
     const raced = await Promise.race([lookup, timedOut.promise]);
-    if (raced === OBSERVE_TIMEOUT) {
-      input.waitUntil?.waitUntil(
-        lookup.then(
-          () => undefined,
-          () => undefined
-        )
-      );
+    if (raced === OBSERVE_TIMEOUT || didTimeOut) {
       console.warn(
         JSON.stringify({
           event: 'uts.grant.personal_domain_sso_timeout',

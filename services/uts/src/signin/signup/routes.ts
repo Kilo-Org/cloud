@@ -390,6 +390,16 @@ async function createAccount(request: Request, methods: SignInMethods): Promise<
     case 'email_in_use':
       await consumePending(request, pending.id, methods);
       return withCleared(existingAccountPage(back));
+    case 'method_in_use':
+      await consumePending(request, pending.id, methods);
+      return withCleared(
+        messagePage(
+          'Create your Kilo account',
+          'This sign-in method is or was linked to another Kilo account. Use another sign-in method.',
+          409,
+          back
+        )
+      );
     case 'sso_required':
       await consumePending(request, pending.id, methods);
       return withCleared(

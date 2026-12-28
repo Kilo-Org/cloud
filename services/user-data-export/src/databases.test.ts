@@ -242,7 +242,7 @@ it('shares one bounded retry-backoff expression across all retry updates', async
   }
 });
 
-it('polls pending notifications at the shared email attempt threshold', async () => {
+it('polls pending notifications through literal single-status branches', async () => {
   // The Worker database client is mocked, so the binding only needs a placeholder value.
   const state = createStateDb({ connectionString: 'state-db-fixture' });
   execute.mockResolvedValueOnce({ rows: [{ id: 'export-1' }] });
@@ -251,7 +251,15 @@ it('polls pending notifications at the shared email attempt threshold', async ()
 
   const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
   expect(query.sql).toContain('AND email_attempt_count < $1');
-  expect(query.params).toEqual([USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS]);
+  expect(query.sql).toContain('AND email_attempt_count < $2');
+  expect(query.sql).toContain("AND email_status = 'pending'");
+  expect(query.sql).toContain("AND email_status = 'sending' AND email_lease_expires_at < now()");
+  expect(query.sql).toContain('UNION ALL');
+  expect(query.sql).not.toMatch(/email_status\s*=\s*'pending'\s+OR\b/);
+  expect(query.params).toEqual([
+    USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+    USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  ]);
 });
 
 describe('replica database lifecycle', () => {

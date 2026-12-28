@@ -17,9 +17,14 @@ import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import {
+  prepareOpenAiIdentityHasher,
+  reserveOpenAiIdentities,
+} from '@/lib/user/blocked-openai-identities';
+import {
   clearOpenAiChatGptConnection,
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { DeletionHmacCredentialUnavailableError } from '@/lib/user/deletion-queue/deletion-hmac';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   credentialResetAuthorityEvent,
@@ -121,6 +126,7 @@ export async function resetAccountToMagicLink(
   const webSessionRotation = newPepperRotation();
   const actor = 'system:account-recovery';
   const sourceProviders = eq(user_auth_provider.kilo_user_id, kiloUserId);
+  const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
   const apply = async (tx: DrizzleTransaction, held: boolean) => {
     const [existing] = await tx
       .select({
@@ -212,6 +218,7 @@ export async function resetAccountToMagicLink(
     const reset = credentialResetAuthorityEvent(mailbox, actor);
     const method = await lockMailboxMethod(tx, kiloUserId, mailbox);
     if (method === 'owned_elsewhere' && !held) throw new RecoveryMailboxOwnedElsewhereError();
+    await reserveOpenAiIdentities(tx, kiloUserId, hashOpenAiIdentity);
     // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-reset
     const removed = await tx
       .delete(user_auth_provider)
@@ -294,6 +301,9 @@ export async function resetAccountToMagicLink(
             .where(sourceProviders)
             .orderBy(user_auth_provider.provider, user_auth_provider.provider_account_id)
             .for('update');
+          // Refuse before UTS holds the account: `apply` could not reserve the identity.
+          if (hashOpenAiIdentity instanceof Error && providers.some(p => p.provider === 'openai'))
+            throw hashOpenAiIdentity;
           await tx
             .select({ id: passkey_credentials.credential_id })
             .from(passkey_credentials)
@@ -347,6 +357,7 @@ const RETRYABLE_POSTGRES_CODES: Record<string, true> = {
 
 /** Whether a failed reset hit a transient database condition that a retry can clear. */
 export function isRetryableRecoveryError(error: unknown): boolean {
+  if (error instanceof DeletionHmacCredentialUnavailableError) return true;
   const code = getPostgresErrorCode(error);
   return code !== null && RETRYABLE_POSTGRES_CODES[code] === true;
 }

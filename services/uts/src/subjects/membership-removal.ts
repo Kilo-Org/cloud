@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { TOKEN_CLOCK_SKEW_SECONDS } from '@kilocode/sts-contracts';
 import {
   KILO_CLI_CLIENT_ID,
+  KILO_MOBILE_CLIENT_ID,
   UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED,
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   isServiceAccountUserId,
@@ -31,12 +32,14 @@ import {
   workSources,
   worktreeRuntimeGrants,
   worktreeRuntimeGrantRevocations,
+  workspaceSidebarGrantRevocations,
   workspaceSidebarGrants,
 } from '../db/schema';
+import { lockWorkspaceSidebarGrants } from '../exchange/workspace-grant-locks';
 import { recordThirdPartyFamilyRevocations, revokeFirstPartyGrants } from '../grants/end';
 import { enqueueBackchannelLogoutsForFamilies } from '../oauth/backchannel-logout-outbox';
 import { grantFeedCutoff } from '../grants/limits';
-import { grantFeedExpiry } from '../revocation/entries';
+import { credentialFeedExpiry, grantFeedExpiry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { roleAllowsScope } from '../scopes/policy';
 import { lockAccount } from './authority-locks';
@@ -625,8 +628,19 @@ export async function syncMembershipRemoval(
     counts.endedSessionIngestRuntimeParents = endedParents.length;
 
     // Sidebar grants end in place; worktree runtime grants retire through their tombstone
-    // table (whose trigger publishes the feed entry) in the deferred feed phase below.
+    // table (whose trigger publishes the feed entry) in the deferred feed phase below. Take every
+    // removed grant's advisory lock in id order before the row locks so the tombstone trigger
+    // cannot invert `sidebarGrant`'s grant-lock-before-row-lock order.
     const sidebars = workspaceSidebarGrants;
+    const sidebarGrants = await tx
+      .select({ id: sidebars.id })
+      .from(sidebars)
+      .where(and(eq(sidebars.accountId, subject), eq(sidebars.orgId, orgId)))
+      .orderBy(sidebars.id);
+    await lockWorkspaceSidebarGrants(
+      tx,
+      sidebarGrants.map(row => row.id)
+    );
     const endedSidebars = await tx
       .update(sidebars)
       .set({ endedAt: sql`now()` })
@@ -640,19 +654,31 @@ export async function syncMembershipRemoval(
         tx,
         endedSidebars.map(row => systemAuditInput('ai.kilo.uts.grant.revoked', { grantId: row.id }))
       );
+    // Sidebar retirement state lives in the durable tombstone table; write every removed
+    // grant's tombstone in one set-based statement before the deferred feed phase so it
+    // survives eviction of the live rows while keeping `ended_at` for in-flight Workers.
+    await tx.execute(sql`
+      INSERT INTO ${workspaceSidebarGrantRevocations} (id, parent_binding)
+      SELECT id, parent_binding FROM ${sidebars}
+      WHERE account_id = ${subject} AND org_id = ${orgId} AND ended_at IS NOT NULL
+      ORDER BY id
+      ON CONFLICT (id) DO NOTHING
+    `);
 
-    // Personal `kilo-cli` refresh grants and browser sessions can mint org-scoped access tokens
-    // carrying their personal `sid` without binding the grant/session row to `orgId`. Do not
-    // revoke those personal credentials (that would log the user out of personal and other-org
-    // sessions); instead publish a `(subject, orgId)` `revoked_before` cutoff in the deferred
-    // feed phase whenever any live personal credential could have minted an unexpired token.
+    // Personal `kilo-cli` and `kilo-mobile` primary refresh grants and browser sessions can mint
+    // org-scoped access tokens carrying their personal `sid` without binding the grant/session row
+    // to `orgId`. Do not revoke those personal credentials (that would log the user out of
+    // personal and other-org sessions); instead publish a `(subject, orgId)` `revoked_before`
+    // cutoff in the deferred feed phase whenever any live personal credential could have minted an
+    // unexpired token.
     const { rows: personalCreds } = await tx.execute<{ present: boolean }>(sql`
       SELECT (
         EXISTS (
           SELECT 1 FROM ${refreshGrants} AS g
           WHERE g.account_id = ${subject}
             AND g.org_id IS NULL
-            AND g.client_id = ${KILO_CLI_CLIENT_ID}
+            AND g.parent_grant_id IS NULL
+            AND g.client_id IN (${KILO_CLI_CLIENT_ID}, ${KILO_MOBILE_CLIENT_ID})
             AND g.status = 'active'
             AND g.idle_expires_at > ${grantFeedCutoff}
             AND g.expires_at > ${grantFeedCutoff}
@@ -778,7 +804,7 @@ export async function syncMembershipRemoval(
   const revocationsBranches: SQL[] = [];
   if (patIds.length !== 0)
     revocationsBranches.push(sql`
-      SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
+      SELECT 'pat'::uts.revocation_kind, id, ${credentialFeedExpiry}
       FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)
     `);
   if (grantFeedIds.length !== 0)

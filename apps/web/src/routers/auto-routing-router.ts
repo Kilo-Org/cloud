@@ -50,7 +50,11 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import {
+  KILO_API_UTS_SCOPES,
+  KILO_CLI_CLIENT_ID,
+  KILO_WEB_CLIENT_ID,
+} from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -460,6 +464,9 @@ export const autoRoutingRouter = createTRPCRouter({
   customRouterDecide: baseProcedure
     .meta({
       uts: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      // Billable Worker execution, not a settings write: the four execution proxies stay
+      // CLI/BFF-only even though the write scope also admits mobile for router settings.
+      utsClients: [KILO_CLI_CLIENT_ID, KILO_WEB_CLIENT_ID],
       utsOrganizationBound: true,
       mcpExcluded: true,
     })
@@ -478,7 +485,11 @@ export const autoRoutingRouter = createTRPCRouter({
 
   /** Load the client-eval execution plan for a custom router through the Worker. */
   customRouterEvalPlan: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      utsClients: [KILO_CLI_CLIENT_ID, KILO_WEB_CLIENT_ID],
+      utsOrganizationBound: true,
+    })
     .input(CustomRouterEvalPlanInput)
     .output(ClientEvalPlanResponseSchema)
     .mutation(async ({ ctx, input }) => {
@@ -489,7 +500,11 @@ export const autoRoutingRouter = createTRPCRouter({
 
   /** Load one client-eval case prompt and timeout for a custom router through the Worker. */
   customRouterEvalCase: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingWrite, utsOrganizationBound: true })
+    .meta({
+      uts: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      utsClients: [KILO_CLI_CLIENT_ID, KILO_WEB_CLIENT_ID],
+      utsOrganizationBound: true,
+    })
     .input(CustomRouterEvalCaseInput)
     .output(ClientEvalCaseResponseSchema)
     .mutation(async ({ ctx, input }) => {
@@ -506,6 +521,7 @@ export const autoRoutingRouter = createTRPCRouter({
   customRouterEvalResult: baseProcedure
     .meta({
       uts: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      utsClients: [KILO_CLI_CLIENT_ID, KILO_WEB_CLIENT_ID],
       utsOrganizationBound: true,
       mcpExcluded: true,
     })

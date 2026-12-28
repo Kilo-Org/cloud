@@ -90,9 +90,11 @@ class FakeStorage {
   readonly data = new Map<string, unknown>();
   alarm: number | null = null;
   readonly getCalls: string[] = [];
+  readonly getBatches: string[][] = [];
   transactionCalls = 0;
   getAlarmCalls = 0;
   readonly setAlarms: number[] = [];
+  beforeGet: (() => Promise<void>) | null = null;
   beforeTransaction: (() => Promise<void>) | null = null;
   readonly #getFaults = new Map<string, Error[]>();
   readonly #transactionFaults: Error[] = [];
@@ -125,7 +127,9 @@ class FakeStorage {
 
   async get(keys: string | string[]): Promise<unknown> {
     const list = Array.isArray(keys) ? keys : [keys];
+    if (Array.isArray(keys)) this.getBatches.push([...list]);
     this.getCalls.push(...list);
+    if (this.beforeGet !== null) await this.beforeGet();
     await Promise.resolve();
     for (const key of list) {
       const fault = this.#getFaults.get(key)?.shift();
@@ -240,6 +244,31 @@ afterEach(() => {
 });
 
 describe('UtsFeedDO cold start resilience', () => {
+  it('batches stored state reads and issues them in parallel with getAlarm on cold load', async () => {
+    const now = Date.now();
+    const state = await stateAt(0, now);
+    const forgotten = [{ kid: 'retired-kid', until: now + 60_000 }];
+    const storage = new FakeStorage();
+    storage.data.set(KEY_STATE, storedSignerState(state));
+    storage.data.set(FORGOTTEN_KIDS_KEY, forgotten);
+    storage.alarm = now;
+    const gate = Promise.withResolvers<void>();
+    storage.beforeGet = async () => await gate.promise;
+
+    const loading = start(storage);
+    expect(storage.getBatches).toEqual([[KEY_STATE, FORGOTTEN_KIDS_KEY]]);
+    expect(storage.getAlarmCalls).toBe(1);
+
+    gate.resolve();
+    const instance = await loading;
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+    expect(storage.transactionCalls).toBe(0);
+    expect(storage.setAlarms).toEqual([]);
+    const keys = await instance.publicKeys();
+    if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
+    expect(keys.keys).toEqual(publishedKeys({ ...state, forgotten }));
+  });
+
   it('keeps the object unloaded after a transient state read error and loads on retry', async () => {
     const storage = new FakeStorage();
     storage.failNextGet(KEY_STATE, 2);

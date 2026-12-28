@@ -42,8 +42,9 @@ export async function readSessionAllocations(
     .where(
       and(
         eq(operation_ledgers.kilo_user_id, kiloUserId),
-        eq(operation_ledgers.domain, 'session'),
-        eq(operation_ledgers.intent, 'create_cloud'),
+        sql`${operation_ledgers.domain} = 'session'`,
+        sql`${operation_ledgers.intent} = 'create_cloud'`,
+        sql`${operation_ledgers.resource_key} IS NULL`,
         inArray(sql<string>`${operation_ledgers.canonical_result}->>'cloudAgentSessionId'`, ids)
       )
     );

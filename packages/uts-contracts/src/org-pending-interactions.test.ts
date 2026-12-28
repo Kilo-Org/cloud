@@ -4,6 +4,7 @@ import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
   McpOrgPendingInteractionsGrantSchema,
   MobileOrgPendingInteractionsGrantSchema,
+  mcpPendingInteractionsExchangeAllowed,
   orgPendingInteractionsGrant,
   orgPendingInteractionsScopeIssue,
 } from './org-pending-interactions';
@@ -127,6 +128,36 @@ describe('pending-interactions scope policy', () => {
         orgId: null,
       })
     ).toBeNull();
+  });
+});
+
+describe('pending-interactions MCP exchange admission', () => {
+  const admitted = {
+    clientKind: 'third_party' as const,
+    actor: UTS_TOKEN_EXCHANGE_ACTOR,
+    subjectScope: KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+    orgId: ORG_ID,
+  };
+
+  it('admits only a third-party exchange of the MCP scope for the broker actor and an organization', () => {
+    expect(mcpPendingInteractionsExchangeAllowed(admitted)).toBe(true);
+    expect(mcpPendingInteractionsExchangeAllowed({ ...admitted, clientKind: 'first_party' })).toBe(
+      false
+    );
+    expect(mcpPendingInteractionsExchangeAllowed({ ...admitted, clientKind: 'unknown' })).toBe(
+      false
+    );
+    expect(mcpPendingInteractionsExchangeAllowed({ ...admitted, actor: 'other-actor' })).toBe(
+      false
+    );
+    expect(
+      mcpPendingInteractionsExchangeAllowed({
+        ...admitted,
+        subjectScope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      })
+    ).toBe(false);
+    expect(mcpPendingInteractionsExchangeAllowed({ ...admitted, orgId: null })).toBe(false);
+    expect(mcpPendingInteractionsExchangeAllowed({ ...admitted, orgId: undefined })).toBe(false);
   });
 });
 

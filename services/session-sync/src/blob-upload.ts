@@ -1,4 +1,33 @@
+import { toHex } from './hex';
 import { fail, ok, type Result, type SyncError } from './protocol';
+
+/** Metadata of an object R2 verified and stored during `put`. */
+export type UploadedBlob = { key: string; size: number; sha256?: string };
+
+function hexSha256(value: unknown): string | undefined {
+  if (value instanceof ArrayBuffer) {
+    return value.byteLength === 32 ? toHex(value) : undefined;
+  }
+  if (!ArrayBuffer.isView(value) || value.byteLength !== 32) return undefined;
+  const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  return toHex(copy);
+}
+
+function uploadedBlobFrom(value: unknown): UploadedBlob | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { key, size, checksums } = value as {
+    key?: unknown;
+    size?: unknown;
+    checksums?: { sha256?: unknown };
+  };
+  if (typeof key !== 'string' || typeof size !== 'number' || !Number.isInteger(size) || size < 0) {
+    return null;
+  }
+  const sha256 = hexSha256(checksums?.sha256);
+  return sha256 === undefined ? { key, size } : { key, size, sha256 };
+}
 
 const CHECKSUM_MISMATCH_MESSAGE = 'The body does not match its SHA-256 hash';
 
@@ -32,7 +61,7 @@ export async function uploadBlob(
   hash: string,
   bytes: number,
   waitUntil?: (promise: Promise<unknown>) => void
-): Promise<Result<null>> {
+): Promise<Result<UploadedBlob | null>> {
   const remaining = target.deadline - Date.now();
   if (remaining <= 0) {
     return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
@@ -122,7 +151,7 @@ export async function uploadBlob(
     }
 
     const settled = put.then(
-      () => ({ ok: true as const }),
+      object => ({ ok: true as const, object }),
       (error: unknown) => ({ ok: false as const, error })
     );
 
@@ -151,7 +180,7 @@ export async function uploadBlob(
         else await cleanup;
         return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
       }
-      return ok(null);
+      return ok(uploadedBlobFrom(result.object));
     }
 
     stop(result.error);

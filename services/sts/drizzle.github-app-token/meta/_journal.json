@@ -22,6 +22,13 @@
       "when": 1797000000000,
       "tag": "0002_atomic_revocation_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798000000000,
+      "tag": "0003_github_app_token_created_at",
+      "breakpoints": true
     }
   ]
 }

@@ -4194,6 +4194,69 @@
       "when": 1798412480912,
       "tag": "0598_credit_transactions_category_free_created_index",
       "breakpoints": true
+    },
+    {
+      "idx": 599,
+      "version": "7",
+      "when": 1798413480912,
+      "tag": "0599_organization_memberships_org_role_user_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 600,
+      "version": "7",
+      "when": 1798430465640,
+      "tag": "0600_environment_network_secret_retirement_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 601,
+      "version": "7",
+      "when": 1798431465640,
+      "tag": "0601_uts_auth_import_handoffs_cleanup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 602,
+      "version": "7",
+      "when": 1798439629000,
+      "tag": "0602_admin_action_audit_logs_filter_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 603,
+      "version": "7",
+      "when": 1798440629000,
+      "tag": "0603_subscriptions_credit_renewal_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 604,
+      "version": "7",
+      "when": 1798441629000,
+      "tag": "0604_user_data_exports_ready_pending_email_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 605,
+      "version": "7",
+      "when": 1798442629000,
+      "tag": "0605_platform_integrations_github_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 606,
+      "version": "7",
+      "when": 1798443629000,
+      "tag": "0606_cloud_agent_worktrees_tenant_git_branch_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 607,
+      "version": "7",
+      "when": 1798460464954,
+      "tag": "0607_reserve_unlinked_chatgpt_identities",
+      "breakpoints": true
     }
   ]
 }

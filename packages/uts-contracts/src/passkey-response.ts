@@ -11,6 +11,17 @@ import { z } from 'zod';
 /** A WebAuthn binary member: non-empty base64url text. The verifier decodes it and bounds it. */
 const passkeyBufferSchema = z.string().min(1);
 
+/** The WebAuthn authenticator transports the sign-in script and registration schema accept. */
+export const PASSKEY_TRANSPORTS = [
+  'ble',
+  'hybrid',
+  'internal',
+  'nfc',
+  'usb',
+  'smart-card',
+  'cable',
+] as const;
+
 /** A field a native bridge (iOS `react-native-passkeys`) reports as null when absent. */
 export function optionalNativePasskeyField<T extends z.ZodType>(schema: T) {
   return schema.nullish().transform(value => value ?? undefined);

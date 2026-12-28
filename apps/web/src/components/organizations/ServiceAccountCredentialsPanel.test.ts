@@ -6,6 +6,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_MULTI_TENANT_OIDC_PINNING,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
@@ -250,6 +251,38 @@ describe('ServiceAccountCredentialsPanel', () => {
     selectPreset('github');
     expect(input('sa-oidc-issuer-').value).toBe(initialIssuer);
     expect(claimKeys()).toEqual(['repository_id', 'repository_owner_id']);
+  });
+
+  it('derives multi-tenant preset issuers and required starter claims from the shared contract', async () => {
+    mount();
+    act(() => button('OIDC Trust Policies')?.click());
+    await flush();
+
+    const presetSelect = mounted!.container.querySelector(
+      'select[id^="sa-oidc-preset-"]'
+    ) as HTMLSelectElement;
+    const claimKeys = (): string[] =>
+      Array.from(mounted!.container.querySelectorAll('input[aria-label="Extra claim key"]')).map(
+        element => (element as HTMLInputElement).value
+      );
+    const cases: [string, string, string[]][] = [
+      [
+        'github',
+        UTS_MULTI_TENANT_OIDC_PINNING.github.issuer,
+        ['repository_id', 'repository_owner_id'],
+      ],
+      ['gitlab', UTS_MULTI_TENANT_OIDC_PINNING.gitlab.issuer, ['project_id', 'namespace_id']],
+      ['gcp', UTS_MULTI_TENANT_OIDC_PINNING.google.issuer, ['email']],
+      ['terraform', UTS_MULTI_TENANT_OIDC_PINNING.terraform.issuer, ['terraform_organization_id']],
+    ];
+    for (const [presetId, expectedIssuer, expectedClaims] of cases) {
+      act(() => {
+        reactProps(presetSelect).onChange({ target: { value: presetId } });
+      });
+      expect(input('sa-oidc-issuer-').value).toBe(expectedIssuer);
+      expect(input('sa-oidc-issuer-').getAttribute('placeholder')).toBe(expectedIssuer);
+      expect(claimKeys()).toEqual(expectedClaims);
+    }
   });
 
   it('surfaces clipboard write rejections instead of reporting the token as copied', async () => {

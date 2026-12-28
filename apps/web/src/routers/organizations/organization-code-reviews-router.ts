@@ -3,6 +3,7 @@ import {
   adminProcedure,
   baseProcedure,
   createTRPCRouter,
+  type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -13,6 +14,7 @@ import {
   organizationMemberMutationProcedure,
   OrganizationIdInputSchema,
   ensureOrganizationAccess,
+  signedOrganizationIdFromContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
@@ -353,6 +355,17 @@ async function ensureBitbucketWorkspaceWebhook(input: {
   }
 }
 
+// The billing procedure checks the target of any signed organization. A full save and
+// every explicit compute change additionally require that binding on UTS bearers.
+function requireReviewOrganizationGrant(ctx: TRPCContext): void {
+  if (ctx.userBearerFamily === 'uts' && signedOrganizationIdFromContext(ctx) === undefined) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+}
+
 export const organizationReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: organizationMemberMutationProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
@@ -561,8 +574,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     }),
 
   saveReviewConfig: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite, utsOrganizationBound: true })
     .input(SaveReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
+      requireReviewOrganizationGrant(ctx);
       try {
         const platform = input.platform ?? 'github';
         const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
@@ -591,10 +606,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           );
           assertReviewAllocationOffered(capabilities, input.sandboxAllocation);
         }
-        const sandboxAllocation =
-          input.sandboxAllocation !== undefined
-            ? input.sandboxAllocation
-            : (previousConfigValues?.sandbox_allocation ?? null);
         let selectedRepositoryIds = requireRepositoryIdsForPlatform(
           platform,
           input.selectedRepositoryIds
@@ -707,7 +718,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
-            sandbox_allocation: sandboxAllocation,
+            ...(input.sandboxAllocation !== undefined && {
+              sandbox_allocation: input.sandboxAllocation,
+            }),
           },
           preserveCodeReviewFeatureSettings: !isBitbucket,
           isEnabled: isBitbucket && !previousConfig ? false : undefined,
@@ -800,9 +813,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * `getReviewConfig` returns and creates the row (disabled).
    */
   patchReviewConfig: organizationBillingMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite, utsOrganizationBound: true })
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
+      // Existing mobile patches use personal grants for non-compute settings.
+      if (input.sandboxAllocation !== undefined) requireReviewOrganizationGrant(ctx);
       try {
         const platform = input.platform;
         const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
@@ -1034,10 +1049,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               : {}),
             review_memory_enabled: false,
             review_analytics_enabled: false,
-            // Omission preserves the stored choice; `null` clears it, so the
-            // dedicated Kilo review container is used again.
-            sandbox_allocation: (merged.sandboxAllocation ??
-              null) as CodeReviewAgentConfig['sandbox_allocation'],
+            // Never replay a stale allocation from the read before this patch.
+            ...(input.sandboxAllocation !== undefined && {
+              sandbox_allocation: input.sandboxAllocation,
+            }),
           },
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,

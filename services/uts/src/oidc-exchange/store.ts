@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, desc, eq, gt, sql, type SQL } from 'drizzle-orm';
 import {
   UTS_CREDENTIAL_CREATES_PER_HOUR,
-  UTS_GITLAB_ISSUER,
-  UTS_GOOGLE_ISSUER,
+  UTS_MULTI_TENANT_OIDC_PINNING,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
@@ -23,6 +22,7 @@ import { subjectRevocationFenceSql } from '../subjects/predicates';
 import { serviceAccountRevokingTombstone } from '../subjects/service-account';
 import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { type FeedEntry, StatementFeedEntriesSchema, grantFeedExpiry } from '../revocation/entries';
+import { feedEntryProjection } from '../revocation/store';
 import { base64url, sha256 } from '../token/credentials';
 import { isValidOidcSubjectPattern } from './match';
 import { parsePolicyPinnedScopes } from './scopes';
@@ -66,23 +66,23 @@ const MULTI_TENANT_ISSUER_RULES: Record<
     requiredNonEmptyClaims?: readonly string[];
   }
 > = {
-  'https://token.actions.githubusercontent.com': {
+  [UTS_MULTI_TENANT_OIDC_PINNING.github.issuer]: {
     // `repo:owner/name:` or GitHub's immutable `repo:owner@ownerId/name@repoId:`.
     subjectPattern:
       /^repo:[A-Za-z0-9_.-]+(?:@(?<repository_owner_id>\d+))?\/[A-Za-z0-9_.-]+(?:@(?<repository_id>\d+))?:/,
-    requiredNumericClaims: ['repository_id', 'repository_owner_id'],
+    requiredNumericClaims: UTS_MULTI_TENANT_OIDC_PINNING.github.requiredNumericClaims,
   },
-  [UTS_GITLAB_ISSUER]: {
+  [UTS_MULTI_TENANT_OIDC_PINNING.gitlab.issuer]: {
     subjectPattern: /^project_path:[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:ref_type:/,
-    requiredNumericClaims: ['project_id', 'namespace_id'],
+    requiredNumericClaims: UTS_MULTI_TENANT_OIDC_PINNING.gitlab.requiredNumericClaims,
   },
-  [UTS_GOOGLE_ISSUER]: {
+  [UTS_MULTI_TENANT_OIDC_PINNING.google.issuer]: {
     // Require exact numeric Google subject ID (no wildcards) so any Google account cannot match.
     subjectPattern: /^\d{10,30}$/,
   },
-  'https://app.terraform.io': {
+  [UTS_MULTI_TENANT_OIDC_PINNING.terraform.issuer]: {
     subjectPattern: /^organization:[A-Za-z0-9_-]+:/,
-    requiredNonEmptyClaims: ['terraform_organization_id'],
+    requiredNonEmptyClaims: UTS_MULTI_TENANT_OIDC_PINNING.terraform.requiredNonEmptyClaims,
   },
 };
 
@@ -602,9 +602,7 @@ export async function revokeOidcTrustPolicy(
     INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
     VALUES ('grant', ${policyId}, ${grantFeedExpiry})
     ON CONFLICT (kind, subject_id) DO NOTHING
-    RETURNING kind, subject_id AS id, NULL AS revoked_before,
-      floor(extract(epoch FROM revoked_at) * 1000)::float8 AS revoked_at,
-      floor(extract(epoch FROM feed_expires_at) * 1000)::float8 AS expires_at`);
+    RETURNING ${feedEntryProjection()}`);
   oidcPolicyTouchCache.delete(policyId);
   return StatementFeedEntriesSchema.parse(entries);
 }

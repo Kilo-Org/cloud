@@ -300,6 +300,7 @@ export async function getAuthorizedOrgContext(
       !user.is_bot &&
       auth.botId === undefined &&
       auth.cloudAgentAuthority === undefined &&
+      auth.cloudAgentRuntimeProxied !== true &&
       auth.internalApiUse !== true &&
       auth.credential !== 'service_assertion';
     const ssoContext = legacyHumanBearer ? { ...restContext, browserSso: {} } : restContext;

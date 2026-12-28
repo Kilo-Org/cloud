@@ -1928,14 +1928,22 @@ describe('summary publication on session mutations', () => {
     await testEnv.SESSION_SYNC_R2.put(begun.value.key, bytes, { sha256: blob.hash });
     const writes = await captureSummaryWrites(stub);
     const at = Date.now() + 5_000;
-    const committed = await runInDurableObject(stub, async instance => {
+    const committed = await runInDurableObject(stub, async (instance, state) => {
+      const waited: Promise<unknown>[] = [];
+      const originalWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = promise => {
+        waited.push(promise);
+      };
       const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
       try {
-        return await instance.commitBlob(
+        const result = await instance.commitBlob(
           { principal, sessionID: fixture.sessionID, blob, attempt },
           producer
         );
+        await Promise.all(waited);
+        return result;
       } finally {
+        state.waitUntil = originalWaitUntil;
         clock.mockRestore();
       }
     });
@@ -1946,14 +1954,22 @@ describe('summary publication on session mutations', () => {
     });
     expect(writes).toHaveLength(1);
 
-    const replay = await runInDurableObject(stub, async instance => {
+    const replay = await runInDurableObject(stub, async (instance, state) => {
+      const waited: Promise<unknown>[] = [];
+      const originalWaitUntil = state.waitUntil.bind(state);
+      state.waitUntil = promise => {
+        waited.push(promise);
+      };
       const clock = vi.spyOn(Date, 'now').mockReturnValue(at + SUMMARY_ACTIVITY_MS + 1_000);
       try {
-        return await instance.commitBlob(
+        const result = await instance.commitBlob(
           { principal, sessionID: fixture.sessionID, blob, attempt },
           producer
         );
+        await Promise.all(waited);
+        return result;
       } finally {
+        state.waitUntil = originalWaitUntil;
         clock.mockRestore();
       }
     });

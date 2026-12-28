@@ -43,14 +43,24 @@ function formatComputeAmount(microdollars: number): string {
   );
 }
 
+/**
+ * A per-hour rate as one left-to-right phrase. In right-to-left copy the
+ * currency, slash and hour unit otherwise reorder and the amount can split
+ * across lines. The slash is neutral between the amount and a right-to-left
+ * unit, so it would join the unit's run and drift to its other side; a
+ * left-to-right mark after it keeps the slash beside the amount while the unit
+ * still reads in its own direction.
+ */
+function formatPerHourRate(hourlyUsd: number): string {
+  const phrase = i18n.t('cloudAgent.compute.perHour', {
+    rate: formatPrefixedMoney(hourlyUsd, i18n.language),
+  });
+  return isolateLtrBidiText(phrase.replaceAll('/', '/\u200E'));
+}
+
 /** The hour rate a charged run was billed at, from its per-second rate. */
 function formatRunRate(rateCentsPerSecond: number): string {
-  return i18n.t('cloudAgent.compute.perHour', {
-    rate: formatPrefixedMoney(
-      computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond),
-      i18n.language
-    ),
-  });
+  return formatPerHourRate(computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond));
 }
 
 /**
@@ -95,9 +105,37 @@ export function SessionComputeSection({
   isError,
   onRetry,
 }: Readonly<SessionComputeSectionProps>) {
-  const { t } = useTranslation();
   // Only the catalogue that settles the block's rates, read once per sheet.
   const rates = useComputeRates({ enabled: charges !== undefined });
+  return (
+    <SessionComputeSectionView
+      charges={charges}
+      isError={isError}
+      onRetry={onRetry}
+      rates={rates.data}
+    />
+  );
+}
+
+type SessionComputeSectionViewProps = Readonly<{
+  charges: SessionComputeCharges | undefined;
+  isError: boolean;
+  onRetry: () => void;
+  rates: readonly SessionComputeRate[] | undefined;
+}>;
+
+/**
+ * The session compute block for fixed charges and rates. The connected section
+ * owns the query; the fixture renders this view with fixed answers for each
+ * state.
+ */
+export function SessionComputeSectionView({
+  charges,
+  isError,
+  onRetry,
+  rates,
+}: SessionComputeSectionViewProps) {
+  const { t } = useTranslation();
 
   if (charges === undefined) {
     if (!isError) {
@@ -122,7 +160,7 @@ export function SessionComputeSection({
             accessibilityRole="button"
             accessibilityLabel={t('common.retry')}
             hitSlop={8}
-            className="active:opacity-70"
+            className="min-h-9 min-w-7 items-center justify-center active:opacity-70"
             testID="session-compute-retry"
           >
             <Text className="text-sm font-medium text-primary">{t('common.retry')}</Text>
@@ -134,7 +172,7 @@ export function SessionComputeSection({
 
   // A rate the catalogue no longer accepts new usage for is not a rate a new
   // sandbox can be billed at, so the block only names the ones it can offer.
-  const availableRates = (rates.data ?? []).filter(
+  const availableRates = (rates ?? []).filter(
     (rate): rate is SessionComputeRate & { hourlyUsd: number } =>
       rate.available && rate.hourlyUsd !== null && rate.hourlyUsd > 0
   );
@@ -154,9 +192,18 @@ export function SessionComputeSection({
       </View>
 
       {charges.runs.length === 0 ? (
-        <Text className="text-xs text-muted-foreground">{t('cloudAgent.compute.noUsage')}</Text>
+        <Text className="text-xs text-muted-foreground">
+          {charges.hasUnchargedUsage
+            ? t('cloudAgent.compute.noCharge')
+            : t('cloudAgent.compute.noUsage')}
+        </Text>
       ) : (
         <View className="gap-2">
+          {charges.hasUnchargedUsage ? (
+            <Text className="text-xs text-muted-foreground">
+              {t('cloudAgent.compute.additionalUncharged')}
+            </Text>
+          ) : null}
           {charges.runs.map((run, index) => (
             <ComputeRunRow key={`${run.startedAt}-${index}`} run={run} />
           ))}
@@ -190,11 +237,11 @@ export function SessionComputeSection({
             }
             return (
               <View key={rate.instance} className="flex-row items-center justify-between gap-3">
-                <Text className="text-xs text-foreground">{label}</Text>
-                <Text className="text-xs text-foreground tabular-nums">
-                  {t('cloudAgent.compute.perHour', {
-                    rate: formatPrefixedMoney(rate.hourlyUsd, i18n.language),
-                  })}
+                <Text className="min-w-0 flex-1 text-xs text-foreground" numberOfLines={1}>
+                  {label}
+                </Text>
+                <Text className="shrink-0 text-xs text-foreground tabular-nums">
+                  {formatPerHourRate(rate.hourlyUsd)}
                 </Text>
               </View>
             );

@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Gateway-model-slug",
       "mappingCustomModel": "Ontplooiingsnaam",
       "addMapping": "Voeg koppeling by",
-      "removeMapping": "Verwyder koppeling {{number}}"
+      "removeMapping": "Verwyder koppeling {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Val terug na Kilo-krediete",
+        "descriptionEnabled": "Versoeke wat die organisasie se BYOK-sleutels, lede se ChatGPT-verbindings of Claude-skakel nie kan bedien nie (tempo beperk, kwota uitgeput, of wat misluk), gaan voort op Kilo se eie verskaffers en word aan die organisasie se Kilo-krediete gehef.",
+        "descriptionDisabled": "Versoeke wat die organisasie se BYOK-sleutels, lede se ChatGPT-verbindings of Claude-skakel nie kan bedien nie (tempo beperk, kwota uitgeput, of wat misluk), misluk eerder met 'n fout. Die organisasie se Kilo-krediete word nooit daarvoor gebruik nie.",
+        "scopeNote": "Versoeke vir modelle met geen BYOK-roete nie, of waarvan die sleutels en verbindings ontkoppel is of almal afgeskakel is, gebruik altyd Kilo-krediete. Outomatiese modelle val altyd terug na Kilo-krediete.",
+        "readOnly": "Net organisasie-eienaars en administrateurs kan hierdie instelling verander.",
+        "loadFailed": "Hierdie instelling kon nie gelaai word nie."
+      }
     },
     "dataExport": {
       "title": "Jou data",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Groot sandbox",
       "earlierActivity": "Vroeëre aktiwiteit",
       "now": "nou",
-      "loadFailed": "Compute-koste kon nie laai nie."
+      "loadFailed": "Compute-koste kon nie laai nie.",
+      "noCharge": "Geen koste nie",
+      "additionalUncharged": "Bykomende compute het teen geen koste geloop."
     },
     "preview": {
       "title": "Maak voorskou oop",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Ontkoppel alles",
       "sessions": "SSH-sessies"
     }
+  },
+  "support": {
+    "title": "Ondersteuning",
+    "helpDescription": "Het jy hulp nodig, het jy 'n funksieversoek, of wil jy gesels? E-pos ons en ons sal jou antwoord.",
+    "email": "E-posondersteuning",
+    "emailAddress": "Kontak ons by {{email}}",
+    "installTitle": "Installeer Kilo",
+    "desktop": "Laai Kilo Desktop af",
+    "desktopSubtitle": "Gratis om af te laai vir macOS, Windows en Linux.",
+    "vscode": "VS Code-uitbreiding",
+    "vscodeSubtitle": "Installeer die Kilo Code-uitbreiding vanaf die markplek.",
+    "jetbrains": "JetBrains IDE's",
+    "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
+    "cliSubtitle": "Installeer die Kilo CLI.",
+    "allOptions": "Bekyk alle installasie-opsies"
   }
 }

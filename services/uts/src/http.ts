@@ -385,7 +385,7 @@ function browserSessionDeps(
     (ports ??= memoizedAuthorityPorts(env, ctx, config, options));
   const lazyPorts: AuthorityPorts = {
     orgs: input => builtPorts().orgs(input),
-    sso: input => builtPorts().sso(input),
+    sso: (input, authorityOptions) => builtPorts().sso(input, authorityOptions),
   };
   const secrets = requestSecrets(env, config, ctx);
   return createWebClientDeps({

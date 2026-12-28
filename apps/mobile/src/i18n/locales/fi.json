@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Yhdyskäytävän mallin tunniste",
       "mappingCustomModel": "Käyttöönoton nimi",
       "addMapping": "Lisää vastaavuus",
-      "removeMapping": "Poista vastaavuus {{number}}"
+      "removeMapping": "Poista vastaavuus {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Käytä Kilo-krediittejä varavaihtoehtona",
+        "descriptionEnabled": "Pyynnöt, joita organisaation BYOK-avaimet, jäsenten ChatGPT-yhteydet tai Claude-linkki eivät voi palvella (nopeusrajoitettu, kiintiö täynnä tai epäonnistuu), ohjataan Kilon omille palveluntarjoajille ja veloitetaan organisaation Kilo-krediiteistä.",
+        "descriptionDisabled": "Pyynnöt, joita organisaation BYOK-avaimet, jäsenten ChatGPT-yhteydet tai Claude-linkki eivät voi palvella (nopeusrajoitettu, kiintiö täynnä tai epäonnistuu), päättyvät sen sijaan virheeseen. Organisaation Kilo-krediittejä ei koskaan käytetä niihin.",
+        "scopeNote": "Pyynnöt malleille, joilla ei ole BYOK-reittiä, tai joiden avaimet ja yhteydet on katkaistu tai kaikki poistettu käytöstä, käyttävät aina Kilo-krediittejä. Automaattiset mallit käyttävät aina Kilo-krediittejä varavaihtoehtona.",
+        "readOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa tätä asetusta.",
+        "loadFailed": "Tätä asetusta ei voitu ladata."
+      }
     },
     "dataExport": {
       "title": "Tietosi",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Suuri hiekkalaatikko",
       "earlierActivity": "Aiempi toiminta",
       "now": "nyt",
-      "loadFailed": "Laskentakuluja ei voitu ladata."
+      "loadFailed": "Laskentakuluja ei voitu ladata.",
+      "noCharge": "Ei veloitusta",
+      "additionalUncharged": "Lisälaskenta suoritettiin veloituksetta."
     },
     "preview": {
       "title": "Avaa esikatselu",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Katkaise kaikki yhteydet",
       "sessions": "SSH-istunnot"
     }
+  },
+  "support": {
+    "title": "Tuki",
+    "helpDescription": "Tarvitsetko apua, onko sinulla ominaisuustoive tai haluatko jutella? Lähetä meille sähköpostia, niin otamme sinuun yhteyttä.",
+    "email": "Lähetä sähköpostia tuelle",
+    "emailAddress": "Ota meihin yhteyttä osoitteessa {{email}}",
+    "installTitle": "Asenna Kilo",
+    "desktop": "Lataa Kilo Desktop",
+    "desktopSubtitle": "Ilmainen ladattava macOS:lle, Windowsille ja Linuxille.",
+    "vscode": "VS Code -laajennus",
+    "vscodeSubtitle": "Asenna Kilo Code -laajennus marketplacesta.",
+    "jetbrains": "JetBrains IDE:t",
+    "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
+    "cliSubtitle": "Asenna Kilo CLI.",
+    "allOptions": "Näytä kaikki asennusvaihtoehdot"
   }
 }

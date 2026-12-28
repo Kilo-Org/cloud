@@ -21,6 +21,7 @@ import {
   assertSignedOrganizationScope,
   resolveOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { ModelProviderDetailsOutput, modelProviderDetails } from '@/routers/model-provider-details';
 
 async function loadSelectorList(
   input: {
@@ -141,6 +142,24 @@ export const modelsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
     .output(z.array(z.object({ slug: z.string(), displayName: z.string() })))
     .query(async () => providerDisplayNames(await getModelsByProviderSnapshot())),
+
+  /**
+   * Every provider's model offerings with the pricing and data-policy
+   * details the web providers-and-models page shows in its model and
+   * provider detail dialogs, for a client that cannot read the REST
+   * `/api/openrouter/models-by-provider` catalog those dialogs derive from.
+   * The mobile app renders the same sheets from this projection of the same
+   * snapshot, so the two surfaces cannot disagree.
+   *
+   * An absent snapshot resolves to no providers, which a client renders as
+   * an empty catalog, rather than failing. Withheld from the MCP catalog:
+   * the whole-catalog payload serves in-app detail sheets, not agent tool
+   * calls.
+   */
+  byProvider: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead, mcpExcluded: true })
+    .output(ModelProviderDetailsOutput)
+    .query(async () => modelProviderDetails(await getModelsByProviderSnapshot())),
 
   /**
    * The list a model picker offers: the personal catalog, or an organization's

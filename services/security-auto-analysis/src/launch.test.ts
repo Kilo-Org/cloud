@@ -124,10 +124,10 @@ const existingTriage = {
   triageAt: '2026-05-18T08:00:00.000Z',
 };
 
-function createAutoDismissDb() {
+function createAutoDismissDb(initialFinding: typeof finding = finding) {
   const updates: unknown[] = [];
   const auditRows: unknown[] = [];
-  let currentFinding = finding;
+  let currentFinding = initialFinding;
   const db = {
     select: () => ({
       from: () => ({
@@ -740,10 +740,14 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
   });
 
   it('auto-dismisses triage-only dismiss recommendations after durable Worker completion', async () => {
-    const { db, updates, auditRows } = createAutoDismissDb();
+    const eligibleFinding = { ...finding, severity: 'low' };
+    const { db, updates, auditRows } = createAutoDismissDb(eligibleFinding);
     const fetchSpy = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
     vi.stubGlobal('fetch', fetchSpy);
-    vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      ...eligibleFinding,
+      analysis: null,
+    } as never);
     vi.mocked(triageSecurityFinding).mockResolvedValue({
       ...existingTriage,
       needsSandboxAnalysis: false,

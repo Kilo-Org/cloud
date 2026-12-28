@@ -56,10 +56,61 @@ const RELATED_WEB_ROOTS = [
 const selectsWebTestsAlone = (file, filters) =>
   (filters.kilocode_backend ?? []).some(pattern => matchesFilterPattern(file, pattern));
 
-// Shared web roots where --findRelatedTests typically matches 50-400 suites:
-// 16 shards keeps per-shard work fast while cutting jobs/slot-seconds 2.25x vs 36 full shards.
-const SHARDED_RELATED_WEB_PATTERNS = ['apps/web/src/lib/**', 'packages/web-shared/src/**'];
-const SHARDED_RELATED_WEB_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+// Roots whose tests import through shared hubs (the root tRPC router imports
+// every router), so one changed file can pull in the whole router-test set.
+const HIGH_FANOUT_RELATED_WEB_PATTERNS = [
+  'apps/web/src/lib/**',
+  'apps/web/src/routers/**',
+  'packages/web-shared/src/**',
+];
+const MAX_RELATED_WEB_SHARDS = 16;
+// Shard wall fits 11 + 1.06 * (summed file seconds) / 8 workers, with the
+// longest shard about 1.5x the balanced mean. Estimator inputs, in summed
+// related-file seconds: the guard tests below, a saturated high-fanout set
+// (about 220 files) plus a smaller increment per extra high-fanout file, and
+// a per-file increment for every other web source. One job must stay at or
+// under a 40 s test step; above that, add shards until the longest predicted
+// shard fits.
+const RELATED_WEB_TARGET_SECONDS = 40;
+const RELATED_WEB_FIXED_SECONDS = 11;
+const RELATED_WEB_GUARD_SECONDS = 133;
+const RELATED_WEB_HIGH_FANOUT_SECONDS = 1300;
+const RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS = 150;
+const RELATED_WEB_PER_SOURCE_SECONDS = 25;
+const RELATED_WEB_IMBALANCE = 1.5;
+
+// Test files have no importers, so --findRelatedTests returns the file itself
+// and they never saturate a high-fanout root. Suffixes mirror testMatch in
+// apps/web/jest.config.ts (`**/src/**/*.test.ts(x)` plus its `.test.mts` files).
+const RELATED_WEB_TEST_FILE_RE = /\.test\.(?:ts|tsx|mts)$/;
+
+const relatedWebShardCount = webSourceFiles => {
+  const highFanout = webSourceFiles.filter(
+    file =>
+      !RELATED_WEB_TEST_FILE_RE.test(file) &&
+      HIGH_FANOUT_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
+  ).length;
+  const summedSeconds =
+    RELATED_WEB_GUARD_SECONDS +
+    (highFanout > 0
+      ? RELATED_WEB_HIGH_FANOUT_SECONDS + (highFanout - 1) * RELATED_WEB_EXTRA_HIGH_FANOUT_SECONDS
+      : 0) +
+    (webSourceFiles.length - highFanout) * RELATED_WEB_PER_SOURCE_SECONDS;
+  const singleJobSeconds = RELATED_WEB_FIXED_SECONDS + (1.06 * summedSeconds) / 8;
+  if (singleJobSeconds <= RELATED_WEB_TARGET_SECONDS) return 1;
+  return Math.min(
+    MAX_RELATED_WEB_SHARDS,
+    Math.max(
+      2,
+      Math.ceil(
+        (RELATED_WEB_IMBALANCE * (singleJobSeconds - RELATED_WEB_FIXED_SECONDS)) /
+          (RELATED_WEB_TARGET_SECONDS - RELATED_WEB_FIXED_SECONDS)
+      )
+    )
+  );
+};
+
+const shardList = count => Array.from({ length: count }, (_, index) => index + 1);
 
 // Source-scanning guardrail tests read repository files via readdirSync/readFileSync
 // rather than static imports, so Jest --findRelatedTests cannot discover them from a
@@ -88,7 +139,7 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];
 const MAX_RELATED_FILES = 30;
-const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
+export const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
 
 // Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
 // apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph
@@ -224,19 +275,49 @@ export function webTestFromTestOnly(affected) {
   return webFiles.some(file => WEB_JEST_TEST_RE.test(file)) ? 'true' : 'false';
 }
 
+// The uts-postgres matrix rows for this run. The five identity-store and
+// issuance rows follow the `uts` filter; the migration-gate row follows the
+// narrower `uts_migration_gate` filter (its inputs include install and
+// selection files outside `uts`), and on a push to main it also runs
+// whenever `uts` matched, keeping its pre-filter behaviour as a post-merge
+// safety net. Row order matches the static matrix this replaced.
+export const utsPostgresSuites = ({ uts, gate, eventName }) =>
+  JSON.stringify([
+    ...(uts
+      ? ['identity-store-1', 'identity-store-2', 'identity-store-3', 'identity-store-4']
+      : []),
+    ...(gate || (uts && eventName === 'push') ? ['migration-gate'] : []),
+    ...(uts ? ['issuance-receipts'] : []),
+  ]);
+
 export function evaluateFilters({
   changedFiles,
   baseValid,
   mainReused = false,
+  full = false,
   eventName = '',
   filters = loadFilters(),
 }) {
   const outputs = {};
+  if (full) {
+    for (const name of Object.keys(filters)) outputs[name] = 'true';
+    outputs.uts_postgres_suites = utsPostgresSuites({ uts: true, gate: true, eventName });
+    outputs.manifests = 'true';
+    outputs.web_test_mode = 'full';
+    outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
+    outputs.web_test_shard_count = String(FULL_WEB_SHARDS.length);
+    outputs.web_test_files = '[]';
+    outputs.cloud_agent_next_targeted_parts = '[]';
+    outputs.cloud_agent_next_targeted_files = '[]';
+    return outputs;
+  }
   if (mainReused) {
     for (const name of Object.keys(filters)) outputs[name] = 'false';
+    outputs.uts_postgres_suites = '[]';
     outputs.manifests = 'false';
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
+    outputs.web_test_shard_count = String(FULL_WEB_SHARDS.length);
     outputs.web_test_files = '[]';
     outputs.cloud_agent_next_targeted_parts = '[]';
     outputs.cloud_agent_next_targeted_files = '[]';
@@ -245,9 +326,11 @@ export function evaluateFilters({
 
   if (!baseValid) {
     for (const name of Object.keys(filters)) outputs[name] = 'true';
+    outputs.uts_postgres_suites = utsPostgresSuites({ uts: true, gate: true, eventName });
     outputs.manifests = 'true';
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
+    outputs.web_test_shard_count = String(FULL_WEB_SHARDS.length);
     outputs.web_test_files = '[]';
     outputs.cloud_agent_next_targeted_parts = '[]';
     outputs.cloud_agent_next_targeted_files = '[]';
@@ -261,6 +344,11 @@ export function evaluateFilters({
     outputs[name] = hit ? 'true' : 'false';
   }
   outputs.manifests = changedFiles.some(isDependencyInput) ? 'true' : 'false';
+  outputs.uts_postgres_suites = utsPostgresSuites({
+    uts: outputs.uts === 'true',
+    gate: outputs.uts_migration_gate === 'true',
+    eventName,
+  });
 
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
   // web-relevant changed file is a web/web-shared/ai-gateway source file and no shared input
@@ -291,19 +379,17 @@ export function evaluateFilters({
     );
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
-    const needsShardedRelated = webSourceFiles.some(file =>
-      SHARDED_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
-    );
-    outputs.web_test_mode = needsShardedRelated ? 'related-sharded' : 'related';
-    outputs.web_test_shards = needsShardedRelated
-      ? JSON.stringify(SHARDED_RELATED_WEB_SHARDS)
-      : '[1]';
+    const shardCount = relatedWebShardCount(webSourceFiles);
+    outputs.web_test_mode = shardCount > 1 ? 'related-sharded' : 'related';
+    outputs.web_test_shards = JSON.stringify(shardList(shardCount));
+    outputs.web_test_shard_count = String(shardCount);
     outputs.web_test_files = JSON.stringify([
       ...new Set([...webSourceFiles, ...WEB_SOURCE_GUARD_TESTS]),
     ]);
   } else {
     outputs.web_test_mode = 'full';
     outputs.web_test_shards = JSON.stringify(FULL_WEB_SHARDS);
+    outputs.web_test_shard_count = String(FULL_WEB_SHARDS.length);
     outputs.web_test_files = '[]';
   }
 

@@ -48,6 +48,33 @@ export type OrgPendingInteractionsScopeIssue = {
 };
 
 /**
+ * The MCP pending-interactions token-exchange admission request: the exchanged token's client
+ * kind, requesting workload actor, delegated subject scope and bound organization.
+ */
+export type McpPendingInteractionsExchangeRequest = {
+  clientKind: OrgPendingInteractionsScopeClient['kind'] | 'unknown';
+  actor: string;
+  subjectScope: string;
+  orgId: string | null | undefined;
+};
+
+/** The single admission predicate for exchanging into the MCP pending-interactions scope. */
+export function mcpPendingInteractionsExchangeAllowed({
+  clientKind,
+  actor,
+  subjectScope,
+  orgId,
+}: McpPendingInteractionsExchangeRequest): boolean {
+  return (
+    clientKind === 'third_party' &&
+    actor === UTS_TOKEN_EXCHANGE_ACTOR &&
+    subjectScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
+    orgId !== null &&
+    orgId !== undefined
+  );
+}
+
+/**
  * The single policy for the mobile and MCP organization pending-interactions scopes: their
  * exact scope set, client, audience, redirect URI, organization binding and state rules, or null
  * when the request satisfies every rule the caller supplied.

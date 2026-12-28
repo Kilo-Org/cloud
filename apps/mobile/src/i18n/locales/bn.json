@@ -441,7 +441,15 @@
       "mappingGatewayModel": "গেটওয়ে মডেল স্লাগ",
       "mappingCustomModel": "ডিপ্লয়মেন্টের নাম",
       "addMapping": "ম্যাপিং যোগ করুন",
-      "removeMapping": "ম্যাপিং {{number}} সরান"
+      "removeMapping": "ম্যাপিং {{number}} সরান",
+      "kiloCreditsFallback": {
+        "title": "Kilo ক্রেডিটে ফিরে যান",
+        "descriptionEnabled": "সংস্থার BYOK কী, সদস্যদের ChatGPT সংযোগ বা Claude লিংক যে অনুরোধগুলো পরিবেশন করতে পারে না (রেট সীমিত, কোটা শেষ, বা ব্যর্থ) সেগুলো Kilo-র নিজস্ব প্রোভাইডারে চলতে থাকে এবং সংস্থার Kilo ক্রেডিট থেকে চার্জ করা হয়।",
+        "descriptionDisabled": "সংস্থার BYOK কী, সদস্যদের ChatGPT সংযোগ বা Claude লিংক যে অনুরোধগুলো পরিবেশন করতে পারে না (রেট সীমিত, কোটা শেষ, বা ব্যর্থ) সেগুলো পরিবর্তে একটি ত্রুটিসহ ব্যর্থ হয়। এগুলোর জন্য সংস্থার Kilo ক্রেডিট কখনোই ব্যবহৃত হয় না।",
+        "scopeNote": "যেসব মডেলের কোনো BYOK রুট নেই, বা যাদের কী ও সংযোগ বিচ্ছিন্ন বা সব বন্ধ আছে, সেগুলোর অনুরোধ সবসময় Kilo ক্রেডিট ব্যবহার করে। অটো মডেল সবসময় Kilo ক্রেডিটে ফিরে যায়।",
+        "readOnly": "শুধুমাত্র সংস্থার মালিক ও অ্যাডমিনরা এই সেটিং পরিবর্তন করতে পারেন।",
+        "loadFailed": "এই সেটিং লোড করা যায়নি।"
+      }
     },
     "dataExport": {
       "title": "আপনার ডেটা",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "বড় স্যান্ডবক্স",
       "earlierActivity": "আগের অ্যাক্টিভিটি",
       "now": "এখন",
-      "loadFailed": "কম্পিউট চার্জ লোড করা যায়নি।"
+      "loadFailed": "কম্পিউট চার্জ লোড করা যায়নি।",
+      "noCharge": "কোনো চার্জ নেই",
+      "additionalUncharged": "অতিরিক্ত কম্পিউট কোনো চার্জ ছাড়াই চলেছে।"
     },
     "preview": {
       "title": "প্রিভিউ খুলুন",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "সবগুলো বিচ্ছিন্ন করুন",
       "sessions": "SSH সেশন"
     }
+  },
+  "support": {
+    "title": "সহায়তা",
+    "helpDescription": "সহায়তা দরকার, ফিচার রিকোয়েস্ট আছে, নাকি কথা বলতে চান? আমাদের ইমেল করুন, আমরা আপনার সাথে যোগাযোগ করব।",
+    "email": "ইমেল সহায়তা",
+    "emailAddress": "{{email}}-এ আমাদের সাথে যোগাযোগ করুন",
+    "installTitle": "Kilo ইনস্টল করুন",
+    "desktop": "Kilo Desktop ডাউনলোড করুন",
+    "desktopSubtitle": "macOS, Windows এবং Linux-এর জন্য বিনামূল্যে ডাউনলোড করুন।",
+    "vscode": "VS Code এক্সটেনশন",
+    "vscodeSubtitle": "মার্কেটপ্লেস থেকে Kilo Code এক্সটেনশন ইনস্টল করুন।",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "JetBrains IDE-এর জন্য Kilo Code প্লাগইন ইনস্টল করুন।",
+    "cliSubtitle": "Kilo CLI ইনস্টল করুন।",
+    "allOptions": "সব ইনস্টল অপশন দেখুন"
   }
 }

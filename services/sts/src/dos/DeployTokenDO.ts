@@ -99,8 +99,11 @@ export { deployGrantCoverageSource };
 
 export type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
+type DeployTokenSweepRetryRow = typeof schema.deployTokenSweepRetry.$inferSelect;
 
 const HOUR_MS = 60 * 60 * 1000;
+/** Below Durable Object SQLite's 100 bound-parameter limit, with room for other bindings. */
+const DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE = 90;
 
 /** What STS asks the deploy-token object for, after its policy check allowed the grant. */
 export type DeployTokenMintRequest = {
@@ -658,6 +661,26 @@ function reservedScriptTagViolation(
     }
   }
   return undefined;
+}
+
+/**
+ * The pre-consolidation grant that still declared the account-wide Workers Scripts Write group
+ * next to `scriptTags`. Scoped mints already replaced that group with the per-Worker role, so
+ * tokens minted before the declaration was dropped carry the same Cloudflare policies as tokens
+ * minted after it; grandfathering this grant's fingerprint keeps an in-flight deploy alive across
+ * rollout without accepting any narrower grant.
+ */
+function legacyScopedScriptsWriteGrant(
+  grant: CloudflareDeployGrant,
+  pins: CloudflareDeployPins
+): CloudflareDeployGrant | undefined {
+  if (grant.scriptTags === undefined) return undefined;
+  if (grant.permissionGroups.some(group => group.id === pins.scriptsWriteGroupId)) return undefined;
+  const group = pins.allowedGroups.find(
+    candidate => candidate.id === pins.scriptsWriteGroupId && candidate.scope === 'account'
+  );
+  if (group === undefined) return undefined;
+  return { ...grant, permissionGroups: [...grant.permissionGroups, group] };
 }
 
 /**
@@ -1479,6 +1502,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         coverageHash?: string;
         fingerprints: Map<string, string>;
         legacyFingerprints: Map<string, string>;
+        legacyScriptsWriteFingerprints: Map<string, string | null>;
       }
     >();
     for (const row of rows) {
@@ -1492,6 +1516,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           policy,
           fingerprints: new Map(),
           legacyFingerprints: new Map(),
+          legacyScriptsWriteFingerprints: new Map(),
         };
         grants.set(row.workload, live);
       }
@@ -1574,7 +1599,31 @@ export class DeployTokenDO extends DurableObject<Env> {
           if (live.coverageHash === undefined) {
             live.coverageHash = await sha256Base64Url(deployGrantCoverageSource(grant));
           }
-          fingerprintMatches = stored === legacyFingerprint || stored === live.coverageHash;
+          // A scoped token minted while `permissionGroups` still listed the account-wide
+          // Workers Scripts Write group keeps the same Cloudflare policies once that unused
+          // declaration is dropped; accept its prior fingerprint for the rollout.
+          let legacyScriptsWriteFingerprint =
+            live.legacyScriptsWriteFingerprints.get(fingerprintKey);
+          if (legacyScriptsWriteFingerprint === undefined) {
+            const legacyGrant = legacyScopedScriptsWriteGrant(grant, pins);
+            legacyScriptsWriteFingerprint =
+              legacyGrant === undefined
+                ? null
+                : await sha256Base64Url(
+                    deployGrantFingerprintSource(
+                      legacyGrant,
+                      this.#config.cloudflareDeployAccountId,
+                      pins,
+                      rowTags,
+                      rowScript
+                    )
+                  );
+            live.legacyScriptsWriteFingerprints.set(fingerprintKey, legacyScriptsWriteFingerprint);
+          }
+          fingerprintMatches =
+            stored === legacyFingerprint ||
+            stored === live.coverageHash ||
+            (legacyScriptsWriteFingerprint !== null && stored === legacyScriptsWriteFingerprint);
         }
       }
       // A live token minted before a tag was reserved (or under a grant the loader would now
@@ -2228,13 +2277,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       }
       this.#endCredentialHold();
       // STS always sets an expiry, so a token of its prefix without one is not one it handed over.
-      const orphans = listed.tokens.filter(
+      const candidates = listed.tokens.filter(
         token =>
-          token.name.startsWith(prefix) &&
-          (token.expiresAt === null || token.expiresAt <= now) &&
-          this.#rowFor(token.id) === undefined &&
-          !this.#sweepRetryPending(token.id)
+          token.name.startsWith(prefix) && (token.expiresAt === null || token.expiresAt <= now)
       );
+      const orphans = this.#sweepOrphans(candidates);
       let deleted = 0;
       for (const orphan of orphans) {
         if (left <= 0 || Date.now() < this.#cloudflareResumeAt()) {
@@ -2243,7 +2290,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           return;
         }
         left -= 1;
-        if ((await this.#sweepDelete(orphan)) !== 'delete_failed') deleted += 1;
+        if ((await this.#sweepDelete(orphan, undefined)) !== 'delete_failed') deleted += 1;
       }
       if (deleted === 0) {
         if (listed.tokens.length < DEPLOY_TOKEN_SWEEP_PAGE_SIZE) {
@@ -2978,13 +3025,11 @@ export class DeployTokenDO extends DurableObject<Env> {
    * Cloudflare's wait already delays every call. Its `delete_failed` row is written once, until
    * Cloudflare deleted the token or no longer has it.
    */
-  async #sweepDelete(orphan: ListedToken): Promise<DeployTokenDeletionResult> {
+  async #sweepDelete(
+    orphan: ListedToken,
+    retry: DeployTokenSweepRetryRow | undefined
+  ): Promise<DeployTokenDeletionResult> {
     const failure = await this.#deleteAtCloudflare(orphan.id);
-    const retry = this.#db
-      .select()
-      .from(schema.deployTokenSweepRetry)
-      .where(eq(schema.deployTokenSweepRetry.tokenId, orphan.id))
-      .get();
     const result: DeployTokenDeletionResult =
       failure === null ? 'deleted' : failure === 'gone' ? 'gone' : 'delete_failed';
     const recordRetry = (attempts: number, retryAt: number) => {
@@ -3064,15 +3109,50 @@ export class DeployTokenDO extends DurableObject<Env> {
     return result;
   }
 
-  /** The sweep passes over a token whose failed deletion `retrySweepDeletions` owns. */
-  #sweepRetryPending(tokenId: string): boolean {
-    return (
-      this.#db
+  /**
+   * Narrows a listed page's expired tokens of this environment to the orphans STS holds no row for
+   * and has no pending deletion retry for, deduplicating ids in listed order. The lookups are
+   * batched in bounded-size IN queries so a page costs O(1) SQL statements instead of one per
+   * token.
+   */
+  #sweepOrphans(candidates: ListedToken[]): ListedToken[] {
+    if (candidates.length === 0) return [];
+    const seen = new Set<string>();
+    const unique: ListedToken[] = [];
+    for (const token of candidates) {
+      if (seen.has(token.id)) continue;
+      seen.add(token.id);
+      unique.push(token);
+    }
+    const known = new Set<string>();
+    for (let start = 0; start < unique.length; start += DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE) {
+      const ids = unique
+        .slice(start, start + DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE)
+        .map(token => token.id);
+      const rows = this.#db
+        .select({ tokenId: schema.deployToken.tokenId })
+        .from(schema.deployToken)
+        .where(inArray(schema.deployToken.tokenId, ids))
+        .all();
+      for (const row of rows) {
+        if (row.tokenId !== null) known.add(row.tokenId);
+      }
+    }
+    const missing = unique.filter(token => !known.has(token.id));
+    if (missing.length === 0) return [];
+    const pending = new Set<string>();
+    for (let start = 0; start < missing.length; start += DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE) {
+      const ids = missing
+        .slice(start, start + DEPLOY_TOKEN_LOOKUP_CHUNK_SIZE)
+        .map(token => token.id);
+      const rows = this.#db
         .select({ tokenId: schema.deployTokenSweepRetry.tokenId })
         .from(schema.deployTokenSweepRetry)
-        .where(eq(schema.deployTokenSweepRetry.tokenId, tokenId))
-        .get() !== undefined
-    );
+        .where(inArray(schema.deployTokenSweepRetry.tokenId, ids))
+        .all();
+      for (const row of rows) pending.add(row.tokenId);
+    }
+    return missing.filter(token => !pending.has(token.id));
   }
 
   /**
@@ -3092,11 +3172,14 @@ export class DeployTokenDO extends DurableObject<Env> {
     for (const retry of due) {
       if (Date.now() < this.#cloudflareResumeAt()) break;
       tried += 1;
-      await this.#sweepDelete({
-        id: retry.tokenId,
-        name: retry.tokenName,
-        expiresAt: retry.expiresAt,
-      });
+      await this.#sweepDelete(
+        {
+          id: retry.tokenId,
+          name: retry.tokenName,
+          expiresAt: retry.expiresAt,
+        },
+        retry
+      );
     }
     return tried;
   }

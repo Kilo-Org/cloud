@@ -441,7 +441,15 @@
       "mappingGatewayModel": "I-gateway model slug",
       "mappingCustomModel": "Igama le-deployment",
       "addMapping": "Engeza ukufanisa",
-      "removeMapping": "Susa ukufanisa {{number}}"
+      "removeMapping": "Susa ukufanisa {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Buyela kumakhredithi e-Kilo",
+        "descriptionEnabled": "Izicelo ezingeke zanikezwa ngokhiye be-BYOK benhlangano, ukuxhumana kwe-ChatGPT kwamalungu noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele isabelo, noma kuyahluleka) ziyaqhubeka kubahlinzeki bakwa-Kilo futhi zikhokhiswe kumakhredithi e-Kilo enhlangano.",
+        "descriptionDisabled": "Izicelo ezingeke zanikezwa ngokhiye be-BYOK benhlangano, ukuxhumana kwe-ChatGPT kwamalungu noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele isabelo, noma kuyahluleka) zihluleka ziveze iphutha esikhundleni salokho. Amakhredithi e-Kilo enhlangano awaze asetshenziswe kuzo.",
+        "scopeNote": "Izicelo zamamodeli angenayo indlela ye-BYOK, noma okhiye nokuxhumana kwawo kungaxhunyiwe noma konke kucishiwe, zihlala zisebenzisa amakhredithi e-Kilo. Amamodeli okuzenzakalelayo ahlala ebuyela kumakhredithi e-Kilo.",
+        "readOnly": "Kuphela abanikazi benhlangano nabaphathi abangashintsha lesi silungiselelo.",
+        "loadFailed": "Asikwazanga ukulayisha lesi silungiselelo."
+      }
     },
     "dataExport": {
       "title": "Idatha yakho",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Isandbox enkulu",
       "earlierActivity": "Umsebenzi wangaphambilini",
       "now": "manje",
-      "loadFailed": "Izindleko ze-Compute azikwazanga ukulayishwa."
+      "loadFailed": "Izindleko ze-Compute azikwazanga ukulayishwa.",
+      "noCharge": "Akukhokhwa lutho",
+      "additionalUncharged": "I-compute eyengeziwe isebenze ngaphandle kwenkokhelo."
     },
     "preview": {
       "title": "Vula ukubuka kuqala",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Nqamula konke",
       "sessions": "Amaseshini e-SSH"
     }
+  },
+  "support": {
+    "title": "Ukusekelwa",
+    "helpDescription": "Udinga usizo, unesicelo sesici, noma ufuna ukuxoxa? Thumela i-imeyili kithi futhi sizokuphendula.",
+    "email": "Thumela i-imeyili kosekelo",
+    "emailAddress": "Xhumana nathi ku-{{email}}",
+    "installTitle": "Faka i-Kilo",
+    "desktop": "Landa i-Kilo Desktop",
+    "desktopSubtitle": "Mahhala ukuyilanda ku-macOS, Windows, ne-Linux.",
+    "vscode": "Isandiso se-VS Code",
+    "vscodeSubtitle": "Faka isandiso se-Kilo Code kusuka kumakethe.",
+    "jetbrains": "Ama-IDE e-JetBrains",
+    "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
+    "cliSubtitle": "Faka i-Kilo CLI.",
+    "allOptions": "Buka zonke izinketho zokufaka"
   }
 }

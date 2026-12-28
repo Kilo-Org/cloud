@@ -5,7 +5,6 @@ import {
   type AutomationRuntimeSource,
   BOT_LAUNCH_PURPOSES,
   BOT_RUNTIME_PROVIDER_BY_PURPOSE,
-  BotRuntimePurposeSchema,
   BotRuntimeIssueSchema,
   BotRuntimeLinkSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -15,8 +14,10 @@ import {
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_BOT_RUNTIME_ISSUE_SCOPE,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UtsAccessTokenClaimsSchema,
+  UtsWorkflowPurposeSchema,
   type BotRuntimeLink,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -50,8 +51,9 @@ import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import { StatementFeedEntriesSchema } from '../revocation/entries';
+import { StatementFeedEntriesSchema, grantFeedExpiry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
+import { feedEntrySelection } from '../revocation/store';
 import {
   botLeaseGrant,
   workflowGrantBinding,
@@ -91,10 +93,7 @@ const Issued = z.object({
   grant_id: z.uuid(),
   subject: z.string(),
   organization_id: z.uuid().nullable(),
-  purpose: z.union([
-    BotRuntimePurposeSchema,
-    z.enum(['security-auto-analysis', 'code-review', 'webhook-trigger']),
-  ]),
+  purpose: UtsWorkflowPurposeSchema,
   token_id: z.uuid(),
   lifetime_seconds: z.number().int().positive(),
 });
@@ -646,23 +645,13 @@ export function botRuntimeDelegations(
             // expired markers once they no longer block registration.
             await tx
               .insert(stops)
-              .values({ environment, id, expiresAt: sql`now() + interval '20 minutes'` })
+              .values({ environment, id, expiresAt: grantFeedExpiry })
               .onConflictDoNothing({ target: [stops.environment, stops.id] });
             return { entries: [] };
           }
         }
         const entries = await tx
-          .select({
-            kind: revocations.kind,
-            id: revocations.subjectId,
-            revoked_before: sql`null`,
-            revoked_at: sql`floor(extract(epoch from ${revocations.revokedAt}) * 1000)`.mapWith(
-              Number
-            ),
-            expires_at: sql`floor(extract(epoch from ${revocations.feedExpiresAt}) * 1000)`.mapWith(
-              Number
-            ),
-          })
+          .select(feedEntrySelection())
           .from(revocations)
           .where(
             and(
@@ -942,7 +931,7 @@ export async function issueBotRuntime(
     if (automation !== null) {
       if (
         !runtime.validateAutomation ||
-        automation.source.scope === 'cloud-agent-next:review-session.resume' ||
+        automation.source.scope === UTS_REVIEW_SESSION_RESUME_SCOPE ||
         session_id !== (await automationWorkspaceId(automation.source)) ||
         session_deadline > maximumDeadline
       )

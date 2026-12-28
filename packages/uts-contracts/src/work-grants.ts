@@ -8,6 +8,7 @@ import {
   STS_WEB_WORK_GRANT_LINK_VALIDATE,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { KILO_GATEWAY_INFERENCE_SCOPE } from './gateway-scopes';
 
 export const UTS_WORK_GRANT_TOKEN_TYPE = 'urn:kilocode:params:oauth:token-type:work-grant';
 export const UTS_WORK_GRANT_REVOKE_PATH = '/internal/work-grants/revoke';
@@ -169,7 +170,7 @@ export function isValidBotRuntimeBinding(claims: {
   if (claims.bot_purpose === undefined) return claims.bot_provider === undefined;
   return (
     claims.bot_provider === BOT_RUNTIME_PROVIDER_BY_PURPOSE[claims.bot_purpose] &&
-    claims.scope === 'kilo-gateway:inference' &&
+    claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
     claims.req === CLOUD_AGENT_NEXT_AUDIENCE &&
     claims.workflow_root !== undefined &&
     BotRuntimeSessionIdSchema.safeParse(claims.target).success

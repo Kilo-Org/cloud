@@ -55,6 +55,7 @@ import {
   benchmarkConfig,
   benchmarkProfiles,
   benchmarkRuns,
+  benchmarkRunTotals,
   caseResults,
   configClassifierModels,
   configDeciderModels,
@@ -781,9 +782,13 @@ export async function getRunWithModels(
  */
 function caseResultCopySelectSql(runIdExpression: string, sourceAlias?: string): string {
   const sourcePrefix = sourceAlias ? `${sourceAlias}.` : '';
-  return CASE_RESULT_COLUMNS.map(column =>
-    column === 'run_id' ? runIdExpression : `${sourcePrefix}${column}`
-  ).join(', ');
+  return CASE_RESULT_COLUMNS.map(column => {
+    if (column === 'run_id') return runIdExpression;
+    // Every copy path stamps provenance so settlement reads marked slots directly
+    // instead of comparing them against historical runs.
+    if (column === 'copied_from_prior') return '1';
+    return `${sourcePrefix}${column}`;
+  }).join(', ');
 }
 
 /**
@@ -2919,22 +2924,19 @@ export type RunTotalsRow = {
 
 /**
  * Statement {@link listRunTotals} runs; exported for the query-plan test. One
- * bounded index seek on case_results per run in the page, grouped by run — a
- * page of runs never ships their case rows.
+ * primary-key lookup per run in the page on the trigger-maintained totals table —
+ * a page of runs never ships or re-aggregates their case rows.
  */
 export function listRunTotalsStatement(orm: ReturnType<typeof drizzle>, runIds: readonly string[]) {
   return orm
     .select({
-      runId: caseResults.run_id,
-      totalCostUsd: sql<number | null>`SUM(${caseResults.cost_usd})`,
-      measuredCases: count(),
-      erroredCases: sql<number>`SUM(
-        CASE WHEN ${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1 THEN 1 ELSE 0 END
-      )`,
+      runId: benchmarkRunTotals.run_id,
+      totalCostUsd: benchmarkRunTotals.total_cost_usd,
+      measuredCases: benchmarkRunTotals.measured_cases,
+      erroredCases: benchmarkRunTotals.errored_cases,
     })
-    .from(caseResults)
-    .where(inArray(caseResults.run_id, [...runIds]))
-    .groupBy(caseResults.run_id);
+    .from(benchmarkRunTotals)
+    .where(inArray(benchmarkRunTotals.run_id, [...runIds]));
 }
 
 function mapRunTotalsRow(row: {
@@ -3086,9 +3088,9 @@ export async function listAdminRunsPage(
 }
 
 /**
- * Statement the admin run-list batch runs over a page: the same aggregate, but
- * its run ids come from the page subquery because a batch cannot pass the
- * just-read page ids into a later statement of the same round trip.
+ * Statement the admin run-list batch runs over a page: the same primary-key
+ * totals read, but its run ids come from the page subquery because a batch
+ * cannot pass the just-read page ids into a later statement of the same round trip.
  */
 function listRunTotalsStatementForIds(
   orm: ReturnType<typeof drizzle>,
@@ -3096,16 +3098,13 @@ function listRunTotalsStatementForIds(
 ) {
   return orm
     .select({
-      runId: caseResults.run_id,
-      totalCostUsd: sql<number | null>`SUM(${caseResults.cost_usd})`,
-      measuredCases: count(),
-      erroredCases: sql<number>`SUM(
-        CASE WHEN ${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1 THEN 1 ELSE 0 END
-      )`,
+      runId: benchmarkRunTotals.run_id,
+      totalCostUsd: benchmarkRunTotals.total_cost_usd,
+      measuredCases: benchmarkRunTotals.measured_cases,
+      erroredCases: benchmarkRunTotals.errored_cases,
     })
-    .from(caseResults)
-    .where(sql`${caseResults.run_id} IN (${runIds})`)
-    .groupBy(caseResults.run_id);
+    .from(benchmarkRunTotals)
+    .where(sql`${benchmarkRunTotals.run_id} IN (${runIds})`);
 }
 
 export type RunModelTotalsRow = {
@@ -4214,11 +4213,12 @@ export async function listCurrentFailedProfiles(
  * discarded — a `ready` row only gains the flag, so a pair already measured for
  * an owner pool is reused by the platform table instead of re-benchmarked.
  *
- * Only pairs that actually left the list are released, so a pair that stays in
- * the pool keeps its `requested_at`: pre-cutover pending work stays parked, and a
- * pair that is genuinely (re)added gets a fresh request time the drain admits.
- * Each desired pair also latches platform coverage on any live case run of that
- * pair in the same batch, so the platform pays for a case run a user already
+ * Only pairs that actually left the list are released, and only pairs that are not
+ * already flagged are claimed, so an unchanged reconcile issues no D1 write batch and
+ * a pair that stays in the pool keeps its `requested_at`: pre-cutover pending work stays
+ * parked, and a pair that is genuinely (re)added gets a fresh request time the drain
+ * admits. Each newly claimed pair also latches platform coverage on any live case run of
+ * that pair in the same batch, so the platform pays for a case run a user already
  * started (and keeps paying for it if the pair leaves the pool before it settles).
  */
 export async function syncPlatformRegistryRows(
@@ -4228,7 +4228,10 @@ export async function syncPlatformRegistryRows(
   nowIso: string = new Date().toISOString()
 ): Promise<void> {
   const orm = drizzle(db);
-  const desiredKeys = new Set(desired.map(entry => exactPairKey(entry.model, entry.variant)));
+  const desiredByKey = new Map<string, { model: string; variant: string | null }>();
+  for (const pair of desired) {
+    desiredByKey.set(exactPairKey(pair.model, pair.variant), pair);
+  }
   const flagged = await orm
     .select({ model: benchmarkProfiles.model, variant: benchmarkProfiles.variant })
     .from(benchmarkProfiles)
@@ -4240,9 +4243,15 @@ export async function syncPlatformRegistryRows(
         eq(benchmarkProfiles.platform_requested, true)
       )
     );
-  const released = flagged.filter(
-    row => !desiredKeys.has(exactPairKey(row.model, variantFromStorage(row.variant)))
+  const flaggedKeys = new Set(
+    flagged.map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
   );
+  const released = flagged.filter(
+    row => !desiredByKey.has(exactPairKey(row.model, variantFromStorage(row.variant)))
+  );
+  const added = [...desiredByKey.entries()]
+    .filter(([key]) => !flaggedKeys.has(key))
+    .map(([, pair]) => pair);
 
   const stmts: Array<
     | ReturnType<typeof releasePlatformRequestedStatement>
@@ -4251,14 +4260,15 @@ export async function syncPlatformRegistryRows(
   for (const row of released) {
     stmts.push(releasePlatformRequestedStatement(orm, row, current));
   }
-  for (const pair of desired) {
+  for (const pair of added) {
     stmts.push(claimPlatformRequestedStatement(orm, pair, current, nowIso));
   }
   // Coverage latches in the SAME D1 transaction as the membership writes. Under
   // just-in-time billing a case request between two batches could be charged to a user the
   // platform had already assigned to itself (or vice versa); one transaction makes the
-  // join-versus-assignment race resolve to a single ordering.
-  const coverage = desired.flatMap(pair =>
+  // join-versus-assignment race resolve to a single ordering. Only newly claimed pairs need
+  // the latch here: a flagged pair was latched when it joined and keeps the flag.
+  const coverage = added.flatMap(pair =>
     platformCoverageStatements(db, {
       membership: {
         router: current.router ?? 'efficient',
@@ -4334,6 +4344,9 @@ export function claimPlatformRequestedStatement(
           requested_at: sql`CASE WHEN ${benchmarkProfiles.platform_requested} = 0
             THEN excluded.requested_at ELSE ${benchmarkProfiles.requested_at} END`,
         },
+        // Already-flagged rows are never rewritten, so a direct caller cannot
+        // turn a no-op reconcile into a D1 write on the hot path.
+        setWhere: sql`${benchmarkProfiles.platform_requested} = 0`,
       })
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { passkeyAuthenticationResponseSchema } from './passkey-response';
+import { PASSKEY_TRANSPORTS, passkeyAuthenticationResponseSchema } from './passkey-response';
 
 const response = {
   clientDataJSON: 'client-data',
@@ -14,6 +14,20 @@ const assertion = {
   clientExtensionResults: {},
   response,
 };
+
+describe('PASSKEY_TRANSPORTS', () => {
+  it('exports the canonical WebAuthn transport allowlist', () => {
+    expect(PASSKEY_TRANSPORTS).toEqual([
+      'ble',
+      'hybrid',
+      'internal',
+      'nfc',
+      'usb',
+      'smart-card',
+      'cable',
+    ]);
+  });
+});
 
 describe('passkeyAuthenticationResponseSchema', () => {
   it('normalizes null fields from the native bridge', () => {

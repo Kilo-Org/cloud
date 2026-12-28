@@ -1,0 +1,2 @@
+ALTER TABLE "blocked_openai_identities" ADD COLUMN "kilo_user_id" text;--> statement-breakpoint
+CREATE INDEX "IDX_blocked_openai_identities_kilo_user_id" ON "blocked_openai_identities" USING btree ("kilo_user_id") WHERE "blocked_openai_identities"."kilo_user_id" is not null;

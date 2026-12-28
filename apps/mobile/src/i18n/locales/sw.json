@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug ya modeli ya gateway",
       "mappingCustomModel": "Jina la deployment",
       "addMapping": "Ongeza ulinganishaji",
-      "removeMapping": "Ondoa ulinganishaji {{number}}"
+      "removeMapping": "Ondoa ulinganishaji {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Tumia salio la Kilo kama mbadala",
+        "descriptionEnabled": "Maombi ambayo funguo za BYOK za shirika, miunganisho ya ChatGPT ya wanachama au kiungo cha Claude haziwezi kuhudumia (kikomo cha kasi, kiasi kimeisha, au kushindwa) yanaendelea kwenye watoa huduma wa Kilo wenyewe na hutozwa kwenye salio la Kilo la shirika.",
+        "descriptionDisabled": "Maombi ambayo funguo za BYOK za shirika, miunganisho ya ChatGPT ya wanachama au kiungo cha Claude haziwezi kuhudumia (kikomo cha kasi, kiasi kimeisha, au kushindwa) hushindwa kwa hitilafu badala yake. Salio la Kilo la shirika halitumiki kamwe kwa hayo.",
+        "scopeNote": "Maombi ya modeli zisizo na njia ya BYOK, au ambazo funguo na miunganisho yake hazijaunganishwa au zimezimwa zote, hutumia salio la Kilo kila wakati. Modeli za kiotomatiki hurudi kwenye salio la Kilo kila wakati.",
+        "readOnly": "Ni wamiliki na wasimamizi wa shirika pekee wanaweza kubadilisha mpangilio huu.",
+        "loadFailed": "Mpangilio huu haukuweza kupakiwa."
+      }
     },
     "dataExport": {
       "title": "Data yako",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Sandbox kubwa",
       "earlierActivity": "Shughuli za awali",
       "now": "sasa",
-      "loadFailed": "Gharama za Compute hazikuweza kupakiwa."
+      "loadFailed": "Gharama za Compute hazikuweza kupakiwa.",
+      "noCharge": "Hakuna malipo",
+      "additionalUncharged": "Compute ya ziada iliendeshwa bila malipo."
     },
     "preview": {
       "title": "Fungua onyesho la kukagua",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Tenganisha vyote",
       "sessions": "Vikao vya SSH"
     }
+  },
+  "support": {
+    "title": "Msaada",
+    "helpDescription": "Unahitaji msaada, una ombi la kipengele, au unataka kuzungumza? Tutumie barua pepe na tutakujibu.",
+    "email": "Tuma barua pepe kwa msaada",
+    "emailAddress": "Wasiliana nasi kupitia {{email}}",
+    "installTitle": "Sakinisha Kilo",
+    "desktop": "Pakua Kilo Desktop",
+    "desktopSubtitle": "Inapakuliwa bila malipo kwa macOS, Windows, na Linux.",
+    "vscode": "Kiendelezi cha VS Code",
+    "vscodeSubtitle": "Sakinisha kiendelezi cha Kilo Code kutoka kwenye soko.",
+    "jetbrains": "IDE za JetBrains",
+    "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
+    "cliSubtitle": "Sakinisha Kilo CLI.",
+    "allOptions": "Tazama chaguo zote za usakinishaji"
   }
 }

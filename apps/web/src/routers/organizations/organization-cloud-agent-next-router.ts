@@ -20,6 +20,7 @@ import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken as createRequestCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
 import { loadSandboxCapabilities } from '@/lib/cloud-agent-next/sandbox-allocation-offers';
+import { createNativeUtsSessionClient } from '@/lib/cloud-agent-next/personal-session-read';
 import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
 import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { User } from '@kilocode/db/schema';
@@ -759,6 +760,7 @@ export async function readOrganizationCloudAgentSessionMessagesPage(
 
 export const organizationCloudAgentNextRouter = createTRPCRouter({
   getSandboxSelectionOptions: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(
       z.object({
         devcontainer: z.boolean().optional(),
@@ -776,12 +778,13 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       if (input.capability === 'review') {
         return loadSandboxCapabilities(ctx, input.organizationId, input.repositoryType, 'review');
       }
-      const authToken = await createCloudAgentControlToken(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
-      return await createCloudAgentNextClient(authToken).getSandboxSelectionOptions({
+      const client =
+        ctx.userBearerFamily === 'uts'
+          ? createNativeUtsSessionClient(ctx, input.organizationId)
+          : createCloudAgentNextClient(
+              await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
+            );
+      return await client.getSandboxSelectionOptions({
         kilocodeOrganizationId: input.organizationId,
         ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
         ...(input.repositoryFullName ? { repositoryFullName: input.repositoryFullName } : {}),
@@ -2112,9 +2115,23 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */
   getSessionToolPartDetail: organizationMemberProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+      utsOrganizationBound: true,
+    })
     .input(GetSessionToolPartDetailInput)
     .output(baseGetSessionToolPartDetailNextOutputSchema)
     .query(async ({ ctx, input }) => {
+      if (ctx.userBearerFamily === 'uts') {
+        const { organizationId, ...detail } = input;
+        const client = createNativeUtsSessionClient(ctx, organizationId);
+        await assertOrganizationOwnsSession({
+          organizationId,
+          userId: ctx.user.id,
+          cloudAgentSessionId: input.sessionId,
+        });
+        return client.getSessionToolPartDetail(detail, organizationId);
+      }
       const { authToken } = await authorizeOrganizationSessionWithControlToken({
         organizationId: input.organizationId,
         userId: ctx.user.id,

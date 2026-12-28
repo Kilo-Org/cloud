@@ -1018,6 +1018,26 @@ describe('passkey registration on the issuer host', () => {
     expect(page.requests[1].body).toMatchObject({ ceremony: 'registration', name: sent });
   });
 
+  it('derives the accepted transports from the shared contract constant', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/uts-contracts', async importOriginal => ({
+      ...(await importOriginal<typeof UtsContracts>()),
+      PASSKEY_TRANSPORTS: ['x-drift-check-transport'] as never,
+    }));
+    try {
+      const script = await import('../../src/signin/script');
+      const response = script.signInScript(
+        new Request(`https://${ISSUER_HOST}${script.SIGNIN_SCRIPT_URL}`)
+      );
+      const text = await response.text();
+      expect(text).toContain(JSON.stringify(['x-drift-check-transport']));
+      expect(text).not.toContain('smart-card');
+    } finally {
+      vi.doUnmock('@kilocode/uts-contracts');
+      vi.resetModules();
+    }
+  });
+
   it('derives the default passkey name from the shared contract constant', async () => {
     vi.resetModules();
     vi.doMock('@kilocode/uts-contracts', async importOriginal => ({

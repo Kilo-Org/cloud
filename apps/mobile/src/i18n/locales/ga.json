@@ -444,7 +444,15 @@
       "mappingGatewayModel": "Slug samhla an gheata",
       "mappingCustomModel": "Ainm imscartha",
       "addMapping": "Cuir mapáil leis",
-      "removeMapping": "Bain mapáil {{number}}"
+      "removeMapping": "Bain mapáil {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Fill ar chreidmheasanna Kilo",
+        "descriptionEnabled": "Iarratais nach féidir le heochracha BYOK na heagraíochta, le naisc ChatGPT na mball nó le nasc Claude freastal orthu (ráta teoranta, as cuóta, nó ag teip) leanann siad ar sholáthraithe Kilo féin agus gearrtar ar chreidmheasanna Kilo na heagraíochta iad.",
+        "descriptionDisabled": "Iarratais nach féidir le heochracha BYOK na heagraíochta, le naisc ChatGPT na mball nó le nasc Claude freastal orthu (ráta teoranta, as cuóta, nó ag teip) teipeann siad le hearráid ina ionad sin. Ní úsáidtear creidmheasanna Kilo na heagraíochta dóibh riamh.",
+        "scopeNote": "Úsáideann iarratais do mhúnlaí nach bhfuil aon bhealach BYOK acu, nó a bhfuil a n-eochracha agus a naisc dícheangailte nó múchta go léir, creidmheasanna Kilo i gcónaí. Fillfidh múnlaí uathoibríocha ar chreidmheasanna Kilo i gcónaí.",
+        "readOnly": "Ní féidir ach le húinéirí agus riarthóirí na heagraíochta an socrú seo a athrú.",
+        "loadFailed": "Níorbh fhéidir an socrú seo a lódáil."
+      }
     },
     "dataExport": {
       "title": "Do chuid sonraí",
@@ -5350,7 +5358,9 @@
       "largeSandbox": "Bosca gainimh mór",
       "earlierActivity": "Gníomhaíocht níos luaithe",
       "now": "anois",
-      "loadFailed": "Níorbh fhéidir na táillí ríomhaireachta a lódáil."
+      "loadFailed": "Níorbh fhéidir na táillí ríomhaireachta a lódáil.",
+      "noCharge": "Gan táille",
+      "additionalUncharged": "Rinneadh ríomhaireacht bhreise gan táille."
     },
     "preview": {
       "title": "Oscail réamhamharc",
@@ -5964,5 +5974,20 @@
       "disconnectAll": "Dícheangail uile",
       "sessions": "Seisiúin SSH"
     }
+  },
+  "support": {
+    "title": "Tacaíocht",
+    "helpDescription": "An bhfuil cabhair uait, an bhfuil iarratas gné agat, nó ar mhaith leat comhrá? Seol ríomhphost chugainn agus freagróimid thú.",
+    "email": "Ríomhphost chuig tacaíocht",
+    "emailAddress": "Déan teagmháil linn ag {{email}}",
+    "installTitle": "Suiteáil Kilo",
+    "desktop": "Íoslódáil Kilo Desktop",
+    "desktopSubtitle": "Saor in aisce le híoslódáil do macOS, Windows, agus Linux.",
+    "vscode": "Eisínteacht VS Code",
+    "vscodeSubtitle": "Suiteáil eisínteacht Kilo Code ón margadh.",
+    "jetbrains": "IDEanna JetBrains",
+    "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
+    "cliSubtitle": "Suiteáil Kilo CLI.",
+    "allOptions": "Féach ar gach rogha suiteála"
   }
 }

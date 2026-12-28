@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug for gateway-model",
       "mappingCustomModel": "Deployment-navn",
       "addMapping": "Tilføj tilknytning",
-      "removeMapping": "Fjern tilknytning {{number}}"
+      "removeMapping": "Fjern tilknytning {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Fald tilbage til Kilo-kreditter",
+        "descriptionEnabled": "Anmodninger, som organisationens BYOK-nøgler, medlemmernes ChatGPT-forbindelser eller Claude-linket ikke kan betjene (ratebegrænsning, opbrugt kvote eller fejl), fortsætter på Kilos egne udbydere og opkræves organisationens Kilo-kreditter.",
+        "descriptionDisabled": "Anmodninger, som organisationens BYOK-nøgler, medlemmernes ChatGPT-forbindelser eller Claude-linket ikke kan betjene (ratebegrænsning, opbrugt kvote eller fejl), mislykkes i stedet med en fejl. Organisationens Kilo-kreditter bruges aldrig til dem.",
+        "scopeNote": "Anmodninger til modeller uden en BYOK-rute, eller hvis nøgler og forbindelser er afbrudt eller alle slået fra, bruger altid Kilo-kreditter. Automodeller falder altid tilbage til Kilo-kreditter.",
+        "readOnly": "Kun organisationsejere og administratorer kan ændre denne indstilling.",
+        "loadFailed": "Denne indstilling kunne ikke indlæses."
+      }
     },
     "dataExport": {
       "title": "Dine data",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Stor sandbox",
       "earlierActivity": "Tidligere aktivitet",
       "now": "nu",
-      "loadFailed": "Compute-omkostninger kunne ikke indlæses."
+      "loadFailed": "Compute-omkostninger kunne ikke indlæses.",
+      "noCharge": "Ingen omkostninger",
+      "additionalUncharged": "Yderligere compute kørte uden omkostninger."
     },
     "preview": {
       "title": "Åbn forhåndsvisning",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Afbryd alle",
       "sessions": "SSH-sessioner"
     }
+  },
+  "support": {
+    "title": "Support",
+    "helpDescription": "Har du brug for hjælp, et funktionsønske eller lyst til at chatte? Send os en e-mail, så vender vi tilbage til dig.",
+    "email": "Send e-mail til support",
+    "emailAddress": "Kontakt os på {{email}}",
+    "installTitle": "Installer Kilo",
+    "desktop": "Download Kilo Desktop",
+    "desktopSubtitle": "Gratis download til macOS, Windows og Linux.",
+    "vscode": "VS Code-udvidelse",
+    "vscodeSubtitle": "Installer Kilo Code-udvidelsen fra markedspladsen.",
+    "jetbrains": "JetBrains IDE'er",
+    "jetbrainsSubtitle": "Installer Kilo Code-plugin'et til JetBrains IDE'er.",
+    "cliSubtitle": "Installer Kilo CLI.",
+    "allOptions": "Se alle installationsmuligheder"
   }
 }

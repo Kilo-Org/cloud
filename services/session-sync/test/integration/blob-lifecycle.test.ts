@@ -4,7 +4,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
 
 import { app } from '../../src/app';
-import { blobs } from '../../src/db/sqlite-schema';
+import { blobs, session } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
 import * as batchOps from '../../src/dos/session-sync/batch';
 import * as blobOps from '../../src/dos/session-sync/blob';
@@ -60,6 +60,50 @@ async function store(
   upload: blobOps.Upload & { bytes: Uint8Array; input: { blob: { hash: string } } }
 ) {
   await testEnv.SESSION_SYNC_R2.put(upload.key, upload.bytes, { sha256: upload.input.blob.hash });
+}
+
+async function withTrackedR2<T>(
+  stub: DurableObjectStub<SessionSyncDO>,
+  run: (instance: SessionSyncDO, state: DurableObjectState) => Promise<T>
+): Promise<{ result: T; calls: { head: string[]; delete: string[] } }> {
+  const calls = { head: [] as string[], delete: [] as string[] };
+  const result = await runInDurableObject(stub, async (instance, state) => {
+    const exposed = instance as unknown as { env: Env };
+    const original = exposed.env;
+    const real = original.SESSION_SYNC_R2;
+    const head = vi.fn(async (key: string) => {
+      calls.head.push(key);
+      return real.head(key);
+    });
+    const del = vi.fn(async (keys: string | string[]) => {
+      calls.delete.push(...(Array.isArray(keys) ? keys : [keys]));
+      await real.delete(keys);
+    });
+    exposed.env = {
+      ...original,
+      SESSION_SYNC_R2: { head, delete: del } as unknown as R2Bucket,
+    };
+    try {
+      return await run(instance, state);
+    } finally {
+      exposed.env = original;
+    }
+  });
+  return { result, calls };
+}
+
+function collectWaitUntil(state: DurableObjectState) {
+  const waited: Promise<unknown>[] = [];
+  const original = state.waitUntil.bind(state);
+  state.waitUntil = promise => {
+    waited.push(promise);
+  };
+  return {
+    waited,
+    restore() {
+      state.waitUntil = original;
+    },
+  };
 }
 
 describe('blob attempt fencing', () => {
@@ -240,6 +284,627 @@ describe('blob attempt fencing', () => {
     expect(
       await runInDurableObject(restarted, (_instance, state) => state.storage.getAlarm())
     ).not.toBeNull();
+  });
+});
+
+describe('blob commit metadata verification', () => {
+  it('skips the R2 HEAD when verified put metadata matches the attempt', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const bytes = new TextEncoder().encode('verified put metadata');
+    const upload = await begin(stub, principal, sessionID, bytes);
+    await store(upload);
+    const metadata = {
+      key: upload.key,
+      size: bytes.byteLength,
+      sha256: upload.input.blob.hash,
+    };
+    const { result, calls } = await withTrackedR2(stub, async (instance, state) => {
+      const waits = collectWaitUntil(state);
+      try {
+        const committed = await instance.commitBlob(upload.input, undefined, metadata);
+        await Promise.all(waits.waited);
+        return committed;
+      } finally {
+        waits.restore();
+      }
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      value: { created: true, hash: metadata.sha256, bytes: bytes.byteLength },
+    });
+    expect(calls.head).toEqual([]);
+  });
+
+  it('falls back to HEAD when put metadata is omitted or lacks sha256', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const firstBytes = new TextEncoder().encode('no metadata');
+    const secondBytes = new TextEncoder().encode('no checksum');
+    const first = await begin(stub, principal, sessionID, firstBytes);
+    const second = await begin(stub, principal, sessionID, secondBytes);
+    await store(first);
+    await store(second);
+    const { result, calls } = await withTrackedR2(stub, async (instance, state) => {
+      const waits = collectWaitUntil(state);
+      try {
+        const firstResult = await instance.commitBlob(first.input);
+        const secondResult = await instance.commitBlob(second.input, undefined, {
+          key: second.key,
+          size: secondBytes.byteLength,
+        });
+        await Promise.all(waits.waited);
+        return { results: [firstResult, secondResult] };
+      } finally {
+        waits.restore();
+      }
+    });
+    expect(result.results[0]).toMatchObject({ ok: true, value: { created: true } });
+    expect(result.results[1]).toMatchObject({ ok: true, value: { created: true } });
+    expect(calls.head).toEqual([first.key, second.key]);
+  });
+
+  it('refuses a mismatched key without aborting and aborts size or hash mismatches', async () => {
+    const keyFixture = await fixture();
+    const keyBytes = new TextEncoder().encode('key mismatch');
+    const keyUpload = await begin(
+      keyFixture.stub,
+      keyFixture.principal,
+      keyFixture.sessionID,
+      keyBytes
+    );
+    await store(keyUpload);
+    const keyCase = await withTrackedR2(keyFixture.stub, async (instance, state) => {
+      const waits = collectWaitUntil(state);
+      try {
+        const refused = await instance.commitBlob(keyUpload.input, undefined, {
+          key: `${keyUpload.key}-other`,
+          size: keyBytes.byteLength,
+          sha256: keyUpload.input.blob.hash,
+        });
+        const accepted = await instance.commitBlob(keyUpload.input, undefined, {
+          key: keyUpload.key,
+          size: keyBytes.byteLength,
+          sha256: keyUpload.input.blob.hash,
+        });
+        await Promise.all(waits.waited);
+        return { refused, accepted };
+      } finally {
+        waits.restore();
+      }
+    });
+    expect(keyCase.result.refused).toMatchObject({
+      ok: false,
+      error: { code: 'invalid_request' },
+    });
+    expect(keyCase.result.accepted).toMatchObject({ ok: true, value: { created: true } });
+    expect(keyCase.calls.head).toEqual([]);
+
+    for (const mismatch of ['size', 'sha256'] as const) {
+      const { principal, sessionID, stub } = await fixture();
+      const bytes = new TextEncoder().encode(`mismatch ${mismatch}`);
+      const upload = await begin(stub, principal, sessionID, bytes);
+      await store(upload);
+      const metadata = {
+        key: upload.key,
+        size: mismatch === 'size' ? bytes.byteLength + 1 : bytes.byteLength,
+        sha256: mismatch === 'sha256' ? '0'.repeat(64) : upload.input.blob.hash,
+      };
+      const { result, calls } = await withTrackedR2(stub, async instance => {
+        return await instance.commitBlob(upload.input, undefined, metadata);
+      });
+      expect(result).toMatchObject({ ok: false, error: { code: 'blob_missing' } });
+      expect(calls.head).toEqual([]);
+      const row = await runInDurableObject(stub, (_instance, state) =>
+        drizzle(state.storage)
+          .select()
+          .from(blobs)
+          .where(eq(blobs.hash, upload.input.blob.hash))
+          .get()
+      );
+      expect(row?.state).toBe('cleaning');
+    }
+  });
+
+  it('deletes the object and returns session_deleted before checking put metadata', async () => {
+    const { principal, api, sessionID, stub } = await fixture();
+    const bytes = new TextEncoder().encode('deleted metadata');
+    const upload = await begin(stub, principal, sessionID, bytes);
+    expect((await api.remove(sessionID)).status).toBe(200);
+    await store(upload);
+    const { result, calls } = await withTrackedR2(stub, instance =>
+      instance.commitBlob(upload.input, undefined, {
+        key: `${upload.key}-other`,
+        size: bytes.byteLength + 1,
+        sha256: '0'.repeat(64),
+      })
+    );
+    expect(result).toMatchObject({ ok: false, error: { code: 'session_deleted' } });
+    expect(calls.head).toEqual([]);
+    expect(calls.delete).toEqual([upload.key]);
+    expect(await testEnv.SESSION_SYNC_R2.head(upload.key)).toBeNull();
+  });
+
+  it('fences a stale producer even with matching put metadata and deletes the object', async () => {
+    const principal = personal(`blob-fence-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    expect(
+      await stub.precreateHostedSession({
+        sessionID,
+        request: { version: 1, principal, allocationID: 'alloc-fence' },
+      })
+    ).toMatchObject({ ok: true });
+    const bytes = new TextEncoder().encode('fenced metadata upload');
+    const blob = { hash: await sha256(bytes), bytes: bytes.byteLength };
+    const begun = await stub.beginBlob(
+      { principal, sessionID, blob },
+      { allocationID: 'alloc-fence', producerEpoch: 1 }
+    );
+    if (!begun.ok || begun.value.status !== 'upload') throw new Error('Expected an upload');
+    const upload = begun.value;
+    await testEnv.SESSION_SYNC_R2.put(upload.key, bytes, { sha256: blob.hash });
+    expect(
+      await stub.advanceProducerLease({
+        sessionID,
+        request: {
+          version: 1,
+          principal,
+          expectedEpoch: 1,
+          transitionId: crypto.randomUUID(),
+          nextAllocationID: 'alloc-fence',
+        },
+      })
+    ).toMatchObject({ ok: true, value: { producerEpoch: 2 } });
+    const { result, calls } = await withTrackedR2(stub, async instance => {
+      return await instance.commitBlob(
+        { principal, sessionID, blob, attempt: upload.attempt },
+        { allocationID: 'alloc-fence', producerEpoch: 2 },
+        { key: upload.key, size: blob.bytes, sha256: blob.hash }
+      );
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
+    expect(calls.head).toEqual([]);
+    expect(calls.delete).toEqual([upload.key]);
+    expect(await testEnv.SESSION_SYNC_R2.head(upload.key)).toBeNull();
+  });
+});
+
+describe('blob upload response deferral', () => {
+  it('returns from beginBlob upload admission before deferred alarm setup and then arms the sweep', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const bytes = new TextEncoder().encode('deferred begin sweep');
+    const hash = await sha256(bytes);
+    const input = { principal, sessionID, blob: { hash, bytes: bytes.byteLength } };
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      drizzle(state.storage).update(session).set({ tenant_lease: LIMITS.tenantLeaseBytes }).run();
+      await state.storage.deleteAlarm();
+      (instance as unknown as { alarmScheduledAt: number | null | undefined }).alarmScheduledAt =
+        null;
+      const alarmGate = Promise.withResolvers<void>();
+      const alarmStarted = Promise.withResolvers<void>();
+      const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+      const alarmArgs: number[] = [];
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm').mockImplementation(((at: number) => {
+        alarmArgs.push(at);
+        alarmStarted.resolve();
+        return alarmGate.promise.then(() => originalSetAlarm(at));
+      }) as typeof state.storage.setAlarm);
+      const waits = collectWaitUntil(state);
+      let call: ReturnType<SessionSyncDO['beginBlob']> | undefined;
+      try {
+        call = instance.beginBlob(input);
+        const raced = await Promise.race([
+          call.then(result => ({ kind: 'returned' as const, result })),
+          new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 0)),
+        ]);
+        if (raced === 'blocked') return { blocked: true as const };
+        const waitCount = waits.waited.length;
+        await alarmStarted.promise;
+        alarmGate.resolve();
+        await Promise.all(waits.waited);
+        return {
+          blocked: false as const,
+          result: raced.result,
+          waitCount,
+          alarmArgs,
+          alarm: await state.storage.getAlarm(),
+        };
+      } finally {
+        alarmGate.resolve();
+        await call?.catch(() => undefined);
+        waits.restore();
+        setAlarm.mockRestore();
+      }
+    });
+    expect(outcome.blocked).toBe(false);
+    if (outcome.blocked) return;
+    expect(outcome.result).toMatchObject({ ok: true, value: { status: 'upload' } });
+    if (!outcome.result.ok || outcome.result.value.status !== 'upload') return;
+    const expected = outcome.result.value.deadline + blobOps.SWEEP_MARGIN_MS;
+    expect(outcome.waitCount).toBe(1);
+    expect(outcome.alarmArgs).toContain(expected);
+    expect(outcome.alarm).toBe(expected);
+  });
+
+  it('skips scheduling a sweep when beginBlob finds a ready blob', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const bytes = new TextEncoder().encode('ready begin');
+    const upload = await begin(stub, principal, sessionID, bytes);
+    await store(upload);
+    const ready = await runInDurableObject(stub, async (instance, state) => {
+      const waits = collectWaitUntil(state);
+      try {
+        const committed = await instance.commitBlob(upload.input);
+        expect(committed).toMatchObject({ ok: true, value: { created: true } });
+        await Promise.all(waits.waited);
+        waits.waited.length = 0;
+        drizzle(state.storage)
+          .update(blobs)
+          .set({ state: 'ready' })
+          .where(eq(blobs.hash, upload.input.blob.hash))
+          .run();
+        const scheduleSweep = vi.spyOn(
+          instance as unknown as { scheduleSweep(): Promise<void> },
+          'scheduleSweep'
+        );
+        try {
+          const result = await instance.beginBlob({
+            principal,
+            sessionID,
+            blob: upload.input.blob,
+          });
+          return { result, waits: waits.waited.length, sweeps: scheduleSweep.mock.calls.length };
+        } finally {
+          scheduleSweep.mockRestore();
+        }
+      } finally {
+        waits.restore();
+      }
+    });
+    expect(ready.result).toEqual({ ok: true, value: { status: 'ready' } });
+    expect(ready.waits).toBe(0);
+    expect(ready.sweeps).toBe(0);
+  });
+
+  it('schedules a sweep when beginBlob refreshes an unreferenced blob', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const bytes = new TextEncoder().encode('refreshed unreferenced begin');
+    const upload = await begin(stub, principal, sessionID, bytes);
+    await store(upload);
+    const ready = await runInDurableObject(stub, async (instance, state) => {
+      const commitWaits = collectWaitUntil(state);
+      try {
+        const committed = await instance.commitBlob(upload.input);
+        expect(committed).toMatchObject({ ok: true, value: { created: true } });
+        await Promise.all(commitWaits.waited);
+      } finally {
+        commitWaits.restore();
+      }
+      drizzle(state.storage)
+        .update(blobs)
+        .set({ deadline: Date.now() + 1_000 })
+        .where(eq(blobs.hash, upload.input.blob.hash))
+        .run();
+      await state.storage.deleteAlarm();
+      (instance as unknown as { alarmScheduledAt: number | null | undefined }).alarmScheduledAt =
+        null;
+      const waits = collectWaitUntil(state);
+      try {
+        const result = await instance.beginBlob({
+          principal,
+          sessionID,
+          blob: upload.input.blob,
+        });
+        const waitCount = waits.waited.length;
+        await Promise.all(waits.waited);
+        const row = drizzle(state.storage)
+          .select()
+          .from(blobs)
+          .where(eq(blobs.hash, upload.input.blob.hash))
+          .get();
+        return {
+          result,
+          waitCount,
+          deadline: row?.deadline,
+          state: row?.state,
+          alarm: await state.storage.getAlarm(),
+        };
+      } finally {
+        waits.restore();
+      }
+    });
+    expect(ready.result).toEqual({ ok: true, value: { status: 'ready' } });
+    expect(ready.state).toBe('unreferenced');
+    expect(ready.waitCount).toBe(1);
+    expect(ready.deadline).toBeGreaterThan(Date.now() + LIMITS.unreferencedMs - 10_000);
+    expect(ready.alarm).toBe(ready.deadline! + blobOps.SWEEP_MARGIN_MS);
+  });
+
+  it('persists the deferred summary deadline and arms the alarm before a created commit returns', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const bytes = new TextEncoder().encode('deferred commit summary');
+    const hash = await sha256(bytes);
+    const input = { principal, sessionID, blob: { hash, bytes: bytes.byteLength } };
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const initialWaits = collectWaitUntil(state);
+      let upload: blobOps.Upload;
+      try {
+        const begun = await instance.beginBlob(input);
+        if (!begun.ok || begun.value.status !== 'upload') throw new Error('Expected an upload');
+        upload = begun.value;
+        await Promise.all(initialWaits.waited);
+      } finally {
+        initialWaits.restore();
+      }
+      await testEnv.SESSION_SYNC_R2.put(upload.key, bytes, { sha256: hash });
+      await state.storage.deleteAlarm();
+      (instance as unknown as { alarmScheduledAt: number | null | undefined }).alarmScheduledAt =
+        null;
+
+      const summaryPutStarted = Promise.withResolvers<void>();
+      const summaryPutGate = Promise.withResolvers<void>();
+      const alarmStarted = Promise.withResolvers<void>();
+      const alarmGate = Promise.withResolvers<void>();
+      const originalPut = state.storage.put.bind(state.storage) as (
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      const putKeys: unknown[] = [];
+      const putSpy = vi.spyOn(state.storage, 'put').mockImplementation(((...args: unknown[]) => {
+        putKeys.push(args[0]);
+        if (args[0] === 'summaryDueAt') {
+          summaryPutStarted.resolve();
+          return summaryPutGate.promise.then(() => originalPut(...args));
+        }
+        return originalPut(...args);
+      }) as typeof state.storage.put);
+      const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+      const alarmArgs: number[] = [];
+      const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockImplementation(((at: number) => {
+        alarmArgs.push(at);
+        alarmStarted.resolve();
+        return alarmGate.promise.then(() => originalSetAlarm(at));
+      }) as typeof state.storage.setAlarm);
+      const waits = collectWaitUntil(state);
+      let call: ReturnType<SessionSyncDO['commitBlob']> | undefined;
+      try {
+        let returned = false;
+        call = instance
+          .commitBlob({ ...input, attempt: upload.attempt }, undefined, {
+            key: upload.key,
+            size: bytes.byteLength,
+            sha256: hash,
+          })
+          .then(result => {
+            returned = true;
+            return result;
+          });
+        await summaryPutStarted.promise;
+        const returnedBeforeSummaryPersisted = returned;
+        summaryPutGate.resolve();
+        await alarmStarted.promise;
+        const returnedBeforeAlarmResolved = returned;
+        const persistedWhileBlocked = await state.storage.get('summaryDueAt');
+        const waitCountWhileBlocked = waits.waited.length;
+        alarmGate.resolve();
+        const result = await call;
+        await Promise.all(waits.waited);
+        return {
+          returnedBeforeSummaryPersisted,
+          returnedBeforeAlarmResolved,
+          result,
+          persistedWhileBlocked,
+          waitCountWhileBlocked,
+          waitCountAfter: waits.waited.length,
+          putKeys,
+          alarmArgs,
+          alarm: await state.storage.getAlarm(),
+        };
+      } finally {
+        summaryPutGate.resolve();
+        alarmGate.resolve();
+        await call?.catch(() => undefined);
+        await Promise.allSettled(waits.waited);
+        waits.restore();
+        putSpy.mockRestore();
+        setAlarmSpy.mockRestore();
+      }
+    });
+    expect(outcome.returnedBeforeSummaryPersisted).toBe(false);
+    expect(outcome.returnedBeforeAlarmResolved).toBe(false);
+    expect(outcome.result).toMatchObject({ ok: true, value: { created: true } });
+    expect(outcome.persistedWhileBlocked).toBeDefined();
+    expect(outcome.waitCountWhileBlocked).toBe(1);
+    expect(outcome.waitCountAfter).toBe(2);
+    expect(outcome.putKeys).toContain('summaryDueAt');
+    expect(outcome.alarmArgs.length).toBe(1);
+    expect(outcome.alarm).not.toBeNull();
+  });
+
+  it('returns from a replay commit before deferred alarm setup and still arms it through waitUntil', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const bytes = new TextEncoder().encode('deferred replay sweep');
+    const hash = await sha256(bytes);
+    const input = { principal, sessionID, blob: { hash, bytes: bytes.byteLength } };
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const initialWaits = collectWaitUntil(state);
+      let upload: blobOps.Upload;
+      try {
+        const begun = await instance.beginBlob(input);
+        if (!begun.ok || begun.value.status !== 'upload') throw new Error('Expected an upload');
+        upload = begun.value;
+        await Promise.all(initialWaits.waited);
+      } finally {
+        initialWaits.restore();
+      }
+      await testEnv.SESSION_SYNC_R2.put(upload.key, bytes, { sha256: hash });
+      const attemptInput = { ...input, attempt: upload.attempt };
+      const metadata = { key: upload.key, size: bytes.byteLength, sha256: hash };
+
+      const firstWaits = collectWaitUntil(state);
+      try {
+        const committed = await instance.commitBlob(attemptInput, undefined, metadata);
+        expect(committed).toMatchObject({ ok: true, value: { created: true } });
+        await Promise.all(firstWaits.waited);
+      } finally {
+        firstWaits.restore();
+      }
+
+      await state.storage.deleteAlarm();
+      (instance as unknown as { alarmScheduledAt: number | null | undefined }).alarmScheduledAt =
+        null;
+      const alarmStarted = Promise.withResolvers<void>();
+      const alarmGate = Promise.withResolvers<void>();
+      const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+      const alarmArgs: number[] = [];
+      const setAlarmSpy = vi.spyOn(state.storage, 'setAlarm').mockImplementation(((at: number) => {
+        alarmArgs.push(at);
+        alarmStarted.resolve();
+        return alarmGate.promise.then(() => originalSetAlarm(at));
+      }) as typeof state.storage.setAlarm);
+      const quotaRelease = Promise.withResolvers<void>();
+      const heldQuota = (
+        instance as unknown as { serial<T>(fn: () => Promise<T>): Promise<T> }
+      ).serial(() => quotaRelease.promise);
+      const waits = collectWaitUntil(state);
+      let call: ReturnType<SessionSyncDO['commitBlob']> | undefined;
+      try {
+        call = instance.commitBlob(attemptInput, undefined, metadata);
+        const raced = await Promise.race([
+          call.then(result => ({ kind: 'returned' as const, result })),
+          new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 0)),
+        ]);
+        if (raced === 'blocked') return { blocked: true as const };
+        await alarmStarted.promise;
+        const waitCountWhileGated = waits.waited.length;
+        alarmGate.resolve();
+        quotaRelease.resolve();
+        await Promise.all(waits.waited);
+        await heldQuota;
+        return {
+          blocked: false as const,
+          result: raced.result,
+          waitCountWhileGated,
+          alarmArgs,
+          alarm: await state.storage.getAlarm(),
+        };
+      } finally {
+        alarmGate.resolve();
+        quotaRelease.resolve();
+        await call?.catch(() => undefined);
+        await Promise.allSettled(waits.waited);
+        await heldQuota;
+        waits.restore();
+        setAlarmSpy.mockRestore();
+      }
+    });
+    expect(outcome.blocked).toBe(false);
+    if (outcome.blocked) return;
+    expect(outcome.result).toMatchObject({ ok: true, value: { created: false } });
+    expect(outcome.waitCountWhileGated).toBe(1);
+    expect(outcome.alarmArgs.length).toBeGreaterThan(0);
+    expect(outcome.alarm).not.toBeNull();
+  });
+
+  it('serializes sweeps so a stale later deadline cannot overwrite an earlier alarm', async () => {
+    const { stub } = await fixture();
+    const base = Date.now();
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage);
+      const hash = 'c'.repeat(64);
+      state.storage.transactionSync(() => {
+        db.insert(blobs)
+          .values({
+            hash,
+            attempt: crypto.randomUUID(),
+            bytes: 1,
+            state: 'pending',
+            deadline: base + 120_000,
+            created_at: base,
+          })
+          .run();
+      });
+      await state.storage.deleteAlarm();
+      (instance as unknown as { alarmScheduledAt: number | null | undefined }).alarmScheduledAt =
+        undefined;
+      const firstReadStarted = Promise.withResolvers<void>();
+      const firstReadGate = Promise.withResolvers<void>();
+      const originalGetAlarm = state.storage.getAlarm.bind(state.storage);
+      let firstRead = true;
+      let readsStarted = 0;
+      const getAlarm = vi.spyOn(state.storage, 'getAlarm').mockImplementation(() => {
+        readsStarted++;
+        if (firstRead) {
+          firstRead = false;
+          firstReadStarted.resolve();
+          return firstReadGate.promise.then(() => null);
+        }
+        return originalGetAlarm();
+      });
+      const sweep = instance as unknown as { scheduleSweep(): Promise<void> };
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(base);
+      const firstSweep = sweep.scheduleSweep();
+      let secondSweep: Promise<void> | undefined;
+      try {
+        await firstReadStarted.promise;
+        db.update(blobs)
+          .set({ deadline: base + 10_000 })
+          .where(eq(blobs.hash, hash))
+          .run();
+        secondSweep = sweep.scheduleSweep();
+        const readsBeforeFirstSettled = readsStarted;
+        firstReadGate.resolve();
+        await Promise.all([firstSweep, secondSweep]);
+        return {
+          readsBeforeFirstSettled,
+          alarm: await state.storage.getAlarm(),
+        };
+      } finally {
+        firstReadGate.resolve();
+        await Promise.allSettled([firstSweep, ...(secondSweep ? [secondSweep] : [])]);
+        clock.mockRestore();
+        getAlarm.mockRestore();
+      }
+    });
+    expect(outcome.readsBeforeFirstSettled).toBe(1);
+    expect(outcome.alarm).toBe(base + 10_000 + blobOps.SWEEP_MARGIN_MS);
+  });
+
+  it('contains a deferred sweep alarm failure in waitUntil and logs it', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const bytes = new TextEncoder().encode('deferred alarm failure');
+    const hash = await sha256(bytes);
+    const input = { principal, sessionID, blob: { hash, bytes: bytes.byteLength } };
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      drizzle(state.storage).update(session).set({ tenant_lease: LIMITS.tenantLeaseBytes }).run();
+      await state.storage.deleteAlarm();
+      (instance as unknown as { alarmScheduledAt: number | null | undefined }).alarmScheduledAt =
+        null;
+      const setAlarm = vi
+        .spyOn(state.storage, 'setAlarm')
+        .mockRejectedValue(new Error('Synthetic alarm failure'));
+      const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const waits = collectWaitUntil(state);
+      try {
+        const begun = await instance.beginBlob(input);
+        const waitCount = waits.waited.length;
+        const settled = await Promise.allSettled(waits.waited);
+        return {
+          begun,
+          waitCount,
+          settled,
+          logged: errorLog.mock.calls.some(
+            args => args[0] === 'session-sync sweep scheduling failed'
+          ),
+        };
+      } finally {
+        waits.restore();
+        errorLog.mockRestore();
+        setAlarm.mockRestore();
+      }
+    });
+    expect(outcome.begun).toMatchObject({ ok: true, value: { status: 'upload' } });
+    expect(outcome.waitCount).toBe(1);
+    expect(outcome.settled).toEqual([{ status: 'fulfilled', value: undefined }]);
+    expect(outcome.logged).toBe(true);
   });
 });
 

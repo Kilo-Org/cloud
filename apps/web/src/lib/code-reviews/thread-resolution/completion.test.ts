@@ -91,11 +91,14 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
 import { GitHubAppIdentityError } from '@/lib/integrations/platforms/github/app-identity';
+import { deriveThreadResolutionManifestNonce } from '@/lib/provider-review/thread-resolution-contract';
 import { resolveConfirmedReviewThreads } from './completion';
 
 const PREVIOUS = 'a'.repeat(40);
 const PINNED = 'b'.repeat(40);
 const INTEGRATION_ID = '00000000-0000-4000-8000-000000000001';
+const THREAD_RES_SECRET = 'test-callback-token-secret';
+const THREAD_RES_NONCE = deriveThreadResolutionManifestNonce('review-1', THREAD_RES_SECRET);
 
 function review(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCodeReview {
   return {
@@ -160,8 +163,9 @@ function evidence(commentId: number) {
   return { commentId, rootCause: 'Old cause', change: 'New change' };
 }
 
-function marker(entries: unknown[]): string {
-  return `<!-- kilo-review-thread-resolution:v1\n${JSON.stringify({ resolved: entries })}\n-->`;
+function marker(entries: unknown[], nonce: string | null = THREAD_RES_NONCE): string {
+  const header = nonce === null ? '' : ` nonce=${nonce}`;
+  return `<!-- kilo-review-thread-resolution:v1${header}\n${JSON.stringify({ resolved: entries })}\n-->`;
 }
 
 const owner = { type: 'user' as const, id: 'user-1', userId: 'user-1' };
@@ -173,6 +177,7 @@ function params(overrides: Record<string, unknown> = {}) {
     threadResolution: binding(),
     lastAssistantMessageText: marker([evidence(900)]),
     owner,
+    callbackTokenSecret: THREAD_RES_SECRET,
     ...overrides,
   };
 }
@@ -396,6 +401,69 @@ describe('resolveConfirmedReviewThreads', () => {
     expect(mockLog).toHaveBeenCalledWith(
       'code_review_thread_resolution_resolved',
       expect.objectContaining({ reviewId: 'review-1' })
+    );
+  });
+
+  it('fails closed without any provider call when the callback secret is missing', async () => {
+    await resolveConfirmedReviewThreads(
+      params({ callbackTokenSecret: null, lastAssistantMessageText: marker([evidence(900)]) })
+    );
+    expect(mockGetGitHubAppBotUserId).not.toHaveBeenCalled();
+    expect(mockFetchGitHubInstallationDetails).not.toHaveBeenCalled();
+    expect(mockReadGitHubChangedPaths).not.toHaveBeenCalled();
+    expect(mockRecheckGitHub).not.toHaveBeenCalled();
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_manifest_invalid',
+      expect.objectContaining({ reviewId: 'review-1', reason: 'nonce_unavailable' })
+    );
+  });
+
+  it('rejects a marker without a nonce header or with a mismatched nonce', async () => {
+    await resolveConfirmedReviewThreads(
+      params({ lastAssistantMessageText: marker([evidence(900)], null) })
+    );
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockRecheckGitHub).not.toHaveBeenCalled();
+
+    await resolveConfirmedReviewThreads(
+      params({ lastAssistantMessageText: marker([evidence(900)], 'f'.repeat(64)) })
+    );
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockReadGitHubChangedPaths).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_manifest_invalid',
+      expect.objectContaining({ reviewId: 'review-1' })
+    );
+  });
+
+  it('rejects duplicate top-level markers instead of resolving from the last one', async () => {
+    await resolveConfirmedReviewThreads(
+      params({
+        lastAssistantMessageText: `${marker([evidence(900)])}\n${marker([])}`,
+      })
+    );
+    expect(mockReadGitHubChangedPaths).not.toHaveBeenCalled();
+    expect(mockResolveGitHub).not.toHaveBeenCalled();
+    expect(mockLog).toHaveBeenCalledWith(
+      'code_review_thread_resolution_manifest_invalid',
+      expect.anything()
+    );
+  });
+
+  it('ignores a marker inside a fenced code block and resolves from the real marker', async () => {
+    const fencedExample = `Example:\n\`\`\`\n${marker([evidence(999)])}\n\`\`\`\n`;
+    await resolveConfirmedReviewThreads(
+      params({
+        lastAssistantMessageText: `${fencedExample}\n${marker([evidence(900)])}`,
+      })
+    );
+    expect(mockResolveGitHub).toHaveBeenCalledWith(
+      expect.objectContaining({ threadId: 'THREAD_1' })
+    );
+    expect(mockLog).not.toHaveBeenCalledWith(
+      'code_review_thread_resolution_candidate_rejected',
+      expect.objectContaining({ reason: 'not_in_binding' })
     );
   });
 

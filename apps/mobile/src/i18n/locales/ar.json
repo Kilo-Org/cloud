@@ -445,7 +445,15 @@
       "mappingGatewayModel": "المعرّف المختصر لنموذج البوابة",
       "mappingCustomModel": "اسم النشر",
       "addMapping": "إضافة تعيين",
-      "removeMapping": "إزالة التعيين {{number}}"
+      "removeMapping": "إزالة التعيين {{number}}",
+      "kiloCreditsFallback": {
+        "title": "الرجوع إلى رصيد Kilo",
+        "descriptionEnabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بالمؤسسة أو اتصالات ChatGPT للأعضاء أو ارتباط Claude تقديمها (بسبب تحديد المعدل أو نفاد الحصة أو الفشل) تستمر عبر مزودي Kilo الخاصين وتُحتسب على رصيد Kilo الخاص بالمؤسسة.",
+        "descriptionDisabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بالمؤسسة أو اتصالات ChatGPT للأعضاء أو ارتباط Claude تقديمها (بسبب تحديد المعدل أو نفاد الحصة أو الفشل) تفشل بخطأ بدلًا من ذلك. ولا يُستخدم رصيد Kilo الخاص بالمؤسسة لها أبدًا.",
+        "scopeNote": "الطلبات للنماذج التي ليس لها مسار BYOK، أو التي تكون مفاتيحها واتصالاتها مفصولة أو مُعطّلة جميعها، تستخدم دائمًا رصيد Kilo. أما النماذج التلقائية فتعود دائمًا إلى رصيد Kilo.",
+        "readOnly": "يمكن لمالكي المؤسسة ومسؤوليها فقط تغيير هذا الإعداد.",
+        "loadFailed": "تعذّر تحميل هذا الإعداد."
+      }
     },
     "dataExport": {
       "title": "بياناتك",
@@ -5444,7 +5452,9 @@
       "largeSandbox": "صندوق رملي كبير",
       "earlierActivity": "النشاط السابق",
       "now": "الآن",
-      "loadFailed": "تعذّر تحميل رسوم الحوسبة."
+      "loadFailed": "تعذّر تحميل رسوم الحوسبة.",
+      "noCharge": "بلا رسوم",
+      "additionalUncharged": "تم تشغيل حوسبة إضافية بلا رسوم."
     },
     "preview": {
       "title": "فتح المعاينة",
@@ -6058,5 +6068,20 @@
       "disconnectAll": "قطع اتصال الكل",
       "sessions": "جلسات SSH"
     }
+  },
+  "support": {
+    "title": "الدعم",
+    "helpDescription": "هل تحتاج إلى مساعدة، أو لديك طلب ميزة، أو ترغب في الدردشة؟ راسلنا عبر البريد الإلكتروني وسنعاود التواصل معك.",
+    "email": "الدعم عبر البريد الإلكتروني",
+    "emailAddress": "تواصل معنا على {{email}}",
+    "installTitle": "تثبيت Kilo",
+    "desktop": "تنزيل Kilo Desktop",
+    "desktopSubtitle": "مجاني للتنزيل على macOS، وWindows، وLinux.",
+    "vscode": "إضافة VS Code",
+    "vscodeSubtitle": "ثبّت إضافة Kilo Code من المتجر.",
+    "jetbrains": "بيئات تطوير JetBrains",
+    "jetbrainsSubtitle": "ثبّت إضافة Kilo Code لبيئات تطوير JetBrains.",
+    "cliSubtitle": "ثبّت Kilo CLI.",
+    "allOptions": "عرض جميع خيارات التثبيت"
   }
 }

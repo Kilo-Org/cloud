@@ -2,7 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { localDatabaseUrl } from '../../scripts/e2e-store';
+import { experimental_readRawConfig } from 'wrangler';
+import {
+  E2E_HYPERDRIVE_BINDINGS,
+  E2E_HYPERDRIVE_LOGINS,
+  E2E_HYPERDRIVE_ROLES,
+  e2eHyperdriveEnv,
+  localDatabaseUrl,
+} from '../../scripts/e2e-store';
 import {
   DEFAULT_UTS_PG_PORT,
   LOCAL_ADMIN_DATABASE,
@@ -67,6 +74,53 @@ describe('localDatabaseUrl', () => {
   ])('refuses %s', (_name, url) => {
     process.env[NAME] = url;
     expect(() => localDatabaseUrl(NAME)).toThrow();
+  });
+});
+
+describe('e2e Hyperdrive bindings', () => {
+  it('matches the bindings and logins in wrangler.dev.jsonc', () => {
+    const config = experimental_readRawConfig({
+      config: join(process.cwd(), 'wrangler.dev.jsonc'),
+    }).rawConfig;
+    const hyperdrive = (config.hyperdrive ?? []) as {
+      binding: string;
+      localConnectionString: string;
+    }[];
+    const actual = Object.fromEntries(
+      hyperdrive.map(({ binding, localConnectionString }) => [
+        binding,
+        new URL(localConnectionString).username,
+      ])
+    );
+    const expected = Object.fromEntries(
+      E2E_HYPERDRIVE_ROLES.map(role => [E2E_HYPERDRIVE_BINDINGS[role], E2E_HYPERDRIVE_LOGINS[role]])
+    );
+    expect(actual).toEqual(expected);
+  });
+
+  it('derives every local Hyperdrive env var from one URL', () => {
+    const url = 'postgres://127.0.0.1:55432/uts';
+    expect(e2eHyperdriveEnv(url)).toEqual({
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: url,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: url,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: url,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: url,
+    });
+  });
+
+  it('derives each local Hyperdrive env var from its role URL', () => {
+    const urls = {
+      app: 'postgres://127.0.0.1:55432/app',
+      pat: 'postgres://127.0.0.1:55432/pat',
+      reader: 'postgres://127.0.0.1:55432/reader',
+      import: 'postgres://127.0.0.1:55432/import',
+    };
+    expect(e2eHyperdriveEnv(urls)).toEqual({
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: urls.app,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: urls.pat,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: urls.reader,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: urls.import,
+    });
   });
 });
 

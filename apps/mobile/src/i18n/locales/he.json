@@ -442,7 +442,15 @@
       "mappingGatewayModel": "slug של מודל gateway",
       "mappingCustomModel": "שם הפריסה",
       "addMapping": "הוספת מיפוי",
-      "removeMapping": "הסרת מיפוי {{number}}"
+      "removeMapping": "הסרת מיפוי {{number}}",
+      "kiloCreditsFallback": {
+        "title": "מעבר לקרדיטי Kilo כגיבוי",
+        "descriptionEnabled": "בקשות שמפתחות ה-BYOK של הארגון, חיבורי ChatGPT של חברי הארגון או הקישור ל-Claude אינם יכולים לשרת (הגבלת קצב, מכסה שנגמרה או כשל) ימשיכו באמצעות הספקים של Kilo עצמה ויחויבו בקרדיטי Kilo של הארגון.",
+        "descriptionDisabled": "בקשות שמפתחות ה-BYOK של הארגון, חיבורי ChatGPT של חברי הארגון או הקישור ל-Claude אינם יכולים לשרת (הגבלת קצב, מכסה שנגמרה או כשל) ייכשלו בשגיאה במקום. קרדיטי Kilo של הארגון לעולם לא ישמשו עבורן.",
+        "scopeNote": "בקשות למודלים ללא מסלול BYOK, או שהמפתחות והחיבורים שלהם מנותקים או כבויים כולם, תמיד משתמשות בקרדיטי Kilo. מודלים אוטומטיים תמיד עוברים לקרדיטי Kilo כגיבוי.",
+        "readOnly": "רק בעלי הארגון והמנהלים יכולים לשנות הגדרה זו.",
+        "loadFailed": "לא ניתן היה לטעון את ההגדרה הזו."
+      }
     },
     "dataExport": {
       "title": "הנתונים שלך",
@@ -5162,7 +5170,9 @@
       "largeSandbox": "ארגז חול גדול",
       "earlierActivity": "פעילות קודמת",
       "now": "עכשיו",
-      "loadFailed": "לא ניתן היה לטעון את חיובי המחשוב."
+      "loadFailed": "לא ניתן היה לטעון את חיובי המחשוב.",
+      "noCharge": "ללא חיוב",
+      "additionalUncharged": "מחשוב נוסף הופעל ללא חיוב."
     },
     "preview": {
       "title": "פתיחת תצוגה מקדימה",
@@ -5776,5 +5786,20 @@
       "disconnectAll": "התנתקות מהכול",
       "sessions": "סשנים של SSH"
     }
+  },
+  "support": {
+    "title": "תמיכה",
+    "helpDescription": "צריכים עזרה, יש בקשה לתכונה או רוצים לשוחח? שלחו לנו אימייל ונחזור אליכם.",
+    "email": "אימייל לתמיכה",
+    "emailAddress": "צרו איתנו קשר בכתובת {{email}}",
+    "installTitle": "התקנת Kilo",
+    "desktop": "הורדת Kilo Desktop",
+    "desktopSubtitle": "להורדה בחינם עבור macOS, Windows ו-Linux.",
+    "vscode": "תוסף VS Code",
+    "vscodeSubtitle": "התקינו את תוסף Kilo Code מ-Marketplace.",
+    "jetbrains": "סביבות פיתוח JetBrains",
+    "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
+    "cliSubtitle": "התקינו את Kilo CLI.",
+    "allOptions": "הצגת כל אפשרויות ההתקנה"
   }
 }

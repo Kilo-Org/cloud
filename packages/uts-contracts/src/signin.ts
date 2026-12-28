@@ -4,6 +4,7 @@ import {
   CLOUD_AGENT_STREAM_TICKET_SCOPE,
   CLOUD_AGENT_TERMINAL_TICKET_SCOPE,
   KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
 } from './scopes';
 import { UtsAudienceSchema } from './token';
 
@@ -209,6 +210,9 @@ export const UTS_PASSKEY_STEP_UP_CONTEXT_HEADER = 'X-UTS-Step-Up-Context';
 /** An email sign-in challenge's lifetime: its row, its cookie and its message text. */
 export const UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS = 600;
 
+/** A device authorization code's lifetime: its row, its check bound, its cookie and its tab storage. */
+export const UTS_DEVICE_CODE_LIFETIME_SECONDS = 600;
+
 /** RFC 8628 section 3.2. */
 export const DeviceAuthorizationResponseSchema = z.strictObject({
   device_code: z.string().min(1),
@@ -264,7 +268,7 @@ export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMap
     purpose: 'terminal',
     audience: 'cloud-agent-terminal',
     service: 'cloud-agent-next',
-    grant: { clients: ['kilo-mobile'], scope: 'kilo-api:cloud-agent.sessions.write' },
+    grant: { clients: ['kilo-mobile'], scope: KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE },
   },
   [UTS_PREVIEW_TICKET_SCOPE]: {
     purpose: 'preview',

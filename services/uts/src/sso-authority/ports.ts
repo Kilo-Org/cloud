@@ -18,7 +18,21 @@ import type {
  * whose policy applies, its WorkOS organization, its connections and its verified domains. UTS
  * holds no SSO mirror, so every cold login, grant binding and consent pick reads it here.
  */
-export type SsoAuthority = (input: UtsSsoResolveRequest) => Promise<UtsSsoResolveResponse>;
+export type SsoAuthorityOptions = {
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /**
+   * When true, `stsSsoAuthority` may short-circuit a `kind: 'domain'` lookup to `not_found` using
+   * its short-TTL per-isolate SSO domain membership set. Only personal-grant and PAT lookup
+   * callers opt in; interactive sign-in always resolves live.
+   */
+  allowCachedDomainMiss?: boolean;
+};
+
+export type SsoAuthority = (
+  input: UtsSsoResolveRequest,
+  options?: SsoAuthorityOptions
+) => Promise<UtsSsoResolveResponse>;
 
 /**
  * How long one live authority port call may run: a cold STS token mint bounded by its attempt
@@ -201,9 +215,11 @@ export async function orgMembershipOf(
 /** The authority of the organization policy that holds `domain`, as Web answers it. */
 export async function ssoAuthorityForDomain(
   sso: SsoAuthority,
-  domain: string
+  domain: string,
+  options?: SsoAuthorityOptions
 ): Promise<OrgAuthority> {
-  return orgAuthorityOf(await sso({ kind: 'domain', domain }));
+  const request = { kind: 'domain', domain } as const;
+  return orgAuthorityOf(await (options === undefined ? sso(request) : sso(request, options)));
 }
 
 /** The authority of a WorkOS connection an identity provider named, as Web answers it. */

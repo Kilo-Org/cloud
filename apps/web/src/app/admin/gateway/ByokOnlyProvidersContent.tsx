@@ -7,7 +7,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Textarea } from '@/components/ui/textarea';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import {
   ByokOnlyProvidersConfigSchema,
   type ByokOnlyProvidersConfig,
@@ -183,18 +183,15 @@ export function ByokOnlyProvidersContent() {
             <code>includePaidEnterprise</code> to <code>false</code> to exempt paid enterprise
             organizations. Use <code>note</code> to explain a rule if needed.
           </p>
-          <Textarea
+          <JsonConfigEditor
             value={json}
-            onChange={event => {
-              setJson(event.target.value);
+            onChange={value => {
+              setJson(value);
               setValidationError(null);
               setHasChanges(true);
             }}
-            aria-label="BYOK-only providers configuration JSON"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            className="h-[560px] resize-y font-mono text-sm"
+            height="560px"
+            ariaLabel="BYOK-only providers configuration JSON"
           />
 
           {validationError && (

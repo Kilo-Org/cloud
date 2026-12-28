@@ -39,6 +39,8 @@ export type WebPostCall = {
   headers?: Record<string, string>;
   /** Defaults to `WEB_POST_DEFAULT_TIMEOUT_MS`. */
   timeoutMs?: number;
+  /** Cancels both the STS token wait and the Web request when aborted. */
+  signal?: AbortSignal;
   /** The per-workload broker caller proof settings the `mintTokens` call carries. */
   brokerProof: WebBrokerProof;
 };
@@ -49,6 +51,7 @@ export async function postWeb(
   context: { waitUntil(promise: Promise<unknown>): void },
   call: WebPostCall
 ): Promise<WebPost> {
+  if (call.signal?.aborted) return { status: 'request_failed', reason: 'timeout' };
   const origin = resourceOriginOf(config.environment, 'kilo-api');
   if (origin === null) return { status: 'unavailable', reason: 'no_origin' };
   if (!call.path.startsWith('/') || call.path.startsWith('//')) {
@@ -64,10 +67,13 @@ export async function postWeb(
     const proof = call.brokerProof;
     read = await readStsToken(binding, { audience: 'web', scope: call.scope }, context, {
       brokerProof: typeof proof === 'function' ? proof() : proof,
+      ...(call.signal === undefined ? {} : { signal: call.signal }),
     });
   } catch {
+    if (call.signal?.aborted) return { status: 'request_failed', reason: 'timeout' };
     return { status: 'token_failed', reason: 'threw' };
   }
+  if (call.signal?.aborted) return { status: 'request_failed', reason: 'timeout' };
   if (read.kind !== 'token') {
     return {
       status: 'token_failed',
@@ -100,7 +106,8 @@ export async function postWeb(
           headers,
           redirect: 'manual',
         },
-        call.timeoutMs ?? WEB_POST_DEFAULT_TIMEOUT_MS
+        call.timeoutMs ?? WEB_POST_DEFAULT_TIMEOUT_MS,
+        call.signal
       ),
     };
   } catch (error) {

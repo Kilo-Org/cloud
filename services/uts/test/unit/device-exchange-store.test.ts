@@ -3,10 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import type { DeviceExchangeInput } from '../../src/signin/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
-import {
-  effectiveDeviceSessionSso,
-  exchangeDeviceCode,
-} from '../../src/signin/device/exchange-store';
+import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
+import { effectiveSessionSso } from '../../src/subjects/selected-sso';
 import { fakeDatabase, type Query, type QueryResponder } from '../fake-database-support';
 
 const CODE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -695,6 +693,9 @@ describe('device code exchange store', () => {
     expect(isDeviceLockedSelect(queries[2])).toBe(true);
     expect(isGatePassSelect(queries[3])).toBe(true);
     expect(isBrowserSessionShareSelect(queries[4])).toBe(true);
+    expect(queries[4].text).toContain('uts.revocations');
+    expect(queries[4].text).toContain('subject_cutoff');
+    expect(queries[4].text).toMatch(/for share/i);
     expect(isProofInsert(queries[5])).toBe(true);
   });
 
@@ -884,10 +885,14 @@ describe('device code exchange store', () => {
       organization: { id: orgId, name: 'Org', role: 'member', ssoEnforcement: 'off' },
       sso: liveSso,
     };
-    expect(effectiveDeviceSessionSso({ kind: 'unavailable' }, authority)).toEqual({
+    expect(effectiveSessionSso({ kind: 'unavailable' }, authority)).toEqual({
       kind: 'unavailable',
     });
-    expect(effectiveDeviceSessionSso({ kind: 'absent' }, authority)).toEqual(liveSso);
+    expect(effectiveSessionSso({ kind: 'absent' }, authority)).toEqual(liveSso);
+    expect(effectiveSessionSso(null, authority)).toEqual(liveSso);
+    expect(effectiveSessionSso(undefined, authority)).toEqual(liveSso);
+    expect(effectiveSessionSso(null, null)).toBeNull();
+    expect(effectiveSessionSso(undefined, null)).toBeUndefined();
   });
 
   it('retries first-party exchange with unavailable session SSO and live org SSO', async () => {

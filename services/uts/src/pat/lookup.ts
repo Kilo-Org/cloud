@@ -570,6 +570,8 @@ export type PatLookupSsoOptions = {
   observeTimeoutMs?: number;
 };
 
+const OBSERVE_DOMAIN_SSO_TIMEOUT = Symbol('observe-pat-domain-sso-timeout');
+
 /** Runs an `observe`-mode personal-domain SSO probe fail-open under a short deadline. */
 async function probeObserveDomainSso(
   row: PatRow,
@@ -580,21 +582,78 @@ async function probeObserveDomainSso(
   options: PatLookupSsoOptions
 ): Promise<void> {
   const timeoutMs = options.observeTimeoutMs ?? PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS;
-  const resolveDomain = async (): Promise<OrgAuthority | null | undefined> => {
+  const controller = new AbortController();
+  const deadlineAt = Date.now() + timeoutMs;
+  let didTimeOut = false;
+  const timedOut = Promise.withResolvers<typeof OBSERVE_DOMAIN_SSO_TIMEOUT>();
+  const triggerTimeout = () => {
+    if (didTimeOut) return;
+    didTimeOut = true;
+    const error = new Error('Observe-mode personal domain SSO probe timed out');
+    error.name = 'TimeoutError';
+    controller.abort(error);
+    timedOut.resolve(OBSERVE_DOMAIN_SSO_TIMEOUT);
+  };
+  const resolveDomain = async (): Promise<
+    OrgAuthority | null | undefined | typeof OBSERVE_DOMAIN_SSO_TIMEOUT
+  > => {
     let primaryEmail: string | null | undefined = row.primaryEmail;
     if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
+      if (didTimeOut || controller.signal.aborted) return OBSERVE_DOMAIN_SSO_TIMEOUT;
+      if (Date.now() >= deadlineAt) {
+        triggerTimeout();
+        return OBSERVE_DOMAIN_SSO_TIMEOUT;
+      }
       primaryEmail = await options.primaryEmailLookup(row.accountId, timeoutMs);
+      if (didTimeOut || controller.signal.aborted) return OBSERVE_DOMAIN_SSO_TIMEOUT;
+      if (Date.now() >= deadlineAt) {
+        triggerTimeout();
+        return OBSERVE_DOMAIN_SSO_TIMEOUT;
+      }
     }
     const domain = primaryEmail == null ? null : mailboxDomain(primaryEmail);
     if (domain === null) return null;
     if (ssoAuthority === undefined) return undefined;
-    return await ssoAuthorityForDomain(ssoAuthority, domain);
+    if (didTimeOut || controller.signal.aborted) return undefined;
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
+      triggerTimeout();
+      return OBSERVE_DOMAIN_SSO_TIMEOUT;
+    }
+    return await ssoAuthorityForDomain(ssoAuthority, domain, {
+      signal: controller.signal,
+      timeoutMs: remainingMs,
+    });
   };
   let domainSso: OrgAuthority | null | undefined;
-  const timedOut = Promise.withResolvers<OrgAuthority>();
-  const timer = setTimeout(() => timedOut.resolve({ kind: 'unavailable' }), timeoutMs);
+  const timer = setTimeout(triggerTimeout, timeoutMs);
   try {
-    domainSso = await Promise.race([resolveDomain(), timedOut.promise]);
+    const lookup = Promise.resolve()
+      .then(() => resolveDomain())
+      .catch(
+        (error: unknown): OrgAuthority | null | undefined | typeof OBSERVE_DOMAIN_SSO_TIMEOUT => {
+          if (error instanceof Error && error.name === 'TimeoutError') {
+            triggerTimeout();
+            return OBSERVE_DOMAIN_SSO_TIMEOUT;
+          }
+          return { kind: 'unavailable' };
+        }
+      );
+    const raced = await Promise.race([lookup, timedOut.promise]);
+    if (raced === OBSERVE_DOMAIN_SSO_TIMEOUT || didTimeOut) {
+      console.warn(
+        JSON.stringify({
+          event: 'uts.grant.personal_domain_sso_timeout',
+          flow: 'pat_lookup',
+          mode: 'observe',
+          hasProof: connection !== null,
+          clientKind: 'first_party',
+          timeoutMs,
+        })
+      );
+      return;
+    }
+    domainSso = raced;
   } catch {
     domainSso = { kind: 'unavailable' };
   } finally {
@@ -669,7 +728,7 @@ export async function lookupPatHash(
         ? null
         : ssoAuthority === undefined
           ? undefined
-          : await ssoAuthorityForDomain(ssoAuthority, domain);
+          : await ssoAuthorityForDomain(ssoAuthority, domain, { allowCachedDomainMiss: true });
     return personalGrantSsoAllows(
       { mode: 'enforce', sessionSso, domainSso },
       { connection, organization },

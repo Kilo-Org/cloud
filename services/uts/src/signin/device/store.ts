@@ -1,4 +1,8 @@
-import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import {
@@ -32,6 +36,7 @@ import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports
 import {
   browserSessionSatisfiesOrgSso,
   cliOrgProofMatches,
+  effectiveSessionSso,
   isCliOrgPermissionPolicy,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -53,7 +58,7 @@ import type {
   UserCodeEntry,
 } from '../store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
-import { DeviceAuthorityPrefetchMissing, effectiveDeviceSessionSso } from './exchange-store';
+import { DeviceAuthorityPrefetchMissing } from './exchange-store';
 
 const now = sql<string>`now()`;
 const c = deviceCodes;
@@ -91,7 +96,7 @@ export async function createDeviceCode(
       ${col(c.orgId)}, ${col(c.expiresAt)}, ${col(c.userAgent)}, ${col(c.clientIp)}, ${col(c.asn)}, ${col(c.country)}, ${col(c.city)},
       ${col(c.resources)}, ${col(c.authorizationDetails)})
     values (${bytes(input.deviceCodeHash)}, ${bytes(input.userCodeHash)}, ${input.clientId}, ${sql.param(input.scopes)}::uts.scope_set,
-      ${input.orgId}, now() + interval '10 minutes', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
+      ${input.orgId}, now() + make_interval(secs => ${UTS_DEVICE_CODE_LIFETIME_SECONDS}), ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
       ${sql.param(input.resources ?? null)}::text[], ${serializedDetails}::jsonb)
     on conflict on constraint device_codes_user_code_hash_key do nothing
     returning ${c.expiresAt}, ${c.pollIntervalSeconds}
@@ -162,7 +167,7 @@ export async function readDeviceCode(
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null
 ): Promise<DeviceCodeRead> {
-  const effectiveSso = effectiveDeviceSessionSso(sessionSso, authority);
+  const effectiveSso = effectiveSessionSso(sessionSso, authority);
   const live = await liveBrowserSession(tx, entry.sessionTokenHash, effectiveSso);
   if (!live) return { outcome: 'no_session' };
   const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () =>
@@ -290,7 +295,7 @@ export async function decideDeviceCode(
   // The page names the row it rendered: the hash alone would decide a newer row that reused the
   // same short code after this one expired or was cleaned up.
   const expected = and(pendingUserCode(userCodeHash), eq(c.id, input.deviceCodeId));
-  const effectiveSso = effectiveDeviceSessionSso(sessionSso, authority);
+  const effectiveSso = effectiveSessionSso(sessionSso, authority);
   const initial = await liveBrowserSession(tx, sessionTokenHash, effectiveSso);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);

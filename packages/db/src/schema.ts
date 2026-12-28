@@ -1155,6 +1155,17 @@ export const user_data_exports = pgTable(
     index('IDX_user_data_exports_created_desc_id_desc')
       .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
       .concurrently(),
+    // Match pendingNotifications()'s literal single-status branches, ordered by
+    // (completed_at, id). One partial index per branch lets PostgreSQL prove each
+    // branch predicate without relying on OR-clause implication.
+    index('IDX_user_data_exports_ready_pending_email')
+      .on(table.completed_at, table.id)
+      .concurrently()
+      .where(sql`${table.status} = 'ready' AND ${table.email_status} = 'pending'`),
+    index('IDX_user_data_exports_ready_sending_email')
+      .on(table.completed_at, table.id)
+      .concurrently()
+      .where(sql`${table.status} = 'ready' AND ${table.email_status} = 'sending'`),
     check(
       'user_data_exports_status_check',
       sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_STATUS_SQL)})`
@@ -1967,13 +1978,23 @@ export const deleted_user_email_tombstones = pgTable('deleted_user_email_tombsto
 
 export type DeletedUserEmailTombstone = typeof deleted_user_email_tombstones.$inferSelect;
 
-// Survives erasure of a previously blocked account. No user reference, email or raw subject.
-export const blocked_openai_identities = pgTable('blocked_openai_identities', {
-  provider_account_hmac: text().primaryKey(),
-  // A fresh reference on each reservation keeps old log entries from releasing a later block.
-  reservation_id: uuid().defaultRandom().notNull().unique(),
-  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-});
+// ChatGPT identities that left an account by unlinking or deletion. No email or raw subject.
+export const blocked_openai_identities = pgTable(
+  'blocked_openai_identities',
+  {
+    provider_account_hmac: text().primaryKey(),
+    // The only account that may link the identity again. Null refuses every account; deletion clears it.
+    kilo_user_id: text(),
+    // A fresh reference on each reservation keeps old log entries from releasing a later block.
+    reservation_id: uuid().defaultRandom().notNull().unique(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    index('IDX_blocked_openai_identities_kilo_user_id')
+      .on(table.kilo_user_id)
+      .where(isNotNull(table.kilo_user_id)),
+  ]
+);
 
 export const impact_attribution_touches = pgTable(
   'impact_attribution_touches',
@@ -5053,6 +5074,9 @@ export const organization_memberships = pgTable(
     unique('UQ_organization_memberships_org_user').on(table.organization_id, table.kilo_user_id),
     index('IDX_organization_memberships_org_id').on(table.organization_id),
     index('IDX_organization_memberships_user_id').on(table.kilo_user_id),
+    index('IDX_organization_memberships_org_role_user')
+      .on(table.organization_id, table.role, table.kilo_user_id)
+      .concurrently(),
   ]
 );
 
@@ -6013,6 +6037,18 @@ export const platform_integrations = pgTable(
       .on(table.github_installation_id)
       .concurrently()
       .where(isNotNull(table.github_installation_id)),
+    index('IDX_platform_integrations_github_lower_account_login')
+      .on(sql`lower(${table.platform_account_login})`, table.id)
+      .concurrently()
+      .where(sql`${table.platform} = 'github' AND ${table.platform_account_login} IS NOT NULL`),
+    index('IDX_platform_integrations_github_platform_inst_id')
+      .on(table.platform_installation_id, table.id)
+      .concurrently()
+      .where(sql`${table.platform} = 'github' AND ${table.platform_installation_id} IS NOT NULL`),
+    index('IDX_platform_integrations_github_account_id')
+      .on(table.platform_account_id, table.id)
+      .concurrently()
+      .where(sql`${table.platform} = 'github' AND ${table.platform_account_id} IS NOT NULL`),
     index('IDX_platform_integrations_gitlab_webhook_secret')
       .on(sql`("metadata"->>'webhook_secret')`, table.id)
       .concurrently()
@@ -6088,6 +6124,14 @@ export const github_app_installations = pgTable(
       table.github_app_type,
       table.installation_id
     ),
+    index('IDX_github_app_installations_lower_account_login')
+      .on(sql`lower(${table.account_login})`)
+      .concurrently()
+      .where(sql`${table.account_login} IS NOT NULL`),
+    index('IDX_github_app_installations_account_id')
+      .on(table.account_id)
+      .concurrently()
+      .where(sql`${table.account_id} IS NOT NULL`),
     check(
       'github_app_installations_app_type_check',
       sql`${table.github_app_type} IN ('standard', 'lite')`
@@ -8585,6 +8629,21 @@ export const cloud_agent_worktrees = pgTable(
     index('IDX_cloud_agent_worktrees_git_url_branch')
       .on(table.git_url, table.git_branch)
       .where(isNotNull(table.git_branch))
+      .concurrently(),
+    // Tenant-scoped live branch lookups for the pull_request webhook. The strict equality
+    // predicates on git_url, git_branch, and the tenant column imply the IS NOT NULL clauses,
+    // while deletion_started_at IS NULL excludes both in-flight deletions and tombstones.
+    index('IDX_cloud_agent_worktrees_org_git_url_branch_live')
+      .on(table.organization_id, table.git_url, table.git_branch)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.git_url} IS NOT NULL AND ${table.git_branch} IS NOT NULL AND ${table.deletion_started_at} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_cloud_agent_worktrees_user_git_url_branch_live')
+      .on(table.kilo_user_id, table.git_url, table.git_branch)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.git_url} IS NOT NULL AND ${table.git_branch} IS NOT NULL AND ${table.deletion_started_at} IS NULL`
+      )
       .concurrently(),
     check(
       'cloud_agent_worktrees_deletion_check',
@@ -11465,6 +11524,26 @@ export const cloud_agent_environments = pgTable(
 export type CloudAgentEnvironment = typeof cloud_agent_environments.$inferSelect;
 
 // Single table for both env vars and secrets - matches the profile var table.
+/**
+ * Extracts the SSM parameter path from an EC2 network-secret row's JSON value.
+ * Non-AWS envelopes and malformed JSON yield NULL without raising cast errors.
+ */
+export function awsNetworkSecretVarParameterSql(valueColumn: AnyPgColumn): SQL<string> {
+  return sql`substring(${valueColumn} FROM '"parameter"[[:space:]]*:[[:space:]]*"(/kilo/[0-9a-f-]{36}/secrets/[0-9a-f-]{36})"')`;
+}
+
+/**
+ * Extracts the normalized SSM parameter paths from a setup run snapshot's
+ * `previous_configuration.vars`. Legacy entries that omit `delivery` still match
+ * because only `isSecret` is checked on each entry's string value.
+ */
+export function awsNetworkSecretRunParametersSql(dataColumn: AnyPgColumn): SQL<string[]> {
+  // `chr(1)` cannot appear literally in jsonb text (jsonb escapes control characters),
+  // so it safely isolates each exact SSM parameter path from surrounding JSON or
+  // envelope content without parsing escaped quotes.
+  return sql`array_remove(string_to_array(regexp_replace(regexp_replace(regexp_replace(jsonb_path_query_array(${dataColumn}->'previous_configuration'->'vars', '$[*] ? (@.isSecret == true).value'::jsonpath)::text, '(/kilo/[0-9a-f-]{36}/secrets/[0-9a-f-]{36})', chr(1) || '\\1' || chr(1), 'g'), '(' || chr(1) || '[^' || chr(1) || ']*' || chr(1) || ')[^' || chr(1) || ']*', '\\1', 'g'), '^[^' || chr(1) || ']*', ''), chr(1)), '')`;
+}
+
 export const cloud_agent_environment_vars = pgTable(
   'cloud_agent_environment_vars',
   {
@@ -11492,6 +11571,12 @@ export const cloud_agent_environment_vars = pgTable(
   table => [
     index('IDX_cloud_agent_environment_vars_environment_id').on(table.environment_id),
     unique('UQ_cloud_agent_environment_vars_environment_key').on(table.environment_id, table.key),
+    index('IDX_cloud_agent_environment_vars_aws_parameter')
+      .using('btree', awsNetworkSecretVarParameterSql(table.value))
+      .where(
+        sql`${table.is_secret} = true AND ${table.delivery} = 'network' AND ${awsNetworkSecretVarParameterSql(table.value)} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 
@@ -11606,6 +11691,12 @@ export const cloud_agent_environment_setup_runs = pgTable(
       .on(table.completed_at)
       .where(
         sql`${table.status} = 'published' AND ${table.data}->>'previous_configuration' IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_env_setup_runs_previous_config_aws_parameters')
+      .using('gin', awsNetworkSecretRunParametersSql(table.data))
+      .where(
+        sql`${table.data}->>'previous_configuration' IS NOT NULL AND jsonb_typeof(${table.data}->'previous_configuration'->'vars') = 'array'`
       )
       .concurrently(),
     check(
@@ -12369,6 +12460,16 @@ export const admin_action_audit_logs = pgTable(
       table.target_id,
       table.created_at
     ),
+    index('IDX_admin_action_audit_logs_lower_actor_email_created_id')
+      .on(
+        sql`lower(${table.actor_email})`,
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
+    index('IDX_admin_action_audit_logs_target_id_created_id')
+      .on(table.target_id, table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .concurrently(),
   ]
 );
 
@@ -12959,6 +13060,12 @@ export const kiloclaw_subscriptions = pgTable(
     index('IDX_kiloclaw_subscriptions_earlybird_origin')
       .on(table.user_id, table.access_origin)
       .where(sql`${table.access_origin} = 'earlybird'`),
+    index('IDX_kiloclaw_subscriptions_credit_renewal_due')
+      .on(table.credit_renewal_at, table.id)
+      .where(
+        sql`${table.payment_source} = 'credits' AND ${table.stripe_subscription_id} IS NULL AND ${table.transferred_to_subscription_id} IS NULL AND ${table.status} IN ('active', 'past_due') AND ${table.credit_renewal_at} IS NOT NULL`
+      )
+      .concurrently(),
     enumCheck(
       'kiloclaw_subscriptions_payment_source_check',
       table.payment_source,
@@ -15961,6 +16068,28 @@ export const uts_auth_import_handoffs = web_uts_import_schema.table(
       table.receipt_method,
       table.receipt_at
     ),
+    index('IDX_uts_auth_import_handoffs_observation_cleanup')
+      .on(table.expires_at)
+      .where(
+        sql`${table.receipt_at} IS NOT NULL AND ${table.observation} IS NOT NULL AND ${table.settlement} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_uts_auth_import_handoffs_unreceipted_expiry')
+      .on(table.expires_at)
+      .where(sql`${table.settlement} IS NULL AND ${table.receipt_at} IS NULL`)
+      .concurrently(),
+    index('IDX_uts_auth_import_handoffs_receipt_fence_lookup')
+      .on(
+        table.receipt_provider,
+        table.receipt_method,
+        table.receipt_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst(),
+        table.expires_at
+      )
+      .where(
+        sql`${table.receipt_at} IS NOT NULL AND ${table.receipt_provider} IS NOT NULL AND ${table.receipt_method} IS NOT NULL`
+      )
+      .concurrently(),
     foreignKey({
       name: 'FK_uts_auth_import_handoffs_method',
       columns: [table.receipt_provider, table.receipt_method],

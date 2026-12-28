@@ -441,7 +441,15 @@
       "mappingGatewayModel": "د gateway ماډل slug",
       "mappingCustomModel": "د deployment نوم",
       "addMapping": "نښلونه زیاته کړئ",
-      "removeMapping": "نښلونه {{number}} لرې کړئ"
+      "removeMapping": "نښلونه {{number}} لرې کړئ",
+      "kiloCreditsFallback": {
+        "title": "Kilo کریډیټ ته بیرته تګ",
+        "descriptionEnabled": "هغه غوښتنې چې د سازمان BYOK کیلي، د غړو ChatGPT نښلونې یا Claude لینک یې نه شي پوره کولی (د کچې محدودیت، د کوټې خلاصیدل، یا ناکامي) د Kilo په خپلو چمتوکوونکو دوام مومي او د سازمان د Kilo کریډیټونو څخه حساب کیږي.",
+        "descriptionDisabled": "هغه غوښتنې چې د سازمان BYOK کیلي، د غړو ChatGPT نښلونې یا Claude لینک یې نه شي پوره کولی (د کچې محدودیت، د کوټې خلاصیدل، یا ناکامي) پر ځای یې په یوه تېروتنه ناکامېږي. د سازمان Kilo کریډیټونه هیڅکله د دوی لپاره نه کارول کیږي.",
+        "scopeNote": "د هغو ماډلونو غوښتنې چې د BYOK لار نلري، یا یې کیلي او نښلونې نښلول شوې نه وي یا ټولې بندې شوې وي، تل Kilo کریډیټونه کاروي. اتومات ماډلونه تل Kilo کریډیټ ته بیرته ځي.",
+        "readOnly": "یوازې د سازمان خاوندان او مدیران کولی شي دا تنظیم بدل کړي.",
+        "loadFailed": "دا تنظیم بار نه شو."
+      }
     },
     "dataExport": {
       "title": "ستاسو معلومات",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "لوی سینډ بکس",
       "earlierActivity": "پخوانی فعالیت",
       "now": "اوس",
-      "loadFailed": "د کمپیوټ لګښتونه بار نه شول."
+      "loadFailed": "د کمپیوټ لګښتونه بار نه شول.",
+      "noCharge": "هیڅ لګښت نشته",
+      "additionalUncharged": "اضافي کمپیوټ بې لګښت وچلېده."
     },
     "preview": {
       "title": "مخکتنه پرانیزئ",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "ټول پرې کړئ",
       "sessions": "SSH سیشنونه"
     }
+  },
+  "support": {
+    "title": "ملاتړ",
+    "helpDescription": "مرستې ته اړتیا لرئ، د ځانګړتیا غوښتنه لرئ، یا غواړئ خبرې وکړئ؟ موږ ته ایمیل راولېږئ او موږ به تاسو ته ځواب درکړو.",
+    "email": "ملاتړ ته ایمیل",
+    "emailAddress": "موږ سره په {{email}} اړیکه ونیسئ",
+    "installTitle": "Kilo نصب کړئ",
+    "desktop": "Kilo Desktop ډاونلوډ کړئ",
+    "desktopSubtitle": "د macOS، Windows، او Linux لپاره ډاونلوډ وړیا دی.",
+    "vscode": "VS Code ایکسټینشن",
+    "vscodeSubtitle": "د Kilo Code ایکسټینشن له مارکیټ پلیس څخه نصب کړئ.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
+    "cliSubtitle": "Kilo CLI نصب کړئ.",
+    "allOptions": "د نصب ټول اختیارونه وګورئ"
   }
 }

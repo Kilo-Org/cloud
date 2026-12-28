@@ -14,6 +14,7 @@ import {
 } from './credential-authority';
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
 import { recordOperation } from './operation-receipts';
+import { SUBJECT_REVOCATION_RETENTION_MINUTES } from './revocation-cutoff';
 import {
   beginCredentialOperation,
   settleCredentialResult,
@@ -121,7 +122,7 @@ export async function syncCredentialReset(
     tx,
     subject,
     'account_recovery',
-    70,
+    SUBJECT_REVOCATION_RETENTION_MINUTES,
     { environment, auditPats: true },
     'credential'
   );

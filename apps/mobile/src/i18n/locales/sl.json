@@ -443,7 +443,15 @@
       "mappingGatewayModel": "Oznaka modela prehoda",
       "mappingCustomModel": "Ime namestitve",
       "addMapping": "Dodaj preslikavo",
-      "removeMapping": "Odstrani preslikavo {{number}}"
+      "removeMapping": "Odstrani preslikavo {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Uporabi Kilo kredite kot rezervo",
+        "descriptionEnabled": "Zahteve, ki jih organizacijski BYOK ključi, povezave ChatGPT članov ali povezava Claude ne morejo izpolniti (omejitev hitrosti, izčrpana kvota ali napaka), se nadaljujejo pri lastnih ponudnikih Kila in se obračunajo v breme organizacijskih Kilo kreditov.",
+        "descriptionDisabled": "Zahteve, ki jih organizacijski BYOK ključi, povezave ChatGPT članov ali povezava Claude ne morejo izpolniti (omejitev hitrosti, izčrpana kvota ali napaka), se namesto tega končajo z napako. Organizacijski Kilo krediti se zanje nikoli ne uporabijo.",
+        "scopeNote": "Zahteve za modele brez BYOK poti ali katerih ključi in povezave so prekinjeni oziroma so vse izklopljene, vedno uporabijo Kilo kredite. Samodejni modeli se vedno preklopijo na Kilo kredite.",
+        "readOnly": "To nastavitev lahko spremenijo samo lastniki in skrbniki organizacije.",
+        "loadFailed": "Te nastavitve ni bilo mogoče naložiti."
+      }
     },
     "dataExport": {
       "title": "Tvoji podatki",
@@ -5256,7 +5264,9 @@
       "largeSandbox": "Velik peskovnik",
       "earlierActivity": "Prejšnja dejavnost",
       "now": "zdaj",
-      "loadFailed": "Stroškov računskih virov ni bilo mogoče naložiti."
+      "loadFailed": "Stroškov računskih virov ni bilo mogoče naložiti.",
+      "noCharge": "Brez stroškov",
+      "additionalUncharged": "Dodatni računski viri so se izvajali brezplačno."
     },
     "preview": {
       "title": "Odpri predogled",
@@ -5870,5 +5880,20 @@
       "disconnectAll": "Prekini vse",
       "sessions": "Seje SSH"
     }
+  },
+  "support": {
+    "title": "Podpora",
+    "helpDescription": "Potrebujete pomoč, imate predlog za funkcijo ali se želite pogovoriti? Pišite nam po e-pošti in odgovorili vam bomo.",
+    "email": "Podpora po e-pošti",
+    "emailAddress": "Kontaktirajte nas na {{email}}",
+    "installTitle": "Namestite Kilo",
+    "desktop": "Prenesite Kilo Desktop",
+    "desktopSubtitle": "Brezplačen prenos za macOS, Windows in Linux.",
+    "vscode": "Razširitev za VS Code",
+    "vscodeSubtitle": "Namestite razširitev Kilo Code iz tržnice.",
+    "jetbrains": "Razvojna okolja JetBrains",
+    "jetbrainsSubtitle": "Namestite vtičnik Kilo Code za razvojna okolja JetBrains.",
+    "cliSubtitle": "Namestite Kilo CLI.",
+    "allOptions": "Prikaži vse možnosti namestitve"
   }
 }

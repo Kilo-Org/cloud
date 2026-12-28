@@ -527,13 +527,32 @@ export function createStateDb(binding: HyperdriveBinding) {
       `);
     },
     async pendingNotifications(): Promise<PendingNotification[]> {
+      // Query each pending-email status as its own literal branch so PostgreSQL can
+      // prove each branch predicate against its single-status partial index without
+      // OR-clause implication, then merge the ordered branches and take the first page.
       const rows = await db.execute<PendingNotification>(sql`
         SELECT id
-        FROM user_data_exports
-        WHERE status = 'ready' AND expires_at > now()
-          AND email_attempt_count < ${USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS}
-          AND (email_status = 'pending'
-            OR (email_status = 'sending' AND email_lease_expires_at < now()))
+        FROM (
+          (
+            SELECT id, completed_at
+            FROM user_data_exports
+            WHERE status = 'ready' AND expires_at > now()
+              AND email_attempt_count < ${USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS}
+              AND email_status = 'pending'
+            ORDER BY completed_at, id
+            LIMIT 100
+          )
+          UNION ALL
+          (
+            SELECT id, completed_at
+            FROM user_data_exports
+            WHERE status = 'ready' AND expires_at > now()
+              AND email_attempt_count < ${USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS}
+              AND email_status = 'sending' AND email_lease_expires_at < now()
+            ORDER BY completed_at, id
+            LIMIT 100
+          )
+        ) AS pending
         ORDER BY completed_at, id
         LIMIT 100
       `);

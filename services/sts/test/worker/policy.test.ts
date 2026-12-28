@@ -1750,6 +1750,7 @@ identity:
   environment: automation
   refs: [refs/heads/v2]
   requireRefProtected: true
+  directWorkflow: true
   jobWorkflowRefs: [${V2_WORKFLOW}]
   events: [push]
 secrets: []
@@ -1778,6 +1779,7 @@ ${GRANT}
         ['another repository', 'repository: Kilo-Org/kilocode', 'repository: Kilo-Org/bouncer'],
         ['another environment', 'environment: automation', 'environment: release'],
         ['unprotected ref', '  requireRefProtected: true\n', ''],
+        ['without directWorkflow', '  directWorkflow: true\n', ''],
         ['without legacySubject', '  legacySubject: true\n', ''],
         ['another ref', 'refs: [refs/heads/v2]', 'refs: [refs/heads/v3]'],
         ['main as well', 'refs: [refs/heads/v2]', 'refs: [refs/heads/v2, refs/heads/main]'],
@@ -3118,7 +3120,7 @@ describe('the shipped KWF security workload policies', () => {
       ],
 
       scannerGrants,
-      ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+      ['KWF_ORCAROUTER_API_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL', 'KWF_SLACK_FEED_WEBHOOK_URL'],
     ],
   ])(
     'limits %s to its own production identity and grants',

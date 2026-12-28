@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import test from 'node:test';
 
@@ -21,9 +21,31 @@ import {
   webTestFromTestOnly,
 } from './match-path-filters.mjs';
 
+import { MIGRATION_INPUT_PATTERNS } from './check-uts-migrations-needed.mjs';
+
 test('resources filter matches DEPENDENCY_INPUTS exactly', () => {
   const filters = loadFilters();
   assert.deepEqual(filters.resources, DEPENDENCY_INPUTS);
+});
+
+test('explicit full forces every filter even when main was reused', () => {
+  const out = evaluateFilters({
+    changedFiles: [],
+    baseValid: true,
+    mainReused: true,
+    full: true,
+    eventName: 'push',
+  });
+  for (const name of Object.keys(loadFilters())) {
+    assert.equal(out[name], 'true', name);
+  }
+  assert.equal(out.web_test_mode, 'full');
+  assert.equal(
+    out.web_test_shards,
+    '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
+  );
+  assert.equal(out.web_test_shard_count, '36');
+  assert.equal(JSON.parse(out.uts_postgres_suites).length, 6);
 });
 
 test('mainReused disables every filter cleanly', () => {
@@ -175,8 +197,9 @@ test('scoped PR and merge_group web source changes select related web test mode 
     });
     assert.equal(out.kilocode_backend, 'true', eventName);
     assert.equal(out.test_scripts, 'false', eventName);
-    assert.equal(out.web_test_mode, 'related', eventName);
-    assert.equal(out.web_test_shards, '[1]', eventName);
+    assert.equal(out.web_test_mode, 'related-sharded', eventName);
+    assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]', eventName);
+    assert.equal(out.web_test_shard_count, '10', eventName);
     assert.deepEqual(JSON.parse(out.web_test_files), [
       'apps/web/src/routers/user-router.ts',
       ...WEB_SOURCE_GUARD_TESTS,
@@ -193,6 +216,44 @@ test('scoped PR and merge_group web source changes select related web test mode 
     push.web_test_shards,
     '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36]'
   );
+  assert.equal(push.web_test_shard_count, '36');
+});
+
+test('related web-test shard count follows the predicted single-job test time', () => {
+  const components = count =>
+    Array.from({ length: count }, (_, index) => `apps/web/src/components/C${index}.tsx`);
+  const select = changedFiles =>
+    evaluateFilters({ changedFiles, baseValid: true, eventName: 'merge_group' });
+
+  const three = select(components(3));
+  assert.equal(three.web_test_mode, 'related');
+  assert.equal(three.web_test_shards, '[1]');
+  assert.equal(three.web_test_shard_count, '1');
+
+  const testOnly = select(['apps/web/src/routers/user-router.test.ts']);
+  assert.equal(testOnly.web_test_mode, 'related');
+  assert.equal(testOnly.web_test_shards, '[1]');
+  assert.equal(testOnly.web_test_shard_count, '1');
+
+  const testPlusSource = select([
+    'apps/web/src/routers/user-router.test.ts',
+    'apps/web/src/routers/user-router.ts',
+  ]);
+  assert.equal(testPlusSource.web_test_mode, 'related-sharded');
+  assert.equal(testPlusSource.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]');
+  assert.equal(testPlusSource.web_test_shard_count, '10');
+
+  const four = select(components(4));
+  assert.equal(four.web_test_mode, 'related-sharded');
+  assert.equal(four.web_test_shards, '[1,2]');
+  assert.equal(four.web_test_shard_count, '2');
+
+  const capped = select(
+    Array.from({ length: 20 }, (_, index) => `apps/web/src/lib/module-${index}.ts`)
+  );
+  assert.equal(capped.web_test_mode, 'related-sharded');
+  assert.equal(capped.web_test_shards, '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]');
+  assert.equal(capped.web_test_shard_count, '16');
 });
 
 test('merge_group fails closed to full web tests for shared inputs, too many files, or no valid base', () => {
@@ -266,11 +327,8 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     for (const eventName of ['pull_request', 'merge_group']) {
       const out = evaluateFilters({ changedFiles, baseValid: true, eventName });
       assert.equal(out.web_test_mode, 'related-sharded', `${label} (${eventName})`);
-      assert.equal(
-        out.web_test_shards,
-        '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]',
-        `${label} (${eventName})`
-      );
+      assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]', `${label} (${eventName})`);
+      assert.equal(out.web_test_shard_count, '10', `${label} (${eventName})`);
       assert.deepEqual(
         JSON.parse(out.web_test_files),
         [...changedFiles, ...WEB_SOURCE_GUARD_TESTS],
@@ -293,8 +351,8 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     baseValid: true,
     eventName: 'merge_group',
   });
-  assert.equal(neutralPlusWeb.web_test_mode, 'related');
-  assert.equal(neutralPlusWeb.web_test_shards, '[1]');
+  assert.equal(neutralPlusWeb.web_test_mode, 'related-sharded');
+  assert.equal(neutralPlusWeb.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]');
   assert.deepEqual(JSON.parse(neutralPlusWeb.web_test_files), [
     'apps/web/src/routers/user-router.ts',
     ...WEB_SOURCE_GUARD_TESTS,
@@ -714,6 +772,232 @@ test('the UTS helper files select the uts jobs', () => {
   assert.equal(unrelated.uts, 'false');
 });
 
+test('the UTS migration gate filter matches migration inputs and not other UTS files', () => {
+  const selects = (changedFiles, eventName = 'pull_request') =>
+    evaluateFilters({ changedFiles, baseValid: true, eventName });
+  // Every path the gate script (services/uts/test/migration-gate.sh) reads or
+  // executes, plus the install inputs of the job that runs it.
+  const gateInputs = [
+    'services/uts/migrations/0099_new_table.sql',
+    'services/uts/drizzle/0005_new_table.sql',
+    'services/uts/drizzle/meta/_journal.json',
+    'services/uts/drizzle/meta/0005_snapshot.json',
+    'services/uts/test/migration-gate.sh',
+    'services/uts/scripts/migrate.sh',
+    // Imported by scripts/migrate.ts and scripts/migrate-local.ts, which the gate runs.
+    'services/uts/scripts/migrator.ts',
+    'services/uts/scripts/connection.ts',
+    'services/uts/scripts/local-postgres.ts',
+    // Pins the Postgres image digest the gate starts.
+    'services/uts/scripts/local-db.sh',
+    'services/uts/package.json',
+    'packages/sts-contracts/src/index.ts',
+    'pnpm-lock.yaml',
+    // The job mounts the pnpm store through this local action before installing.
+    '.github/actions/pnpm-store/action.yml',
+    '.github/workflows/ci.yml',
+    'scripts/ci/ci-path-filters.json',
+    'scripts/ci/match-path-filters.mjs',
+    'scripts/ci/check-uts-migrations-needed.mjs',
+  ];
+  for (const file of gateInputs) {
+    assert.equal(selects([file]).uts_migration_gate, 'true', file);
+  }
+  // The gate inputs under the `uts` filter select the other rows too; the
+  // install and selection inputs outside it select only the gate row through
+  // its own filter, so a lockfile-adjacent or matcher change cannot skip it.
+  for (const file of [
+    'services/uts/migrations/0099_new_table.sql',
+    'packages/sts-contracts/src/index.ts',
+    'pnpm-lock.yaml',
+    '.github/workflows/ci.yml',
+  ]) {
+    assert.equal(selects([file]).uts, 'true', file);
+  }
+  for (const file of ['package.json', 'scripts/ci/match-path-filters.mjs']) {
+    const out = selects([file]);
+    assert.equal(out.uts, 'false', file);
+    assert.equal(out.uts_migration_gate, 'true', file);
+  }
+  // UTS changes outside the gate's inputs still select the other uts-postgres
+  // rows through `uts`, but not the migration-gate row.
+  for (const file of [
+    'services/uts/src/index.ts',
+    'services/uts/src/db/tables.ts',
+    'services/uts/test/db/privileges.test.ts',
+    'services/uts/README.md',
+  ]) {
+    const out = selects([file]);
+    assert.equal(out.uts, 'true', file);
+    assert.equal(out.uts_migration_gate, 'false', file);
+  }
+  // A merge group diffs from the cumulative base below the whole chain, so a
+  // migration changed by a lower queue entry selects the gate even when the
+  // top entry touches no migration input.
+  const chain = selects(
+    ['services/uts/src/index.ts', 'services/uts/migrations/0099_new_table.sql'],
+    'merge_group'
+  );
+  assert.equal(chain.uts_migration_gate, 'true');
+  const topOnly = selects(['services/uts/src/index.ts'], 'merge_group');
+  assert.equal(topOnly.uts_migration_gate, 'false');
+  // An invalid base fails closed for the gate too.
+  const noBase = evaluateFilters({ changedFiles: [], baseValid: false, eventName: 'merge_group' });
+  assert.equal(noBase.uts_migration_gate, 'true');
+
+  // The uts-postgres matrix rows derived from the two filters.
+  const suites = out => JSON.parse(out.uts_postgres_suites);
+  const allRows = [
+    'identity-store-1',
+    'identity-store-2',
+    'identity-store-3',
+    'identity-store-4',
+    'migration-gate',
+    'issuance-receipts',
+  ];
+  const noGate = allRows.filter(row => row !== 'migration-gate');
+  assert.deepEqual(suites(selects(['services/uts/migrations/0099_new_table.sql'])), allRows);
+  assert.deepEqual(suites(selects(['services/uts/src/index.ts'])), noGate);
+  // A gate input outside the `uts` filter runs only the gate row.
+  assert.deepEqual(suites(selects(['package.json'])), ['migration-gate']);
+  // The merge-group chain above selects the gate row through the matrix too.
+  assert.deepEqual(suites(chain), allRows);
+  assert.deepEqual(suites(topOnly), noGate);
+  // A push to main keeps the old behaviour: the gate row runs whenever `uts`
+  // matched, and no row runs for an unrelated push.
+  assert.deepEqual(suites(selects(['services/uts/src/index.ts'], 'push')), allRows);
+  assert.deepEqual(suites(selects(['docs/notes.md'], 'push')), []);
+  assert.deepEqual(suites(noBase), allRows);
+  const reused = evaluateFilters({
+    changedFiles: ['services/uts/migrations/0099_new_table.sql'],
+    baseValid: true,
+    mainReused: true,
+    eventName: 'push',
+  });
+  assert.deepEqual(suites(reused), []);
+  // A file in a brand-new top-level directory under services/uts does not
+  // select the gate, but it selects the identity-store rows, whose db suite
+  // carries the top-level directory guard
+  // (services/uts/test/db/top-level-directories.test.ts). The guard therefore
+  // runs on the change that adds the directory, in this run, not on a later
+  // unrelated one.
+  for (const file of ['services/uts/seeds/0001.sql', 'services/uts/docs/x.md']) {
+    const out = selects([file]);
+    assert.equal(out.uts_migration_gate, 'false', file);
+    assert.deepEqual(suites(out), noGate, file);
+  }
+});
+
+test('the UTS migration gate filter covers the production migration input patterns', () => {
+  // The production pattern sources are pinned verbatim: widening, narrowing,
+  // adding or removing one fails here until this list and the gate filter
+  // are updated together, so the two definitions cannot drift apart.
+  assert.deepEqual(
+    MIGRATION_INPUT_PATTERNS.map(pattern => pattern.source),
+    [
+      '^services\\/uts\\/migrations\\/',
+      '^services\\/uts\\/drizzle\\/',
+      '^services\\/uts\\/scripts\\/',
+      '^services\\/uts\\/production-migration-target\\.json$',
+      '^services\\/uts\\/drizzle\\.config',
+      '^services\\/uts\\/package\\.json$',
+      '^packages\\/sts-contracts\\/',
+      '^package\\.json$',
+      '^pnpm-workspace\\.yaml$',
+      '^patches\\/',
+      '^\\.github\\/workflows\\/ci\\.yml$',
+      '^\\.github\\/workflows\\/uts-production-migrations\\.yml$',
+      '^\\.github\\/actions\\/sts-db-lease\\/',
+      '^scripts\\/ci\\/check-uts-migrations-needed\\.mjs$',
+      '^pnpm-lock\\.yaml$',
+      '^\\.nvmrc$',
+    ]
+  );
+  const patterns = loadFilters().uts_migration_gate;
+  // Generated candidate paths: several per production pattern, including the
+  // edges where a regex and a glob can disagree (nested paths, and the
+  // extensionless or suffixed names the `drizzle.config` prefix accepts). A
+  // new pattern in check-uts-migrations-needed.mjs matches no candidate here
+  // and fails this test until the gate filter covers it too: one definition
+  // of migration inputs.
+  const candidates = [
+    'services/uts/migrations/0000_roles.sql',
+    'services/uts/migrations/nested/deep.sql',
+    'services/uts/drizzle/0000_baseline.sql',
+    'services/uts/drizzle/meta/_journal.json',
+    'services/uts/scripts/migrate.ts',
+    'services/uts/scripts/nested/helper.ts',
+    'services/uts/production-migration-target.json',
+    'services/uts/drizzle.config',
+    'services/uts/drizzle.config.ts',
+    'services/uts/drizzle.config.prod.mts',
+    'services/uts/drizzle.configx',
+    'services/uts/package.json',
+    'packages/sts-contracts/src/index.ts',
+    'packages/sts-contracts/package.json',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'patches/example.patch',
+    'patches/nested/example.patch',
+    '.github/workflows/ci.yml',
+    '.github/workflows/uts-production-migrations.yml',
+    '.github/actions/sts-db-lease/action.yml',
+    '.github/actions/sts-db-lease/nested/run.sh',
+    'scripts/ci/check-uts-migrations-needed.mjs',
+    'pnpm-lock.yaml',
+    '.nvmrc',
+  ];
+  for (const pattern of MIGRATION_INPUT_PATTERNS) {
+    assert.ok(
+      candidates.some(candidate => pattern.test(candidate)),
+      `no candidate path covers production pattern ${pattern}`
+    );
+  }
+  for (const candidate of candidates) {
+    if (!MIGRATION_INPUT_PATTERNS.some(pattern => pattern.test(candidate))) continue;
+    assert.ok(
+      patterns.some(pattern => matchesFilterPattern(candidate, pattern)),
+      `uts_migration_gate must cover production migration input ${candidate}`
+    );
+  }
+});
+
+test('every file under the UTS migration directories selects the migration gate', () => {
+  const patterns = loadFilters().uts_migration_gate;
+  const repoRoot = new URL('../../', import.meta.url);
+  const utsRoot = new URL('services/uts/', repoRoot);
+  // The set of top-level directories itself is pinned by
+  // services/uts/test/db/top-level-directories.test.ts, which runs in the
+  // uts-postgres rows selected for every services/uts change; this suite
+  // runs only for wiring changes, so pinning the set here would fail a later
+  // unrelated run instead of the run that adds the directory.
+  for (const dir of ['migrations', 'drizzle', 'scripts']) {
+    const files = readdirSync(new URL(`${dir}/`, utsRoot), {
+      recursive: true,
+      withFileTypes: true,
+    })
+      .filter(entry => entry.isFile())
+      .map(entry => {
+        const parent = entry.parentPath ?? entry.path;
+        return `services/uts/${posix.relative(
+          posix.normalize(utsRoot.pathname),
+          posix.join(parent, entry.name)
+        )}`;
+      });
+    assert.ok(files.length > 0, `${dir} has files to check`);
+    for (const file of files) {
+      assert.ok(
+        patterns.some(pattern => matchesFilterPattern(file, pattern)),
+        `uts_migration_gate must cover ${file}`
+      );
+    }
+  }
+  assert.ok(
+    patterns.some(pattern => matchesFilterPattern('services/uts/test/migration-gate.sh', pattern)),
+    'uts_migration_gate must cover the gate script itself'
+  );
+});
+
 test('matchesFilterPattern handles root, nested **, dot-segments, and non-ASCII paths', () => {
   assert.equal(matchesFilterPattern('package.json', '**/package.json'), true);
   assert.equal(matchesFilterPattern('apps/web/package.json', '**/package.json'), true);
@@ -909,7 +1193,7 @@ test('PR touching both web source and another workspace falls back to full 36-sh
     baseValid: true,
     eventName: 'pull_request',
   });
-  assert.equal(withDocs.web_test_mode, 'related');
+  assert.equal(withDocs.web_test_mode, 'related-sharded');
 });
 
 test('multi-PR merge_group batch with disjoint workspace edits preserves scoped web-test and cloud-agent-next modes', () => {
@@ -922,8 +1206,8 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
     baseValid: true,
     eventName: 'merge_group',
   });
-  assert.equal(webPlusMobile.web_test_mode, 'related');
-  assert.equal(webPlusMobile.web_test_shards, '[1]');
+  assert.equal(webPlusMobile.web_test_mode, 'related-sharded');
+  assert.equal(webPlusMobile.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]');
 
   const canTestPlusMobile = evaluateFilters({
     changedFiles: [

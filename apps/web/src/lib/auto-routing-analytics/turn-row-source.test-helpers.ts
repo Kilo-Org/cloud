@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from '@jest/globals';
 import { randomBytes } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { v7 } from 'uuid';
 
 import { usageIdTime } from '@kilocode/db/manual-request-label-time';
@@ -13,12 +13,14 @@ import {
   manual_request_labels,
   microdollar_usage,
   microdollar_usage_metadata,
+  organization_memberships,
+  organizations,
   session_closed_turns,
   type SessionClosedTurnReason,
   usage_session,
 } from '@kilocode/db/schema';
 import { TASK_TYPE_CODES } from '@kilocode/usage-contracts';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -280,14 +282,52 @@ export async function deepAndShallowShortenedTurns(kiloUserId = userId) {
   }
 }
 
+// Only the tables these suites write or read. The global cleanup locks every application
+// table, restarts every sequence, and vacuums every emptied heap; doing that twice per test
+// put whole-database maintenance inside each hook's budget, so under CI load the hooks, not
+// the queries under test, timed out. `session_replication_role = replica` skips foreign-key
+// actions, as in `cleanupDbForTest`, which the worker setup still runs at the end of the
+// file. Sequences keep increasing: no test here reads a sequence-assigned id as a value.
+const turnRowTables = [
+  manual_request_label_attempts,
+  manual_request_labels,
+  microdollar_usage_metadata,
+  microdollar_usage,
+  session_closed_turns,
+  cli_sessions_v2,
+  usage_session,
+  auto_model,
+  organization_memberships,
+  organizations,
+  kilocode_users,
+];
+
+export async function cleanupTurnRowTables(): Promise<void> {
+  await db.transaction(async tx => {
+    await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+    for (const table of turnRowTables) {
+      await tx.delete(table);
+    }
+  });
+}
+
+/**
+ * The scale suites leave hundreds of thousands of rows behind. Emptying only
+ * this family's tables after each test (under the normal hook budget) keeps
+ * the worker setup's file-end global cleanup — which has a much smaller
+ * budget — from inheriting that delete work: it finds these tables already
+ * empty. This cannot be an `afterAll` here: the worker setup's `afterAll`
+ * is registered first and runs first, ending the pool before a file-level
+ * `afterAll` could use it.
+ */
+afterEach(async () => {
+  await cleanupTurnRowTables();
+});
+
 beforeEach(async () => {
-  await cleanupDbForTest();
+  await cleanupTurnRowTables();
   autoModelIds.clear();
   userId = (await insertTestUser()).id;
   orgId = (await createOrganization('Turn Org', userId)).id;
   otherOrgId = (await createOrganization('Other Org', userId)).id;
-});
-
-afterEach(async () => {
-  await cleanupDbForTest();
 });

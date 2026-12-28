@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import type { GcpFederatedBinding, GcpKmsDekCache } from '@kilocode/encryption';
 import {
+  clearGitTokenKmsDekCache,
   createGitTokenKmsDecrypter,
   createGitTokenKmsEncrypter,
   decryptGitTokenKmsEnvelope,
   GIT_TOKEN_KMS_SCM_OAUTH_KEY_NAME,
+  gitTokenKmsDekCacheScope,
+  gitTokenKmsDekCacheStoreFor,
+  invalidateGitTokenKmsDekCacheScope,
 } from './kms-envelope';
 import {
   fakeKmsBinding,
@@ -216,5 +220,45 @@ describe('decryptGitTokenKmsEnvelope', () => {
 
     const env = failure === 'unbound' ? {} : { KMS_GCP: kms.binding };
     expect(await decryptGitTokenKmsEnvelope(env, envelope, aad)).toEqual({ status });
+  });
+});
+
+describe('shared per-isolate KMS DEK cache scopes', () => {
+  beforeEach(() => {
+    clearGitTokenKmsDekCache();
+  });
+
+  it('invalidates one provider row scope without clearing another provider table', async () => {
+    const kms = fakeKmsBinding();
+    const env = { KMS_GCP: kms.binding };
+    const githubScope = gitTokenKmsDekCacheScope('github', 'shared-row-id');
+    const gitlabScope = gitTokenKmsDekCacheScope('gitlab', 'shared-row-id');
+    const githubEnvelope = await kms.seal('gh-token', 'github-aad');
+    const gitlabEnvelope = await kms.seal('gl-token', 'gitlab-aad');
+    const decrypts = () => kms.calls.filter(call => call.url.endsWith(':decrypt')).length;
+
+    const readGithub = () =>
+      decryptGitTokenKmsEnvelope(env, githubEnvelope, 'github-aad', {
+        dekCacheStore: gitTokenKmsDekCacheStoreFor(githubScope),
+      });
+    const readGitlab = () =>
+      decryptGitTokenKmsEnvelope(env, gitlabEnvelope, 'gitlab-aad', {
+        dekCacheStore: gitTokenKmsDekCacheStoreFor(gitlabScope),
+      });
+
+    await readGithub();
+    await readGitlab();
+    await readGithub();
+    await readGitlab();
+    expect(decrypts()).toBe(2);
+
+    invalidateGitTokenKmsDekCacheScope(githubScope);
+    await readGithub();
+    await readGitlab();
+    expect(decrypts()).toBe(3);
+
+    invalidateGitTokenKmsDekCacheScope(gitlabScope);
+    await readGitlab();
+    expect(decrypts()).toBe(4);
   });
 });

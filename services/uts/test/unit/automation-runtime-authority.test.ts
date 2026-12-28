@@ -39,6 +39,17 @@ function orgBotSource(): AutomationRuntimeSource {
   };
 }
 
+function creatorSource(subject = 'creator-account'): AutomationRuntimeSource {
+  return {
+    scope: 'cloud-agent-next:webhook.creator.execute',
+    grantId: randomUUID(),
+    subject,
+    organizationId: ORG,
+    target: `org/${ORG}/trigger`,
+    requestId: randomUUID(),
+  };
+}
+
 function personalSource(): AutomationRuntimeSource {
   return {
     scope: 'cloud-agent-next:webhook.personal.execute',
@@ -406,6 +417,93 @@ describe('automationRuntimePurpose authority locking and fencing', () => {
         authorities({ sessionSso: { kind: 'absent' } })
       )
     ).resolves.toBe('webhook-trigger');
+  });
+
+  it('admits creator webhook leases for owner, admin, and member roles', async () => {
+    for (const role of ['owner', 'admin', 'member'] as const) {
+      const source = creatorSource();
+      const { tx } = makeTx({ candidate: source.subject });
+
+      await expect(
+        automationRuntimePurpose(
+          tx,
+          'production',
+          source,
+          authorities({
+            org: member(role),
+            principal: member(role),
+          })
+        )
+      ).resolves.toBe('webhook-trigger');
+    }
+  });
+
+  it('rejects creator webhook leases for billing_manager roles', async () => {
+    const source = creatorSource();
+
+    await expect(
+      automationRuntimePurpose(
+        makeTx({ candidate: source.subject }).tx,
+        'production',
+        source,
+        authorities({
+          org: member('billing_manager'),
+          principal: member('member'),
+        })
+      )
+    ).resolves.toBeNull();
+
+    await expect(
+      automationRuntimePurpose(
+        makeTx({ candidate: source.subject }).tx,
+        'production',
+        source,
+        authorities({
+          org: member('owner'),
+          principal: member('billing_manager'),
+        })
+      )
+    ).resolves.toBeNull();
+
+    await expect(
+      automationRuntimePurpose(
+        makeTx({ candidate: source.subject }).tx,
+        'production',
+        source,
+        authorities({
+          org: member('billing_manager'),
+          principal: member('billing_manager'),
+        })
+      )
+    ).resolves.toBeNull();
+  });
+
+  it('rejects creator webhook leases for non-member principals and subject mismatches', async () => {
+    const source = creatorSource();
+
+    await expect(
+      automationRuntimePurpose(
+        makeTx({ candidate: source.subject }).tx,
+        'production',
+        source,
+        authorities({
+          org: member('member'),
+          principal: { kind: 'not_member' },
+        })
+      )
+    ).resolves.toBeNull();
+
+    await expect(
+      automationRuntimePurpose(
+        makeTx({ candidate: 'different-account' }).tx,
+        'production',
+        source,
+        authorities({
+          org: member('member'),
+          principal: member('member'),
+        })
+      )
+    ).resolves.toBeNull();
   });
 
   it('omits the subject_operations probe for null and unavailable org answers', async () => {

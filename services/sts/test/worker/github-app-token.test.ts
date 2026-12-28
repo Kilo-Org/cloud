@@ -29,10 +29,17 @@ import {
   GithubAppTokenDO,
   MAX_REVOKES_PER_ALARM,
   MAX_REVOKE_PAGES_PER_ALARM,
+  MAX_VERIFIED_REVOCATION_CACHE_ENTRIES,
+  VERIFIED_REVOCATION_CACHE_TTL_MS,
   type GithubAppTokenMintRequest,
 } from '../../src/dos/GithubAppTokenDO';
 import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
 import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
+import {
+  isGithubAppTokenGrantCovered,
+  prepareGithubAppTokenGrants,
+  selectGithubAppTokenGrant,
+} from '../../src/github-app-tokens/grants';
 import { handleRequest } from '../../src/http';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
@@ -1092,6 +1099,242 @@ describe('mint', () => {
       (_instance, state) => sealedCount(state)
     );
     expect(remaining).toBe(0);
+  });
+
+  it('adds migration 0003 partial index for unsealed rows and preserves existing rows and hourly counts', async () => {
+    expect(migrations.journal.entries).toHaveLength(4);
+    expect(migrations.journal.entries[3]?.tag).toBe('0003_github_app_token_created_at');
+    const migration = migrations.migrations.m0003;
+    expect(migration).toContain('CREATE INDEX');
+    expect(migration).toContain('WHERE "github_app_token"."sealed_token" IS NULL');
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      state.storage.sql.exec('DROP INDEX `github_app_token_created_at`');
+      state.storage.sql.exec(
+        `INSERT INTO github_app_token (workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token)
+         VALUES ('ci-app-token', '1', null, 'kilo-maintainer', '["Kilo-Org/widgets"]', '{"contents":"read"}', 'minted', 1000, 5000, null, '{"iv":"a","ciphertext":"b"}'),
+                ('ci-app-token', '2', null, 'kilo-maintainer', '["Kilo-Org/widgets"]', '{"contents":"read"}', 'failed', 2000, 6000, null, null)`
+      );
+      state.storage.sql.exec(migration ?? '');
+      const rows = state.storage.sql
+        .exec<{ count: number; hourly: number }>(
+          `SELECT count(*) AS count, sum(CASE WHEN created_at > 1000 THEN 1 ELSE 0 END) AS hourly FROM github_app_token`
+        )
+        .one();
+      expect(rows).toEqual({ count: 2, hourly: 1 });
+      const plan = (query: string) =>
+        state.storage.sql
+          .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+          .toArray()
+          .map(row => row.detail)
+          .join(' | ');
+      expect(
+        plan(
+          'SELECT created_at FROM github_app_token WHERE sealed_token IS NULL ORDER BY created_at ASC LIMIT 1'
+        )
+      ).toContain('github_app_token_created_at');
+      expect(
+        plan('DELETE FROM github_app_token WHERE created_at < 3000 AND sealed_token IS NULL')
+      ).toContain('github_app_token_created_at');
+    });
+  });
+
+  it('matches selectGithubAppTokenGrant during revocation with prepared per-workload grants', () => {
+    const basePolicy = authority.policies.get(config.environment, 'ci-app-token');
+    const baseGrant = basePolicy === null ? undefined : githubAppTokenGrant(basePolicy);
+    if (baseGrant === undefined) throw new Error('missing fixture grant');
+    const grants: GithubAppTokenGrant[] = [
+      baseGrant,
+      {
+        ...baseGrant,
+        repositories: ['Kilo-Org/Other'],
+        permissions: { issues: 'read' },
+      },
+      {
+        ...baseGrant,
+        repositories: ['Kilo-Org/Org'],
+        permissions: { members: 'read' },
+      },
+      {
+        ...baseGrant,
+        installation: 'kwf-readonly',
+        repositories: ['Kilo-Org/Tools'],
+        permissions: { contents: 'write' },
+      },
+    ];
+    const prepared = prepareGithubAppTokenGrants(grants);
+    expect([...prepared.keys()]).toEqual(['kilo-maintainer', 'kwf-readonly']);
+    const cases: Array<{
+      installation: string;
+      repositories: string[];
+      permissions: Record<string, 'read' | 'write'>;
+    }> = [
+      {
+        installation: 'kilo-maintainer',
+        repositories: ['kilo-org/WIDGETS'],
+        permissions: { contents: 'read', metadata: 'read' },
+      },
+      {
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/widgets'],
+        permissions: { contents: 'write' },
+      },
+      {
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/widgets'],
+        permissions: {},
+      },
+      {
+        installation: 'kilo-maintainer',
+        repositories: [],
+        permissions: { members: 'read' },
+      },
+      {
+        installation: 'kilo-maintainer',
+        repositories: [],
+        permissions: { contents: 'read' },
+      },
+      {
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/Other'],
+        permissions: { contents: 'read' },
+      },
+      {
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/Other'],
+        permissions: { issues: 'read', metadata: 'read' },
+      },
+      {
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/unknown'],
+        permissions: { contents: 'read' },
+      },
+      {
+        installation: 'kwf-readonly',
+        repositories: ['kilo-org/tools'],
+        permissions: { contents: 'write', metadata: 'read' },
+      },
+      {
+        installation: 'kwf-readonly',
+        repositories: ['Kilo-Org/widgets'],
+        permissions: { contents: 'write' },
+      },
+    ];
+    for (const allowImplicitMetadataRead of [false, true]) {
+      for (const item of cases) {
+        const selected = selectGithubAppTokenGrant(
+          grants.filter(grant => grant.installation === item.installation),
+          { repositories: item.repositories, permissions: item.permissions },
+          allowImplicitMetadataRead
+        );
+        expect(
+          isGithubAppTokenGrantCovered(
+            prepared.get(item.installation),
+            item.repositories,
+            item.permissions,
+            allowImplicitMetadataRead
+          )
+        ).toBe(selected !== null);
+      }
+    }
+  });
+
+  it('resolves each distinct workload once per revocation sweep', async () => {
+    fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    issued((await mint()).result);
+    await replicateSealedRevocation(4);
+    let policyReads = 0;
+    const base = authority.policies;
+    GithubAppTokenDO.policyIndexOverride = {
+      ...base,
+      get: (environment, workload) => {
+        if (workload === 'ci-app-token') policyReads += 1;
+        return base.get(environment, workload);
+      },
+    };
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(policyReads).toBe(1);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => sealedCount(state)
+    );
+    expect(remaining).toBe(4);
+  });
+
+  it('invalidates cached verified revocations when the policy index changes', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    // The first alarm verifies and caches the covered row (and memoizes the clean sweep).
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Withdrawing the grant changes the policy index; the non-memoized sweep must revoke the
+    // token instead of reusing the verified entry cached under the previous policy.
+    GithubAppTokenDO.policyIndexOverride = withdrawnGrantIndex();
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]?.path).toBe('/installation/token');
+    expect(deletes[0]?.authorization).toBe(`token ${token.token}`);
+  });
+
+  it('revalidates cached verified revocations on row mismatch and clears expired rows before parsing sealed JSON', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const start = 1_800_430_000_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    issued((await mint()).result);
+    expect(MAX_VERIFIED_REVOCATION_CACHE_ENTRIES).toBe(2048);
+    expect(VERIFIED_REVOCATION_CACHE_TTL_MS).toBe(5 * 60_000);
+
+    // First sweep verifies and caches the covered row.
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Force a non-memoized sweep within the TTL with unchanged rows: no revocation.
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      state.storage.kv.put('github-token-revoke-cursor', 'sql:0');
+    });
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Change metadata in SQL without changing the policy: the cache entry no longer matches
+    // the row, so the row is revalidated and revoked as uncovered.
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      state.storage.sql.exec(
+        `UPDATE github_app_token SET repositories = '["Kilo-Org/other"]' WHERE sealed_token IS NOT NULL`
+      );
+      state.storage.kv.put('github-token-revoke-cursor', 'sql:0');
+    });
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
+
+    // An expired row with malformed sealed JSON is cleared by its expiry without parsing JSON.
+    vi.setSystemTime(start + 2_000);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      state.storage.sql.exec('DELETE FROM github_app_token');
+      state.storage.sql.exec(
+        `INSERT INTO github_app_token (workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token)
+         VALUES ('ci-app-token', '1', null, 'kilo-maintainer', '["Kilo-Org/widgets"]', '{"contents":"read"}', 'minted', ?, ?, null, '{bad')`,
+        start,
+        start + 1_000
+      );
+      state.storage.kv.put('github-token-revoke-cursor', 'sql:0');
+    });
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
+    expect(parseSpy.mock.calls.filter(([value]) => value === '{bad')).toEqual([]);
+    const sealed = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ sealed_token: string | null }>('SELECT sealed_token FROM github_app_token')
+          .one().sealed_token
+    );
+    expect(sealed).toBeNull();
   });
 
   it('mints an org-only members:read token when GitHub omits repositories, keeps it on alarm while granted, and revokes it once withdrawn', async () => {

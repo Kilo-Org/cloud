@@ -32,6 +32,9 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenExchangeResponseSchema,
   UTS_ENDPOINTS,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_REVIEW_SESSION_START_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
 } from '@kilocode/uts-contracts';
 import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
 import { withTimeout } from '@kilocode/worker-utils';
@@ -230,20 +233,20 @@ export async function verifyAutomationWorkGrant(
   if (parsed === null) throw botGrantDenied();
   const { source: binding, issuedAt } = parsed;
   switch (binding.scope) {
-    case 'cloud-agent-next:security-analysis.control':
+    case UTS_SECURITY_ANALYSIS_CONTROL_SCOPE:
       if (phase === 'continue' || phase === 'health') throw botGrantDenied();
       break;
-    case 'cloud-agent-next:review-session.start':
+    case UTS_REVIEW_SESSION_START_SCOPE:
       if (phase !== 'prepare' && phase !== 'initiate' && phase !== 'stop') throw botGrantDenied();
       break;
-    case 'cloud-agent-next:review-session.resume':
+    case UTS_REVIEW_SESSION_RESUME_SCOPE:
       if (phase !== 'continue' && phase !== 'stop' && phase !== 'health') throw botGrantDenied();
       break;
     default:
       if (phase === 'credit' || phase === 'health' || phase === 'stop') throw botGrantDenied();
   }
   const platform =
-    binding.scope === 'cloud-agent-next:security-analysis.control'
+    binding.scope === UTS_SECURITY_ANALYSIS_CONTROL_SCOPE
       ? SECURITY_AGENT_PLATFORM
       : 'requestId' in binding
         ? 'webhook'

@@ -10,6 +10,7 @@ import {
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
 import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabot-dismissal-target';
+import { canAutoDismissExtraction } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
@@ -212,6 +213,7 @@ async function dismissFindingWithAuditEvent(params: {
       .for('update')
       .limit(1);
     if (!finding || finding.status !== 'open') return null;
+    if (!canAutoDismissExtraction(finding)) return null;
 
     const [updatedFinding] = await tx
       .update(security_findings)
@@ -276,7 +278,13 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
 
   const sandbox = params.analysis.sandboxAnalysis;
   if (sandbox) {
-    if (sandbox.isExploitable !== false || sandbox.suggestedAction !== 'dismiss') return;
+    if (
+      sandbox.isExploitable !== false ||
+      sandbox.suggestedAction !== 'dismiss' ||
+      !canAutoDismissExtraction(params.finding)
+    ) {
+      return;
+    }
 
     const dismissedFinding = await dismissFindingWithAuditEvent({
       db: params.db,

@@ -4,6 +4,7 @@ import type { HonoContext } from '../hono-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
+import { boundedBodyReadFailureResponse, readBoundedBytes } from './sandbox-transfer-http.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
 
 export const STARTUP_FAILURES = {
@@ -143,30 +144,25 @@ export function registerStartupFailureRoute(app: Hono<HonoContext>): void {
     const launch = verifySandboxLaunchCredential(token, secret);
     if (launch === null || launch.sandboxId !== sandboxId) return c.text('Unauthorized', 401);
     // Streaming limit also applies when Content-Length is absent or incorrect.
-    const stream: ReadableStream<Uint8Array> | null = c.req.raw.body;
-    const reader = stream?.getReader();
-    if (!reader) return c.text('Invalid startup report', 400);
-    let text = '';
-    const decoder = new TextDecoder();
-    let bytes = 0;
-    let report: z.infer<typeof startupFailureReportSchema>;
+    let bytes: Uint8Array | undefined;
     try {
-      while (true) {
-        const part = await reader.read();
-        if (part.done) break;
-        bytes += part.value.byteLength;
-        if (bytes > 1024) return c.text('Body too large', 413);
-        text += decoder.decode(part.value, { stream: true });
-      }
-      const parsed = startupFailureReportSchema.safeParse(JSON.parse(text + decoder.decode()));
-      if (!parsed.success || parsed.data.allocationId !== launch.allocationId)
-        return c.text('Invalid startup report', 400);
-      report = parsed.data;
-    } catch {
-      return c.text('Invalid startup report', 400);
-    } finally {
-      void reader.cancel().catch(() => undefined);
+      bytes = await readBoundedBytes(c.req.raw, 1024);
+    } catch (error) {
+      return boundedBodyReadFailureResponse(c, error, 'Invalid startup report');
     }
+    if (bytes === undefined) return c.text('Body too large', 413);
+    const reportSchema = (() => {
+      try {
+        return startupFailureReportSchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+      } catch {
+        return undefined;
+      }
+    })();
+    if (!reportSchema || !reportSchema.success) return c.text('Invalid startup report', 400);
+    if (reportSchema.data.allocationId !== launch.allocationId) {
+      return c.text('Invalid startup report', 400);
+    }
+    const report: z.infer<typeof startupFailureReportSchema> = reportSchema.data;
     const accepted = await getSandboxControlStub(c.env, sandboxId).reportStartupFailure({
       ...report,
       credential: launch.credential,

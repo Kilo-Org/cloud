@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug na samfurin gateway",
       "mappingCustomModel": "Sunan deployment",
       "addMapping": "Ƙara taswira",
-      "removeMapping": "Cire taswira {{number}}"
+      "removeMapping": "Cire taswira {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Komawa zuwa kiredit na Kilo",
+        "descriptionEnabled": "Buƙatun da maɓallan BYOK na ƙungiyar, haɗin ChatGPT na membobi ko hanyar Claude ba za su iya ba (an iyakance yawan buƙatu, rabon ya ƙare, ko suna kasawa) suna ci gaba a kan masu samar da Kilo kuma ana cajin su ga kiredit na Kilo na ƙungiyar.",
+        "descriptionDisabled": "Buƙatun da maɓallan BYOK na ƙungiyar, haɗin ChatGPT na membobi ko hanyar Claude ba za su iya ba (an iyakance yawan buƙatu, rabon ya ƙare, ko suna kasawa) suna kasawa da kuskure a maimakon haka. Ba a taɓa amfani da kiredit na Kilo na ƙungiyar don su ba.",
+        "scopeNote": "Buƙatun samfuran da ba su da hanyar BYOK, ko waɗanda aka cire haɗin maɓallansu da haɗinsu ko duk an kashe su, koyaushe suna amfani da kiredit na Kilo. Samfuran atomatik koyaushe suna komawa zuwa kiredit na Kilo.",
+        "readOnly": "Masu mallakar ƙungiyar da masu gudanarwa ne kawai za su iya canza wannan saitin.",
+        "loadFailed": "An kasa loda wannan saitin."
+      }
     },
     "dataExport": {
       "title": "Bayananka",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Babban sandbox",
       "earlierActivity": "Ayyukan baya",
       "now": "yanzu",
-      "loadFailed": "Ba a iya loda kuɗin Compute ba."
+      "loadFailed": "Ba a iya loda kuɗin Compute ba.",
+      "noCharge": "Babu caji",
+      "additionalUncharged": "Ƙarin Compute ya gudana ba tare da caji ba."
     },
     "preview": {
       "title": "Buɗe preview",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Katse duka",
       "sessions": "Zamannin SSH"
     }
+  },
+  "support": {
+    "title": "Taimako",
+    "helpDescription": "Kuna buƙatar taimako, kuna da buƙatar sabon fasali, ko kuna son yin hira? Aiko mana da imel kuma za mu ba ku amsa.",
+    "email": "Taimako ta imel",
+    "emailAddress": "Ku tuntuɓe mu a {{email}}",
+    "installTitle": "Shigar da Kilo",
+    "desktop": "Zazzage Kilo Desktop",
+    "desktopSubtitle": "Kyauta don zazzagewa a macOS, Windows, da Linux.",
+    "vscode": "Ƙarin VS Code",
+    "vscodeSubtitle": "Shigar da ƙarin Kilo Code daga kasuwa.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
+    "cliSubtitle": "Shigar da Kilo CLI.",
+    "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
   }
 }

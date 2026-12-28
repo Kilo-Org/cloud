@@ -1000,29 +1000,21 @@ export async function handleRequest(
   if (isMetadataMethod && pathname === JWKS_SNAPSHOT_PATH) {
     return headlessResponse(request, await jwksSnapshot(env, config));
   }
-  if (pathname === STS_AUTHORIZATION_SERVER_METADATA_PATH) {
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
+  if (
+    pathname === STS_AUTHORIZATION_SERVER_METADATA_PATH ||
+    pathname === STS_PROTECTED_RESOURCE_METADATA_PATH
+  ) {
+    if (!isMetadataMethod) {
       return new Response(null, {
         status: 405,
         headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
       });
     }
-    const response = jsonResponse(stsAuthorizationServerMetadata(config), 200, JWKS_CACHE_CONTROL);
-    return request.method === 'HEAD'
-      ? new Response(null, { status: response.status, headers: response.headers })
-      : response;
-  }
-  if (pathname === STS_PROTECTED_RESOURCE_METADATA_PATH) {
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      return new Response(null, {
-        status: 405,
-        headers: { allow: 'GET, HEAD', 'cache-control': 'no-store' },
-      });
-    }
-    const response = jsonResponse(stsProtectedResourceMetadata(config), 200, JWKS_CACHE_CONTROL);
-    return request.method === 'HEAD'
-      ? new Response(null, { status: response.status, headers: response.headers })
-      : response;
+    const metadata =
+      pathname === STS_AUTHORIZATION_SERVER_METADATA_PATH
+        ? stsAuthorizationServerMetadata(config)
+        : stsProtectedResourceMetadata(config);
+    return headlessResponse(request, jsonResponse(metadata, 200, JWKS_CACHE_CONTROL));
   }
   if (pathname === STS_OAUTH_TOKEN_HTTP_PATH) {
     return await handleOAuthTokenExchange({

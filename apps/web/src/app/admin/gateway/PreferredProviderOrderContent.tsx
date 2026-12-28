@@ -7,7 +7,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Textarea } from '@/components/ui/textarea';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import { Input } from '@/components/ui/input';
 import {
   PreferredProviderOrderConfigSchema,
@@ -180,18 +180,15 @@ export function PreferredProviderOrderContent() {
               No rules saved. The gateway has no provider preference.
             </p>
           )}
-          <Textarea
+          <JsonConfigEditor
             value={json}
-            onChange={event => {
-              setJson(event.target.value);
+            onChange={value => {
+              setJson(value);
               setValidationError(null);
               setHasChanges(true);
             }}
-            aria-label="Preferred provider order configuration JSON"
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            className="h-[560px] resize-y font-mono text-sm"
+            height="560px"
+            ariaLabel="Preferred provider order configuration JSON"
           />
 
           {validationError && (

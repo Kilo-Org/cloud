@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Gateway modeli slugi",
       "mappingCustomModel": "Deployment nomi",
       "addMapping": "Moslashuv qo'shish",
-      "removeMapping": "{{number}}-moslashuvni olib tashlash"
+      "removeMapping": "{{number}}-moslashuvni olib tashlash",
+      "kiloCreditsFallback": {
+        "title": "Kilo kreditlariga o‘tish",
+        "descriptionEnabled": "Tashkilotning BYOK kalitlari, a'zolarning ChatGPT ulanishlari yoki Claude havolasi xizmat ko'rsata olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki xatolik berayotgan) Kilo'ning o'z provayderlarida davom ettiriladi va tashkilotning Kilo kreditlaridan yechiladi.",
+        "descriptionDisabled": "Tashkilotning BYOK kalitlari, a'zolarning ChatGPT ulanishlari yoki Claude havolasi xizmat ko'rsata olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki xatolik berayotgan) buning o‘rniga xatolik bilan muvaffaqiyatsiz tugaydi. Ular uchun tashkilotning Kilo kreditlari hech qachon ishlatilmaydi.",
+        "scopeNote": "BYOK yo‘nalishi bo‘lmagan yoki kalitlari va ulanishlari uzilgan yoki barchasi o‘chirilgan modellarga qilingan so‘rovlar har doim Kilo kreditlaridan foydalanadi. Avtomatik modellar har doim Kilo kreditlariga o‘tadi.",
+        "readOnly": "Bu sozlamani faqat tashkilot egalari va administratorlari o‘zgartira oladi.",
+        "loadFailed": "Bu sozlamani yuklab bo‘lmadi."
+      }
     },
     "dataExport": {
       "title": "Ma'lumotlaringiz",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Katta sandbox",
       "earlierActivity": "Avvalgi faollik",
       "now": "hozir",
-      "loadFailed": "Compute to‘lovlarini yuklab bo‘lmadi."
+      "loadFailed": "Compute to‘lovlarini yuklab bo‘lmadi.",
+      "noCharge": "To‘lov olinmaydi",
+      "additionalUncharged": "Qo‘shimcha compute to‘lovsiz ishladi."
     },
     "preview": {
       "title": "Oldindan ko‘rishni ochish",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Barchasini uzish",
       "sessions": "SSH sessiyalari"
     }
+  },
+  "support": {
+    "title": "Yordam",
+    "helpDescription": "Yordam kerakmi, funksiya so'rovingiz bormi yoki suhbatlashmoqchimisiz? Bizga email yozing, biz sizga javob beramiz.",
+    "email": "Email orqali yordam",
+    "emailAddress": "Biz bilan {{email}} orqali bog'laning",
+    "installTitle": "Kilo'ni o'rnatish",
+    "desktop": "Kilo Desktop'ni yuklab olish",
+    "desktopSubtitle": "macOS, Windows va Linux uchun yuklab olish bepul.",
+    "vscode": "VS Code kengaytmasi",
+    "vscodeSubtitle": "Kilo Code kengaytmasini marketplace'dan o'rnating.",
+    "jetbrains": "JetBrains IDE'lari",
+    "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
+    "cliSubtitle": "Kilo CLI'ni o'rnating.",
+    "allOptions": "Barcha o'rnatish variantlarini ko'rish"
   }
 }

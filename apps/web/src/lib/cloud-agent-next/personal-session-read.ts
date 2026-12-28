@@ -3,6 +3,7 @@ import { preparationAttemptPageSchema } from '@kilocode/cloud-agent-sdk/cloud-co
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { TRPCError } from '@trpc/server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { signedOrganizationIdFromContext } from '@kilocode/web-shared/routers/organizations/utils';
 import * as z from 'zod';
 import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
 import { createCloudAgentNextClient, type CloudAgentNextClient } from './cloud-agent-client';
@@ -108,10 +109,30 @@ export async function readFirstPageStreamStateRows(
  * instead of falling back to the legacy signer.
  */
 export function createNativeUtsSessionClient(
-  ctx: Pick<TRPCContext, 'headersList' | 'userBearerFamily'>
-): Pick<CloudAgentNextClient, 'getSession' | 'getPreparationAttempts' | 'getSessionMessagesPage'> {
+  ctx: Pick<
+    TRPCContext,
+    'headersList' | 'userBearerFamily' | 'signedOrganizationId' | 'utsSignedOrganizationId'
+  >,
+  organizationId?: string
+): Pick<
+  CloudAgentNextClient,
+  | 'getSession'
+  | 'getPreparationAttempts'
+  | 'getSessionMessagesPage'
+  | 'getSessionToolPartDetail'
+  | 'getSandboxSelectionOptions'
+> {
   if (ctx.userBearerFamily !== 'uts') {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'A UTS bearer is required' });
+  }
+  if (
+    organizationId !== undefined &&
+    signedOrganizationIdFromContext(ctx)?.toLowerCase() !== organizationId.toLowerCase()
+  ) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
   }
   const token = extractBearerToken(ctx.headersList?.get('authorization') ?? null);
   if (!token) {

@@ -443,7 +443,15 @@
       "mappingGatewayModel": "Šliuzo modelio identifikatorius",
       "mappingCustomModel": "Diegimo pavadinimas",
       "addMapping": "Pridėti susiejimą",
-      "removeMapping": "Pašalinti susiejimą {{number}}"
+      "removeMapping": "Pašalinti susiejimą {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Naudoti Kilo kreditus kaip atsarginį variantą",
+        "descriptionEnabled": "Užklausos, kurių negali aptarnauti organizacijos BYOK raktai, narių ChatGPT jungtys ar Claude nuoroda (nustatytas dažnio limitas, išnaudota kvota arba jos nepavyksta), toliau vykdomos naudojant pačios Kilo tiekėjus ir apmokestinamos organizacijos Kilo kreditais.",
+        "descriptionDisabled": "Užklausos, kurių negali aptarnauti organizacijos BYOK raktai, narių ChatGPT jungtys ar Claude nuoroda (nustatytas dažnio limitas, išnaudota kvota arba jos nepavyksta), nepavyksta ir grąžinama klaida. Joms niekada nenaudojami organizacijos Kilo kreditai.",
+        "scopeNote": "Užklausos modeliams, neturintiems BYOK maršruto, arba kurių raktai ir jungtys atjungti arba visi išjungti, visada naudoja Kilo kreditus. Automatiniai modeliai visada perjungiami į Kilo kreditus.",
+        "readOnly": "Šį nustatymą keisti gali tik organizacijos savininkai ir administratoriai.",
+        "loadFailed": "Nepavyko įkelti šio nustatymo."
+      }
     },
     "dataExport": {
       "title": "Jūsų duomenys",
@@ -5256,7 +5264,9 @@
       "largeSandbox": "Didelė smėliadėžė",
       "earlierActivity": "Ankstesnė veikla",
       "now": "dabar",
-      "loadFailed": "Nepavyko įkelti skaičiavimo išteklių mokesčių."
+      "loadFailed": "Nepavyko įkelti skaičiavimo išteklių mokesčių.",
+      "noCharge": "Be mokesčio",
+      "additionalUncharged": "Papildomi skaičiavimo ištekliai naudoti nemokamai."
     },
     "preview": {
       "title": "Atidaryti peržiūrą",
@@ -5870,5 +5880,20 @@
       "disconnectAll": "Atsijungti nuo visų",
       "sessions": "SSH sesijos"
     }
+  },
+  "support": {
+    "title": "Pagalba",
+    "helpDescription": "Reikia pagalbos, turite funkcijos pasiūlymą ar norite pasikalbėti? Parašykite mums el. paštu ir mes jums atsakysime.",
+    "email": "El. pašto pagalba",
+    "emailAddress": "Susisiekite su mumis: {{email}}",
+    "installTitle": "Įdiegti Kilo",
+    "desktop": "Atsisiųsti Kilo Desktop",
+    "desktopSubtitle": "Nemokamai atsisiunčiama macOS, Windows ir Linux sistemoms.",
+    "vscode": "VS Code plėtinys",
+    "vscodeSubtitle": "Įdiekite Kilo Code plėtinį iš prekyvietės.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
+    "cliSubtitle": "Įdiekite Kilo CLI.",
+    "allOptions": "Peržiūrėti visas diegimo parinktis"
   }
 }

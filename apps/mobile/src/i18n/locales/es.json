@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Slug del modelo del gateway",
       "mappingCustomModel": "Nombre de implementación",
       "addMapping": "Añadir asignación",
-      "removeMapping": "Eliminar asignación {{number}}"
+      "removeMapping": "Eliminar asignación {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Recurrir a los créditos de Kilo como alternativa",
+        "descriptionEnabled": "Las solicitudes que las claves BYOK de la organización, las conexiones de ChatGPT de los miembros o el vínculo de Claude no puedan atender (limitadas por frecuencia, sin cuota o con errores) continúan con los proveedores propios de Kilo y se cobran a los créditos de Kilo de la organización.",
+        "descriptionDisabled": "Las solicitudes que las claves BYOK de la organización, las conexiones de ChatGPT de los miembros o el vínculo de Claude no puedan atender (limitadas por frecuencia, sin cuota o con errores) fallan con un error en su lugar. Nunca se usan los créditos de Kilo de la organización para ellas.",
+        "scopeNote": "Las solicitudes para modelos sin ruta BYOK, o cuyas claves y conexiones están desconectadas o todas desactivadas, siempre usan créditos de Kilo. Los modelos automáticos siempre recurren a los créditos de Kilo como alternativa.",
+        "readOnly": "Solo los propietarios y administradores de la organización pueden cambiar este ajuste.",
+        "loadFailed": "No se pudo cargar este ajuste."
+      }
     },
     "dataExport": {
       "title": "Tus datos",
@@ -5162,7 +5170,9 @@
       "largeSandbox": "Sandbox grande",
       "earlierActivity": "Actividad anterior",
       "now": "ahora",
-      "loadFailed": "No se pudieron cargar los cargos por cómputo."
+      "loadFailed": "No se pudieron cargar los cargos por cómputo.",
+      "noCharge": "Sin cargo",
+      "additionalUncharged": "El cómputo adicional se ejecutó sin cargo."
     },
     "preview": {
       "title": "Abrir vista previa",
@@ -5776,5 +5786,20 @@
       "disconnectAll": "Desconectar todas",
       "sessions": "Sesiones SSH"
     }
+  },
+  "support": {
+    "title": "Soporte",
+    "helpDescription": "¿Necesitas ayuda, tienes una solicitud de función o quieres charlar? Envíanos un correo y te responderemos.",
+    "email": "Enviar correo a soporte",
+    "emailAddress": "Contáctanos en {{email}}",
+    "installTitle": "Instalar Kilo",
+    "desktop": "Descargar Kilo Desktop",
+    "desktopSubtitle": "Descarga gratuita para macOS, Windows y Linux.",
+    "vscode": "Extensión de VS Code",
+    "vscodeSubtitle": "Instala la extensión Kilo Code desde el marketplace.",
+    "jetbrains": "IDE de JetBrains",
+    "jetbrainsSubtitle": "Instala el plugin Kilo Code para IDE de JetBrains.",
+    "cliSubtitle": "Instala Kilo CLI.",
+    "allOptions": "Ver todas las opciones de instalación"
   }
 }

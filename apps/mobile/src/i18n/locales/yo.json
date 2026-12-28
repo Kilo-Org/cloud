@@ -440,7 +440,15 @@
       "mappingGatewayModel": "Slug àwòṣe gateway",
       "mappingCustomModel": "Orúkọ deployment",
       "addMapping": "Fi ìsopọ̀ kún",
-      "removeMapping": "Yọ ìsopọ̀ {{number}} kúrò"
+      "removeMapping": "Yọ ìsopọ̀ {{number}} kúrò",
+      "kiloCreditsFallback": {
+        "title": "Padà sí Kirẹ́dítì Kilo",
+        "descriptionEnabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK ti àjọ, àwọn ìsopọ̀ ChatGPT ti àwọn ọmọ ẹgbẹ́ tàbí ìsopọ̀ Claude kò lè bójú tó (a ti dín ààyè kù, ìpín ti tán, tàbí wọ́n ń kùnà) máa ń tẹ̀síwájú lórí àwọn olupèsè Kilo fúnra rẹ̀, a sì máa ń gbá wọn lórí Kirẹ́dítì Kilo ti àjọ.",
+        "descriptionDisabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK ti àjọ, àwọn ìsopọ̀ ChatGPT ti àwọn ọmọ ẹgbẹ́ tàbí ìsopọ̀ Claude kò lè bójú tó (a ti dín ààyè kù, ìpín ti tán, tàbí wọ́n ń kùnà) máa ń kùnà pẹ̀lú àṣìṣe dípò bẹ́ẹ̀. A kì í lo Kirẹ́dítì Kilo ti àjọ fún wọn rárá.",
+        "scopeNote": "Àwọn ìbéèrè fún àwọn àwòṣe tí kò ní ipa-ọ̀nà BYOK, tàbí tí a ti já àwọn kọ́kọ́rọ́ àti ìsopọ̀ wọn mọ́ tàbí tí a ti pa gbogbo wọn dé, máa ń lo Kirẹ́dítì Kilo nígbà gbogbo. Àwọn àwòṣe Auto máa ń padà sí Kirẹ́dítì Kilo nígbà gbogbo.",
+        "readOnly": "Àwọn olówó àjọ àti àwọn alábòójútó nìkan ló lè yí ètò yìí padà.",
+        "loadFailed": "A kò lè gbé ètò yìí wọlé."
+      }
     },
     "dataExport": {
       "title": "Dátà rẹ",
@@ -4988,7 +4996,9 @@
       "largeSandbox": "Sandbox ńlá",
       "earlierActivity": "Ìṣe ìṣáájú",
       "now": "báyìí",
-      "loadFailed": "Kò ṣeé ṣe láti gbé iye owó Compute wọlé."
+      "loadFailed": "Kò ṣeé ṣe láti gbé iye owó Compute wọlé.",
+      "noCharge": "Kò sí ìsanwó",
+      "additionalUncharged": "Àfikún Compute ṣiṣẹ́ láìsí ìsanwó."
     },
     "preview": {
       "title": "Ṣí ìwòṣáájú",
@@ -5602,5 +5612,20 @@
       "disconnectAll": "Ge gbogbo ìsopọ̀",
       "sessions": "Àwọn ìpàdé SSH"
     }
+  },
+  "support": {
+    "title": "Ìtìlẹ́yìn",
+    "helpDescription": "Ṣé o nílò ìrànlọ́wọ́, ṣé o ní ìbéèrè fún ẹ̀yà tuntun, tàbí ṣé o fẹ́ bá wa sọ̀rọ̀? Rán ímeèlì sí wa, a ó sì padà sí ọ.",
+    "email": "Rán ímeèlì sí ìtìlẹ́yìn",
+    "emailAddress": "Bá wa sọ̀rọ̀ ní {{email}}",
+    "installTitle": "Fi Kilo sórí ẹ̀rọ",
+    "desktop": "Gbà Kilo Desktop sílẹ̀",
+    "desktopSubtitle": "Ọ̀fẹ́ láti gbà sílẹ̀ fún macOS, Windows, àti Linux.",
+    "vscode": "Àfikún VS Code",
+    "vscodeSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ láti ọjà.",
+    "jetbrains": "Àwọn IDE JetBrains",
+    "jetbrainsSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ fún àwọn IDE JetBrains.",
+    "cliSubtitle": "Fi Kilo CLI sórí ẹ̀rọ.",
+    "allOptions": "Wo gbogbo àwọn àṣàyàn fifi sórí ẹ̀rọ"
   }
 }

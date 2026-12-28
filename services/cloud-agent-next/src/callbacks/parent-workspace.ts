@@ -2,8 +2,8 @@ import { TRPCError } from '@trpc/server';
 import * as contracts from '@kilocode/session-ingest-contracts';
 import { PARENT_WORKSPACE_CALLBACK_URL } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
-  formatChildQuestionCallbackPrompt,
-  formatChildSessionCallbackPrompt,
+  formatChildQuestionCallbackMetadataPrompt,
+  formatChildSessionCallbackMetadataPrompt,
 } from '@kilocode/worker-utils/cloud-agent-child-callback';
 import { sha256Hex } from '@kilocode/worker-utils';
 import { isCanonicalMessageId } from '../session/message-id.js';
@@ -42,7 +42,7 @@ export function parentWorkspaceCallbackPrompt(
   payload: ExecutionCallbackPayload,
   destinationSessionId: string
 ): string {
-  return formatChildSessionCallbackPrompt({
+  return formatChildSessionCallbackMetadataPrompt({
     ...callbackResultInfo(payload),
     callbackSessionId: destinationSessionId,
   });
@@ -107,7 +107,7 @@ export async function deliverParentWorkspaceCallback(
       siblingSessionId,
       messageId: source.messageId,
       prompt: interaction
-        ? formatChildQuestionCallbackPrompt(job.payload)
+        ? formatChildQuestionCallbackMetadataPrompt(job.payload)
         : parentWorkspaceCallbackPrompt(job.payload, siblingSessionId),
       title: `${interaction ? 'Child question' : 'Child result'} ${job.payload.cloudAgentSessionId.slice(-8)}`,
       runtimeAuthorization,

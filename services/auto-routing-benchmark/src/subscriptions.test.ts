@@ -297,6 +297,20 @@ describe('saved daily benchmark subscriptions', () => {
     expect(writes).toEqual([]);
   });
 
+  it('updates the snapshot without admitting registry rows when admit is false', async () => {
+    seedDeciderModels(pool.map(entry => entry.model));
+    const snapshot = await syncSubscriptionSnapshot(env, config, platformOwner, pool, {
+      admit: false,
+    });
+    expect(snapshot).not.toEqual([]);
+    expect(await loadSubscriptionSnapshot(env.BENCH_DB, 'efficient', platformOwner)).toEqual(
+      snapshot
+    );
+    expect(sqlite.prepare('SELECT COUNT(*) AS count FROM benchmark_profiles').get()).toEqual({
+      count: 0,
+    });
+  });
+
   it('does not rewrite unchanged serving snapshots or already-admitted profiles', async () => {
     await initialReady();
     writes = [];

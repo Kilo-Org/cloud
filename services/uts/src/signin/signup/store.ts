@@ -1,11 +1,11 @@
 import {
   UTS_PENDING_SIGNUP_LIFETIME_SECONDS,
-  UtsOAuthProviderSchema,
+  UTS_SIGN_IN_PROVIDERS,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
-import { signInPendingSignups } from '../../db/schema';
+import { SIGN_UP_METHODS, signInPendingSignups } from '../../db/schema';
 import { randomCredential, sha256 } from '../../token/credentials';
 import { loggedOutUpstream } from '../providers/backchannel-logout-markers';
 import {
@@ -29,11 +29,8 @@ const now = sql<string>`now()`;
 const p = signInPendingSignups;
 
 /** The providers the table's enum admits for a pending sign-up. */
-const SignUpProviderSchema = z.union([
-  UtsOAuthProviderSchema,
-  z.literal('workos'),
-  z.literal('email'),
-]);
+const SignUpProviderSchema = z.enum(UTS_SIGN_IN_PROVIDERS);
+const SignUpMethodSchema = z.enum(SIGN_UP_METHODS);
 
 function signUpProvider(value: string): SignUpProvider {
   return SignUpProviderSchema.parse(value);
@@ -41,7 +38,8 @@ function signUpProvider(value: string): SignUpProvider {
 
 /** The three session methods a pending sign-up records; the table's check admits no other. */
 function signUpMethod(value: string): SignUpMethod {
-  if (value === 'oauth' || value === 'email_code' || value === 'email_link') return value;
+  const parsed = SignUpMethodSchema.safeParse(value);
+  if (parsed.success) return parsed.data;
   throw new Error('a pending sign-up holds a sign-up method');
 }
 

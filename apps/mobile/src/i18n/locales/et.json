@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Lüüsi mudeli slug",
       "mappingCustomModel": "Juurutuse nimi",
       "addMapping": "Lisa vastendus",
-      "removeMapping": "Eemalda vastendus {{number}}"
+      "removeMapping": "Eemalda vastendus {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Kasuta varuvariandina Kilo krediiti",
+        "descriptionEnabled": "Päringud, mida organisatsiooni BYOK-võtmed, liikmete ChatGPT-ühendused või Claude'i link ei suuda teenindada (kiiruse piirang, kvoot otsas või tõrge), jätkuvad Kilo enda teenusepakkujatel ja need võetakse organisatsiooni Kilo krediidist.",
+        "descriptionDisabled": "Päringud, mida organisatsiooni BYOK-võtmed, liikmete ChatGPT-ühendused või Claude'i link ei suuda teenindada (kiiruse piirang, kvoot otsas või tõrge), nurjuvad selle asemel veaga. Nende jaoks ei kasutata kunagi organisatsiooni Kilo krediiti.",
+        "scopeNote": "Päringud mudelitele, millel pole BYOK-marsruuti või mille võtmed ja ühendused on lahti ühendatud või kõik välja lülitatud, kasutavad alati Kilo krediiti. Automaatsed mudelid kasutavad alati varuvariandina Kilo krediiti.",
+        "readOnly": "Seda seadet saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+        "loadFailed": "Seda seadet ei õnnestunud laadida."
+      }
     },
     "dataExport": {
       "title": "Sinu andmed",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Suur liivakast",
       "earlierActivity": "Varasem tegevus",
       "now": "praegu",
-      "loadFailed": "Arvutusressursside tasusid ei õnnestunud laadida."
+      "loadFailed": "Arvutusressursside tasusid ei õnnestunud laadida.",
+      "noCharge": "Tasuta",
+      "additionalUncharged": "Täiendav arvutusressurss töötas tasuta."
     },
     "preview": {
       "title": "Ava eelvaade",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Katkesta kõik ühendused",
       "sessions": "SSH seansid"
     }
+  },
+  "support": {
+    "title": "Tugi",
+    "helpDescription": "Vajad abi, on funktsioonisoov või tahad vestelda? Saada meile e-kiri ja me võtame sinuga ühendust.",
+    "email": "E-posti tugi",
+    "emailAddress": "Võta meiega ühendust: {{email}}",
+    "installTitle": "Paigalda Kilo",
+    "desktop": "Laadi alla Kilo Desktop",
+    "desktopSubtitle": "Tasuta allalaadimiseks macOS-ile, Windowsile ja Linuxile.",
+    "vscode": "VS Code'i laiendus",
+    "vscodeSubtitle": "Paigalda Kilo Code'i laiendus turuplatsilt.",
+    "jetbrains": "JetBrainsi IDE-d",
+    "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
+    "cliSubtitle": "Paigalda Kilo CLI.",
+    "allOptions": "Vaata kõiki paigaldusvalikuid"
   }
 }

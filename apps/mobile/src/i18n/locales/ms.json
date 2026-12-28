@@ -440,7 +440,15 @@
       "mappingGatewayModel": "Slug model gateway",
       "mappingCustomModel": "Nama deployment",
       "addMapping": "Tambah pemetaan",
-      "removeMapping": "Alih keluar pemetaan {{number}}"
+      "removeMapping": "Alih keluar pemetaan {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Gunakan kredit Kilo sebagai sandaran",
+        "descriptionEnabled": "Permintaan yang tidak dapat dilayan oleh kunci BYOK organisasi, sambungan ChatGPT ahli atau pautan Claude (dihadkan kadar, kehabisan kuota, atau gagal) akan diteruskan pada pembekal Kilo sendiri dan dicaj kepada kredit Kilo organisasi.",
+        "descriptionDisabled": "Permintaan yang tidak dapat dilayan oleh kunci BYOK organisasi, sambungan ChatGPT ahli atau pautan Claude (dihadkan kadar, kehabisan kuota, atau gagal) akan gagal dengan ralat sebagai gantinya. Kredit Kilo organisasi tidak pernah digunakan untuk permintaan tersebut.",
+        "scopeNote": "Permintaan untuk model tanpa laluan BYOK, atau yang kunci dan sambungannya terputus atau semuanya dimatikan, sentiasa menggunakan kredit Kilo. Model auto sentiasa beralih kepada kredit Kilo.",
+        "readOnly": "Hanya pemilik dan pentadbir organisasi boleh menukar tetapan ini.",
+        "loadFailed": "Tetapan ini tidak dapat dimuatkan."
+      }
     },
     "dataExport": {
       "title": "Data anda",
@@ -4982,7 +4990,9 @@
       "largeSandbox": "Kotak pasir besar",
       "earlierActivity": "Aktiviti terdahulu",
       "now": "sekarang",
-      "loadFailed": "Caj pengkomputeran tidak dapat dimuatkan."
+      "loadFailed": "Caj pengkomputeran tidak dapat dimuatkan.",
+      "noCharge": "Tiada caj",
+      "additionalUncharged": "Pengkomputeran tambahan berjalan tanpa caj."
     },
     "preview": {
       "title": "Buka pratonton",
@@ -5596,5 +5606,20 @@
       "disconnectAll": "Putuskan semua",
       "sessions": "Sesi SSH"
     }
+  },
+  "support": {
+    "title": "Sokongan",
+    "helpDescription": "Perlu bantuan, mempunyai permintaan ciri, atau mahu berbual? E-mel kami dan kami akan menghubungi anda semula.",
+    "email": "E-mel sokongan",
+    "emailAddress": "Hubungi kami di {{email}}",
+    "installTitle": "Pasang Kilo",
+    "desktop": "Muat turun Kilo Desktop",
+    "desktopSubtitle": "Percuma untuk dimuat turun untuk macOS, Windows dan Linux.",
+    "vscode": "Sambungan VS Code",
+    "vscodeSubtitle": "Pasang sambungan Kilo Code daripada pasaran.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
+    "cliSubtitle": "Pasang Kilo CLI.",
+    "allOptions": "Lihat semua pilihan pemasangan"
   }
 }

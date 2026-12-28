@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Slug gateway modela",
       "mappingCustomModel": "Naziv implementacije",
       "addMapping": "Dodaj mapiranje",
-      "removeMapping": "Ukloni mapiranje {{number}}"
+      "removeMapping": "Ukloni mapiranje {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Prelazak na Kilo kredite",
+        "descriptionEnabled": "Zahtjevi koje ključevi BYOK organizacije, ChatGPT veze članova ili Claude veza ne mogu poslužiti (ograničena brzina, iskorištena kvota ili pogreška) nastavljaju se na vlastitim Kilo pružateljima usluga i naplaćuju se iz Kilo kredita organizacije.",
+        "descriptionDisabled": "Zahtjevi koje ključevi BYOK organizacije, ChatGPT veze članova ili Claude veza ne mogu poslužiti (ograničena brzina, iskorištena kvota ili pogreška) umjesto toga završavaju pogreškom. Kilo krediti organizacije nikada se ne koriste za njih.",
+        "scopeNote": "Zahtjevi za modele bez BYOK rute ili čiji su ključevi i veze odspojeni ili svi isključeni uvijek koriste Kilo kredite. Automatski modeli uvijek prelaze na Kilo kredite.",
+        "readOnly": "Samo vlasnici i administratori organizacije mogu promijeniti ovu postavku.",
+        "loadFailed": "Nije moguće učitati ovu postavku."
+      }
     },
     "dataExport": {
       "title": "Tvoji podaci",
@@ -5162,7 +5170,9 @@
       "largeSandbox": "Veliki sandbox",
       "earlierActivity": "Ranija aktivnost",
       "now": "sada",
-      "loadFailed": "Troškovi za Compute nisu se mogli učitati."
+      "loadFailed": "Troškovi za Compute nisu se mogli učitati.",
+      "noCharge": "Bez naplate",
+      "additionalUncharged": "Dodatni Compute izvršen je bez naplate."
     },
     "preview": {
       "title": "Otvori pregled",
@@ -5776,5 +5786,20 @@
       "disconnectAll": "Prekini sve veze",
       "sessions": "SSH sesije"
     }
+  },
+  "support": {
+    "title": "Podrška",
+    "helpDescription": "Trebate pomoć, imate zahtjev za novu značajku ili želite razgovarati? Pošaljite nam e-poštu i javit ćemo vam se.",
+    "email": "Podrška e-poštom",
+    "emailAddress": "Kontaktirajte nas na {{email}}",
+    "installTitle": "Instalirajte Kilo",
+    "desktop": "Preuzmite Kilo Desktop",
+    "desktopSubtitle": "Besplatno preuzimanje za macOS, Windows i Linux.",
+    "vscode": "Proširenje za VS Code",
+    "vscodeSubtitle": "Instalirajte proširenje Kilo Code iz tržnice.",
+    "jetbrains": "JetBrains IDE-ovi",
+    "jetbrainsSubtitle": "Instalirajte dodatak Kilo Code za JetBrains IDE-ove.",
+    "cliSubtitle": "Instalirajte Kilo CLI.",
+    "allOptions": "Prikaži sve mogućnosti instalacije"
   }
 }

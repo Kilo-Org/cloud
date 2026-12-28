@@ -87,7 +87,7 @@ export async function extractSandboxAnalysis(params: {
     }
 
     return (
-      parseExtractionResult(structuredJson, params.rawMarkdown, params.model) ??
+      parseExtractionResult(structuredJson, params.rawMarkdown, params.model, params.finding) ??
       createFallbackExtraction(params.rawMarkdown, 'Structured response invalid')
     );
   } catch (error) {

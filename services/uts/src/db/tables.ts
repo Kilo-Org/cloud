@@ -11,6 +11,7 @@ import {
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+  UTS_DEVICE_CODE_LIFETIME_SECONDS,
   UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_KEYLESS_ATTESTATION_TYPES,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
@@ -129,6 +130,15 @@ export const authMethod = uts.enum('auth_method', [
   'access_code',
   'legacy_session',
 ]);
+export const SIGN_UP_METHODS = [
+  'oauth',
+  'email_code',
+  'email_link',
+] as const satisfies readonly (typeof authMethod.enumValues)[number][];
+export const EMAIL_SIGN_IN_METHODS = [
+  'email_code',
+  'email_link',
+] as const satisfies readonly (typeof authMethod.enumValues)[number][];
 export const botKeyStatus = uts.enum('bot_key_status', ['active', 'flagged', 'kept', 'revoked']);
 const mobileCatalogClient = firstPartyClient(KILO_MOBILE_CLIENT_ID);
 if (mobileCatalogClient?.kind !== 'public_native') {
@@ -156,6 +166,10 @@ export const emailCodePurpose = uts.enum('email_code_purpose', [
   'mailbox_recovery',
 ]);
 export const emailCodeStatus = uts.enum('email_code_status', ['pending', 'consumed', 'exhausted']);
+export const EMAIL_CODE_OPEN_STATUSES = [
+  'pending',
+  'exhausted',
+] as const satisfies readonly (typeof emailCodeStatus.enumValues)[number][];
 export const gateCheck = uts.enum('gate_check', [
   'recent_sign_in',
   'passkey',
@@ -1122,7 +1136,7 @@ export const personalAccessTokens = uts.table(
     ),
     check(
       'personal_access_tokens_sso_shape',
-      sql`(((sso_organization_id IS NULL) AND (sso_connection_id IS NULL)) OR ((org_id IS NOT NULL) AND (sso_organization_id IS NOT NULL) AND (sso_connection_id IS NOT NULL)))`
+      sql`(((sso_organization_id IS NULL) AND (sso_connection_id IS NULL)) OR ((sso_organization_id IS NOT NULL) AND (sso_connection_id IS NOT NULL)))`
     ),
   ]
 );
@@ -1915,7 +1929,7 @@ export const deviceCodes = uts.table(
     ),
     check(
       'device_codes_lifetime',
-      sql`((expires_at > created_at) AND (expires_at <= (created_at + '00:10:00'::interval)))`
+      sql`((expires_at > created_at) AND (expires_at <= (created_at + ${clockIntervalBound(UTS_DEVICE_CODE_LIFETIME_SECONDS)})))`
     ),
     check(
       'device_codes_resources_valid',

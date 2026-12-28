@@ -19,11 +19,7 @@ import {
   readVercelProductionPlainVars,
   type VercelManagedRecord,
 } from './adapters/vercel';
-import {
-  readWranglerRawVars,
-  readWranglerVarEntries,
-  updateWranglerVars,
-} from './adapters/wrangler';
+import { readWranglerVarSnapshot, updateWranglerVars } from './adapters/wrangler';
 import {
   isRemoteTargetDefinition,
   type RemoteTargetKind,
@@ -260,11 +256,13 @@ export function syncTrackedFiles(options: {
       if (item.json) jsonKeys.add(key);
     }
 
-    let entries: ReturnType<typeof readWranglerVarEntries>;
-    let rawVars: ReturnType<typeof readWranglerRawVars>;
+    let entries: ReturnType<typeof readWranglerVarSnapshot>['entries'];
+    let rawVars: ReturnType<typeof readWranglerVarSnapshot>['rawVars'];
     try {
-      entries = readWranglerVarEntries(buffer.current, target.definition.wranglerEnv);
-      rawVars = readWranglerRawVars(buffer.current, target.definition.wranglerEnv);
+      ({ entries, rawVars } = readWranglerVarSnapshot(
+        buffer.current,
+        target.definition.wranglerEnv
+      ));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to parse ${target.definition.wranglerPath}: ${detail}`, {

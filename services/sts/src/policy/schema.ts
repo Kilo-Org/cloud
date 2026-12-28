@@ -113,6 +113,7 @@ export const GITHUB_PRODUCTION_REF_EXCEPTIONS = [
     environment: 'automation',
     refs: ['refs/heads/v2'],
     requireRefProtected: true,
+    directWorkflow: true,
     jobWorkflowRefs: ['Kilo-Org/kilocode/.github/workflows/kilo-v2.yml@refs/heads/v2'],
     events: ['push'],
     environments: ['production'],
@@ -378,7 +379,6 @@ export const D53_M112_CI_BUNDLE_CARVE_OUT = {
   ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/promote-vercel-deployment.yml@refs/heads/main',
-    'Kilo-Org/cloud/.github/workflows/cloud-agent-sentry-sourcemaps.yml@refs/heads/main',
   ],
 } as const;
 
@@ -555,6 +555,8 @@ type PinnedPolicy = {
   refs: readonly string[];
   /** Absent: `identity.requireRefProtected` is not pinned. */
   requireRefProtected?: true;
+  /** Absent: `identity.directWorkflow` is not pinned. */
+  directWorkflow?: true;
   /** Absent: `identity.legacySubject` must be absent. */
   legacySubject?: true;
   jobWorkflowRefs: readonly string[];
@@ -578,6 +580,7 @@ function matchesPin(policy: Policy, identity: GithubIdentity, pin: PinnedPolicy)
     sameList(identity.refs, pin.refs) &&
     (pin.requireRefProtected === undefined ||
       identity.requireRefProtected === pin.requireRefProtected) &&
+    (pin.directWorkflow === undefined || identity.directWorkflow === pin.directWorkflow) &&
     identity.legacySubject === pin.legacySubject &&
     sameList(identity.jobWorkflowRefs, pin.jobWorkflowRefs) &&
     sameList(identity.events, pin.events) &&
@@ -2079,7 +2082,8 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
       'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
       'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
     ]) &&
-    sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch'])
+    (sameList(identity.events, ['schedule', 'workflow_dispatch']) ||
+      sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch']))
   );
 }
 

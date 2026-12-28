@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Vārtejas modeļa slug",
       "mappingCustomModel": "Izvietojuma nosaukums",
       "addMapping": "Pievienot kartējumu",
-      "removeMapping": "Noņemt kartējumu {{number}}"
+      "removeMapping": "Noņemt kartējumu {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Pāriet uz Kilo kredītiem",
+        "descriptionEnabled": "Pieprasījumi, kurus nevar apkalpot organizācijas BYOK atslēgas, dalībnieku ChatGPT savienojumi vai Claude saite (ierobežots pieprasījumu ātrums, izsmelta kvota vai kļūme), turpina darboties ar Kilo paša nodrošinātājiem un tiek iekasēti no organizācijas Kilo kredītiem.",
+        "descriptionDisabled": "Pieprasījumi, kurus nevar apkalpot organizācijas BYOK atslēgas, dalībnieku ChatGPT savienojumi vai Claude saite (ierobežots pieprasījumu ātrums, izsmelta kvota vai kļūme), tā vietā beidzas ar kļūdu. Organizācijas Kilo kredīti tiem nekad netiek izmantoti.",
+        "scopeNote": "Pieprasījumi modeļiem, kuriem nav BYOK maršruta, vai kuru atslēgas un savienojumi ir atvienoti vai visi izslēgti, vienmēr izmanto Kilo kredītus. Automātiskie modeļi vienmēr pāriet uz Kilo kredītiem.",
+        "readOnly": "Šo iestatījumu var mainīt tikai organizācijas īpašnieki un administratori.",
+        "loadFailed": "Šo iestatījumu neizdevās ielādēt."
+      }
     },
     "dataExport": {
       "title": "Tavi dati",
@@ -5162,7 +5170,9 @@
       "largeSandbox": "Liela smilškaste",
       "earlierActivity": "Iepriekšējās darbības",
       "now": "tagad",
-      "loadFailed": "Neizdevās ielādēt maksu par skaitļošanas resursiem."
+      "loadFailed": "Neizdevās ielādēt maksu par skaitļošanas resursiem.",
+      "noCharge": "Bez maksas",
+      "additionalUncharged": "Papildu skaitļošana darbojās bez maksas."
     },
     "preview": {
       "title": "Atvērt priekšskatījumu",
@@ -5776,5 +5786,20 @@
       "disconnectAll": "Atvienot visas",
       "sessions": "SSH sesijas"
     }
+  },
+  "support": {
+    "title": "Atbalsts",
+    "helpDescription": "Vajadzīga palīdzība, vēlaties pieprasīt funkciju vai parunāties? Rakstiet mums e-pastā, un mēs sazināsimies ar jums.",
+    "email": "Atbalsts pa e-pastu",
+    "emailAddress": "Sazinieties ar mums pa {{email}}",
+    "installTitle": "Instalēt Kilo",
+    "desktop": "Lejupielādēt Kilo Desktop",
+    "desktopSubtitle": "Bezmaksas lejupielāde macOS, Windows un Linux sistēmām.",
+    "vscode": "VS Code paplašinājums",
+    "vscodeSubtitle": "Instalējiet Kilo Code paplašinājumu no veikala.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
+    "cliSubtitle": "Instalējiet Kilo CLI.",
+    "allOptions": "Skatīt visas instalēšanas iespējas"
   }
 }

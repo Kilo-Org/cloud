@@ -31,7 +31,7 @@ export function isWorkloadExtAuthScope(scope: string): scope is WorkloadExtAuthS
 export function parseOidcScopeClaim(claim: unknown): string[] {
   if (typeof claim === 'string') return claim.trim().split(/\s+/).filter(Boolean);
   if (Array.isArray(claim)) {
-    return claim.filter((entry): entry is string => typeof entry === 'string');
+    return claim.every((entry): entry is string => typeof entry === 'string') ? [...claim] : [];
   }
   return [];
 }

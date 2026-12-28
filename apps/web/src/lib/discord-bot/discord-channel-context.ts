@@ -11,6 +11,7 @@ export type DiscordEventContext = {
   guildId: string;
   userId: string;
   messageId: string;
+  botUserId?: string;
 };
 
 export type DiscordChannelInfo = {

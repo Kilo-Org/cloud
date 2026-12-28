@@ -443,7 +443,15 @@
       "mappingGatewayModel": "Slug modelu w bramie",
       "mappingCustomModel": "Nazwa wdrożenia",
       "addMapping": "Dodaj mapowanie",
-      "removeMapping": "Usuń mapowanie {{number}}"
+      "removeMapping": "Usuń mapowanie {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Używaj środków Kilo jako zapasowych",
+        "descriptionEnabled": "Żądania, których nie mogą obsłużyć klucze BYOK organizacji, połączenia ChatGPT członków ani połączenie Claude (z powodu ograniczenia częstotliwości, wyczerpania limitu lub błędu), są realizowane przez dostawców Kilo i rozliczane ze środków Kilo organizacji.",
+        "descriptionDisabled": "Żądania, których nie mogą obsłużyć klucze BYOK organizacji, połączenia ChatGPT członków ani połączenie Claude (z powodu ograniczenia częstotliwości, wyczerpania limitu lub błędu), kończą się błędem. Środki Kilo organizacji nigdy nie są w ich przypadku używane.",
+        "scopeNote": "Żądania dotyczące modeli bez trasy BYOK lub takich, których klucze i połączenia są odłączone albo wszystkie wyłączone, zawsze korzystają ze środków Kilo. Modele automatyczne zawsze przechodzą na środki Kilo.",
+        "readOnly": "Tylko właściciele i administratorzy organizacji mogą zmienić to ustawienie.",
+        "loadFailed": "Nie udało się wczytać tego ustawienia."
+      }
     },
     "dataExport": {
       "title": "Twoje dane",
@@ -5256,7 +5264,9 @@
       "largeSandbox": "Duża piaskownica",
       "earlierActivity": "Wcześniejsza aktywność",
       "now": "teraz",
-      "loadFailed": "Nie udało się wczytać opłat za moc obliczeniową."
+      "loadFailed": "Nie udało się wczytać opłat za moc obliczeniową.",
+      "noCharge": "Brak opłat",
+      "additionalUncharged": "Dodatkowa moc obliczeniowa została wykorzystana bez opłat."
     },
     "preview": {
       "title": "Otwórz podgląd",
@@ -5870,5 +5880,20 @@
       "disconnectAll": "Rozłącz wszystko",
       "sessions": "Sesje SSH"
     }
+  },
+  "support": {
+    "title": "Pomoc",
+    "helpDescription": "Potrzebujesz pomocy, masz pomysł na funkcję lub chcesz porozmawiać? Napisz do nas e-maila, a odpowiemy.",
+    "email": "E-mail do pomocy",
+    "emailAddress": "Skontaktuj się z nami pod adresem {{email}}",
+    "installTitle": "Zainstaluj Kilo",
+    "desktop": "Pobierz Kilo Desktop",
+    "desktopSubtitle": "Darmowe do pobrania na systemy macOS, Windows i Linux.",
+    "vscode": "Rozszerzenie VS Code",
+    "vscodeSubtitle": "Zainstaluj rozszerzenie Kilo Code z marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Zainstaluj wtyczkę Kilo Code dla środowisk IDE JetBrains.",
+    "cliSubtitle": "Zainstaluj Kilo CLI.",
+    "allOptions": "Zobacz wszystkie opcje instalacji"
   }
 }

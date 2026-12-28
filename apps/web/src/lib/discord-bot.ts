@@ -411,6 +411,15 @@ export async function processDiscordBotMessage(
 
   let discordContextForPrompt = '';
   let requesterInfo: DiscordRequesterInfo | undefined;
+  const hasOtherParticipantMessages =
+    discordEventContext !== undefined &&
+    conversationContext !== undefined &&
+    conversationContext.recentMessages.some(
+      message =>
+        !message.userId ||
+        (message.userId !== discordEventContext.userId &&
+          message.userId !== discordEventContext.botUserId)
+    );
 
   if (discordEventContext && conversationContext) {
     discordContextForPrompt = formatDiscordConversationContextForPrompt(
@@ -441,7 +450,7 @@ export async function processDiscordBotMessage(
     model: selectedModel,
     systemPrompt,
     userMessage,
-    tools: [SPAWN_CLOUD_AGENT_TOOL],
+    tools: hasOtherParticipantMessages ? [] : [SPAWN_CLOUD_AGENT_TOOL],
     logPrefix: '[DiscordBot]',
     requestOptions: {
       version: DISCORD_BOT_VERSION,
@@ -456,6 +465,13 @@ export async function processDiscordBotMessage(
 
       if (toolCall.function.name !== 'spawn_cloud_agent') {
         return { content: `Error executing tool: Unknown tool ${toolCall.function.name}` };
+      }
+
+      if (hasOtherParticipantMessages) {
+        return {
+          content:
+            'Error executing tool: spawn_cloud_agent is unavailable because recent channel messages include other participants.',
+        };
       }
 
       let args: SpawnCloudAgentArgs;

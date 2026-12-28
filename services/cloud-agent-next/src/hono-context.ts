@@ -21,6 +21,7 @@ export type HonoContext = {
     utsEnvironmentBuildReadUserId?: string;
     utsAllocationOffersUserId?: string;
     utsAllocationOffersOrganizationId?: string;
+    utsReviewOffersOnly?: true;
     utsSoleWorktreeDeleteUserId?: string;
     /** The in-process browser admission of one worktree chat create; it carries no credential. */
     worktreeChatAdmission?: WorktreeChatAdmission;

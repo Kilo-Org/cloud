@@ -18,6 +18,7 @@ export const STS_BEARER = 'sts-workload-jwt-token';
 type StsVerifierOptions = {
   workload: string;
   jti?: string;
+  expOffsetSeconds?: number;
   credential?: string;
   issuerKind?: string;
   env?: Env;
@@ -41,7 +42,7 @@ export function createStsVerifier(options: StsVerifierOptions) {
         client_id: workload,
         jti,
         iat: now,
-        exp: now + 300,
+        exp: now + (options.expOffsetSeconds ?? 300),
         env: 'development' as const,
         scope: route.scope,
       },
@@ -71,6 +72,8 @@ type WorkloadProxyOptions = {
   verifier: AuthDeps['verifier'];
   secrets: Record<string, string>;
   executeQuery?: NonNullable<RouteDeps['executeQuery']>;
+  executeExplain?: NonNullable<RouteDeps['executeExplain']>;
+  nowMs?: () => number;
   envOverrides?: Partial<Env>;
 };
 
@@ -79,6 +82,8 @@ export async function createWorkloadProxy({
   verifier,
   secrets,
   executeQuery,
+  executeExplain,
+  nowMs,
   envOverrides,
 }: WorkloadProxyOptions) {
   const bundle: BundleResult = {
@@ -124,6 +129,8 @@ export async function createWorkloadProxy({
           authDeps: () => authDeps,
           fetch: fetchUpstream,
           ...(executeQuery === undefined ? {} : { executeQuery }),
+          ...(executeExplain === undefined ? {} : { executeExplain }),
+          ...(nowMs === undefined ? {} : { nowMs }),
         }
       );
       const text = await response.text();

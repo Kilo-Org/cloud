@@ -443,7 +443,15 @@
       "mappingGatewayModel": "Slug modelu brány",
       "mappingCustomModel": "Názov nasadenia",
       "addMapping": "Pridať mapovanie",
-      "removeMapping": "Odstrániť mapovanie {{number}}"
+      "removeMapping": "Odstrániť mapovanie {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Záložne použiť kredity Kilo",
+        "descriptionEnabled": "Požiadavky, ktoré kľúče BYOK organizácie, pripojenia ChatGPT členov alebo prepojenie Claude nedokážu obslúžiť (limit rýchlosti, vyčerpaná kvóta alebo zlyhanie), pokračujú u vlastných poskytovateľov Kilo a účtujú sa na kredity Kilo organizácie.",
+        "descriptionDisabled": "Požiadavky, ktoré kľúče BYOK organizácie, pripojenia ChatGPT členov alebo prepojenie Claude nedokážu obslúžiť (limit rýchlosti, vyčerpaná kvóta alebo zlyhanie), namiesto toho zlyhajú s chybou. Kredity Kilo organizácie sa na ne nikdy nepoužijú.",
+        "scopeNote": "Požiadavky na modely bez trasy BYOK alebo s odpojenými či úplne vypnutými kľúčmi a prepojeniami vždy používajú kredity Kilo. Automatické modely vždy prejdú na kredity Kilo.",
+        "readOnly": "Toto nastavenie môžu zmeniť iba vlastníci a správcovia organizácie.",
+        "loadFailed": "Toto nastavenie sa nepodarilo načítať."
+      }
     },
     "dataExport": {
       "title": "Tvoje údaje",
@@ -5256,7 +5264,9 @@
       "largeSandbox": "Veľký sandbox",
       "earlierActivity": "Staršia aktivita",
       "now": "teraz",
-      "loadFailed": "Poplatky za Compute sa nepodarilo načítať."
+      "loadFailed": "Poplatky za Compute sa nepodarilo načítať.",
+      "noCharge": "Bez poplatku",
+      "additionalUncharged": "Dodatočný výpočet prebehol bez poplatku."
     },
     "preview": {
       "title": "Otvoriť náhľad",
@@ -5870,5 +5880,20 @@
       "disconnectAll": "Odpojiť všetky",
       "sessions": "SSH relácie"
     }
+  },
+  "support": {
+    "title": "Podpora",
+    "helpDescription": "Potrebujete pomoc, máte nápad na novú funkciu alebo sa chcete porozprávať? Napíšte nám e-mail a ozveme sa vám.",
+    "email": "E-mailová podpora",
+    "emailAddress": "Kontaktujte nás na {{email}}",
+    "installTitle": "Nainštalovať Kilo",
+    "desktop": "Stiahnuť Kilo Desktop",
+    "desktopSubtitle": "Bezplatné stiahnutie pre macOS, Windows a Linux.",
+    "vscode": "Rozšírenie pre VS Code",
+    "vscodeSubtitle": "Nainštalujte rozšírenie Kilo Code z marketplace.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
+    "cliSubtitle": "Nainštalujte Kilo CLI.",
+    "allOptions": "Zobraziť všetky možnosti inštalácie"
   }
 }

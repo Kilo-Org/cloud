@@ -2,6 +2,8 @@ import {
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_LISTS_MAX_TOTAL_BYTES,
   FeedListHashesSchema,
+  UTS_FEED_CALL_DEADLINE_MARGIN_MS as HEAD_DEADLINE_MARGIN_MS,
+  UTS_FEED_HEAD_BACKFILL_WAIT_MS as HEAD_BACKFILL_WAIT_MS,
   UTS_FEED_LIST_BODY_LIMIT,
   utsRpcAuthBucketEndMs,
   type FeedHeadOptions,
@@ -80,7 +82,7 @@ const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
  * A slower backfill leaves the head fail-closed as `unavailable`, logged as
  * `uts_feed.head.startup_wait_timed_out`.
  */
-export const HEAD_BACKFILL_WAIT_MS = 600;
+export { HEAD_BACKFILL_WAIT_MS };
 
 /**
  * Options `FeedReads` forwards to the object's `head`: the public contract plus the absolute
@@ -89,7 +91,7 @@ export const HEAD_BACKFILL_WAIT_MS = 600;
 export type FeedObjectHeadOptions = FeedHeadOptions & { deadlineAt?: number };
 
 /** The time to stop waiting for the startup backfill, ahead of the caller's deadline. */
-export const HEAD_DEADLINE_MARGIN_MS = 100;
+export { HEAD_DEADLINE_MARGIN_MS };
 
 /**
  * Total time a publish to a restarted object may spend authorizing and waiting for the backfill
@@ -591,7 +593,11 @@ export class UtsFeedDO extends DurableObject<Env> {
 
   async #load(): Promise<void> {
     const now = Date.now();
-    const stored: unknown = await this.ctx.storage.get(KEY_STATE);
+    const [values, alarm] = await Promise.all([
+      this.ctx.storage.get([KEY_STATE, FORGOTTEN_KIDS_KEY]),
+      this.ctx.storage.getAlarm(),
+    ]);
+    const stored: unknown = values.get(KEY_STATE);
     let loaded: Loaded;
     if (stored !== undefined) {
       // A stored object needs no name: an alarm or a raw id opens it without one.
@@ -600,8 +606,7 @@ export class UtsFeedDO extends DurableObject<Env> {
         this.#loadFailed(persisted.error);
         return;
       }
-      const forgottenStored = await this.ctx.storage.get(FORGOTTEN_KIDS_KEY);
-      const forgotten = ForgottenKidsSchema.safeParse(forgottenStored ?? []);
+      const forgotten = ForgottenKidsSchema.safeParse(values.get(FORGOTTEN_KIDS_KEY) ?? []);
       if (!forgotten.success) {
         this.#loadFailed(forgotten.error);
         return;
@@ -634,7 +639,6 @@ export class UtsFeedDO extends DurableObject<Env> {
     // so the deploy that binds the store does not wait for it. A transient error here leaves the
     // object unloaded, and the next attempt reads the persisted state instead of making new keys.
     const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
-    const alarm = await this.ctx.storage.getAlarm();
     if (shouldReplaceAlarm(alarm, now + interval, now)) {
       await this.ctx.storage.setAlarm(now + interval);
     }

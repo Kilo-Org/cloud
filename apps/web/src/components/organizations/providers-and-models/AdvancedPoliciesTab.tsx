@@ -96,7 +96,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
             help={
               newModelsEnabled
                 ? 'Members can use new models as soon as an enabled provider offers them.'
-                : 'Members can use new models once an admin enables them on the Models tab. Kilo records each new model in the audit log.'
+                : 'New models stay disabled until an admin enables them on the Models tab. Each new model is listed in the audit log.'
             }
           >
             <Switch
@@ -113,7 +113,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings, dataCol
             id={`${id}-data-collection`}
             disabled={!canEdit || isReadOnly}
             label="Data collection"
-            help="We recommend Kilo default. To control data use, select specific models and providers instead."
+            help="Controls whether requests can use providers that may train on your data. We recommend Kilo default. For more control, choose specific models and providers instead."
           >
             <DataCollectionSelect
               id={`${id}-data-collection`}
@@ -195,9 +195,9 @@ function GatewayPoliciesCard({
       <CardHeader>
         <CardTitle>Request routing</CardTitle>
         <CardDescription>
-          Control where requests paid with Kilo credits are processed. Kilo sends these requests
-          through the Vercel AI Gateway or OpenRouter. Members may see fewer models if you turn off
-          OpenRouter or select an inference region.
+          Choose where requests paid with Kilo credits are processed. Kilo sends them through the
+          Vercel AI Gateway or OpenRouter. Selecting a region or turning off OpenRouter can reduce
+          the models available.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6 pt-2">
@@ -205,7 +205,7 @@ function GatewayPoliciesCard({
           id={`${id}-region`}
           disabled={disabled}
           label="Inference region"
-          help="Keeps model inference in the selected region. Requests run only through the Vercel AI Gateway, in that region. A model that is not available there returns an error instead of running elsewhere."
+          help="Models run only in the selected region, through the Vercel AI Gateway. Models not available there return an error."
         >
           <Select
             value={settings.data_region ?? GLOBAL_REGION}
@@ -248,8 +248,8 @@ function GatewayPoliciesCard({
           }
           help={
             regionName
-              ? 'OpenRouter is off while an inference region is selected, because it cannot keep requests in a region.'
-              : 'When off, requests paid with Kilo credits cannot use OpenRouter. Models that require it will return an error.'
+              ? 'Off because OpenRouter cannot keep requests in the selected region.'
+              : 'When off, models that require OpenRouter return an error.'
           }
         >
           <Switch
@@ -265,32 +265,30 @@ function GatewayPoliciesCard({
           <div className="space-y-1">
             <h3 className="text-sm font-medium">Kilo Auto and custom routers</h3>
             <p className="text-muted-foreground text-sm">
-              To choose a model, these send the start of prompts to a classifier through OpenRouter,
-              or through the Vercel AI Gateway in your inference region if you select one. If no
-              classifier is available under your policies, they skip this step and may use a
-              fallback model.
+              To choose a model, these send the start of each prompt to a classifier through
+              OpenRouter, or through the Vercel AI Gateway if you select a region. If your policies
+              block the classifier, they may use a fallback model.
             </p>
           </div>
 
           <div className="space-y-1">
             <h3 className="text-sm font-medium">Your own API keys (BYOK)</h3>
             <p className="text-muted-foreground text-sm">
-              These routing settings don&apos;t apply to requests that use your organization&apos;s
-              own API keys, including OpenRouter and Vercel AI Gateway keys. Your agreement with the
+              These settings don&apos;t apply to requests with your organization&apos;s own API
+              keys, including OpenRouter and Vercel AI Gateway keys. Your agreement with the
               provider applies instead.
             </p>
           </div>
 
           <div className="space-y-1">
-            <h3 className="text-sm font-medium">Requests that require OpenRouter</h3>
+            <h3 className="text-sm font-medium">Features that require OpenRouter</h3>
             <p className="text-muted-foreground text-sm">
-              Voice transcription and requests with a per-request spending limit require OpenRouter.
-              So do audio inputs (<code>input_audio</code>) in Chat Completions and Responses, and
-              video inputs (<code>video_url</code>) in Chat Completions.
+              Voice transcription, per-request spending limits, audio input (Chat Completions and
+              Responses APIs) and video input (Chat Completions API).
             </p>
             <p className="text-muted-foreground text-sm">
-              To use these features with Kilo credits, select Global and turn on Allow OpenRouter.
-              You can also use your organization&apos;s own OpenRouter key.
+              To use them with Kilo credits, select Global and allow OpenRouter. Or use your
+              organization&apos;s own OpenRouter key.
             </p>
           </div>
         </div>

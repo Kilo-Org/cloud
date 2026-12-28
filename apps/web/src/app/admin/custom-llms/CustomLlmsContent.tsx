@@ -61,7 +61,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import { checkDraftProviders } from './draft-providers';
 
 const StrictCustomLlmDefinitionSchema = deepStrict(CustomLlmDefinitionSchema);
@@ -576,7 +576,15 @@ export function CustomLlmsContent() {
           if (!open) closeEditor();
         }}
       >
-        <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]">
+        <DialogContent
+          className="max-h-[calc(100dvh-2rem)] max-w-3xl grid-rows-[auto_minmax(0,1fr)_auto]"
+          onEscapeKeyDown={event => {
+            // Escape closes Monaco's own popups, such as find, and must not discard the draft.
+            if (event.target instanceof Element && event.target.closest('.monaco-editor')) {
+              event.preventDefault();
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>
               {editor.mode === 'create' ? 'Add Custom LLM' : `Edit: ${editor.publicId}`}
@@ -604,31 +612,25 @@ export function CustomLlmsContent() {
 
             <div>
               <div className="flex items-center justify-between">
-                <Label htmlFor="custom-llm-credentials">Credentials (JSON)</Label>
+                <Label>Credentials (JSON)</Label>
                 {editor.mode === 'edit' && (
                   <span className="text-muted-foreground text-xs">
                     (optional: leave empty to keep existing encrypted credentials)
                   </span>
                 )}
               </div>
-              <Textarea
-                id="custom-llm-credentials"
+              <JsonConfigEditor
                 value={editor.credentialsJson}
-                onChange={event =>
+                onChange={value =>
                   setEditor(prev => ({
                     ...prev,
-                    credentialsJson: event.target.value,
+                    credentialsJson: value,
                     validationError: null,
                   }))
                 }
-                aria-label="Custom LLM credentials JSON"
-                autoComplete="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                data-1p-ignore="true"
-                data-lpignore="true"
-                data-form-type="other"
-                className="mt-1 h-40 resize-y font-mono text-sm"
+                height="160px"
+                ariaLabel="Custom LLM credentials JSON"
+                className="mt-1"
               />
               <details className="group mt-2 text-xs">
                 <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm select-none focus-visible:ring-[3px] focus-visible:outline-none [&::-webkit-details-marker]:hidden">
@@ -653,20 +655,19 @@ export function CustomLlmsContent() {
             </div>
 
             <div>
-              <Label htmlFor="custom-llm-definition">Definition (JSON)</Label>
-              <Textarea
-                id="custom-llm-definition"
+              <Label>Definition (JSON)</Label>
+              <JsonConfigEditor
                 value={editor.definitionJson}
-                onChange={event =>
+                onChange={value =>
                   setEditor(prev => ({
                     ...prev,
-                    definitionJson: event.target.value,
+                    definitionJson: value,
                     validationError: null,
                   }))
                 }
-                aria-label="Custom LLM definition JSON"
-                spellCheck={false}
-                className="mt-1 h-[340px] resize-y font-mono text-sm"
+                height="340px"
+                ariaLabel="Custom LLM definition JSON"
+                className="mt-1"
               />
               <details className="group mt-2 text-xs">
                 <summary className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm select-none focus-visible:ring-[3px] focus-visible:outline-none [&::-webkit-details-marker]:hidden">

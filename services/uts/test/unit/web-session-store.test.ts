@@ -1,4 +1,8 @@
-import type { UtsOrgsListItem, UtsSsoResolveResponse } from '@kilocode/uts-contracts';
+import type {
+  UtsOrgsListItem,
+  UtsSsoResolveRequest,
+  UtsSsoResolveResponse,
+} from '@kilocode/uts-contracts';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -656,7 +660,10 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
   it('bounds a stalled observe-mode domain SSO probe to its short deadline', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const stalled = Promise.withResolvers<UtsSsoResolveResponse>();
-    const sso = vi.fn(() => stalled.promise);
+    const sso = vi.fn(
+      (_request: UtsSsoResolveRequest, _options?: { signal?: AbortSignal; timeoutMs?: number }) =>
+        stalled.promise
+    );
     const sessionId = '55555555-5555-4555-8555-555555555555';
     const captured: Array<Promise<unknown>> = [];
     const waitUntil: WaitUntil = {
@@ -679,6 +686,10 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
       );
 
       expect(sso).toHaveBeenCalledTimes(1);
+      const [request, options] = sso.mock.calls[0] ?? [];
+      expect(request).toEqual({ kind: 'domain', domain: 'target.example' });
+      expect(options?.timeoutMs).toBe(10);
+      expect(options?.signal?.aborted).toBe(true);
       expect(warn).toHaveBeenCalledTimes(1);
       const line = String(warn.mock.calls[0]?.[0]);
       expect(JSON.parse(line)).toEqual({
@@ -692,17 +703,51 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
       expect(line).not.toContain('alice@target.example');
       expect(line).not.toContain('target.example');
       expect(line).not.toContain(sessionId);
-      expect(captured).toHaveLength(1);
+      expect(captured).toHaveLength(0);
       expect(warn).not.toHaveBeenCalledWith(
         expect.stringContaining('uts.grant.personal_domain_sso_unavailable')
       );
 
       stalled.resolve(ssoAuthority());
-      await captured[0];
+      await flush();
       expect(warn).toHaveBeenCalledTimes(1);
     } finally {
       stalled.reject(new Error('late failure after timeout'));
       await Promise.resolve();
+      warn.mockRestore();
+    }
+  });
+
+  it('classifies a thrown authority TimeoutError as a timeout instead of unavailable', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const timeout = new Error('authority timed out');
+    timeout.name = 'TimeoutError';
+    const sso = vi.fn(async () => {
+      throw timeout;
+    });
+
+    try {
+      await observePersonalDomainSso(
+        { sso },
+        {
+          primaryEmail: 'alice@target.example',
+          sessionSso: null,
+          proof: { connection: null, organization: null },
+          meta: { flow: 'browser_token', clientKind: 'first_party' },
+          timeoutMs: 10,
+        }
+      );
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'browser_token',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 10,
+      });
+    } finally {
       warn.mockRestore();
     }
   });

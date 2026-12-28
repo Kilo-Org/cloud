@@ -27,8 +27,8 @@ import {
   revokeOidcTrustPolicy,
   type StoredOidcTrustPolicy,
 } from '../oidc-exchange/store';
-import { StatementFeedEntriesSchema } from '../revocation/entries';
-import { liveFeedEntries } from '../revocation/store';
+import { credentialFeedExpiry, StatementFeedEntriesSchema } from '../revocation/entries';
+import { feedEntryProjection, liveFeedEntries } from '../revocation/store';
 import { tierBChecks, type TierBCheck as GateCheck } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
@@ -294,12 +294,17 @@ export async function createPat(
   if (counts.live >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   if (counts.recent >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const patScopes = requestedPatScopes(input);
-  // Stamp WorkOS SSO provenance ONLY when the organization admission verified a live SSO
-  // authority for `orgId` via `proofMatches` above, so a session signed into Org A never stamps
-  // Org A's WorkOS ID onto a PAT bound to a non-SSO Org B.
-  const ssoOrganizationId =
-    authority !== null && orgId !== null ? held.selectedSsoOrganization : null;
-  const ssoConnectionId = authority !== null && orgId !== null ? held.selectedSsoConnection : null;
+  // Stamp WorkOS SSO provenance when either (a) an organization-bound PAT verified a live SSO
+  // authority for `orgId` via `proofMatches` above (so a session signed into Org A never stamps
+  // Org A's WorkOS ID onto a PAT bound to a non-SSO Org B), or (b) a personal PAT (`orgId === null`)
+  // is minted by a session carrying a live WorkOS proof (verified above by `personalGrantSsoDecision`).
+  const stampSso =
+    (orgId !== null && authority !== null) ||
+    (orgId === null &&
+      held.selectedSsoOrganization !== null &&
+      held.selectedSsoConnection !== null);
+  const ssoOrganizationId = stampSso ? held.selectedSsoOrganization : null;
+  const ssoConnectionId = stampSso ? held.selectedSsoConnection : null;
   const gatePassId = await insertPass(tx, accountId, held, 'pat_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${pats} (account_id, org_id, sso_organization_id, sso_connection_id, name,
@@ -409,11 +414,9 @@ async function recordRevocation(
   const ref = hash.toString('base64url', 0, 6);
   const { rows } = await tx.execute(sql`
     insert into ${revocations} (kind, subject_id, feed_expires_at)
-    values (${kind}, ${id}, now() + interval '15 minutes')
+    values (${kind}, ${id}, ${credentialFeedExpiry})
     on conflict (kind, subject_id) do nothing
-    returning kind, subject_id as id, null as revoked_before,
-      floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
-      floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
+    returning ${feedEntryProjection()}
   `);
   await writeAuditEvent(tx, {
     environment,

@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug do modelo da pasarela",
       "mappingCustomModel": "Nome do despregamento",
       "addMapping": "Engadir correspondencia",
-      "removeMapping": "Eliminar a correspondencia {{number}}"
+      "removeMapping": "Eliminar a correspondencia {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Recorrer aos créditos de Kilo",
+        "descriptionEnabled": "As solicitudes que non poidan atender as claves BYOK da organización, as conexións de ChatGPT dos membros ou a vinculación de Claude (por límite de velocidade, cota esgotada ou erro) continúan nos provedores propios de Kilo e cárganse aos créditos de Kilo da organización.",
+        "descriptionDisabled": "As solicitudes que non poidan atender as claves BYOK da organización, as conexións de ChatGPT dos membros ou a vinculación de Claude (por límite de velocidade, cota esgotada ou erro) fallan cun erro. Os créditos de Kilo da organización nunca se usan para elas.",
+        "scopeNote": "As solicitudes de modelos sen ruta BYOK, ou cuxas claves e conexións están desconectadas ou todas desactivadas, usan sempre créditos de Kilo. Os modelos automáticos recorren sempre aos créditos de Kilo como alternativa.",
+        "readOnly": "Só os propietarios e administradores da organización poden cambiar esta configuración.",
+        "loadFailed": "Non se puido cargar esta configuración."
+      }
     },
     "dataExport": {
       "title": "Os teus datos",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Sandbox grande",
       "earlierActivity": "Actividade anterior",
       "now": "agora",
-      "loadFailed": "Non se puideron cargar os cargos de Compute."
+      "loadFailed": "Non se puideron cargar os cargos de Compute.",
+      "noCharge": "Sen cargo",
+      "additionalUncharged": "A computación adicional executouse sen cargo."
     },
     "preview": {
       "title": "Abrir vista previa",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Desconectar todas",
       "sessions": "Sesións SSH"
     }
+  },
+  "support": {
+    "title": "Soporte",
+    "helpDescription": "Precisas axuda, tes unha petición de funcionalidade ou queres charlar? Envíanos un correo e responderemos.",
+    "email": "Correo de soporte",
+    "emailAddress": "Contacta connosco en {{email}}",
+    "installTitle": "Instalar Kilo",
+    "desktop": "Descargar Kilo Desktop",
+    "desktopSubtitle": "Descarga gratuíta para macOS, Windows e Linux.",
+    "vscode": "Extensión de VS Code",
+    "vscodeSubtitle": "Instala a extensión Kilo Code desde o marketplace.",
+    "jetbrains": "IDE de JetBrains",
+    "jetbrainsSubtitle": "Instala o complemento Kilo Code para os IDE de JetBrains.",
+    "cliSubtitle": "Instala a CLI de Kilo.",
+    "allOptions": "Ver todas as opcións de instalación"
   }
 }

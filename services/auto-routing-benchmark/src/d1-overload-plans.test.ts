@@ -1088,6 +1088,81 @@ describe('benchmark profile current-engine query plans', () => {
     expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
   });
 
+  it('emits no write batch when the desired platform pairs match the flagged rows', async () => {
+    const seedProfile = (model: string) =>
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles (
+            router, model, variant, engine_identity, repetitions, status, run_id,
+            requested_at, updated_at, completed_at, platform_requested
+          ) VALUES ('efficient', ?, '', ?, 1, 'ready', 'run-ready', ?, ?, NULL, 1)`
+        )
+        .run(model, ENGINE, AT, AT);
+    seedProfile('vendor/alpha');
+    insertCaseRun({ model: 'vendor/beta', caseId: 'case-b', status: 'queued' });
+
+    const captured: string[] = [];
+    let batches = 0;
+    const base = sqliteD1(sqlite);
+    const db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        if (property === 'batch')
+          return (statements: D1PreparedStatement[]) => {
+            batches += 1;
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const current = { engineIdentity: ENGINE, repetitions: 1 };
+
+    await syncPlatformRegistryRows(db, current, [{ model: 'vendor/alpha', variant: null }], AT);
+    expect(batches).toBe(0);
+    expect(captured.filter(sql => /^\s*(?:insert|update|delete)\b/i.test(sql))).toEqual([]);
+
+    // Adding one pair claims only that pair and latches its live case run in the same batch.
+    await syncPlatformRegistryRows(
+      db,
+      current,
+      [
+        { model: 'vendor/alpha', variant: null },
+        { model: 'vendor/beta', variant: null },
+      ],
+      AT
+    );
+    expect(batches).toBe(1);
+    // Only the newly added pair is claimed and latched; the already-flagged pair is untouched.
+    expect(captured.filter(sql => /insert\s+into\s+"benchmark_profiles"/i.test(sql))).toHaveLength(
+      1
+    );
+    expect(
+      captured.filter(sql => /benchmark_case_runs\s+set\s+platform_covered/i.test(sql))
+    ).toHaveLength(1);
+    const addedRows = sqlite
+      .prepare(
+        "SELECT model, platform_requested FROM benchmark_profiles WHERE model = 'vendor/beta'"
+      )
+      .get();
+    expect(addedRows).toEqual({ model: 'vendor/beta', platform_requested: 1 });
+    const covered = sqlite
+      .prepare(
+        "SELECT platform_covered FROM benchmark_case_runs WHERE model = 'vendor/beta' AND case_id = 'case-b'"
+      )
+      .get();
+    expect(covered).toEqual({ platform_covered: 1 });
+
+    // Removing the pairs releases them without re-claiming a surviving pair.
+    await syncPlatformRegistryRows(db, current, [], AT);
+    expect(batches).toBe(2);
+    expect(captured.filter(sql => /update\s+"benchmark_profiles"/i.test(sql)).length).toBe(2);
+  });
+
   it('platform registry sync seeks the current-status index for flagged rows', async () => {
     const captured: string[] = [];
     await syncPlatformRegistryRows(capturingD1(captured), current, [], AT);

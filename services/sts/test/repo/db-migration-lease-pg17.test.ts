@@ -274,6 +274,33 @@ async function runProductionShapedAppFixture(
       "INSERT INTO public.web_browser_authorities (id, secret) VALUES (1, 'fence')"
     );
     await admin.query(`
+      CREATE TABLE public.web_session_revoked_sessions (
+        kilo_user_id text PRIMARY KEY,
+        revoked_at timestamptz NOT NULL
+      )
+    `);
+    await admin.query(
+      "INSERT INTO public.web_session_revoked_sessions (kilo_user_id, revoked_at) VALUES ('victim-1', now())"
+    );
+    await admin.query(`
+      CREATE TABLE public.web_session_signout_attempts (
+        kilo_user_id text PRIMARY KEY,
+        attempted_at timestamptz NOT NULL
+      )
+    `);
+    await admin.query(
+      "INSERT INTO public.web_session_signout_attempts (kilo_user_id, attempted_at) VALUES ('victim-1', now())"
+    );
+    await admin.query(`
+      CREATE TABLE public.play_integrity_decode_budget (
+        subject_key text PRIMARY KEY,
+        decodes integer NOT NULL
+      )
+    `);
+    await admin.query(
+      "INSERT INTO public.play_integrity_decode_budget (subject_key, decodes) VALUES ('subject-1', 100)"
+    );
+    await admin.query(`
       CREATE TABLE public.existing_partitioned (
         id bigint NOT NULL,
         ts date NOT NULL
@@ -935,6 +962,9 @@ async function runProductionShapedAppFixture(
     for (const relation of [
       'public.web_browser_authorities',
       'public.web_browser_continuations',
+      'public.web_session_revoked_sessions',
+      'public.web_session_signout_attempts',
+      'public.play_integrity_decode_budget',
       'public.restricted_view',
       'public.existing_view',
     ]) {
@@ -980,6 +1010,13 @@ async function runProductionShapedAppFixture(
     await expect(
       ro.query('SELECT secret FROM public.web_browser_authorities')
     ).rejects.toMatchObject({ code: '42501' });
+    for (const table of [
+      'public.web_session_revoked_sessions',
+      'public.web_session_signout_attempts',
+      'public.play_integrity_decode_budget',
+    ]) {
+      await expect(ro.query(`SELECT * FROM ${table}`)).rejects.toMatchObject({ code: '42501' });
+    }
     await expect(ro.query('SELECT * FROM drizzle.__drizzle_migrations')).rejects.toMatchObject({
       code: '42501',
     });
@@ -1002,6 +1039,14 @@ async function runProductionShapedAppFixture(
     ).rejects.toMatchObject({ code: '42501' });
     await expect(
       ro.query("DELETE FROM public.existing_serial WHERE note = 'seed'")
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ro.query("DELETE FROM public.web_session_revoked_sessions WHERE kilo_user_id = 'victim-1'")
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ro.query(
+        "UPDATE public.play_integrity_decode_budget SET decodes = 1 WHERE subject_key = 'subject-1'"
+      )
     ).rejects.toMatchObject({ code: '42501' });
     await ro.query('CREATE TEMP TABLE ro_tmp (id int)');
     const tempOwner = await ro.query<{ owner: string }>(
@@ -1056,13 +1101,34 @@ async function runProductionShapedAppFixture(
       ['public.web_browser_authorities', 'UPDATE'],
       ['public.web_browser_authorities', 'REFERENCES'],
       ['public.web_browser_continuations', 'SELECT'],
+      ['public.web_session_revoked_sessions', 'SELECT'],
+      ['public.web_session_revoked_sessions', 'INSERT'],
+      ['public.web_session_revoked_sessions', 'UPDATE'],
+      ['public.web_session_revoked_sessions', 'DELETE'],
+      ['public.web_session_revoked_sessions', 'REFERENCES'],
+      ['public.web_session_signout_attempts', 'SELECT'],
+      ['public.web_session_signout_attempts', 'INSERT'],
+      ['public.web_session_signout_attempts', 'UPDATE'],
+      ['public.web_session_signout_attempts', 'DELETE'],
+      ['public.web_session_signout_attempts', 'REFERENCES'],
+      ['public.play_integrity_decode_budget', 'SELECT'],
+      ['public.play_integrity_decode_budget', 'INSERT'],
+      ['public.play_integrity_decode_budget', 'UPDATE'],
+      ['public.play_integrity_decode_budget', 'DELETE'],
+      ['public.play_integrity_decode_budget', 'REFERENCES'],
       ['public.restricted_view', 'SELECT'],
     ] as const) {
-      const { rows } = await admin.query<{ ok: boolean }>(
-        `SELECT pg_catalog.has_any_column_privilege($1::name, $2::regclass, $3) AS ok`,
+      const { rows } = await admin.query<{ column_ok: boolean; table_ok: boolean }>(
+        `SELECT CASE
+                  WHEN $3 IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+                    THEN pg_catalog.has_any_column_privilege($1::name, $2::regclass, $3)
+                  ELSE false
+                END AS column_ok,
+                pg_catalog.has_table_privilege($1::name, $2::regclass, $3) AS table_ok`,
         [opRole, relation, privilege]
       );
-      expect(rows[0]?.ok, `${relation} ${privilege}`).toBe(false);
+      expect(rows[0]?.column_ok, `${relation} ${privilege} column`).toBe(false);
+      expect(rows[0]?.table_ok, `${relation} ${privilege} table`).toBe(false);
     }
   });
   const opUrl = buildMigrationConnectionUrl(directTarget(dbName), opRole, opPassword);
@@ -1112,6 +1178,19 @@ async function runProductionShapedAppFixture(
     await expect(
       op.query('SELECT secret FROM public.web_browser_authorities')
     ).rejects.toMatchObject({ code: '42501' });
+    for (const table of [
+      'public.web_session_revoked_sessions',
+      'public.web_session_signout_attempts',
+      'public.play_integrity_decode_budget',
+    ]) {
+      await expect(op.query(`SELECT * FROM ${table}`)).rejects.toMatchObject({ code: '42501' });
+      await expect(op.query(`DELETE FROM ${table}`)).rejects.toMatchObject({ code: '42501' });
+    }
+    await expect(
+      op.query(
+        "UPDATE public.play_integrity_decode_budget SET decodes = 1 WHERE subject_key = 'subject-1'"
+      )
+    ).rejects.toMatchObject({ code: '42501' });
     await expect(op.query('SELECT * FROM drizzle.__drizzle_migrations')).rejects.toMatchObject({
       code: '42501',
     });
@@ -1139,6 +1218,38 @@ async function runProductionShapedAppFixture(
     );
     expect(owner.rows[0]?.owner).toBe(roRole);
   });
+
+  // An unclassified table in a protected prefix fails closed before any operator login is created.
+  for (const [table, runId] of [
+    ['web_session_unclassified_table', '7302'],
+    ['play_integrity_unclassified_table', '7303'],
+  ] as const) {
+    await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
+      await web.query(`CREATE TABLE public.${table} (id int PRIMARY KEY)`);
+    });
+    try {
+      const blockedRole = newMigrationRoleName(`${runId}${expectedMajor}`, 'app-dml');
+      const blocked = await pgClient.createLease(issuerConn(dbName), {
+        roleName: blockedRole,
+        passwordVerifier: await scramVerifier(randomPostgresPassword()),
+        validUntil: new Date(Date.now() + 15 * 60 * 1000),
+        target: 'app-dml',
+        statementTimeoutMs: 60_000,
+      });
+      expect(blocked.status, table).toBe('refused');
+      await withClient(appPgUrl, async admin => {
+        const { rows } = await admin.query<{ exists: boolean }>(
+          'SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) AS exists',
+          [blockedRole]
+        );
+        expect(rows[0]?.exists).toBe(false);
+      });
+    } finally {
+      await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
+        await web.query(`DROP TABLE IF EXISTS public.${table}`);
+      });
+    }
+  }
 
   // A table created after finalize is invisible to an existing direct-grant lease, and rerunning
   // setup grants nothing new to it: each operator login's privileges are fixed at finalize.

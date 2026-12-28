@@ -440,7 +440,15 @@
       "mappingGatewayModel": "ゲートウェイモデルのスラッグ",
       "mappingCustomModel": "デプロイ名",
       "addMapping": "マッピングを追加",
-      "removeMapping": "マッピング{{number}}を削除"
+      "removeMapping": "マッピング{{number}}を削除",
+      "kiloCreditsFallback": {
+        "title": "Kiloクレジットにフォールバック",
+        "descriptionEnabled": "組織のBYOKキー、メンバーのChatGPT接続、またはClaudeリンクで処理できないリクエスト（レート制限、クォータ超過、または失敗）は、Kilo独自のプロバイダーで継続され、組織のKiloクレジットに課金されます。",
+        "descriptionDisabled": "組織のBYOKキー、メンバーのChatGPT接続、またはClaudeリンクで処理できないリクエスト（レート制限、クォータ超過、または失敗）は、代わりにエラーで失敗します。それらに組織のKiloクレジットが使用されることはありません。",
+        "scopeNote": "BYOKルートがないモデル、またはキーと接続が切断されているかすべてオフになっているモデルへのリクエストは、常にKiloクレジットを使用します。自動モデルは常にKiloクレジットにフォールバックします。",
+        "readOnly": "この設定を変更できるのは組織のオーナーと管理者のみです。",
+        "loadFailed": "この設定を読み込めませんでした。"
+      }
     },
     "dataExport": {
       "title": "あなたのデータ",
@@ -4981,7 +4989,9 @@
       "largeSandbox": "大サイズのサンドボックス",
       "earlierActivity": "以前のアクティビティ",
       "now": "現在",
-      "loadFailed": "コンピュート料金を読み込めませんでした。"
+      "loadFailed": "コンピュート料金を読み込めませんでした。",
+      "noCharge": "料金なし",
+      "additionalUncharged": "追加のコンピュートは料金なしで実行されました。"
     },
     "preview": {
       "title": "プレビューを開く",
@@ -5595,5 +5605,20 @@
       "disconnectAll": "すべて切断",
       "sessions": "SSHセッション"
     }
+  },
+  "support": {
+    "title": "サポート",
+    "helpDescription": "ヘルプが必要ですか？機能リクエストやチャットをご希望ですか？メールでお問い合わせいただければ、折り返しご連絡します。",
+    "email": "メールサポート",
+    "emailAddress": "{{email}} までお問い合わせください",
+    "installTitle": "Kilo をインストール",
+    "desktop": "Kilo Desktop をダウンロード",
+    "desktopSubtitle": "macOS、Windows、Linux 向けに無料でダウンロードできます。",
+    "vscode": "VS Code 拡張機能",
+    "vscodeSubtitle": "マーケットプレイスから Kilo Code 拡張機能をインストールします。",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "JetBrains IDE 用の Kilo Code プラグインをインストールします。",
+    "cliSubtitle": "Kilo CLI をインストールします。",
+    "allOptions": "すべてのインストールオプションを表示"
   }
 }

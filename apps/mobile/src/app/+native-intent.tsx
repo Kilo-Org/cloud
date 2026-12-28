@@ -6,6 +6,7 @@ import { takeMobileUtsRedirect } from '@/lib/auth/uts-browser';
 import { takeRemoteMcpRedirect } from '@/lib/chat/remote-mcp-oauth-browser';
 import { contextPickerFixtureRoute } from '@/lib/context-picker-fixture';
 import { redirectSystemPath as mapWebPath } from '@/lib/deep-link-handler';
+import { designGateFixtureRoute } from '@/lib/design-gate-fixture-route';
 import { applyForceStatePath } from '@/lib/force-state-fixture';
 import { handleGlanceableFixturePath } from '@/lib/glanceable/fixture-harness';
 import { handleHomeFixturePath } from '@/lib/home-fixture';
@@ -321,6 +322,12 @@ export function redirectSystemPath({
       }
       return `/(auth)/compute-charges-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only session compute states (`kiloapp:///dev/session-compute-fixture?state=no-usage`,
+    // plus `no-charge`, `charged`, `charged-with-uncharged` and `error`): the
+    // fixture renders each fixed state without a backend.
+    const sessionCompute = /(?:^|\/)dev\/session-compute-fixture(\?.*)?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (sessionCompute) return `/(auth)/session-compute-fixture${sessionCompute[1] ?? ''}`;
     // Dev-only subagent callback card states
     // (`kiloapp:///dev/child-session-callback-fixture/<state>`): the fixture
     // renders the completed, failed, or interrupted card without a backend.
@@ -371,14 +378,12 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
-    const usageScopeFixture = /dev\/usage-scope-fixture\/([^/?#]+)/.exec(path);
+    // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
+    // `dev/org-auto-routing-fixture/<state>` and
+    // `dev/byok-kilo-credits-fallback-fixture/<state>`).
+    const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (usageScopeFixture) return `/(auth)/usage-scope-fixture?state=${usageScopeFixture[1]}`;
-    // Dev-only organization Auto routing handoff states
-    // (`kiloapp:///dev/org-auto-routing-fixture/<state>`).
-    const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
-    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+    if (designGateFixture) return designGateFixture;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =
@@ -392,12 +397,13 @@ export function redirectSystemPath({
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =
       /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
-    if (kiloPassFixture) {
-      return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (kiloPassFixture) return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

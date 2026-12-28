@@ -231,6 +231,311 @@ describe('memoizeSsoAuthority', () => {
     for (const waiter of waiters) expect(await waiter).toEqual(ok);
   });
 
+  it('returns retry without calling upstream when the caller signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const inner = vi.fn(async () => ok);
+    const sso = memoizeSsoAuthority(inner);
+    expect(await sso(request, { signal: controller.signal, timeoutMs: 500 })).toEqual(retry);
+    expect(inner).not.toHaveBeenCalled();
+  });
+
+  it('does not publish a shared slot for a timeout-bounded read', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn((_request: UtsSsoResolveRequest, _options?: { timeoutMs?: number }) => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const bounded = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(inner.mock.calls[0]?.[1]).toEqual({ timeoutMs: 500 });
+    const owner = sso(request);
+    const waiter = sso(request);
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(inner.mock.calls[1]).toEqual([request]);
+    pending[1]?.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await waiter).toEqual(ok);
+    pending[0]?.resolve(retry);
+    expect(await bounded).toEqual(retry);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts a polling caller without deleting or replacing the owner slot', async () => {
+    const ownerDeferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => ownerDeferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const controller = new AbortController();
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const cancelled = sso(request, { signal: controller.signal, timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    controller.abort();
+    expect(await cancelled).toEqual(retry);
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    clearTimeoutSpy.mockRestore();
+    const waiter = sso(request);
+    expect(inner).toHaveBeenCalledTimes(1);
+    ownerDeferred.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await waiter).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent timeout-bounded reads for the same key into one upstream call', async () => {
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(
+      (_request: UtsSsoResolveRequest, _options?: { signal?: AbortSignal; timeoutMs?: number }) =>
+        deferred.promise
+    );
+    const sso = memoizeSsoAuthority(inner);
+    const first = sso(request, { timeoutMs: 500 });
+    const second = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    expect(inner.mock.calls[0]?.[1]).toEqual({ timeoutMs: 500 });
+    deferred.resolve(ok);
+    expect(await first).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a restricted owner block or cancel a full-budget caller', async () => {
+    const fullDeferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(
+      (_request: UtsSsoResolveRequest, options?: { signal?: AbortSignal; timeoutMs?: number }) => {
+        if (options?.signal !== undefined) {
+          return new Promise<UtsSsoResolveResponse>((_resolve, reject) => {
+            options.signal?.addEventListener('abort', () => reject(options.signal?.reason), {
+              once: true,
+            });
+          });
+        }
+        return fullDeferred.promise;
+      }
+    );
+    const sso = memoizeSsoAuthority(inner);
+    const controller = new AbortController();
+    const restricted = sso(request, { signal: controller.signal, timeoutMs: 500 });
+    const full = sso(request);
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(inner.mock.calls[1]).toEqual([request]);
+    controller.abort();
+    await expect(restricted).rejects.toBeDefined();
+    fullDeferred.resolve(ok);
+    expect(await full).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects waiters with TimeoutError when a restricted owner times out without duplicate calls', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(
+      (_request: UtsSsoResolveRequest, options?: { signal?: AbortSignal; timeoutMs?: number }) => {
+        const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+        pending.push(deferred);
+        options?.signal?.addEventListener('abort', () => deferred.reject(options.signal?.reason), {
+          once: true,
+        });
+        return deferred.promise;
+      }
+    );
+    const sso = memoizeSsoAuthority(inner);
+    const controller = new AbortController();
+    const owner = sso(request, { signal: controller.signal, timeoutMs: 500 });
+    const waiter = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    const waiterRejection = expect(waiter).rejects.toMatchObject({ name: 'TimeoutError' });
+    const timeout = new Error('timed out');
+    timeout.name = 'TimeoutError';
+    controller.abort(timeout);
+    await expect(owner).rejects.toBe(timeout);
+    await vi.advanceTimersByTimeAsync(20);
+    await waiterRejection;
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects waiters with TimeoutError when a timeout-bounded owner fails with TimeoutError', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request, { timeoutMs: 500 });
+    const waiter = sso(request, { timeoutMs: 1_000 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    const waiterRejection = expect(waiter).rejects.toMatchObject({ name: 'TimeoutError' });
+    const timeout = new Error('timed out');
+    timeout.name = 'TimeoutError';
+    pending[0]?.reject(timeout);
+    await expect(owner).rejects.toBe(timeout);
+    await vi.advanceTimersByTimeAsync(20);
+    await waiterRejection;
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not duplicate upstream reads when a timeout-bounded owner stalls past its budget', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request, { timeoutMs: 500 });
+    const waiter = sso(request, { timeoutMs: 2_000 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await waiter).toEqual(retry);
+    expect(inner).toHaveBeenCalledTimes(1);
+    pending[0]?.resolve(ok);
+    expect(await owner).toEqual(ok);
+  });
+
+  it('evicts an abandoned restricted slot once the owner heartbeat stops so later reads recover', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const stalled = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    const earlyWaiter = sso(request, { timeoutMs: 400 });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await earlyWaiter).toEqual(retry);
+    expect(inner).toHaveBeenCalledTimes(1);
+
+    // Advance past the abandonment threshold (the last heartbeat was at 400ms), well before
+    // the maximum in-flight TTL.
+    await vi.advanceTimersByTimeAsync(1_001);
+    const recovery = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(ok);
+    expect(await recovery).toEqual(ok);
+    pending[0]?.resolve(ok);
+    expect(await stalled).toEqual(ok);
+  });
+
+  it('lets a restricted caller take over an abandoned short-budget owner slot', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request, { timeoutMs: 500 });
+    expect(intervalSpy).toHaveBeenCalledTimes(1);
+    const heartbeat = intervalSpy.mock.results[0]!.value;
+    // Simulate workerd cancelling the short-budget owner: its heartbeat timer stops without
+    // running `finally`/`onAbort`, leaving the restricted slot unsettled past its own TTL.
+    clearInterval(heartbeat);
+    intervalSpy.mockRestore();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const first = sso(request, { timeoutMs: 500 });
+    const second = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(ok);
+    expect(await first).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(ok);
+    pending[0]?.resolve(ok);
+    expect(await owner).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes immediate restricted options through unchanged even when the clock ticks', async () => {
+    const optionsSeen: Array<{ signal?: AbortSignal; timeoutMs?: number } | undefined> = [];
+    const inner = vi.fn(
+      async (
+        _request: UtsSsoResolveRequest,
+        options?: { signal?: AbortSignal; timeoutMs?: number }
+      ) => {
+        optionsSeen.push(options);
+        return ok;
+      }
+    );
+    const sso = memoizeSsoAuthority(inner);
+    const options = { timeoutMs: 500 };
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValueOnce(1_000);
+    nowSpy.mockReturnValue(1_001);
+    try {
+      expect(await sso(request, options)).toEqual(ok);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(optionsSeen).toHaveLength(1);
+    expect(optionsSeen[0]).toBe(options);
+  });
+
+  it('lets one restricted waiter take over after a non-timeout abort and clamps its budget', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const optionsSeen: Array<{ signal?: AbortSignal; timeoutMs?: number } | undefined> = [];
+    const inner = vi.fn(
+      (_request: UtsSsoResolveRequest, options?: { signal?: AbortSignal; timeoutMs?: number }) => {
+        optionsSeen.push(options);
+        const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+        pending.push(deferred);
+        options?.signal?.addEventListener('abort', () => deferred.reject(options.signal?.reason), {
+          once: true,
+        });
+        return deferred.promise;
+      }
+    );
+    const sso = memoizeSsoAuthority(inner);
+    const controller = new AbortController();
+    const owner = sso(request, { signal: controller.signal, timeoutMs: 500 });
+    const first = sso(request, { timeoutMs: 500 });
+    const second = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10);
+    const reason = new Error('caller cancelled');
+    controller.abort(reason);
+    await expect(owner).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(optionsSeen[1]?.timeoutMs).toBeGreaterThan(0);
+    expect(optionsSeen[1]?.timeoutMs).toBeLessThanOrEqual(490);
+    pending[1]?.resolve(ok);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await first).toEqual(ok);
+    expect(await second).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
+  it('coalesces restricted replacements after a full-budget slot fails', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const first = sso(request, { timeoutMs: 500 });
+    const second = sso(request, { timeoutMs: 500 });
+    expect(inner).toHaveBeenCalledTimes(1);
+    const failure = new Error('upstream failed');
+    pending[0]?.reject(failure);
+    await expect(owner).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(ok);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(await first).toEqual(ok);
+    expect(await second).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(2);
+  });
+
   it('does not let a slower older read overwrite a newer policy answer after takeover', async () => {
     const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
     const inner = vi.fn(() => {

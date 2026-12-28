@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   KILO2_ERROR_BODY_MAX_LENGTH,
+  KILO_SESSION_ID_PREFIX,
   kilo2EventSchema,
   kilo2MessageSchema,
 } from '@kilocode/session-ingest-contracts';
@@ -64,7 +65,9 @@ const messageSchema = kilo2MessageSchema
     retry: retrySchema.optional(),
   })
   .passthrough();
-const baseDataSchema = z.object({ sessionID: z.string().startsWith('ses_') }).passthrough();
+const baseDataSchema = z
+  .object({ sessionID: z.string().startsWith(KILO_SESSION_ID_PREFIX) })
+  .passthrough();
 const assistantDataSchema = baseDataSchema.extend({
   assistantMessageID: kilo2MessageSchema.shape.id,
 });

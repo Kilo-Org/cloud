@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug moodeela gateway",
       "mappingCustomModel": "Maqaa deployment",
       "addMapping": "Walqabsiisa dabaladhu",
-      "removeMapping": "Walqabsiisa {{number}} haqi"
+      "removeMapping": "Walqabsiisa {{number}} haqi",
+      "kiloCreditsFallback": {
+        "title": "Gara kiriiditii Kilootti deebi'i",
+        "descriptionEnabled": "Gaaffiin furtuu BYOK dhaabbataa, walitti hidhamiinsa ChatGPT miseensotaa yookaan hidhannaa Claude tajaajiluu hin dandeenye (sadarkaan daangeffame, kuwootaa dhumte, yookaan kufe) dhiyeessitoota Kiloo mataa isaatiin itti fufa; kiriiditii Kiloo dhaabbataa irrattis gaafatama.",
+        "descriptionDisabled": "Gaaffiin furtuu BYOK dhaabbataa, walitti hidhamiinsa ChatGPT miseensotaa yookaan hidhannaa Claude tajaajiluu hin dandeenye (sadarkaan daangeffame, kuwootaa dhumte, yookaan kufe) dogoggoraan kufa. Kiriiditii Kiloo dhaabbataa isaaniif gonkumaa hin oolu.",
+        "scopeNote": "Gaaffiin moodeelota karaa BYOK hin qabneef, yookaan furtuu fi walitti hidhamiinsi isaanii addaan cite yookaan guutumaan guutuutti dhaamneef, yeroo hunda kiriiditii Kiloo fayyadama. Moodeelonni ofumaa yeroo hunda gara kiriiditii Kilootti deebi'u.",
+        "readOnly": "Abbootii dhaabbataa fi bulchitoota qofaatu qindaa'ina kana jijjiiruu danda'u.",
+        "loadFailed": "Qindaa'inni kun fe'amuu hin danda'amne."
+      }
     },
     "dataExport": {
       "title": "Daataa kee",
@@ -5068,7 +5076,9 @@
       "largeSandbox": "Saandiboksii guddaa",
       "earlierActivity": "Sochii duraanii",
       "now": "amma",
-      "loadFailed": "Kaffaltiiwwan Compute fe'amuu hin dandeenye."
+      "loadFailed": "Kaffaltiiwwan Compute fe'amuu hin dandeenye.",
+      "noCharge": "Kaffaltiin hin jiru",
+      "additionalUncharged": "Compute dabalataa kaffaltii malee hojjete."
     },
     "preview": {
       "title": "Agarsiisa dursaa bani",
@@ -5682,5 +5692,20 @@
       "disconnectAll": "Hunda walqunnamtii addaan kuti",
       "sessions": "Turtiiwwan SSH"
     }
+  },
+  "support": {
+    "title": "Deeggarsa",
+    "helpDescription": "Gargaarsa barbaachisa, iyyata amalaa qabda, yookiin waliin haasa'uu barbaadda? Imeelii nuuf ergi, nuti siif deebina.",
+    "email": "Imeelii deeggarsaa",
+    "emailAddress": "Nu qunnami {{email}}",
+    "installTitle": "Kilo galchi",
+    "desktop": "Kilo Desktop buufadhu",
+    "desktopSubtitle": "macOS, Windows, fi Linux irratti buufachuuf bilisa.",
+    "vscode": "VS Code ekisteenshinii",
+    "vscodeSubtitle": "Kilo Code ekisteenshinii marketplace irraa galchi.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
+    "cliSubtitle": "Kilo CLI galchi.",
+    "allOptions": "Filannoowwan galchii hunda ilaali"
   }
 }

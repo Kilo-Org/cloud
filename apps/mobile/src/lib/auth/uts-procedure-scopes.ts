@@ -130,12 +130,14 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'kiloPass.resumeCancelledSubscription': KILO_API_UTS_SCOPES.billingWrite,
   'kiloPass.resumePausedSubscription': KILO_API_UTS_SCOPES.billingWrite,
   // kilo-api:byok.read
+  'byok.getKiloCreditsFallback': KILO_API_UTS_SCOPES.byokRead,
   'byok.list': KILO_API_UTS_SCOPES.byokRead,
   'byok.listProviders': KILO_API_UTS_SCOPES.byokRead,
   // kilo-api:byok.write
   'byok.create': KILO_API_UTS_SCOPES.byokWrite,
   'byok.delete': KILO_API_UTS_SCOPES.byokWrite,
   'byok.setEnabled': KILO_API_UTS_SCOPES.byokWrite,
+  'byok.setKiloCreditsFallback': KILO_API_UTS_SCOPES.byokWrite,
   'byok.testApiKey': KILO_API_UTS_SCOPES.byokWrite,
   'byok.update': KILO_API_UTS_SCOPES.byokWrite,
   // kilo-api:cloud-agent.pending-interactions.read
@@ -152,8 +154,11 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.cloudAgentNext.listRepositoryBranches': KILO_API_UTS_SCOPES.hostedRepositoriesRead,
   // kilo-api:cloud-agent.session-history.hydrate
   'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
+  'cloudAgentNext.getSessionToolPartDetail': KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate,
   // kilo-api:cloud-agent.org-session-history.hydrate
   'organizations.cloudAgentNext.getSessionMessagesPage':
+    KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
+  'organizations.cloudAgentNext.getSessionToolPartDetail':
     KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate,
   // kilo-api:cloud-agent.sessions.read
   'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -176,6 +181,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudEnvironments.buildStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.buildStatuses': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'organizations.cloudAgentNext.getSandboxSelectionOptions':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSandboxStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getWorkspaceSnapshotRecovery':
@@ -253,6 +260,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'codeReviews.retrigger': KILO_API_UTS_SCOPES.codeReviewsWrite,
   'organizations.reviewAgent.createManualReviewJob': KILO_API_UTS_SCOPES.codeReviewsWrite,
   'organizations.reviewAgent.patchReviewConfig': KILO_API_UTS_SCOPES.codeReviewsWrite,
+  'organizations.reviewAgent.saveReviewConfig': KILO_API_UTS_SCOPES.codeReviewsWrite,
   'organizations.reviewAgent.toggleReviewAgent': KILO_API_UTS_SCOPES.codeReviewsWrite,
   'personalReviewAgent.createManualReviewJob': KILO_API_UTS_SCOPES.codeReviewsWrite,
   'personalReviewAgent.patchReviewConfig': KILO_API_UTS_SCOPES.codeReviewsWrite,
@@ -277,6 +285,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
   // kilo-api:models.read
   'modelPreferences.get': KILO_API_UTS_SCOPES.modelsRead,
+  'models.byProvider': KILO_API_UTS_SCOPES.modelsRead,
   'models.list': KILO_API_UTS_SCOPES.modelsRead,
   'models.providerNames': KILO_API_UTS_SCOPES.modelsRead,
   // kilo-api:organizations.audit.read
@@ -473,3 +482,16 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'webhookTriggers.invoke': KILO_API_UTS_SCOPES.webhooksWrite,
   'webhookTriggers.update': KILO_API_UTS_SCOPES.webhooksWrite,
 };
+
+/**
+ * Organization procedures that require a signed `org` claim on the forwarded UTS bearer.
+ * Each procedure stays unbatched so its request carries one organization-bound token minted
+ * silently from the primary grant for its validated `organizationId` input.
+ */
+export const MOBILE_UTS_ORG_BOUND_PROCEDURES: ReadonlySet<string> = new Set([
+  'organizations.cloudAgentNext.getSessionMessagesPage',
+  'organizations.cloudAgentNext.getSessionToolPartDetail',
+  'organizations.cloudAgentNext.getSandboxSelectionOptions',
+  'organizations.reviewAgent.saveReviewConfig',
+  'organizations.reviewAgent.patchReviewConfig',
+]);

@@ -317,6 +317,74 @@ describe('operator SQL search_path pins', () => {
     );
   });
 
+  it('setup-lease-issuer-app.sql classifies tables from one relation snapshot before granting', () => {
+    const sql = readFileSync(join(serviceRoot, 'sql', 'setup-lease-issuer-app.sql'), 'utf8');
+    const start = sql.indexOf('CREATE OR REPLACE FUNCTION kilo_mig_lease.create_operator_lease(');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = sql.indexOf('$$;', start);
+    expect(end).toBeGreaterThan(start);
+    const body = sql.slice(start, end);
+
+    const arrayMatch = /excluded_tables\s+constant\s+text\[\]\s*:=\s*ARRAY\[([\s\S]*?)\]/i.exec(
+      body
+    );
+    expect(arrayMatch).not.toBeNull();
+    const excluded = [...(arrayMatch?.[1] ?? '').matchAll(/'([^']+)'/g)].map(match => match[1]);
+    expect(new Set(excluded).size).toBe(excluded.length);
+
+    const prefixMatch = /protected_prefixes\s+constant\s+text\[\]\s*:=\s*ARRAY\[([\s\S]*?)\]/i.exec(
+      body
+    );
+    expect(prefixMatch).not.toBeNull();
+    const prefixes = [...(prefixMatch?.[1] ?? '').matchAll(/'([^']+)'/g)].map(match => match[1]);
+    expect(prefixes).toEqual(
+      expect.arrayContaining(['web_browser_', 'web_session_', 'play_integrity_'])
+    );
+
+    const protectedSql = readFileSync(
+      join(serviceRoot, 'sql', 'browser-acl/browser-protected-relations.sql'),
+      'utf8'
+    );
+    const protectedRelations = [...protectedSql.matchAll(/\('public',\s*'([^']+)'\)/g)].map(
+      match => match[1]
+    );
+    const protectedTables = protectedRelations.filter(name => name !== 'microdollar_usage_view');
+    expect(protectedTables.length).toBeGreaterThanOrEqual(5);
+    expect(excluded).toEqual(
+      expect.arrayContaining([...protectedTables, 'uts_guided_subject_reservations'])
+    );
+
+    const snapshotAt = body.indexOf('INTO grant_tables, unclassified');
+    const createRoleAt = body.indexOf('CREATE ROLE %I NOLOGIN');
+    const snapshotStart = body.lastIndexOf('\n  SELECT\n', snapshotAt);
+    const snapshotEnd = body.indexOf('CREATE ROLE %I NOLOGIN', snapshotAt);
+    expect(snapshotAt).toBeGreaterThanOrEqual(0);
+    expect(createRoleAt).toBeGreaterThan(snapshotAt);
+    expect(snapshotStart).toBeGreaterThanOrEqual(0);
+    expect(snapshotEnd).toBeGreaterThan(snapshotAt);
+    const snapshot = body.slice(snapshotStart, snapshotEnd);
+    expect(snapshot).toContain('pg_catalog.array_agg(t.oid ORDER BY t.oid)');
+    expect(snapshot).toContain('ARRAY[]::oid[]');
+    expect(snapshot).toContain('FROM pg_catalog.pg_class c');
+    expect(snapshot).toContain("c.relkind IN ('r', 'p')");
+    expect(snapshot).toContain('t.relname::text <> ALL (excluded_tables)');
+    expect(snapshot).toContain('pg_catalog.unnest(protected_prefixes)');
+    expect(snapshot).toContain('pg_catalog.starts_with(c.relname::text, p.prefix)');
+    expect(snapshot).toMatch(/IF\s+unclassified\s+IS\s+NOT\s+NULL\s+THEN/);
+
+    const loopAt = body.indexOf('FOREACH table_oid IN ARRAY grant_tables LOOP');
+    expect(loopAt).toBeGreaterThanOrEqual(0);
+    const loopEnd = body.indexOf('END LOOP', loopAt);
+    expect(loopEnd).toBeGreaterThan(loopAt);
+    const grantLoop = body.slice(loopAt, loopEnd);
+    expect(grantLoop).toContain('WHERE c.oid = table_oid');
+    expect(grantLoop).toContain('LOCK TABLE %I.%I IN ACCESS SHARE MODE');
+    expect(grantLoop).toContain('pg_catalog.starts_with(table_name, p.prefix)');
+    expect(grantLoop).toMatch(/RAISE\s+EXCEPTION\s+'unclassified protected table/);
+    expect(grantLoop).toContain('GRANT SELECT ON TABLE %I.%I TO %I');
+    expect(grantLoop).toContain('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO %I');
+  });
+
   it.each([
     'harden-runtime-db-roles.sql',
     'setup-internal-read-proxy.sql',

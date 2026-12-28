@@ -61,6 +61,16 @@ vars:
     production: '1'
     targets:
       - github:repo
+  CI_DEPLOY_GATE:
+    description: Full-inventory deploy gate mode for CI selection ('off' disables; 'shadow' computes and prints the full inventory only; 'enforce' and 'hold' are reserved).
+    production: 'shadow'
+    targets:
+      - github:repo
+  CI_EXECUTION_RECORDS:
+    description: Emit bounded per-file CI execution records to job logs ('0' disables).
+    production: '1'
+    targets:
+      - github:repo
   CLOUD_AGENT_RUNTIME_ACCOUNT_ID:
     description: Cloudflare account ID hosting the Cloud Agent runtime bucket.
     production: e115e769bcdd4c3d66af59d3332cb394
@@ -168,11 +178,6 @@ vars:
   KWF_WARM_RUNNER_LABEL:
     description: Warm 16-vCPU scale set runner label for merge_group and main CI jobs.
     production: kwf-ss-warm-16vcpu
-    targets:
-      - github:repo
-  KILO_MOBILE_SKIP_NATIVE_ASSETS:
-    description: Skip llama.rn and react-native-enriched-markdown native asset downloads in Linux mobile check jobs ('0' disables).
-    production: '1'
     targets:
       - github:repo
   PROXY_BASELINE_ORIGIN:

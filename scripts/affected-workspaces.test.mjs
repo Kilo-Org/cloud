@@ -10,6 +10,7 @@ import {
   EXTRA_TEST_INPUTS,
   LINT_GROUPS,
   expandWorkspacePattern,
+  fullSelection,
   isModuleSpecifier,
   isNeutral,
   lintGroupForWorkspace,
@@ -20,6 +21,21 @@ import {
   selectGroups,
   workspaceDirectories,
 } from './affected-workspaces.mjs';
+
+test('fullSelection selects every workspace and keeps the real base', () => {
+  const result = fullSelection({
+    base: 'c'.repeat(40),
+    items: [
+      { name: 'b-pkg', dir: 'packages/b', manifest: {} },
+      { name: 'a-pkg', dir: 'apps/a', manifest: {} },
+    ],
+  });
+  assert.equal(result.base, 'c'.repeat(40));
+  assert.equal(result.full, true);
+  assert.deepEqual(result.full_checks, ['lint', 'typecheck']);
+  assert.deepEqual(result.dirs, ['apps/a', 'packages/b']);
+  assert.deepEqual(result.packages, ['a-pkg', 'b-pkg']);
+});
 
 const workspace = (name, dir, dependencies = {}, scripts = { test: 'vitest run' }) => ({
   name,

@@ -661,6 +661,26 @@ function reservedScriptTagViolation(
 }
 
 /**
+ * The pre-consolidation grant that still declared the account-wide Workers Scripts Write group
+ * next to `scriptTags`. Scoped mints already replaced that group with the per-Worker role, so
+ * tokens minted before the declaration was dropped carry the same Cloudflare policies as tokens
+ * minted after it; grandfathering this grant's fingerprint keeps an in-flight deploy alive across
+ * rollout without accepting any narrower grant.
+ */
+function legacyScopedScriptsWriteGrant(
+  grant: CloudflareDeployGrant,
+  pins: CloudflareDeployPins
+): CloudflareDeployGrant | undefined {
+  if (grant.scriptTags === undefined) return undefined;
+  if (grant.permissionGroups.some(group => group.id === pins.scriptsWriteGroupId)) return undefined;
+  const group = pins.allowedGroups.find(
+    candidate => candidate.id === pins.scriptsWriteGroupId && candidate.scope === 'account'
+  );
+  if (group === undefined) return undefined;
+  return { ...grant, permissionGroups: [...grant.permissionGroups, group] };
+}
+
+/**
  * Canonical source of a minted token's full privilege fingerprint: the shared grant coverage plus
  * the account, the resolved script-tag selection and the canonical `deployTokenPolicies` output
  * for that scope (which carries the selected Worker role id and the
@@ -1479,6 +1499,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         coverageHash?: string;
         fingerprints: Map<string, string>;
         legacyFingerprints: Map<string, string>;
+        legacyScriptsWriteFingerprints: Map<string, string | null>;
       }
     >();
     for (const row of rows) {
@@ -1492,6 +1513,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           policy,
           fingerprints: new Map(),
           legacyFingerprints: new Map(),
+          legacyScriptsWriteFingerprints: new Map(),
         };
         grants.set(row.workload, live);
       }
@@ -1574,7 +1596,31 @@ export class DeployTokenDO extends DurableObject<Env> {
           if (live.coverageHash === undefined) {
             live.coverageHash = await sha256Base64Url(deployGrantCoverageSource(grant));
           }
-          fingerprintMatches = stored === legacyFingerprint || stored === live.coverageHash;
+          // A scoped token minted while `permissionGroups` still listed the account-wide
+          // Workers Scripts Write group keeps the same Cloudflare policies once that unused
+          // declaration is dropped; accept its prior fingerprint for the rollout.
+          let legacyScriptsWriteFingerprint =
+            live.legacyScriptsWriteFingerprints.get(fingerprintKey);
+          if (legacyScriptsWriteFingerprint === undefined) {
+            const legacyGrant = legacyScopedScriptsWriteGrant(grant, pins);
+            legacyScriptsWriteFingerprint =
+              legacyGrant === undefined
+                ? null
+                : await sha256Base64Url(
+                    deployGrantFingerprintSource(
+                      legacyGrant,
+                      this.#config.cloudflareDeployAccountId,
+                      pins,
+                      rowTags,
+                      rowScript
+                    )
+                  );
+            live.legacyScriptsWriteFingerprints.set(fingerprintKey, legacyScriptsWriteFingerprint);
+          }
+          fingerprintMatches =
+            stored === legacyFingerprint ||
+            stored === live.coverageHash ||
+            (legacyScriptsWriteFingerprint !== null && stored === legacyScriptsWriteFingerprint);
         }
       }
       // A live token minted before a tag was reserved (or under a grant the loader would now

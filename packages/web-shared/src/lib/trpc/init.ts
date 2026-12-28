@@ -625,6 +625,12 @@ export type TRPCMeta = {
   adminAudit?: AdminAuditSpec;
   uts?: KiloApiUtsScope;
   utsAlternate?: KiloApiUtsScope;
+  /**
+   * Narrows the UTS scope's admitted client ids for this procedure only. The receiver
+   * policy intersects it with the scope registry entry, so it can refuse a client the
+   * scope otherwise admits but can never admit one the scope refuses.
+   */
+  utsClients?: readonly string[];
   /** The procedure compares its input organization with the verified token before access. */
   utsOrganizationBound?: true;
   /**

@@ -214,10 +214,19 @@ export function kiloApiUtsProcedurePolicy(
   // The CLI keeps organizations.write only so its stored grants refresh: the Web procedures that
   // declare it are mobile and web organization management, which the CLI never calls through a
   // Web tRPC route. Its guardrail report is the REST route's own scope.
-  const allowedClients =
+  let allowedClients =
     scope === KILO_API_UTS_SCOPES.organizationsWrite
       ? entry.allowedClients.filter(client => client !== KILO_CLI_CLIENT_ID)
       : entry.allowedClients;
+  // A procedure can narrow its scope's clients (`utsClients`): every call in the request
+  // must admit the token's client, so a mixed batch takes the intersection and a client
+  // any one procedure refuses is refused for the whole request, before any handler runs.
+  for (const { path } of info?.calls ?? []) {
+    const clients = procedureMeta(path)?.utsClients;
+    if (clients !== undefined) {
+      allowedClients = allowedClients.filter(client => clients.includes(client));
+    }
+  }
   return {
     scope,
     allowedClients,

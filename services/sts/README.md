@@ -868,8 +868,7 @@ Webhook Agent Ingest posts the same way (`postMessageAsUser`), and KiloClaw call
 
 The `kilo-mcp` policy is live: `services/kilo-mcp/wrangler.jsonc` binds `STS` as caller `kilo-mcp`
 in production only, for the RFC 8693 broker exchange at UTS, and it reads no secret over the
-binding. `KILO_MCP_AUTHORIZATION_SERVER=uts` selects the exchange, and the `dev` block binds no
-STS.
+binding. The `dev` block binds no STS.
 
 These grants each serve one receiver that accepts the scope from exactly these workloads:
 `web:usage.record` from `usage-ingest` (the web app's usage record routes),

@@ -299,8 +299,6 @@ export async function postSecurityWorkerJson(params: {
         variable,
         label,
         request: params.scope,
-        // Unreachable: both Security Workers admit only STS and have no legacy arm.
-        legacyHeaders: async () => ({}),
       }),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
     );

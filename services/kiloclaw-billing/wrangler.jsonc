@@ -62,9 +62,9 @@
       "service": "kiloclaw",
       "environment": "production",
     },
-    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
-    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kiloclaw-billing.yaml grants INTERNAL_API_SECRET.
+    // STS mints the scoped web and KiloClaw tokens over the account-internal binding. `props.caller`
+    // is what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // kiloclaw-billing.yaml grants those scopes.
     {
       "binding": "STS",
       "service": "sts",

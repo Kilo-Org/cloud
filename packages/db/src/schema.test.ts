@@ -1470,6 +1470,102 @@ it('migration 0610 adds a retry-safe concurrent covering index for manifest aggr
   }
 });
 
+const EARLY_FRAUD_WARNING_CASES_ORDER_INDEX = 'IDX_stripe_early_fraud_warning_cases_warning_order';
+
+it('migration 0611 adds a retry-safe concurrent ordering index for early fraud warning cases', () => {
+  expect(EARLY_FRAUD_WARNING_CASES_ORDER_INDEX.length).toBeLessThanOrEqual(63);
+
+  const migration = fs.readFileSync(
+    path.join(
+      __dirname,
+      'migrations/0611_stripe_early_fraud_warning_cases_warning_order_index.sql'
+    ),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${EARLY_FRAUD_WARNING_CASES_ORDER_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${EARLY_FRAUD_WARNING_CASES_ORDER_INDEX}" ON "stripe_early_fraud_warning_cases" USING btree ("warning_created_at" DESC NULLS LAST,"created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.stripe_early_fraud_warning_cases);
+  const index = tableConfig.indexes.find(
+    candidate => candidate.config.name === EARLY_FRAUD_WARNING_CASES_ORDER_INDEX
+  );
+  expect(index).toBeDefined();
+  if (!index) throw new Error('missing early fraud warning cases ordering index');
+  expect(index.config.concurrently).toBe(true);
+  expect(index.config.unique).toBe(false);
+  const warningsColumns = index.config.columns.map(column => {
+    const name = (column as { name?: unknown }).name;
+    const indexConfig = (column as { indexConfig?: { order?: string; nulls?: string } })
+      .indexConfig;
+    const expression =
+      typeof name === 'string'
+        ? name
+        : dialect
+            .sqlToQuery(column as SQL)
+            .sql.replaceAll('"stripe_early_fraud_warning_cases".', '');
+    return {
+      expression,
+      order: indexConfig?.order ?? 'asc',
+      nulls: indexConfig?.nulls ?? 'last',
+    };
+  });
+  expect(warningsColumns).toEqual([
+    { expression: '"warning_created_at" DESC NULLS LAST', order: 'asc', nulls: 'last' },
+    { expression: 'created_at', order: 'desc', nulls: 'first' },
+    { expression: 'id', order: 'desc', nulls: 'first' },
+  ]);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0611_stripe_early_fraud_warning_cases_warning_order_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(611);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0610_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0611_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const warningIndexes = currentSnapshot.tables['public.stripe_early_fraud_warning_cases']?.indexes;
+  expect(warningIndexes[EARLY_FRAUD_WARNING_CASES_ORDER_INDEX]).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    columns: [
+      {
+        expression: '"warning_created_at" DESC NULLS LAST',
+        isExpression: true,
+        asc: true,
+        nulls: 'last',
+      },
+      { expression: 'created_at', isExpression: false, asc: false, nulls: 'first' },
+      { expression: 'id', isExpression: false, asc: false, nulls: 'first' },
+    ],
+  });
+  expect(warningIndexes['IDX_stripe_early_fraud_warning_cases_status_created_at']).toBeDefined();
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

@@ -144,4 +144,31 @@ describe('admin early fraud warnings list', () => {
     expect(thirdPage.rows[0]?.stripeEarlyFraudWarningId).toBe('issfr_missing_warning_time');
     expect(thirdPage.rows[0]?.warningCreatedAt).toBeNull();
   });
+
+  it('reports the total case count for out-of-range pages without returning rows', async () => {
+    await db.insert(stripe_early_fraud_warning_cases).values([
+      {
+        stripe_early_fraud_warning_id: 'issfr_out_of_range_1',
+        stripe_event_id: 'evt_out_of_range_1',
+        owner_classification: StripeEarlyFraudWarningOwnerClassification.Unmatched,
+        status: StripeEarlyFraudWarningCaseStatus.ReviewRequired,
+        reason: 'No canonical customer owner matched; manual review required',
+        warning_created_at: '2026-05-26T00:00:00.000Z',
+      },
+      {
+        stripe_early_fraud_warning_id: 'issfr_out_of_range_2',
+        stripe_event_id: 'evt_out_of_range_2',
+        owner_classification: StripeEarlyFraudWarningOwnerClassification.Unmatched,
+        status: StripeEarlyFraudWarningCaseStatus.ReviewRequired,
+        reason: 'No canonical customer owner matched; manual review required',
+        warning_created_at: '2026-05-27T00:00:00.000Z',
+      },
+    ]);
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.earlyFraudWarnings.list({ page: 3, limit: 25 });
+
+    expect(result.rows).toEqual([]);
+    expect(result.pagination).toEqual({ page: 3, limit: 25, total: 2, totalPages: 1 });
+  });
 });

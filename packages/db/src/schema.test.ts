@@ -941,6 +941,105 @@ it('migration 0595 adds a retry-safe concurrent urgent due index for the authori
   });
 });
 
+it('migration 0599 adds a retry-safe concurrent organization membership role index', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0599_organization_memberships_org_role_user_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    'DROP INDEX CONCURRENTLY IF EXISTS "IDX_organization_memberships_org_role_user";',
+    'CREATE INDEX CONCURRENTLY "IDX_organization_memberships_org_role_user" ON "organization_memberships" USING btree ("organization_id","role","kilo_user_id");',
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const tableConfig = getTableConfig(schema.organization_memberships);
+  const indexes = new Map(
+    tableConfig.indexes.map(index => [
+      index.config.name,
+      {
+        columns: index.config.columns.map(column => {
+          const name = (column as { name?: unknown }).name;
+          return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+        }),
+        unique: index.config.unique,
+        concurrently: index.config.concurrently,
+      },
+    ])
+  );
+  // Existing membership indexes and the organization/user uniqueness constraint remain intact.
+  expect(indexes.get('IDX_organization_memberships_org_id')).toEqual({
+    columns: ['organization_id'],
+    unique: false,
+    concurrently: undefined,
+  });
+  expect(indexes.get('IDX_organization_memberships_user_id')).toEqual({
+    columns: ['kilo_user_id'],
+    unique: false,
+    concurrently: undefined,
+  });
+  expect(indexes.get('IDX_organization_memberships_org_role_user')).toEqual({
+    columns: ['organization_id', 'role', 'kilo_user_id'],
+    unique: false,
+    concurrently: true,
+  });
+  expect(tableConfig.uniqueConstraints.map(constraint => constraint.name)).toContain(
+    'UQ_organization_memberships_org_user'
+  );
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0599_organization_memberships_org_role_user_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(599);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0598_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0599_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<
+      string,
+      {
+        indexes: Record<string, unknown>;
+        uniqueConstraints?: Record<string, unknown>;
+      }
+    >;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const memberships = currentSnapshot.tables['public.organization_memberships'];
+  expect(memberships?.indexes['IDX_organization_memberships_org_id']).toBeDefined();
+  expect(memberships?.indexes['IDX_organization_memberships_user_id']).toBeDefined();
+  expect(memberships?.uniqueConstraints?.['UQ_organization_memberships_org_user']).toBeDefined();
+  expect(memberships?.indexes['IDX_organization_memberships_org_role_user']).toEqual({
+    name: 'IDX_organization_memberships_org_role_user',
+    columns: [
+      { expression: 'organization_id', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'role', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+    ],
+    isUnique: false,
+    concurrently: true,
+    method: 'btree',
+    with: {},
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

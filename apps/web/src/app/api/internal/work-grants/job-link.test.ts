@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -784,4 +784,64 @@ it('rejects cross-owner agent configs for personal findings and reviews', async 
   }
   expect(await activeFinding(findingLink)).toBe(true);
   expect(await activeReview(reviewLink)).toBe(true);
+});
+
+it('admits runtime subjects only for the oldest unblocked owner with member fallback', async () => {
+  const findingLink = {
+    root,
+    grant_id: grantId,
+    org,
+    target: `finding:${findingId}:${createHash('sha256').update(claimToken).digest('hex')}`,
+    scope: 'cloud-agent-next:security-analysis.control',
+  };
+  const runtimeFor = (subject: string) => ({
+    source: {
+      scope: 'cloud-agent-next:security-analysis.control' as const,
+      grantId,
+      rootGrantId: randomUUID(),
+      organizationId: org,
+      subject,
+      target: findingLink.target as `finding:${string}:${string}`,
+    },
+    cloudAgentSessionId: `workspace_${randomUUID()}` as `workspace_${string}`,
+    phase: 'lease' as const,
+  });
+  const olderOwner = await insertTestUser({ created_at: '2022-01-01T00:00:00Z' });
+  const newerOwner = await insertTestUser({ created_at: '2023-01-01T00:00:00Z' });
+  const oldestMember = await insertTestUser({ created_at: '2021-01-01T00:00:00Z' });
+  const addedUserIds = [olderOwner.id, newerOwner.id, oldestMember.id];
+  await db.insert(organization_memberships).values([
+    { organization_id: org, kilo_user_id: olderOwner.id, role: 'owner' },
+    { organization_id: org, kilo_user_id: newerOwner.id, role: 'owner' },
+    { organization_id: org, kilo_user_id: oldestMember.id, role: 'member' },
+  ]);
+
+  try {
+    expect(await activeFinding(findingLink, runtimeFor(olderOwner.id))).toBe(true);
+    expect(await activeFinding(findingLink, runtimeFor(newerOwner.id))).toBe(false);
+    expect(await activeFinding(findingLink, runtimeFor(oldestMember.id))).toBe(false);
+    expect(await activeFinding(findingLink, runtimeFor(userId))).toBe(false);
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: '2024-01-01T00:00:00Z' })
+      .where(inArray(kilocode_users.id, [olderOwner.id, newerOwner.id, userId]));
+    expect(await activeFinding(findingLink, runtimeFor(oldestMember.id))).toBe(true);
+    expect(await activeFinding(findingLink, runtimeFor(olderOwner.id))).toBe(false);
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: '2024-01-01T00:00:00Z' })
+      .where(eq(kilocode_users.id, oldestMember.id));
+    expect(await activeFinding(findingLink, runtimeFor(oldestMember.id))).toBe(false);
+  } finally {
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: null })
+      .where(inArray(kilocode_users.id, [olderOwner.id, newerOwner.id, userId, oldestMember.id]));
+    await db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.kilo_user_id, addedUserIds));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, addedUserIds));
+  }
 });

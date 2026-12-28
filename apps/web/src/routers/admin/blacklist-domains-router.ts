@@ -223,7 +223,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
   }),
 
   suspicious: adminProcedure.input(SuspiciousDomainsInputSchema).query(async ({ input }) => {
-    const normalizedBlacklist = await listBlacklistedDomains(readDb);
+    const normalizedBlacklist = canonicalBlacklistDomains(await listBlacklistedDomains(readDb));
     const hideLegitimateProviders = input?.hideLegitimateProviders ?? true;
 
     const blockedCountExpr = sql<number>`count(*) FILTER (WHERE ${kilocode_users.blocked_reason} IS NOT NULL)`;
@@ -269,10 +269,23 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
 // directly on a domain string (e.g. the value stored in email_domain). A
 // blacklist entry matches a domain when the domain equals it or is a
 // subdomain of it.
-export function isDomainOnBlacklist(domain: string, normalizedBlacklist: string[]): boolean {
-  const lower = canonicalizeEmailDomain(domain.toLowerCase());
-  return normalizedBlacklist.some(entry => {
-    const canonicalEntry = canonicalizeEmailDomain(entry.toLowerCase());
-    return lower === canonicalEntry || lower.endsWith('.' + canonicalEntry);
-  });
+export function canonicalBlacklistDomains(domains: readonly string[]): Set<string> {
+  return new Set(domains.map(domain => canonicalizeEmailDomain(domain.toLowerCase())));
+}
+
+export function isDomainOnBlacklist(
+  domain: string,
+  normalizedBlacklist: Set<string> | readonly string[]
+): boolean {
+  const blacklist =
+    normalizedBlacklist instanceof Set
+      ? normalizedBlacklist
+      : canonicalBlacklistDomains(normalizedBlacklist);
+  const canonical = canonicalizeEmailDomain(domain.toLowerCase());
+  if (canonical.length === 0) return false;
+  const labels = canonical.split('.');
+  for (let index = 0; index < labels.length; index++) {
+    if (blacklist.has(labels.slice(index).join('.'))) return true;
+  }
+  return false;
 }

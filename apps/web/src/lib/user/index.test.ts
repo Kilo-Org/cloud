@@ -751,6 +751,30 @@ describe('User', () => {
       ).resolves.toEqual(new Map([['normalized-conflict@example.com', true]]));
     });
 
+    it('matches IDN accounts and providers across domain spellings', async () => {
+      const account = await insertTestUser({
+        google_user_email: 'idn-owner@xn--mnchen-3ya.example',
+        normalized_email: 'idn-owner@münchen.example',
+      });
+      const other = await insertTestUser();
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: other.id,
+        provider: 'github',
+        provider_account_id: `github-${other.id}`,
+        email: 'linked-idn@münchen.example',
+        avatar_url: '',
+        hosted_domain: null,
+      });
+
+      await expect(getAllUserProviders('idn-owner@xn--mnchen-3ya.example')).resolves.toMatchObject({
+        kind: 'found',
+        user: { kiloUserId: account.id },
+      });
+      await expect(
+        getCrossAccountEmailConflicts(['linked-idn@xn--mnchen-3ya.example'], account.id)
+      ).resolves.toEqual(new Map([['linked-idn@xn--mnchen-3ya.example', true]]));
+    });
+
     it('returns null for an email that is not linked to an account', async () => {
       await expect(getAllUserProviders('no-match@example.com')).resolves.toEqual({
         kind: 'not_found',

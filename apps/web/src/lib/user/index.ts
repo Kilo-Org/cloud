@@ -286,7 +286,7 @@ import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { recordSignInMethodChange } from '@/lib/auth/sign-in-method-change';
 import {
-  authAuditEmailHash,
+  authAuditEmailHashes,
   authAuditRequestFromCurrentRequest,
   recordAuthEvent,
 } from '@/lib/auth/auth-audit';
@@ -308,7 +308,9 @@ import {
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
+  lowerEmailVariants,
   normalizeEmail,
+  normalizeEmailVariants,
 } from '@kilocode/web-shared/lib/email-address';
 import { NORMALIZED_EMAIL_CODE_PURPOSES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
@@ -2290,16 +2292,20 @@ const normalizeEmailTrimChars =
 function buildNormalizedEmailTargets(emails: readonly (string | null | undefined)[]) {
   const addresses = new Set<string>();
   for (const email of emails) {
-    if (typeof email === 'string') addresses.add(normalizeEmail(email));
+    if (typeof email === 'string') {
+      for (const variant of normalizeEmailVariants(email)) addresses.add(variant);
+    }
   }
   return [...addresses];
 }
 
 /**
- * The SQL equivalent of `normalizeEmail`. Account erasure compares against it
- * in the DELETE predicates themselves, so rows committed before the delete
- * statement are matched at delete-statement time instead of against an earlier
- * snapshot of candidate ids.
+ * The SQL equivalent of the legacy domain-preserving `normalizeEmail`. Account
+ * erasure compares against it in the DELETE predicates themselves, so rows
+ * committed before the delete statement are matched at delete-statement time
+ * instead of against an earlier snapshot of candidate ids. Targets include
+ * both the canonical and legacy domain spellings, so invitations and outbox
+ * rows written with either spelling match.
  */
 function normalizedEmailSql(address: SQLWrapper): SQL {
   const trimmed = sql`lower(btrim(${address}, ${normalizeEmailTrimChars}))`;
@@ -2725,6 +2731,11 @@ export async function anonymizeCloudUserData(
       )
     );
   await tx.delete(referral_codes).where(eq(referral_codes.kilo_user_id, userId));
+  // Invitations and their outbox rows are matched through the same
+  // normalized-email equivalence the platform uses for identity: casing, `+`
+  // tags, Gmail dots, googlemail.com, both domain spellings, and the account's
+  // stored `normalized_email` are all spellings of one address.
+  const accountEmailTargets = buildNormalizedEmailTargets([originalEmail, user.normalized_email]);
   await tx.delete(magic_link_tokens).where(eq(magic_link_tokens.email, originalEmail));
   // Sign-in method change and data export download codes are stored under the
   // normalized address. Only those purposes go: another account can own a
@@ -2733,7 +2744,7 @@ export async function anonymizeCloudUserData(
     .delete(magic_link_tokens)
     .where(
       and(
-        eq(magic_link_tokens.email, normalizeEmail(originalEmail)),
+        inArray(magic_link_tokens.email, accountEmailTargets),
         inArray(magic_link_tokens.purpose, [...NORMALIZED_EMAIL_CODE_PURPOSES])
       )
     );
@@ -2768,13 +2779,8 @@ export async function anonymizeCloudUserData(
     .update(organization_recommendation_dismissals)
     .set({ dismissed_by_user_id: null })
     .where(eq(organization_recommendation_dismissals.dismissed_by_user_id, userId));
-  // Invitations and their outbox rows are matched through the same
-  // normalized-email equivalence the platform uses for identity: casing, `+`
-  // tags, Gmail dots, googlemail.com and the account's stored
-  // `normalized_email` are all spellings of one address. Both DELETEs evaluate
-  // the predicate at delete-statement time, so a row committed after an
-  // earlier read cannot survive erasure.
-  const accountEmailTargets = buildNormalizedEmailTargets([originalEmail, user.normalized_email]);
+  // Both DELETEs evaluate the predicate at delete-statement time, so a row
+  // committed after an earlier read cannot survive erasure.
   const matchesAccountEmail = (address: SQLWrapper): SQL =>
     normalizedEmailCondition(address, accountEmailTargets);
   const accountInvitationCondition = or(
@@ -3578,11 +3584,13 @@ export async function anonymizeCloudUserData(
     ...new Set(
       (
         await Promise.all(
-          [originalEmail, ...providerEmails.map(row => row.email)].map(email =>
-            authAuditEmailHash(email)
-          )
+          [
+            originalEmail,
+            ...(user.normalized_email ? [user.normalized_email] : []),
+            ...providerEmails.map(row => row.email),
+          ].map(email => authAuditEmailHashes(email))
         )
-      ).flatMap(hash => hash ?? [])
+      ).flat()
     ),
   ];
   if (emailHashes.length > 0) {
@@ -3946,7 +3954,6 @@ const emailAccountCandidateColumns = {
 };
 
 async function getEmailAccountCandidates(email: string) {
-  const lowerEmail = email.toLowerCase().trim();
   // Keep the legacy null-column fallback used by findUserByNormalizedEmail,
   // but always resolve it alongside the exact linked-provider source. Looking
   // at two candidates from each source is enough to identify ambiguity.
@@ -3954,7 +3961,7 @@ async function getEmailAccountCandidates(email: string) {
     db
       .selectDistinct({ kilo_user_id: user_auth_provider.kilo_user_id })
       .from(user_auth_provider)
-      .where(eq(sql`lower(${user_auth_provider.email})`, lowerEmail))
+      .where(inArray(sql`lower(${user_auth_provider.email})`, lowerEmailVariants(email)))
       .limit(2),
     db
       .select(emailAccountCandidateColumns)
@@ -3978,14 +3985,14 @@ export async function getCrossAccountEmailConflicts(
   const uniqueEmails = [...new Set(emails)];
   if (uniqueEmails.length === 0) return new Map();
 
-  const lowerEmails = [...new Set(uniqueEmails.map(email => email.toLowerCase().trim()))];
+  const rawEmails = [...new Set(uniqueEmails.flatMap(lowerEmailVariants))];
   const [linkedProviderMatches, primaryEmailMatches] = await Promise.all([
     database
       .select({ email: user_auth_provider.email })
       .from(user_auth_provider)
       .where(
         and(
-          inArray(sql`lower(${user_auth_provider.email})`, lowerEmails),
+          inArray(sql`lower(${user_auth_provider.email})`, rawEmails),
           ne(user_auth_provider.kilo_user_id, currentUserId)
         )
       ),
@@ -4000,14 +4007,14 @@ export async function getCrossAccountEmailConflicts(
 
   return new Map(
     uniqueEmails.map(email => {
-      const lowerEmail = email.toLowerCase().trim();
-      const normalizedEmail = normalizeEmail(email);
+      const rawVariants = new Set(lowerEmailVariants(email));
+      const normalizedVariants = new Set(normalizeEmailVariants(email));
       const hasConflict =
-        linkedProviderMatches.some(match => match.email.toLowerCase() === lowerEmail) ||
+        linkedProviderMatches.some(match => rawVariants.has(match.email.toLowerCase())) ||
         primaryEmailMatches.some(match =>
           match.normalizedEmail
-            ? match.normalizedEmail === normalizedEmail
-            : match.primaryEmail.toLowerCase() === lowerEmail
+            ? normalizedVariants.has(match.normalizedEmail)
+            : rawVariants.has(match.primaryEmail.toLowerCase())
         );
       return [email, hasConflict];
     })

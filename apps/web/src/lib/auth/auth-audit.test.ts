@@ -14,6 +14,7 @@ import {
   auditAuthProcedure,
   auditAuthRoute,
   authAuditEmailHash,
+  authAuditEmailHashes,
   authAuditIpHash,
   markAuthAuditLockout,
   recordAuthEvent,
@@ -48,6 +49,19 @@ describe('authAuditEmailHash', () => {
       .digest('base64url');
 
     expect(await authAuditEmailHash('  Someone+tag@Example.com ')).toBe(expected);
+  });
+
+  test('hashes canonical and legacy domain spellings for stored-row matching', async () => {
+    const canonical = createHmac('sha256', 'test-only-non-secret')
+      .update('auth-audit-email:v1:someone@xn--mnchen-3ya.example')
+      .digest('base64url');
+    const legacy = createHmac('sha256', 'test-only-non-secret')
+      .update('auth-audit-email:v1:someone@münchen.example')
+      .digest('base64url');
+
+    expect(new Set(await authAuditEmailHashes('Someone+tag@MÜNCHEN.example'))).toEqual(
+      new Set([canonical, legacy])
+    );
   });
 
   test('makes no hash, and stores none, when the key is empty, reporting that once', async () => {

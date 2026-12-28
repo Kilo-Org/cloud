@@ -1255,6 +1255,36 @@ describe('Organizations', () => {
       expect(result.success).toBe(false);
     });
 
+    test('matches an IDN invitation across domain spellings and legacy normalization', async () => {
+      const owner = await insertTestUser();
+      const member = await insertTestUser({
+        google_user_email: 'idn-member-current@xn--mnchen-3ya.example',
+        normalized_email: 'idn-member-invited@münchen.example',
+      });
+      const organization = await createOrganization('IDN SSO Org', owner.id);
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: 'xn--mnchen-3ya.example',
+      });
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'idn-member-invited@münchen.example',
+        'admin'
+      );
+
+      expect(
+        await addSsoUserToOrganization(organization.id, member.id, {
+          invitationToken: invitation.token,
+        })
+      ).toBe(false);
+      const result = await acceptOrganizationInvite(member.id, invitation.token, {
+        provider: 'workos',
+        ssoSourceOrganizationId: organization.id,
+      });
+      expect(result.success).toBe(true);
+    });
+
     test('matches invitation email using the same normalization as acceptance', async () => {
       const owner = await insertTestUser();
       const member = await insertTestUser({ google_user_email: 'jit-alias+tag@example.com' });

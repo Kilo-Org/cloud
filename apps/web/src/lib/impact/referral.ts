@@ -36,6 +36,7 @@ import {
   resolveImpactReferralProduct,
 } from '@kilocode/db/schema-types';
 import { and, eq, sql } from 'drizzle-orm';
+import { normalizeEmailVariants } from '@kilocode/web-shared/lib/email-address';
 
 type DatabaseClient = typeof db | DrizzleTransaction;
 
@@ -590,12 +591,14 @@ export async function createDeletedUserEmailTombstone(params: {
     return;
   }
 
+  const hashes = new Set([
+    hashNormalizedEmailForDeletionTombstone(params.normalizedEmail),
+    ...normalizeEmailVariants(params.normalizedEmail).map(hashNormalizedEmailForDeletionTombstone),
+  ]);
   const database = getDatabaseClient(params.database);
   await database
     .insert(deleted_user_email_tombstones)
-    .values({
-      normalized_email_hash: hashNormalizedEmailForDeletionTombstone(params.normalizedEmail),
-    })
+    .values([...hashes].map(normalized_email_hash => ({ normalized_email_hash })))
     .onConflictDoNothing({ target: [deleted_user_email_tombstones.normalized_email_hash] });
 }
 

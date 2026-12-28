@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalizeEmailDomain, isGmailEmailDomain, normalizeEmail } from './email-address';
+import {
+  canonicalizeEmailDomain,
+  emailDomainSpellings,
+  isGmailEmailDomain,
+  lowerEmailVariants,
+  normalizeEmail,
+  normalizeEmailVariants,
+  stripIdnaIgnoredCodePoints,
+} from './email-address';
 
 const idnDomain = 'münchen.example';
 const idnPunycode = 'xn--mnchen-3ya.example';
@@ -69,6 +77,51 @@ describe('normalizeEmail', () => {
     [address('ab+2', 'googlemail。com'), address('ab', 'gmail.com')],
   ])('%j -> %j', (email, expected) => {
     expect(normalizeEmail(email)).toBe(expected);
+  });
+});
+
+describe('emailDomainSpellings', () => {
+  it('returns the canonical spelling and decoded U-label form when they differ', () => {
+    expect(emailDomainSpellings('MÜNCHEN.example')).toEqual([idnPunycode, idnDomain]);
+    expect(emailDomainSpellings('example.com')).toEqual(['example.com']);
+  });
+});
+
+describe('normalizeEmailVariants', () => {
+  it('lists canonical and legacy spellings for both domain forms', () => {
+    expect(normalizeEmailVariants(address('A.B+tag', 'münchen.example'))).toEqual([
+      address('a.b', idnPunycode),
+      address('a.b', idnDomain),
+    ]);
+    expect(normalizeEmailVariants(address('user', 'xn--mnchen-3ya.example'))).toEqual([
+      address('user', idnPunycode),
+      address('user', idnDomain),
+    ]);
+  });
+
+  it('keeps Unicode dot and fullwidth spellings as legacy variants', () => {
+    expect(normalizeEmailVariants(address('user', 'münchen。example'))).toContain(
+      address('user', 'münchen。example')
+    );
+    expect(normalizeEmailVariants(address('user', 'ｓｐａｍ.example'))).toContain(
+      address('user', 'spam.example')
+    );
+  });
+});
+
+describe('lowerEmailVariants', () => {
+  it('lists equivalent raw address spellings without altering the local part', () => {
+    expect(lowerEmailVariants(address('A.B+tag', 'MÜNCHEN.example'))).toEqual([
+      address('a.b+tag', idnPunycode),
+      address('a.b+tag', idnDomain),
+    ]);
+  });
+});
+
+describe('stripIdnaIgnoredCodePoints', () => {
+  it('removes soft hyphens and zero-width spaces but keeps other characters', () => {
+    expect(stripIdnaIgnoredCodePoints(`a\u00adb\u200bc\u2060d`)).toBe('abcd');
+    expect(stripIdnaIgnoredCodePoints('münchen.example')).toBe('münchen.example');
   });
 });
 

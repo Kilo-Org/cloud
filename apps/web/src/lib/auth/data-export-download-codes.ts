@@ -1,11 +1,11 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import { randomInt, randomUUID, createHmac } from 'crypto';
 import { DOWNLOAD_CODE_LENGTH } from '@/app/(app)/data-exports/data-export-contract';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeEmail, normalizeEmailVariants } from '@kilocode/web-shared/lib/email-address';
 import {
   EMAIL_CODE_POLICY_DEFAULTS,
   MAGIC_LINK_TOKEN_PURPOSE,
@@ -62,6 +62,7 @@ export async function createDataExportDownloadCode(
   exportId: string
 ): Promise<CreateDownloadCodeResult> {
   const normalizedEmail = normalizeEmail(email);
+  const emailVariants = normalizeEmailVariants(email);
   const code = String(randomInt(0, 10 ** DOWNLOAD_CODE_LENGTH)).padStart(DOWNLOAD_CODE_LENGTH, '0');
   const challengeId = randomUUID();
 
@@ -75,7 +76,7 @@ export async function createDataExportDownloadCode(
       .from(magic_link_tokens)
       .where(
         and(
-          eq(magic_link_tokens.email, normalizedEmail),
+          inArray(magic_link_tokens.email, emailVariants),
           eq(magic_link_tokens.purpose, DOWNLOAD_CODE_PURPOSE),
           isNull(magic_link_tokens.consumed_at),
           sql`${magic_link_tokens.expires_at} > NOW()`,
@@ -89,7 +90,7 @@ export async function createDataExportDownloadCode(
       .delete(magic_link_tokens)
       .where(
         and(
-          eq(magic_link_tokens.email, normalizedEmail),
+          inArray(magic_link_tokens.email, emailVariants),
           eq(magic_link_tokens.purpose, DOWNLOAD_CODE_PURPOSE)
         )
       );
@@ -130,7 +131,9 @@ export async function reserveDataExportDownloadCode(
   code: string,
   challengeId: string
 ): Promise<ReserveDownloadCodeResult> {
-  const token_hash = await hashDownloadCode(normalizeEmail(email), exportId, code);
+  const token_hashes = await Promise.all(
+    normalizeEmailVariants(email).map(variant => hashDownloadCode(variant, exportId, code))
+  );
 
   return db.transaction(async tx => {
     // Locked by challenge alone: liveness, the budget and the reservation are all
@@ -153,7 +156,7 @@ export async function reserveDataExportDownloadCode(
     if (!row || row.consumed || row.expired) return 'invalid';
     if (row.attempts >= CODE_MAX_ATTEMPTS) return 'too_many_attempts';
 
-    if (row.token_hash !== token_hash) {
+    if (!token_hashes.includes(row.token_hash)) {
       await tx
         .update(magic_link_tokens)
         .set({ attempts: sql`${magic_link_tokens.attempts} + 1` })

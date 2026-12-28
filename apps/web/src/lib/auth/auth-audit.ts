@@ -17,7 +17,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeEmail, normalizeEmailVariants } from '@kilocode/web-shared/lib/email-address';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { networkIdentity } from '@kilocode/worker-utils/client-geo';
@@ -175,6 +175,26 @@ function networkHash(secret: string, network: string): string {
 export async function authAuditEmailHash(email: string): Promise<string | null> {
   const secret = await readAuditHashSecret();
   return secret === null ? null : keyedHash(secret, `${EMAIL_HASH_DOMAIN}${normalizeEmail(email)}`);
+}
+
+/**
+ * Keyed hashes of every normalized spelling the address may hold, including the legacy
+ * domain-preserving form written before email-domain canonicalization. Used when matching stored
+ * audit rows so a row written under either spelling is found.
+ */
+export async function authAuditEmailHashes(email: string): Promise<string[]> {
+  const secret = await readAuditHashSecret();
+  if (secret === null) return [];
+  return normalizeEmailVariants(email)
+    .map(normalized => {
+      try {
+        return keyedHash(secret, `${EMAIL_HASH_DOMAIN}${normalized}`);
+      } catch (error) {
+        captureException(error, { tags: { operation: 'auth_audit_email_hash' } });
+        return null;
+      }
+    })
+    .filter((hash): hash is string => hash !== null);
 }
 
 /**

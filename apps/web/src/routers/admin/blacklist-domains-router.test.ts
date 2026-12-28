@@ -271,6 +271,15 @@ describe('isDomainOnBlacklist', () => {
   it('returns false on empty blacklist', () => {
     expect(isDomainOnBlacklist('anything.com', [])).toBe(false);
   });
+
+  it('matches equivalent IDN spellings and accepts a precomputed canonical set', () => {
+    expect(isDomainOnBlacklist('münchen.example', ['xn--mnchen-3ya.example'])).toBe(true);
+    expect(isDomainOnBlacklist('mail.xn--mnchen-3ya.example', ['münchen.example'])).toBe(true);
+    expect(isDomainOnBlacklist('sub.münchen.example', new Set(['xn--mnchen-3ya.example']))).toBe(
+      true
+    );
+    expect(isDomainOnBlacklist('example.com', new Set(['xn--mnchen-3ya.example']))).toBe(false);
+  });
 });
 
 describe('computeBlacklistStats', () => {
@@ -363,6 +372,20 @@ describe('computeBlacklistStats', () => {
     );
 
     expect(stats.domains).toEqual([{ domain: 'mailinator.com', blockedCount: 3 }]);
+  });
+
+  it('credits canonical account hosts to a legacy U-label blacklist entry', () => {
+    const stats = computeBlacklistStats(
+      ['münchen.example'],
+      [
+        { email_host: 'xn--mnchen-3ya.example', has_local_part: true, count: 2 },
+        { email_host: 'münchen.example', has_local_part: true, count: 3 },
+        { email_host: 'sub.xn--mnchen-3ya.example', has_local_part: true, count: 1 },
+      ]
+    );
+
+    expect(stats.domains).toEqual([{ domain: 'münchen.example', blockedCount: 6 }]);
+    expect(stats.totalBlockedUsers).toBe(6);
   });
 
   it('returns zero-count entries for blacklist entries with no matching users', () => {
@@ -626,6 +649,28 @@ describe('admin.blacklistDomains.suspicious', () => {
     expect(typeof example!.lastSeen).toBe('string');
   });
 
+  it('flags IDN domains covered by a legacy U-label blacklist entry', async () => {
+    await insertBlacklistedDomains(['münchen.example']);
+    await insertTestUser({
+      google_user_email: 'x@xn--mnchen-3ya.example',
+      email_domain: 'xn--mnchen-3ya.example',
+      blocked_reason: 'abuse',
+    });
+    await insertTestUser({
+      google_user_email: 'y@münchen.example',
+      email_domain: 'münchen.example',
+      blocked_reason: 'abuse',
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const { domains } = await caller.admin.blacklistDomains.suspicious();
+
+    expect(Object.fromEntries(domains.map(d => [d.domain, d.isBlacklisted]))).toEqual({
+      'xn--mnchen-3ya.example': true,
+      'münchen.example': true,
+    });
+  });
+
   it('flags domains covered by a stored blacklist entry', async () => {
     await insertBlacklistedDomains(['spam.org']);
     await insertTestUser({
@@ -672,6 +717,35 @@ describe('admin.blacklistDomains.set', () => {
     expect(redisValues.get(BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY)).toBe(raw);
     expect(mockedRedisEval).not.toHaveBeenCalled();
     expect(mockedBackfill).not.toHaveBeenCalled();
+  });
+
+  it('blocks existing accounts on a newly added U-label domain', async () => {
+    const target = await insertTestUser({
+      google_user_email: 'user@münchen.example',
+      email_domain: 'münchen.example',
+      api_token_pepper: 'initial-pepper',
+    });
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const { version } = await caller.admin.blacklistDomains.get();
+    const result = await caller.admin.blacklistDomains.set({
+      domains: ['münchen.example'],
+      expected_version: version,
+    });
+
+    expect(result.domains).toEqual(['xn--mnchen-3ya.example']);
+    expect(result.backfill.blocked).toBe(1);
+    expect(await tableDomains()).toEqual(['xn--mnchen-3ya.example']);
+
+    const [row] = await db
+      .select({
+        blocked_reason: kilocode_users.blocked_reason,
+        api_token_pepper: kilocode_users.api_token_pepper,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, target.id));
+    expect(row?.blocked_reason).toBe('domainblocked');
+    expect(row?.api_token_pepper).not.toBe('initial-pepper');
   });
 
   it('blocks existing accounts on a newly added domain', async () => {

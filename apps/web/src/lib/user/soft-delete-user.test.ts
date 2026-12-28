@@ -208,6 +208,7 @@ import { enqueueUserDeletionTargets } from './deletion-queue/deletion-enqueue';
 import { runDeletionPreflight } from './deletion-queue/deletion-preflight';
 import { DeletionHmacError } from './deletion-queue/deletion-hmac';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { testByokEnvelope } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import {
@@ -218,7 +219,7 @@ import {
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { randomBytes, randomUUID } from 'crypto';
+import { createHmac, randomBytes, randomUUID } from 'crypto';
 import { v7 } from 'uuid';
 import { ACCOUNT_ERASURE_LOCK_KEY } from '@kilocode/db/account-erasure-lock';
 import { webhookTriggerErasureOutboxId } from '@kilocode/db/external-side-effect-outbox';
@@ -3418,6 +3419,91 @@ describe('User', () => {
       const remaining = await db.select().from(organization_invitations);
       expect(remaining).toHaveLength(1);
       expect(remaining[0].email).toBe(user2.google_user_email);
+    });
+
+    it('erases invitations, outbox rows and audit hashes with legacy IDN spellings', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'idn-erase@xn--mnchen-3ya.example',
+        normalized_email: 'idn-erase@münchen.example',
+      });
+      const other = await insertTestUser();
+      const orgId = randomUUID();
+      await db.insert(organizations).values({
+        id: orgId,
+        name: 'IDN Test Org',
+        stripe_customer_id: `stripe-org-${orgId}`,
+        plan: 'teams',
+      });
+      const futureDate = new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString();
+      const [legacyInvitation] = await db
+        .insert(organization_invitations)
+        .values({
+          organization_id: orgId,
+          email: 'idn-erase@münchen.example',
+          role: 'member',
+          invited_by: other.id,
+          token: 'idn-legacy-invitation',
+          expires_at: futureDate,
+        })
+        .returning();
+      const [canonicalInvitation] = await db
+        .insert(organization_invitations)
+        .values({
+          organization_id: orgId,
+          email: 'idn-erase@xn--mnchen-3ya.example',
+          role: 'member',
+          invited_by: other.id,
+          token: 'idn-canonical-invitation',
+          expires_at: futureDate,
+        })
+        .returning();
+      await db.insert(external_side_effect_outbox).values({
+        invitation_id: legacyInvitation!.id,
+        payload: {
+          invitationId: legacyInvitation!.id,
+          to: 'idn-erase@münchen.example',
+          organizationName: 'IDN Test Org',
+          inviterName: 'Inviter',
+          acceptInviteUrl: 'https://example.test/accept',
+        },
+      });
+      const secret = await readNextAuthSecret();
+      const legacyHash = createHmac('sha256', secret)
+        .update('auth-audit-email:v1:idn-erase@münchen.example')
+        .digest('base64url');
+      const [auditRow] = await db
+        .insert(auth_audit_logs)
+        .values({
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          method: 'magic_link',
+          failure_reason: 'invalid_code',
+          subject_email_hash: legacyHash,
+          metadata: { marker: 'legacy-idn-audit' },
+        })
+        .returning();
+
+      await softDeleteUser(user.id);
+
+      const invitationIds = [legacyInvitation!.id, canonicalInvitation!.id];
+      expect(
+        await db
+          .select({ id: organization_invitations.id })
+          .from(organization_invitations)
+          .where(inArray(organization_invitations.id, invitationIds))
+      ).toEqual([]);
+      expect(
+        await db
+          .select({ id: external_side_effect_outbox.id })
+          .from(external_side_effect_outbox)
+          .where(eq(external_side_effect_outbox.invitation_id, legacyInvitation!.id))
+      ).toEqual([]);
+      const [audit] = await db
+        .select({ subject_email_hash: auth_audit_logs.subject_email_hash })
+        .from(auth_audit_logs)
+        .where(eq(auth_audit_logs.id, auditRow!.id));
+      expect(audit?.subject_email_hash).toBeNull();
+      await db.delete(auth_audit_logs).where(eq(auth_audit_logs.id, auditRow!.id));
     });
 
     it('deletes invite-email outbox rows for the user across all delivery statuses', async () => {

@@ -242,6 +242,21 @@ describe('findBlacklistedEmailHosts', () => {
     expect(matches).toContain(user.id);
   });
 
+  it('matches IDN users and canonical blacklist entries by equivalent spelling', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'a@münchen.example',
+      email_domain: 'münchen.example',
+    });
+
+    const rows = await findBlacklistedEmailHosts(['xn--mnchen-3ya.example']);
+    expect(rows).toEqual([
+      { email_host: 'münchen.example', email_domain: 'münchen.example', count: 1 },
+    ]);
+
+    const matches = await unblockedMatches(['xn--mnchen-3ya.example']);
+    expect(matches).toContain(user.id);
+  });
+
   it('handles a list large enough to exceed the bind-parameter limit', async () => {
     const user = await insertTestUser({
       google_user_email: 'a@mailinator.com',

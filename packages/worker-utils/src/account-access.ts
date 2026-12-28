@@ -1,5 +1,9 @@
 import { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
-import { canonicalizeEmailDomain } from '../../uts-contracts/src/email-address';
+import {
+  canonicalizeEmailDomain,
+  emailDomainSpellings,
+  stripIdnaIgnoredCodePoints,
+} from '../../uts-contracts/src/email-address';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
   blacklisted_domains,
@@ -614,20 +618,22 @@ function nextLabelSeparator(host: string, from: number): number {
 }
 
 // Bounds a host to the last DNS-name-sized suffix at a label boundary before IDNA canonicalization,
-// so an arbitrarily long address cannot make the URL parser process an unbounded string.
+// so an arbitrarily long address cannot make the URL parser process an unbounded string. IDNA-
+// ignored code points are removed first, so a host padded with them keeps the labels that survive.
 function boundedHost(email: string): { host: string; includeHost: boolean } {
   const normalizedEmail = email.toLowerCase();
   const at = normalizedEmail.lastIndexOf('@');
   const rawHost = normalizedEmail.slice(at + 1);
+  const includeHost = at !== -1;
   if (rawHost.length === 0) return { host: '', includeHost: false };
-  if (rawHost.length <= MAX_DOMAIN_LENGTH) {
-    return { host: rawHost, includeHost: at !== -1 };
-  }
+  if (rawHost.length <= MAX_DOMAIN_LENGTH) return { host: rawHost, includeHost };
 
-  const minStart = rawHost.length - MAX_DOMAIN_LENGTH;
-  const boundary = nextLabelSeparator(rawHost, Math.max(0, minStart - 1));
+  const boundedSource = stripIdnaIgnoredCodePoints(rawHost).normalize('NFC');
+  if (boundedSource.length <= MAX_DOMAIN_LENGTH) return { host: boundedSource, includeHost };
+  const minStart = boundedSource.length - MAX_DOMAIN_LENGTH;
+  const boundary = nextLabelSeparator(boundedSource, Math.max(0, minStart - 1));
   if (boundary === -1) return { host: '', includeHost: false };
-  return { host: rawHost.slice(boundary + 1), includeHost: true };
+  return { host: boundedSource.slice(boundary + 1), includeHost };
 }
 
 function hostSuffixes(host: string, includeHost: boolean): string[] {
@@ -646,11 +652,6 @@ function hostSuffixes(host: string, includeHost: boolean): string[] {
   return suffixes;
 }
 
-function rawEmailDomainSuffixes(email: string): string[] {
-  const { host, includeHost } = boundedHost(email);
-  return hostSuffixes(host, includeHost);
-}
-
 /**
  * The label-boundary suffixes of an address's host, longest first, canonicalized to ASCII
  * Punycode. An address without '@' only yields dotted suffixes, because the original matcher
@@ -662,17 +663,25 @@ export function emailDomainSuffixes(email: string): string[] {
   return hostSuffixes(canonicalizeEmailDomain(host), includeHost);
 }
 
-/** The given domains that are blocked, in one primary-key lookup. */
+/**
+ * The given domains that are blocked, in one primary-key lookup. Every requested domain also
+ * looks up its equivalent U-label spelling, and returned rows are canonicalized, so legacy
+ * rows written before domain canonicalization match the canonical suffixes callers compare.
+ */
 export async function findBlacklistedDomains(
   db: AccountDb,
   domains: readonly string[]
 ): Promise<Set<string>> {
   if (domains.length === 0) return new Set();
+  const lookupDomains = new Set(domains);
+  for (const domain of domains) {
+    for (const spelling of emailDomainSpellings(domain)) lookupDomains.add(spelling);
+  }
   const rows = await db
     .select({ domain: blacklisted_domains.domain })
     .from(blacklisted_domains)
-    .where(inArray(blacklisted_domains.domain, [...domains]));
-  return new Set(rows.map(row => row.domain));
+    .where(inArray(blacklisted_domains.domain, [...lookupDomains]));
+  return new Set(rows.map(row => canonicalizeEmailDomain(row.domain)));
 }
 
 // Access checks may lag an admin change by this long, as they did when every process cached
@@ -693,18 +702,12 @@ export function createEmailDomainBlacklistCache({ now = () => Date.now() } = {})
       const suffixes = emailDomainSuffixes(email);
       if (suffixes.length === 0) return false;
       const key = suffixes[0];
-      // Legacy blacklisted_domains rows may store the original U-label spelling; include any raw
-      // suffix that differs from its canonical form without keying the cache on the raw spelling.
-      const rawSuffixes = rawEmailDomainSuffixes(email);
-      const differingRawSuffixes = rawSuffixes.filter(suffix => !suffixes.includes(suffix));
       const hit = cache.get(key);
-      if (hit && hit.expiresAt > now() && (hit.blocked || differingRawSuffixes.length === 0)) {
-        return hit.blocked;
-      }
+      if (hit && hit.expiresAt > now()) return hit.blocked;
 
-      const lookupDomains =
-        differingRawSuffixes.length === 0 ? suffixes : [...suffixes, ...differingRawSuffixes];
-      const blocked = (await findBlacklistedDomains(db, lookupDomains)).size > 0;
+      // findBlacklistedDomains looks up every equivalent U-label spelling of each canonical
+      // suffix, so one cached answer covers every spelling of the same host.
+      const blocked = (await findBlacklistedDomains(db, suffixes)).size > 0;
       cache.delete(key);
       cache.set(key, { expiresAt: now() + EMAIL_DOMAIN_BLACKLIST_CACHE_TTL_MS, blocked });
       if (cache.size > EMAIL_DOMAIN_BLACKLIST_CACHE_LIMIT) {

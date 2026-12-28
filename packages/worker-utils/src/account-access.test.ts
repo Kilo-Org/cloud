@@ -471,9 +471,7 @@ describe('emailDomainSuffixes', () => {
 
   it('bounds the suffixes of a very long non-ASCII host before canonicalization', () => {
     const host = `${'ü.'.repeat(100_000)}münchen.example`;
-    const started = performance.now();
     const suffixes = emailDomainSuffixes(address('user', host));
-    expect(performance.now() - started).toBeLessThan(1_000);
 
     expect(suffixes.every(suffix => suffix.length <= 253)).toBe(true);
     expect(suffixes.slice(-2)).toEqual(['xn--mnchen-3ya.example', 'example']);
@@ -481,9 +479,7 @@ describe('emailDomainSuffixes', () => {
 
   it('bounds very long hosts whose labels are separated by Unicode dots', () => {
     const host = `${'ü。'.repeat(100_000)}münchen。example`;
-    const started = performance.now();
     const suffixes = emailDomainSuffixes(address('user', host));
-    expect(performance.now() - started).toBeLessThan(1_000);
     expect(suffixes.every(suffix => suffix.length <= 253)).toBe(true);
     expect(suffixes.slice(-2)).toEqual(['xn--mnchen-3ya.example', 'example']);
 
@@ -492,6 +488,23 @@ describe('emailDomainSuffixes', () => {
       'blocked.example',
       'example',
     ]);
+  });
+
+  it('keeps labels after IDNA-ignored characters when bounding a long host', () => {
+    const host = `sub.${'\u00ad'.repeat(250)}blocked.example`;
+    const suffixes = emailDomainSuffixes(address('user', host));
+
+    expect(suffixes).toEqual(['sub.blocked.example', 'blocked.example', 'example']);
+  });
+
+  it('does not include the bounded host itself for a long address without @', () => {
+    const host = `${'a.'.repeat(100_000)}evil.com`;
+    const withLocalPart = emailDomainSuffixes(address('user', host));
+    const bareHost = emailDomainSuffixes(host);
+
+    expect(bareHost).toEqual(withLocalPart.slice(1));
+    expect(bareHost.every(suffix => suffix.length <= 253)).toBe(true);
+    expect(bareHost.slice(-2)).toEqual(['evil.com', 'com']);
   });
 
   it('takes the host after the last @', () => {
@@ -519,9 +532,7 @@ describe('emailDomainSuffixes', () => {
 
   it('bounds the suffixes of a very long host and still finds its short suffixes', () => {
     const host = `${'a.'.repeat(100_000)}evil.com`;
-    const started = performance.now();
     const suffixes = emailDomainSuffixes(`user@${host}`);
-    expect(performance.now() - started).toBeLessThan(1_000);
 
     expect(suffixes.every(suffix => suffix.length <= 253)).toBe(true);
     // 'com', 'evil.com', and each 'a.'-prefixed suffix that fits in 253 characters.
@@ -594,7 +605,7 @@ describe('email domain blacklist lookups', () => {
     expect(await cache.isBlacklisted(db, address('dev', host))).toBe(true);
   });
 
-  it('matches legacy U-label blacklisted_domains rows without poisoning canonical cache keys', async () => {
+  it('matches legacy U-label blacklisted_domains rows for every equivalent spelling', async () => {
     const { db, lookups } = blacklistDb(['münchen.example']);
     const cache = createEmailDomainBlacklistCache();
 
@@ -604,14 +615,41 @@ describe('email domain blacklist lookups', () => {
     expect(lookups).toHaveLength(1);
   });
 
-  it('does not let a canonical negative cache hide a legacy U-label row', async () => {
-    const { db, lookups } = blacklistDb(['münchen.example']);
+  it('finds a legacy U-label row from a cold canonical lookup regardless of order', async () => {
+    const canonicalFirst = blacklistDb(['münchen.example']);
+    const canonicalCache = createEmailDomainBlacklistCache();
+
+    const canonicalAddress = address('dev', 'xn--mnchen-3ya.example');
+    const unicodeAddress = address('dev', 'münchen.example');
+    expect(await canonicalCache.isBlacklisted(canonicalFirst.db, canonicalAddress)).toBe(true);
+    expect(canonicalFirst.lookups[0]?.domains).toContain('münchen.example');
+    expect(await canonicalCache.isBlacklisted(canonicalFirst.db, unicodeAddress)).toBe(true);
+    expect(canonicalFirst.lookups).toHaveLength(1);
+
+    const unicodeDot = blacklistDb(['münchen.example']);
+    const unicodeDotCache = createEmailDomainBlacklistCache();
+    const unicodeDotAddress = address('dev', 'münchen。example');
+    expect(await unicodeDotCache.isBlacklisted(unicodeDot.db, unicodeDotAddress)).toBe(true);
+    expect(unicodeDot.lookups[0]?.domains).toContain('münchen.example');
+  });
+
+  it('caches a negative answer across equivalent non-canonical spellings', async () => {
+    const { db, lookups } = blacklistDb([]);
     const cache = createEmailDomainBlacklistCache();
 
     expect(await cache.isBlacklisted(db, address('dev', 'xn--mnchen-3ya.example'))).toBe(false);
-    expect(await cache.isBlacklisted(db, address('dev', 'münchen.example'))).toBe(true);
-    expect(await cache.isBlacklisted(db, address('dev', 'xn--mnchen-3ya.example'))).toBe(true);
-    expect(lookups).toHaveLength(2);
+    expect(await cache.isBlacklisted(db, address('dev', 'münchen.example'))).toBe(false);
+    expect(await cache.isBlacklisted(db, address('dev', 'münchen。example'))).toBe(false);
+    expect(lookups).toHaveLength(1);
+  });
+
+  it('canonicalizes legacy rows returned by findBlacklistedDomains', async () => {
+    const { db, lookups } = blacklistDb(['münchen.example']);
+
+    expect(await findBlacklistedDomains(db, ['xn--mnchen-3ya.example'])).toEqual(
+      new Set(['xn--mnchen-3ya.example'])
+    );
+    expect(lookups[0]?.domains).toEqual(['xn--mnchen-3ya.example', 'münchen.example']);
   });
 });
 

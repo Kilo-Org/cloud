@@ -150,6 +150,7 @@ jest.mock('@/lib/auth/sign-in-method-change-request', () => ({
 
 jest.mock('@/lib/auth/auth-audit', () => ({
   authAuditEmailHash: jest.fn(),
+  authAuditEmailHashes: jest.fn(async () => []),
   authAuditRequestFromCurrentRequest: jest.fn(async () => ({})),
   recordAuthEvent: jest.fn(async () => undefined),
 }));

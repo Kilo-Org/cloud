@@ -65,6 +65,36 @@ describe('GET /admin/api/users', () => {
     });
   });
 
+  it('flags IDN users when the stored blacklist entry is a legacy U-label', async () => {
+    const admin = await insertTestUser({
+      google_user_email: 'admin@admin.example',
+      is_admin: true,
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    await db.insert(blacklisted_domains).values([{ domain: 'münchen.example' }]);
+    const canonical = await insertTestUser({
+      google_user_email: 'canonical@xn--mnchen-3ya.example',
+    });
+    const unicode = await insertTestUser({
+      google_user_email: 'unicode@münchen.example',
+    });
+    const lookalike = await insertTestUser({
+      google_user_email: 'lookalike@notmünchen.example',
+    });
+
+    const response = await GET(new NextRequest('https://example.test/admin/api/users?limit=100'));
+    const body = (await response.json()) as UsersApiResponse;
+
+    expect(
+      Object.fromEntries(body.users.map(user => [user.id, user.is_blacklisted_by_domain]))
+    ).toEqual({
+      [admin.id]: false,
+      [canonical.id]: true,
+      [unicode.id]: true,
+      [lookalike.id]: false,
+    });
+  });
+
   it('omits credential and token columns from every returned user', async () => {
     const admin = await insertTestUser({
       google_user_email: 'admin@admin.example',

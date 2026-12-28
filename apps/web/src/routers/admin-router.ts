@@ -184,7 +184,11 @@ import {
 } from '@/lib/user/account-recovery';
 import { scheduleSecurityNotice, supportSecurityNoticeRequest } from '@/lib/security-notices';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
-import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  getLowerDomainFromEmail,
+  lowerEmailVariants,
+  normalizeEmail,
+} from '@kilocode/web-shared/lib/email-address';
 import { lockPrimaryMailbox, primaryMailboxMatch } from '@kilocode/web-shared/lib/mailbox-claim';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { toNonNullish } from '@/lib/utils';
@@ -1372,7 +1376,10 @@ export const adminRouter = createTRPCRouter({
                 )`,
                 sql`EXISTS (
                   SELECT 1 FROM ${user_auth_provider} AS conflicting_provider
-                  WHERE lower(conflicting_provider.email) = lower(${user.googleUserEmail})
+                  WHERE lower(conflicting_provider.email) = ANY(ARRAY[${sql.join(
+                    lowerEmailVariants(user.googleUserEmail).map(domain => sql`${domain}`),
+                    sql`, `
+                  )}]::text[])
                     AND conflicting_provider.kilo_user_id <> ${user.id}
                   UNION ALL
                   SELECT 1 FROM ${kilocode_users} AS conflicting_user

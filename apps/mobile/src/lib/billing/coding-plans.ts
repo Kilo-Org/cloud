@@ -9,9 +9,23 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 
 import { parseTimestamp } from '@/lib/utils';
 
+type RouterOutputs = inferRouterOutputs<MobileRouter>;
+
 /** One owned Coding Plan subscription as returned by `codingPlans.listSubscriptions`. */
-export type CodingPlanSubscription =
-  inferRouterOutputs<MobileRouter>['codingPlans']['listSubscriptions'][number];
+export type CodingPlanSubscription = RouterOutputs['codingPlans']['listSubscriptions'][number];
+
+/** One owned Coding Plan subscription as returned by `codingPlans.getSubscriptionDetail`. */
+export type CodingPlanSubscriptionDetail = RouterOutputs['codingPlans']['getSubscriptionDetail'];
+
+/** Provider-reported quota windows for one managed Coding Plan. */
+export type CodingPlanUsage = RouterOutputs['codingPlans']['getUsage'];
+
+/** One page of credit billing history for a Coding Plan subscription. */
+export type CodingPlanBillingHistory = RouterOutputs['codingPlans']['getBillingHistory'];
+
+type CodingPlanQuotaWindow = CodingPlanUsage['subscription']['windows'][number];
+
+type CodingPlanBillingEntry = CodingPlanBillingHistory['entries'][number];
 
 export type CodingPlanDisplayStatus = CodingPlanSubscriptionDisplayStatus;
 
@@ -153,4 +167,125 @@ export function deriveCodingPlansListState({
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };
+}
+
+/** Remaining percentage at or below which a quota window is treated as low. */
+export const LOW_QUOTA_REMAINING_PERCENT_THRESHOLD = 10;
+
+export function isCodingPlanQuotaLow(remainingPercent: number): boolean {
+  return remainingPercent <= LOW_QUOTA_REMAINING_PERCENT_THRESHOLD;
+}
+
+/** Share of a quota window already consumed, clamped to the bar's 0-100 range. */
+export function getCodingPlanQuotaDepletion(remainingPercent: number): number {
+  return Math.min(100, Math.max(0, 100 - remainingPercent));
+}
+
+/** Share of a quota window still remaining, clamped to the bar's 0-100 range. */
+export function getCodingPlanQuotaRemainingPercent(remainingPercent: number): number {
+  return 100 - getCodingPlanQuotaDepletion(remainingPercent);
+}
+
+const QUOTA_PERIOD_LABEL_KEYS = {
+  hour: 'codingPlans.quotaPeriodHour',
+  day: 'codingPlans.quotaPeriodDay',
+  week: 'codingPlans.quotaPeriodWeek',
+  month: 'codingPlans.quotaPeriodMonth',
+} satisfies Record<CodingPlanQuotaWindow['period']['unit'], string>;
+
+export function codingPlanQuotaPeriodLabelKey(
+  unit: CodingPlanQuotaWindow['period']['unit']
+): string {
+  return QUOTA_PERIOD_LABEL_KEYS[unit];
+}
+
+/** The next cursor only while the server reports more rows and still supplies one. */
+export function codingPlanBillingHistoryNextCursor(
+  page: Pick<CodingPlanBillingHistory, 'hasMore' | 'cursor'>
+): string | undefined {
+  return page.hasMore && page.cursor !== null ? page.cursor : undefined;
+}
+
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'ready'; readonly subscription: CodingPlanSubscriptionDetail };
+
+export function deriveCodingPlanDetailState({
+  isPending,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  data: CodingPlanSubscriptionDetail | undefined;
+}>): CodingPlanDetailState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (data === undefined) {
+    return { kind: 'error' };
+  }
+  return { kind: 'ready', subscription: data };
+}
+
+export type CodingPlanUsageState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'ready'; readonly usage: CodingPlanUsage };
+
+export function deriveCodingPlanUsageState({
+  isPending,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  data: CodingPlanUsage | undefined;
+}>): CodingPlanUsageState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (data === undefined) {
+    return { kind: 'error' };
+  }
+  return { kind: 'ready', usage: data };
+}
+
+export type CodingPlanBillingHistoryViewState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty' }
+  | {
+      readonly kind: 'rows';
+      readonly entries: readonly CodingPlanBillingEntry[];
+      readonly hasMore: boolean;
+      readonly cursor: string | null;
+      readonly loadingMore: boolean;
+      readonly loadMoreFailed: boolean;
+    };
+
+export function deriveCodingPlanBillingHistoryViewState({
+  isPending,
+  isError,
+  entries,
+  hasMore,
+  cursor,
+  loadingMore = false,
+  loadMoreFailed = false,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  entries: readonly CodingPlanBillingEntry[];
+  hasMore: boolean;
+  cursor: string | null;
+  loadingMore?: boolean;
+  loadMoreFailed?: boolean;
+}>): CodingPlanBillingHistoryViewState {
+  if (isPending && entries.length === 0) {
+    return { kind: 'loading' };
+  }
+  if (isError && entries.length === 0) {
+    return { kind: 'error' };
+  }
+  if (entries.length === 0) {
+    return { kind: 'empty' };
+  }
+  return { kind: 'rows', entries, hasMore, cursor, loadingMore, loadMoreFailed };
 }

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- native-intent composes every deep-link and dev-fixture route in one ordered redirect table. */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -356,6 +357,20 @@ export function redirectSystemPath({
         return `/(auth)/coding-plans-fixture?state=${state}`;
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
+    }
+    // Dev-only Coding Plan detail states (`kiloapp:///dev/coding-plan-detail-fixture/<state>`):
+    // the fixture renders each fixed detail, quota, and billing-history state.
+    const codingPlanDetailFixture =
+      /(?:^|\/)dev\/coding-plan-detail-fixture(?:\/(happy|low-quota|empty|loading|error))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (codingPlanDetailFixture) {
+      const state = codingPlanDetailFixture[1];
+      const query = codingPlanDetailFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/coding-plan-detail-fixture?state=${state}`;
+      }
+      return `/(auth)/coding-plan-detail-fixture${query ? `?${query}` : ''}`;
     }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.

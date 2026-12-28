@@ -15,15 +15,44 @@ import { applyMigrations, loadMigrations } from './migrator';
  * reaches a Worker. Roles are cluster-wide, so run the end-to-end scripts one at a time.
  */
 
-/** The UTS logins the end-to-end runs bind: the mint Worker's three Hyperdrive configs. */
-const LOGINS = { app: 'uts_app_a', pat: 'uts_pat_a', reader: 'uts_reader_a' } as const;
+/** The roles of the local identity-store Hyperdrive bindings in wrangler.dev.jsonc. */
+export const E2E_HYPERDRIVE_ROLES = ['app', 'pat', 'reader', 'import'] as const;
+export type E2eHyperdriveRole = (typeof E2E_HYPERDRIVE_ROLES)[number];
+
+/** The binding name (after CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_) of each role. */
+export const E2E_HYPERDRIVE_BINDINGS = {
+  app: 'IDENTITY_STORE',
+  pat: 'IDENTITY_STORE_PAT',
+  reader: 'IDENTITY_STORE_REPLICA',
+  import: 'IDENTITY_STORE_IMPORT',
+} as const satisfies Record<E2eHyperdriveRole, string>;
+
+/** The Postgres login of each role. */
+export const E2E_HYPERDRIVE_LOGINS = {
+  app: 'uts_app_a',
+  pat: 'uts_pat_a',
+  reader: 'uts_reader_a',
+  import: 'uts_import',
+} as const satisfies Record<E2eHyperdriveRole, string>;
+export type E2eHyperdriveLogin = (typeof E2E_HYPERDRIVE_LOGINS)[E2eHyperdriveRole];
+export type E2eHyperdriveUrls = Record<E2eHyperdriveRole, string>;
 
 export type E2eStore = {
   /** Admin connection to the fresh database: the run's seed and its assertions. */
   admin: pg.Client;
-  /** Hyperdrive local connection strings for the app, PAT and replica logins. */
-  urls: { app: string; pat: string; reader: string };
+  /** Hyperdrive local connection strings for each local binding's login. */
+  urls: E2eHyperdriveUrls;
 };
+
+/** The `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_*` env vars for every local binding. */
+export function e2eHyperdriveEnv(urls: E2eHyperdriveUrls | string): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    E2E_HYPERDRIVE_ROLES.map(role => [
+      `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${E2E_HYPERDRIVE_BINDINGS[role]}`,
+      typeof urls === 'string' ? urls : urls[role],
+    ])
+  );
+}
 
 /**
  * `process.env[name]` (or `fallback`) as the URL of a local Postgres login: a loopback host, no
@@ -55,7 +84,7 @@ export async function lookupInferencePatId(admin: pg.Client, pat: string): Promi
   return rows[0]?.pat_id ?? null;
 }
 
-function loginUrl(base: URL, login: string, password: string): string {
+export function loginUrl(base: URL, login: string, password: string): string {
   const url = new URL(base.toString());
   url.username = login;
   url.password = password;
@@ -80,7 +109,7 @@ export async function openE2eStore(database: string): Promise<E2eStore> {
   await applyMigrations(admin, await loadMigrations());
 
   const password = randomBytes(24).toString('base64url');
-  for (const login of Object.values(LOGINS)) {
+  for (const login of Object.values(E2E_HYPERDRIVE_LOGINS)) {
     await admin.query(
       `ALTER ROLE ${pg.escapeIdentifier(login)} PASSWORD ${pg.escapeLiteral(password)}`
     );
@@ -88,10 +117,8 @@ export async function openE2eStore(database: string): Promise<E2eStore> {
 
   return {
     admin,
-    urls: {
-      app: loginUrl(url, LOGINS.app, password),
-      pat: loginUrl(url, LOGINS.pat, password),
-      reader: loginUrl(url, LOGINS.reader, password),
-    },
+    urls: Object.fromEntries(
+      E2E_HYPERDRIVE_ROLES.map(role => [role, loginUrl(url, E2E_HYPERDRIVE_LOGINS[role], password)])
+    ) as E2eHyperdriveUrls,
   };
 }

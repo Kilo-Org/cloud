@@ -25,6 +25,13 @@ import {
   LOCAL_ADMIN_HOST,
   LOCAL_ADMIN_USER,
 } from './local-postgres.ts';
+import {
+  E2E_HYPERDRIVE_LOGINS,
+  E2E_HYPERDRIVE_ROLES,
+  e2eHyperdriveEnv,
+  type E2eHyperdriveLogin,
+  type E2eHyperdriveUrls,
+} from './e2e-store.ts';
 import { processGroupAlive, stopProcessGroup } from './process-group.ts';
 
 const PACKAGE_FILTER = 'cloudflare-uts';
@@ -40,8 +47,8 @@ export const SUITES = [
 ] as const;
 export type Suite = (typeof SUITES)[number];
 
-const ISSUANCE_LOGINS = ['uts_app_a', 'uts_pat_a', 'uts_reader_a', 'uts_import'] as const;
-type IssuanceLogin = (typeof ISSUANCE_LOGINS)[number];
+const ISSUANCE_LOGINS = Object.values(E2E_HYPERDRIVE_LOGINS);
+type IssuanceLogin = E2eHyperdriveLogin;
 
 export type RunSecrets = {
   adminPassword: string;
@@ -65,12 +72,9 @@ function randomPassword(): string {
 export function createRunSecrets(): RunSecrets {
   return {
     adminPassword: randomPassword(),
-    fixturePasswords: {
-      uts_app_a: randomPassword(),
-      uts_pat_a: randomPassword(),
-      uts_reader_a: randomPassword(),
-      uts_import: randomPassword(),
-    },
+    fixturePasswords: Object.fromEntries(
+      ISSUANCE_LOGINS.map(login => [login, randomPassword()])
+    ) as Record<IssuanceLogin, string>,
   };
 }
 
@@ -423,30 +427,21 @@ export function issuanceEnv(
   secrets: RunSecrets,
   baseEnv: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
+  const urls = Object.fromEntries(
+    E2E_HYPERDRIVE_ROLES.map(role => [
+      role,
+      postgresUrl(
+        E2E_HYPERDRIVE_LOGINS[role],
+        secrets.fixturePasswords[E2E_HYPERDRIVE_LOGINS[role]],
+        active.port
+      ),
+    ])
+  ) as E2eHyperdriveUrls;
   return suiteEnv(active, secrets, {
     UTS_E2E_ADMIN_URL: postgresUrl(LOCAL_ADMIN_USER, secrets.adminPassword, active.port),
     UTS_E2E_BASE_URL: baseEnv.UTS_E2E_BASE_URL ?? 'http://127.0.0.1:9291/',
     UTS_E2E_INSPECTOR_PORT: baseEnv.UTS_E2E_INSPECTOR_PORT ?? '9292',
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: postgresUrl(
-      'uts_app_a',
-      secrets.fixturePasswords.uts_app_a,
-      active.port
-    ),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgresUrl(
-      'uts_pat_a',
-      secrets.fixturePasswords.uts_pat_a,
-      active.port
-    ),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgresUrl(
-      'uts_reader_a',
-      secrets.fixturePasswords.uts_reader_a,
-      active.port
-    ),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: postgresUrl(
-      'uts_import',
-      secrets.fixturePasswords.uts_import,
-      active.port
-    ),
+    ...e2eHyperdriveEnv(urls),
   });
 }
 

@@ -63,7 +63,7 @@ import {
   standInAppAttestCa,
   standInAppAttestDevice,
 } from './attest-standins';
-import { openE2eStore } from './e2e-store';
+import { type E2eHyperdriveUrls, e2eHyperdriveEnv, openE2eStore } from './e2e-store';
 import {
   type SpawnGuard,
   createSpawnGuard,
@@ -122,7 +122,7 @@ function startMint(
   label: string,
   port: number,
   vars: Record<string, string>,
-  urls: { app: string; pat: string; reader: string }
+  urls: E2eHyperdriveUrls
 ): Worker {
   if (cleaning !== undefined) throw new Error('the run is stopping');
   const lines: string[] = [];
@@ -143,11 +143,7 @@ function startMint(
       join(WORK, `${label}-state`),
       ...varArgs,
     ],
-    env: {
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: urls.app,
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: urls.pat,
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: urls.reader,
-    },
+    env: e2eHyperdriveEnv(urls),
     workDir: WORK,
     logFile: join(LOGS, `${label}.log`),
     lines,

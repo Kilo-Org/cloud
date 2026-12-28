@@ -309,11 +309,7 @@ test('merge_group fails closed to full web tests for shared inputs, too many fil
     for (const eventName of ['pull_request', 'merge_group']) {
       const out = evaluateFilters({ changedFiles, baseValid: true, eventName });
       assert.equal(out.web_test_mode, 'related-sharded', `${label} (${eventName})`);
-      assert.equal(
-        out.web_test_shards,
-        '[1,2,3,4,5,6,7,8,9,10]',
-        `${label} (${eventName})`
-      );
+      assert.equal(out.web_test_shards, '[1,2,3,4,5,6,7,8,9,10]', `${label} (${eventName})`);
       assert.equal(out.web_test_shard_count, '10', `${label} (${eventName})`);
       assert.deepEqual(
         JSON.parse(out.web_test_files),

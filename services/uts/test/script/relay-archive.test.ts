@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readArchive } from '../../scripts/relay-archive';
+import { readArchive, summarizeRelayLogs } from '../../scripts/relay-archive';
 
 const batch = {
   schemaVersion: 1,
@@ -634,5 +634,36 @@ describe('readArchive', () => {
       [2, testEventId(2)],
       [5, testEventId(5)],
     ]);
+  });
+});
+
+describe('summarizeRelayLogs', () => {
+  it('reports lag alerts, duplicate batches, and terminal signal events by wire name', () => {
+    const text = [
+      '{"event":"uts.audit_relay.lagging","shard":0,"ageSeconds":90}',
+      '{"event":"audit_relay.batch_archived","stream":"uts:development:0"}',
+      '{"event":"audit_relay.batch_duplicate","stream":"uts:development:0"}',
+      '{"event":"audit_relay.batch_duplicate","stream":"uts:development:1"}',
+      '{"event":"audit_relay.sequence_hole","stream":"uts:development:0"}',
+    ].join('\n');
+    const summary = summarizeRelayLogs(text);
+    expect(summary.events).toEqual({
+      'uts.audit_relay.lagging': 1,
+      'audit_relay.batch_archived': 1,
+      'audit_relay.batch_duplicate': 2,
+      'audit_relay.sequence_hole': 1,
+    });
+    expect(summary.lagAlerts).toBe(1);
+    expect(summary.duplicateBatches).toBe(2);
+    expect(summary.terminalSignals).toEqual({ 'audit_relay.sequence_hole': 1 });
+  });
+
+  it('ignores the nonexistent reason pattern', () => {
+    const text = '{"reason":"gap"}\n{"reason":"duplicate_batch"}\n';
+    const summary = summarizeRelayLogs(text);
+    expect(summary.events).toEqual({});
+    expect(summary.lagAlerts).toBe(0);
+    expect(summary.duplicateBatches).toBe(0);
+    expect(summary.terminalSignals).toEqual({});
   });
 });

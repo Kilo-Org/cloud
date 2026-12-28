@@ -1,5 +1,6 @@
 import {
   AUDIT_BATCH_MAX_EVENTS,
+  AUDIT_RELAY_BATCH_EVENTS,
   AUDIT_RELAY_SIGNAL_EVENTS,
   AuditBatchSchema,
   decodeAuditBatchJson,
@@ -146,8 +147,8 @@ async function settlePendingAcks(pending: readonly PendingAck[], env: Env): Prom
           JSON.stringify({
             event:
               item.archive === 'written'
-                ? 'audit_relay.batch_archived'
-                : 'audit_relay.batch_duplicate',
+                ? AUDIT_RELAY_BATCH_EVENTS.archived
+                : AUDIT_RELAY_BATCH_EVENTS.duplicate,
             queue: item.queue,
             stream: item.identity.stream,
             fromSeq: item.identity.fromSeq,

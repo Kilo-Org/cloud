@@ -5071,8 +5071,24 @@
         "bodySchemaInvalid": "JSON 객체를 입력하거나 비워 두세요.",
         "authHeaderRequired": "헤더 이름을 입력하세요.",
         "authSecretRequired": "공유 시크릿을 입력하세요.",
-        "authSecretTooShort": "16자 이상 사용하세요."
-      }
+        "authSecretTooShort": "16자 이상 사용하세요.",
+        "chatIdRequired": "Cloud Agent 채팅 ID(⁦workspace_⁩…)를 입력하세요.",
+        "chatIdInvalid": "채팅을 선택하거나 유효한 Cloud Agent 채팅 ID를 입력하세요."
+      },
+      "fieldTarget": "대상",
+      "targetNewWorkspace": "새 워크스페이스",
+      "targetExistingChat": "기존 채팅",
+      "recentChats": "최근 워크스페이스 채팅",
+      "selectChat": "채팅 선택",
+      "searchChats": "채팅 검색…",
+      "noChatsFound": "채팅을 찾을 수 없습니다",
+      "noRecentChats": "최근 워크스페이스 채팅이 없습니다",
+      "noRecentChatsDescription": "Cloud Agent와 채팅을 시작하면 여기에 표시됩니다.",
+      "untitledChat": "제목 없는 채팅",
+      "chatIdLabel": "Cloud Agent 채팅 ID",
+      "chatIdPlaceholder": "예: workspace_…",
+      "chatIdLocked": "다른 채팅을 사용하려면 새 트리거를 만드세요.",
+      "existingChatHelp": "채팅을 선택하거나 해당 ⁦workspace_⁩ ID를 붙여넣으세요. 채팅이 사용 중일 때는 메시지가 채팅 대기열에서 기다립니다."
     }
   },
   "sessionShare": {

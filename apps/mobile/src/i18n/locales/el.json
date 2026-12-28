@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Εισαγάγετε αντικείμενο JSON ή αφήστε το κενό.",
         "authHeaderRequired": "Εισαγάγετε το όνομα κεφαλίδας.",
         "authSecretRequired": "Εισαγάγετε το κοινόχρηστο μυστικό.",
-        "authSecretTooShort": "Χρησιμοποιήστε τουλάχιστον 16 χαρακτήρες."
-      }
+        "authSecretTooShort": "Χρησιμοποιήστε τουλάχιστον 16 χαρακτήρες.",
+        "chatIdRequired": "Εισαγάγετε το ID συνομιλίας του Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Επιλέξτε μια συνομιλία ή εισαγάγετε ένα έγκυρο ID συνομιλίας του Cloud Agent."
+      },
+      "fieldTarget": "Στόχος",
+      "targetNewWorkspace": "Νέος χώρος εργασίας",
+      "targetExistingChat": "Υπάρχουσα συνομιλία",
+      "recentChats": "Πρόσφατες συνομιλίες χώρου εργασίας",
+      "selectChat": "Επιλέξτε μια συνομιλία",
+      "searchChats": "Αναζήτηση συνομιλιών…",
+      "noChatsFound": "Δεν βρέθηκαν συνομιλίες",
+      "noRecentChats": "Δεν υπάρχουν πρόσφατες συνομιλίες χώρου εργασίας",
+      "noRecentChatsDescription": "Ξεκινήστε μια συνομιλία με τον Cloud Agent και θα εμφανιστεί εδώ.",
+      "untitledChat": "Συνομιλία χωρίς τίτλο",
+      "chatIdLabel": "ID συνομιλίας του Cloud Agent",
+      "chatIdPlaceholder": "π.χ. workspace_…",
+      "chatIdLocked": "Δημιουργήστε ένα νέο έναυσμα για να χρησιμοποιήσετε μια διαφορετική συνομιλία.",
+      "existingChatHelp": "Επιλέξτε μια συνομιλία ή επικολλήστε το ⁦workspace_⁩ ID της. Τα μηνύματα περιμένουν στην ουρά της συνομιλίας όταν είναι απασχολημένη."
     }
   },
   "sessionShare": {

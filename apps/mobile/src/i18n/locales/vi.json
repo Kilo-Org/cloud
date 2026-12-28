@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Nhập một đối tượng JSON hoặc để trống.",
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
-        "authSecretTooShort": "Dùng ít nhất 16 ký tự."
-      }
+        "authSecretTooShort": "Dùng ít nhất 16 ký tự.",
+        "chatIdRequired": "Hãy nhập ID cuộc trò chuyện Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Chọn một cuộc trò chuyện hoặc nhập ID cuộc trò chuyện Cloud Agent hợp lệ."
+      },
+      "fieldTarget": "Đích",
+      "targetNewWorkspace": "Không gian làm việc mới",
+      "targetExistingChat": "Cuộc trò chuyện hiện có",
+      "recentChats": "Cuộc trò chuyện gần đây trong không gian làm việc",
+      "selectChat": "Chọn một cuộc trò chuyện",
+      "searchChats": "Tìm kiếm cuộc trò chuyện…",
+      "noChatsFound": "Không tìm thấy cuộc trò chuyện nào",
+      "noRecentChats": "Chưa có cuộc trò chuyện gần đây nào trong không gian làm việc",
+      "noRecentChatsDescription": "Hãy bắt đầu một cuộc trò chuyện với Cloud Agent và cuộc trò chuyện đó sẽ xuất hiện ở đây.",
+      "untitledChat": "Cuộc trò chuyện chưa có tiêu đề",
+      "chatIdLabel": "ID cuộc trò chuyện Cloud Agent",
+      "chatIdPlaceholder": "vd: workspace_…",
+      "chatIdLocked": "Tạo trình kích hoạt mới để sử dụng cuộc trò chuyện khác.",
+      "existingChatHelp": "Chọn một cuộc trò chuyện hoặc dán ID ⁦workspace_⁩ của cuộc trò chuyện đó. Tin nhắn sẽ chờ trong hàng đợi của cuộc trò chuyện khi cuộc trò chuyện đang bận."
     }
   },
   "sessionShare": {

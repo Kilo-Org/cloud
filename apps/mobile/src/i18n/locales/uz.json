@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "JSON obyektini kiriting yoki bu maydonni boʻsh qoldiring.",
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
-        "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
-      }
+        "authSecretTooShort": "Kamida 16 ta belgidan foydalaning.",
+        "chatIdRequired": "Cloud Agent chat identifikatorini kiriting (⁦workspace_⁩…).",
+        "chatIdInvalid": "Chatni tanlang yoki yaroqli Cloud Agent chat identifikatorini kiriting."
+      },
+      "fieldTarget": "Manzil",
+      "targetNewWorkspace": "Yangi ish maydoni",
+      "targetExistingChat": "Mavjud chat",
+      "recentChats": "Soʻnggi ish maydoni chatlari",
+      "selectChat": "Chatni tanlang",
+      "searchChats": "Chatlarni qidirish…",
+      "noChatsFound": "Chatlar topilmadi",
+      "noRecentChats": "Soʻnggi ish maydoni chatlari yoʻq",
+      "noRecentChatsDescription": "Cloud Agent bilan chatni boshlang va u shu yerda koʻrinadi.",
+      "untitledChat": "Sarlavhasiz chat",
+      "chatIdLabel": "Cloud Agent chat identifikatori",
+      "chatIdPlaceholder": "masalan, workspace_…",
+      "chatIdLocked": "Boshqa chatdan foydalanish uchun yangi ishga tushirgich yarating.",
+      "existingChatHelp": "Chatni tanlang yoki uning ⁦workspace_⁩ identifikatorini joylashtiring. Chat band boʻlganda xabarlar chat navbatida kutadi."
     }
   },
   "sessionShare": {

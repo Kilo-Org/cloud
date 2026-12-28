@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "جے سون آبجیکٹ درج کریں، یا اسے خالی چھوڑ دیں۔",
         "authHeaderRequired": "ہیڈر کا نام درج کریں۔",
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
-        "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
-      }
+        "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔",
+        "chatIdRequired": "Cloud Agent چیٹ آئی ڈی (⁦workspace_⁩…) درج کریں۔",
+        "chatIdInvalid": "چیٹ منتخب کریں یا درست Cloud Agent چیٹ آئی ڈی درج کریں۔"
+      },
+      "fieldTarget": "ہدف",
+      "targetNewWorkspace": "نیا ورک اسپیس",
+      "targetExistingChat": "موجودہ چیٹ",
+      "recentChats": "حالیہ ورک اسپیس چیٹس",
+      "selectChat": "چیٹ منتخب کریں",
+      "searchChats": "چیٹس تلاش کریں…",
+      "noChatsFound": "کوئی چیٹ نہیں ملی",
+      "noRecentChats": "کوئی حالیہ ورک اسپیس چیٹ نہیں",
+      "noRecentChatsDescription": "Cloud Agent کے ساتھ چیٹ شروع کریں اور یہ یہاں دکھائی دے گی۔",
+      "untitledChat": "بے عنوان چیٹ",
+      "chatIdLabel": "Cloud Agent چیٹ آئی ڈی",
+      "chatIdPlaceholder": "مثلاً workspace_…",
+      "chatIdLocked": "مختلف چیٹ استعمال کرنے کے لیے نیا ٹرگر بنائیں۔",
+      "existingChatHelp": "چیٹ منتخب کریں یا اس کی ⁦workspace_⁩ آئی ڈی پیسٹ کریں۔ جب یہ مصروف ہو تو پیغامات چیٹ کی قطار میں انتظار کرتے ہیں۔"
     }
   },
   "sessionShare": {

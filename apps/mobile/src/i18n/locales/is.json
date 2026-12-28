@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Sláðu inn JSON-hlut eða hafðu þetta autt.",
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
-        "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+        "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi.",
+        "chatIdRequired": "Sláðu inn auðkenni Cloud Agent-spjalls (⁦vinnusvæði_⁩…).",
+        "chatIdInvalid": "Veldu spjall eða sláðu inn gilt auðkenni Cloud Agent-spjalls."
+      },
+      "fieldTarget": "Markmið",
+      "targetNewWorkspace": "Nýtt vinnusvæði",
+      "targetExistingChat": "Núverandi spjall",
+      "recentChats": "Nýleg spjöll í vinnusvæði",
+      "selectChat": "Veldu spjall",
+      "searchChats": "Leita í spjöllum…",
+      "noChatsFound": "Engin spjöll fundust",
+      "noRecentChats": "Engin nýleg spjöll í vinnusvæði",
+      "noRecentChatsDescription": "Byrjaðu spjall við Cloud Agent og það birtist hér.",
+      "untitledChat": "Ótitlað spjall",
+      "chatIdLabel": "Auðkenni Cloud Agent-spjalls",
+      "chatIdPlaceholder": "t.d. workspace_…",
+      "chatIdLocked": "Búðu til nýja kveikju til að nota annað spjall.",
+      "existingChatHelp": "Veldu spjall eða límdu inn ⁦vinnusvæði_⁩ auðkennið þess. Skilaboð bíða í biðröð spjallsins þegar það er upptekið."
     }
   },
   "sessionShare": {

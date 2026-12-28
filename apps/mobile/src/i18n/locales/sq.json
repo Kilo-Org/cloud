@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Vendos një objekt JSON, ose lëre bosh.",
         "authHeaderRequired": "Vendos emrin e kokës.",
         "authSecretRequired": "Vendos sekretin e përbashkët.",
-        "authSecretTooShort": "Përdor të paktën 16 karaktere."
-      }
+        "authSecretTooShort": "Përdor të paktën 16 karaktere.",
+        "chatIdRequired": "Fut ID-në e bisedës së Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Zgjidh një bisedë ose fut një ID të vlefshme bisede të Cloud Agent."
+      },
+      "fieldTarget": "Objektivi",
+      "targetNewWorkspace": "Hapësirë e re pune",
+      "targetExistingChat": "Bisedë ekzistuese",
+      "recentChats": "Bisedat e fundit në hapësirën e punës",
+      "selectChat": "Zgjidh një bisedë",
+      "searchChats": "Kërko biseda…",
+      "noChatsFound": "Nuk u gjet asnjë bisedë",
+      "noRecentChats": "Nuk ka biseda të fundit në hapësirën e punës",
+      "noRecentChatsDescription": "Nis një bisedë me Cloud Agent dhe ajo do të shfaqet këtu.",
+      "untitledChat": "Bisedë pa titull",
+      "chatIdLabel": "ID-ja e bisedës së Cloud Agent",
+      "chatIdPlaceholder": "p.sh. workspace_…",
+      "chatIdLocked": "Krijo një shkaktar të ri për të përdorur një bisedë tjetër.",
+      "existingChatHelp": "Zgjidh një bisedë ose ngjit ID-në e saj ⁦workspace_⁩. Mesazhet presin në radhën e bisedës kur ajo është e zënë."
     }
   },
   "sessionShare": {

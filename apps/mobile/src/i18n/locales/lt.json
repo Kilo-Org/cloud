@@ -5348,8 +5348,24 @@
         "bodySchemaInvalid": "Įveskite JSON objektą arba palikite šį lauką tuščią.",
         "authHeaderRequired": "Įveskite antraštės pavadinimą.",
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
-        "authSecretTooShort": "Naudokite bent 16 simbolių."
-      }
+        "authSecretTooShort": "Naudokite bent 16 simbolių.",
+        "chatIdRequired": "Įveskite Cloud Agent pokalbio ID (⁦workspace_⁩…).",
+        "chatIdInvalid": "Pasirinkite pokalbį arba įveskite galiojantį Cloud Agent pokalbio ID."
+      },
+      "fieldTarget": "Tikslas",
+      "targetNewWorkspace": "Nauja darbo erdvė",
+      "targetExistingChat": "Esamas pokalbis",
+      "recentChats": "Naujausi darbo erdvės pokalbiai",
+      "selectChat": "Pasirinkite pokalbį",
+      "searchChats": "Ieškoti pokalbių…",
+      "noChatsFound": "Pokalbių nerasta",
+      "noRecentChats": "Naujausių darbo erdvės pokalbių nėra",
+      "noRecentChatsDescription": "Pradėkite pokalbį su Cloud Agent, ir jis atsiras čia.",
+      "untitledChat": "Nepavadintas pokalbis",
+      "chatIdLabel": "Cloud Agent pokalbio ID",
+      "chatIdPlaceholder": "pvz. workspace_…",
+      "chatIdLocked": "Sukurkite naują trigerį, kad galėtumėte naudoti kitą pokalbį.",
+      "existingChatHelp": "Pasirinkite pokalbį arba įklijuokite jo ⁦workspace_⁩ ID. Žinutės laukia pokalbio eilėje, kai jis yra užsiėmęs."
     }
   },
   "sessionShare": {

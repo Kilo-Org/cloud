@@ -5076,8 +5076,24 @@
         "bodySchemaInvalid": "Masukkan objek JSON, atau biarkan kosong.",
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
-        "authSecretTooShort": "Gunakan setidaknya 16 karakter."
-      }
+        "authSecretTooShort": "Gunakan setidaknya 16 karakter.",
+        "chatIdRequired": "Masukkan ID chat Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Pilih chat atau masukkan ID chat Cloud Agent yang valid."
+      },
+      "fieldTarget": "Target",
+      "targetNewWorkspace": "Workspace baru",
+      "targetExistingChat": "Chat yang sudah ada",
+      "recentChats": "Chat workspace terkini",
+      "selectChat": "Pilih chat",
+      "searchChats": "Cari chat…",
+      "noChatsFound": "Tidak ditemukan chat",
+      "noRecentChats": "Belum ada chat workspace terkini",
+      "noRecentChatsDescription": "Mulai chat dengan Cloud Agent dan chat tersebut akan muncul di sini.",
+      "untitledChat": "Chat tanpa judul",
+      "chatIdLabel": "ID chat Cloud Agent",
+      "chatIdPlaceholder": "mis. workspace_…",
+      "chatIdLocked": "Buat pemicu baru untuk menggunakan chat lain.",
+      "existingChatHelp": "Pilih chat atau tempel ID ⁦workspace_⁩-nya. Pesan menunggu di antrean chat saat chat sedang sibuk."
     }
   },
   "sessionShare": {

@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Faka into ye-JSON, noma shiya lokhu kungenalutho.",
         "authHeaderRequired": "Faka igama leheda.",
         "authSecretRequired": "Faka imfihlo eyabiwe.",
-        "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
-      }
+        "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16.",
+        "chatIdRequired": "Faka i-ID yengxoxo ye-Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Khetha ingxoxo noma ufake i-ID evumelekile yengxoxo ye-Cloud Agent."
+      },
+      "fieldTarget": "Okuqondiwe",
+      "targetNewWorkspace": "Indawo yokusebenzela entsha",
+      "targetExistingChat": "Ingxoxo ekhona",
+      "recentChats": "Izingxoxo zakamuva zendawo yokusebenzela",
+      "selectChat": "Khetha ingxoxo",
+      "searchChats": "Sesha izingxoxo…",
+      "noChatsFound": "Azikho izingxoxo ezitholakele",
+      "noRecentChats": "Azikho izingxoxo zakamuva zendawo yokusebenzela",
+      "noRecentChatsDescription": "Qala ingxoxo ne-Cloud Agent futhi izovela lapha.",
+      "untitledChat": "Ingxoxo engenasihloko",
+      "chatIdLabel": "I-ID yengxoxo ye-Cloud Agent",
+      "chatIdPlaceholder": "isb. workspace_…",
+      "chatIdLocked": "Dala isibangeli esisha ukuze usebenzise ingxoxo ehlukile.",
+      "existingChatHelp": "Khetha ingxoxo noma unamathisele i-ID yayo ye-⁦workspace_⁩. Imilayezo ilinda emgqeni wengxoxo uma imatasa."
     }
   },
   "sessionShare": {

@@ -5348,8 +5348,24 @@
         "bodySchemaInvalid": "Wprowadź obiekt JSON lub pozostaw to pole puste.",
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
-        "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+        "authSecretTooShort": "Użyj co najmniej 16 znaków.",
+        "chatIdRequired": "Wprowadź identyfikator czatu Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Wybierz czat lub wprowadź prawidłowy identyfikator czatu Cloud Agent."
+      },
+      "fieldTarget": "Cel",
+      "targetNewWorkspace": "Nowy obszar roboczy",
+      "targetExistingChat": "Istniejący czat",
+      "recentChats": "Ostatnie czaty w obszarze roboczym",
+      "selectChat": "Wybierz czat",
+      "searchChats": "Szukaj czatów…",
+      "noChatsFound": "Nie znaleziono czatów",
+      "noRecentChats": "Brak ostatnich czatów w obszarze roboczym",
+      "noRecentChatsDescription": "Rozpocznij czat z Cloud Agent, a pojawi się tutaj.",
+      "untitledChat": "Czat bez tytułu",
+      "chatIdLabel": "Identyfikator czatu Cloud Agent",
+      "chatIdPlaceholder": "np. workspace_…",
+      "chatIdLocked": "Utwórz nowy wyzwalacz, aby użyć innego czatu.",
+      "existingChatHelp": "Wybierz czat lub wklej jego identyfikator ⁦workspace_⁩. Wiadomości oczekują w kolejce czatu, gdy jest on zajęty."
     }
   },
   "sessionShare": {

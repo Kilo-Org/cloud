@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "یک شیء JSON وارد کنید یا این فیلد را خالی بگذارید.",
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
-        "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+        "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید.",
+        "chatIdRequired": "شناسه گفتگوی Cloud Agent (⁦workspace_⁩…) را وارد کنید.",
+        "chatIdInvalid": "یک گفتگو انتخاب کنید یا شناسه معتبر گفتگوی Cloud Agent را وارد کنید."
+      },
+      "fieldTarget": "هدف",
+      "targetNewWorkspace": "فضای کاری جدید",
+      "targetExistingChat": "گفتگوی موجود",
+      "recentChats": "گفتگوهای اخیر فضای کاری",
+      "selectChat": "یک گفتگو انتخاب کنید",
+      "searchChats": "جستجوی گفتگوها…",
+      "noChatsFound": "هیچ گفتگویی یافت نشد",
+      "noRecentChats": "هیچ گفتگوی اخیری در فضای کاری وجود ندارد",
+      "noRecentChatsDescription": "با Cloud Agent یک گفتگو شروع کنید و اینجا نمایش داده می‌شود.",
+      "untitledChat": "گفتگوی بدون عنوان",
+      "chatIdLabel": "شناسه گفتگوی Cloud Agent",
+      "chatIdPlaceholder": "مثلاً workspace_…",
+      "chatIdLocked": "یک تریگر جدید بسازید تا از گفتگوی دیگری استفاده کنید.",
+      "existingChatHelp": "یک گفتگو انتخاب کنید یا شناسه ⁦workspace_⁩ آن را بچسبانید. وقتی گفتگو مشغول است، پیام‌ها در صف گفتگو منتظر می‌مانند."
     }
   },
   "sessionShare": {

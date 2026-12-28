@@ -59,19 +59,21 @@ export function TriggerFormAgent({
   onOpenSheetChange,
 }: TriggerFormAgentProps) {
   const { t } = useTranslation();
+  const isExistingChat = draft.targetType === 'cloud_agent_chat';
   const models = useAvailableModels(organizationId, 'shared_services');
   // Each list is only rendered inside its picker; the closed row needs it just
-  // to resolve an already saved selection's name.
+  // to resolve an already saved selection's name. An existing chat runs in its
+  // workspace, so neither workspace-only list is read for it.
   const environments = useTriggerEnvironments(
     organizationId,
-    draft.repository,
-    draft.environmentId !== null || openSheet === 'environment'
+    isExistingChat ? '' : draft.repository,
+    !isExistingChat && (draft.environmentId !== null || openSheet === 'environment')
   );
   // The server checks a profile against the run's owner: a trigger that runs as
   // its creator takes the caller's own profiles, never the organization's.
   const profiles = useTriggerProfiles(
     draft.runAsCreator ? undefined : organizationId,
-    draft.profileId !== null || openSheet === 'profile'
+    !isExistingChat && (draft.profileId !== null || openSheet === 'profile')
   );
   const normalizedAgent = normalizeLegacyAgentMode(draft.agent);
   const isCustomAgent = !isBuiltinAgentMode(normalizedAgent);
@@ -163,24 +165,28 @@ export function TriggerFormAgent({
         )}
       </View>
 
-      <TriggerSelectRow
-        label={t('agentChat.newSession.environment')}
-        value={selectedEnvironment?.name ?? t('cloudAgent.triggers.environmentAutomatic')}
-        disabled={draft.repository.length === 0}
-        onPress={() => {
-          onOpenSheetChange('environment');
-        }}
-      />
-      <View className="gap-1">
-        <TriggerSelectRow
-          label={t('common.profile')}
-          value={selectedProfile?.name ?? t('cloudAgent.triggers.profileDefaults')}
-          onPress={() => {
-            onOpenSheetChange('profile');
-          }}
-        />
-        <Text variant="caption">{t('cloudAgent.triggers.profileHelp')}</Text>
-      </View>
+      {isExistingChat ? null : (
+        <>
+          <TriggerSelectRow
+            label={t('agentChat.newSession.environment')}
+            value={selectedEnvironment?.name ?? t('cloudAgent.triggers.environmentAutomatic')}
+            disabled={draft.repository.length === 0}
+            onPress={() => {
+              onOpenSheetChange('environment');
+            }}
+          />
+          <View className="gap-1">
+            <TriggerSelectRow
+              label={t('common.profile')}
+              value={selectedProfile?.name ?? t('cloudAgent.triggers.profileDefaults')}
+              onPress={() => {
+                onOpenSheetChange('profile');
+              }}
+            />
+            <Text variant="caption">{t('cloudAgent.triggers.profileHelp')}</Text>
+          </View>
+        </>
+      )}
 
       <TriggerChoiceSheet
         visible={openSheet === 'agent'}

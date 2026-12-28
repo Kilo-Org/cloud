@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Anna JSON-objekti tai jätä tämä tyhjäksi.",
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
-        "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+        "authSecretTooShort": "Käytä vähintään 16 merkkiä.",
+        "chatIdRequired": "Anna Cloud Agent -keskustelun tunnus (⁦workspace_⁩…).",
+        "chatIdInvalid": "Valitse keskustelu tai anna kelvollinen Cloud Agent -keskustelun tunnus."
+      },
+      "fieldTarget": "Kohde",
+      "targetNewWorkspace": "Uusi työtila",
+      "targetExistingChat": "Olemassa oleva keskustelu",
+      "recentChats": "Viimeaikaiset työtilan keskustelut",
+      "selectChat": "Valitse keskustelu",
+      "searchChats": "Hae keskusteluja…",
+      "noChatsFound": "Keskusteluja ei löytynyt",
+      "noRecentChats": "Ei viimeaikaisia työtilan keskusteluja",
+      "noRecentChatsDescription": "Aloita keskustelu Cloud Agentin kanssa, niin se ilmestyy tänne.",
+      "untitledChat": "Nimetön keskustelu",
+      "chatIdLabel": "Cloud Agent -keskustelun tunnus",
+      "chatIdPlaceholder": "esim. workspace_…",
+      "chatIdLocked": "Luo uusi liipaisin käyttääksesi toista keskustelua.",
+      "existingChatHelp": "Valitse keskustelu tai liitä sen ⁦workspace_⁩-tunnus. Viestit odottavat keskustelujonossa, kun keskustelu on varattu."
     }
   },
   "sessionShare": {

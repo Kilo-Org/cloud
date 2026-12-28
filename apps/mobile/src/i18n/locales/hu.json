@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Adjon meg egy JSON-objektumot, vagy hagyja üresen.",
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
-        "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+        "authSecretTooShort": "Használjon legalább 16 karaktert.",
+        "chatIdRequired": "Adja meg a Cloud Agent csevegésazonosítóját (⁦munkaterület_⁩…).",
+        "chatIdInvalid": "Válasszon csevegést, vagy adjon meg egy érvényes Cloud Agent csevegésazonosítót."
+      },
+      "fieldTarget": "Cél",
+      "targetNewWorkspace": "Új munkaterület",
+      "targetExistingChat": "Meglévő csevegés",
+      "recentChats": "Legutóbbi munkaterület-csevegések",
+      "selectChat": "Válasszon csevegést",
+      "searchChats": "Csevegések keresése…",
+      "noChatsFound": "Nem található csevegés",
+      "noRecentChats": "Nincsenek legutóbbi munkaterület-csevegések",
+      "noRecentChatsDescription": "Indítson csevegést a Cloud Agenttel, és az itt fog megjelenni.",
+      "untitledChat": "Névtelen csevegés",
+      "chatIdLabel": "Cloud Agent csevegésazonosító",
+      "chatIdPlaceholder": "pl. workspace_…",
+      "chatIdLocked": "Hozzon létre egy új triggert másik csevegés használatához.",
+      "existingChatHelp": "Válasszon csevegést, vagy illessze be a ⁦munkaterület_⁩ azonosítóját. Az üzenetek a csevegés sorában várakoznak, amíg a csevegés foglalt."
     }
   },
   "sessionShare": {

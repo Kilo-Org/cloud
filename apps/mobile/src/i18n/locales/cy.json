@@ -5536,8 +5536,24 @@
         "bodySchemaInvalid": "Rhowch wrthrych JSON, neu gadewch hwn yn wag.",
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
-        "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
-      }
+        "authSecretTooShort": "Defnyddiwch o leiaf 16 nod.",
+        "chatIdRequired": "Rhowch yr ID sgwrs Cloud Agent (⁦gweithle_⁩…).",
+        "chatIdInvalid": "Dewiswch sgwrs neu rhowch ID sgwrs Cloud Agent dilys."
+      },
+      "fieldTarget": "Targed",
+      "targetNewWorkspace": "Gweithle newydd",
+      "targetExistingChat": "Sgwrs bresennol",
+      "recentChats": "Sgyrsiau gweithle diweddar",
+      "selectChat": "Dewiswch sgwrs",
+      "searchChats": "Chwiliwch am sgyrsiau…",
+      "noChatsFound": "Dim sgyrsiau wedi'u canfod",
+      "noRecentChats": "Dim sgyrsiau gweithle diweddar",
+      "noRecentChatsDescription": "Dechreuwch sgwrs gyda'r Cloud Agent a bydd yn ymddangos yma.",
+      "untitledChat": "Sgwrs heb deitl",
+      "chatIdLabel": "ID sgwrs Cloud Agent",
+      "chatIdPlaceholder": "e.e. workspace_…",
+      "chatIdLocked": "Crëwch sbardun newydd i ddefnyddio sgwrs wahanol.",
+      "existingChatHelp": "Dewiswch sgwrs neu gludwch ei ID ⁦gweithle_⁩. Mae negeseuon yn aros yn y ciw sgyrsiau pan fydd y sgwrs yn brysur."
     }
   },
   "sessionShare": {

@@ -5078,8 +5078,24 @@
         "bodySchemaInvalid": "Tinye ihe JSON, ma ọ bụ hapụ nke a tọgbọrọ.",
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
-        "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
-      }
+        "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16.",
+        "chatIdRequired": "Tinye ID nkata Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Họrọ nkata ma ọ bụ tinye ID nkata Cloud Agent dị irè."
+      },
+      "fieldTarget": "Ebumnuche",
+      "targetNewWorkspace": "Ebe ọrụ ọhụrụ",
+      "targetExistingChat": "Nkata dị ugbu a",
+      "recentChats": "Nkata ebe ọrụ nke nso nso a",
+      "selectChat": "Họrọ nkata",
+      "searchChats": "Chọọ nkata…",
+      "noChatsFound": "Ahụghị nkata ọ bụla",
+      "noRecentChats": "Enweghị nkata ebe ọrụ nke nso nso a",
+      "noRecentChatsDescription": "Malite nkata na Cloud Agent, ọ ga-apụta ebe a.",
+      "untitledChat": "Nkata enweghị aha",
+      "chatIdLabel": "ID nkata Cloud Agent",
+      "chatIdPlaceholder": "dịka ọmụmaatụ workspace_…",
+      "chatIdLocked": "Mepụta ihe mkpalite ọhụrụ ka ị jiri nkata ọzọ.",
+      "existingChatHelp": "Họrọ nkata ma ọ bụ tinye ID ⁦workspace_⁩ ya. Ozi na-echere n'ahịrị nkata mgbe ọ na-arụ ọrụ."
     }
   },
   "sessionShare": {

@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Въведете JSON обект или оставете това празно.",
         "authHeaderRequired": "Въведете името на заглавката.",
         "authSecretRequired": "Въведете споделената тайна.",
-        "authSecretTooShort": "Използвайте поне 16 знака."
-      }
+        "authSecretTooShort": "Използвайте поне 16 знака.",
+        "chatIdRequired": "Въведете ID на чата с Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Изберете чат или въведете валиден ID на чата с Cloud Agent."
+      },
+      "fieldTarget": "Цел",
+      "targetNewWorkspace": "Ново работно пространство",
+      "targetExistingChat": "Съществуващ чат",
+      "recentChats": "Последни чатове в работното пространство",
+      "selectChat": "Изберете чат",
+      "searchChats": "Търсене на чатове…",
+      "noChatsFound": "Няма намерени чатове",
+      "noRecentChats": "Няма последни чатове в работното пространство",
+      "noRecentChatsDescription": "Започнете чат с Cloud Agent и той ще се появи тук.",
+      "untitledChat": "Чат без заглавие",
+      "chatIdLabel": "ID на чата с Cloud Agent",
+      "chatIdPlaceholder": "напр. workspace_…",
+      "chatIdLocked": "Създайте нов тригер, за да използвате различен чат.",
+      "existingChatHelp": "Изберете чат или поставете неговия ⁦workspace_⁩ ID. Съобщенията изчакват в опашката на чата, когато той е зает."
     }
   },
   "sessionShare": {

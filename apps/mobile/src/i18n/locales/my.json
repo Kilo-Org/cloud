@@ -5078,8 +5078,24 @@
         "bodySchemaInvalid": "JSON အရာဝတ္ထုတစ်ခု ထည့်ပါ၊ သို့မဟုတ် ဤနေရာကို အလွတ်ထားပါ။",
         "authHeaderRequired": "ခေါင်းစီးအမည် ထည့်ပါ။",
         "authSecretRequired": "မျှဝေလျှို့ဝှက်ချက် ထည့်ပါ။",
-        "authSecretTooShort": "အနည်းဆုံး စာလုံး 16 လုံး သုံးပါ။"
-      }
+        "authSecretTooShort": "အနည်းဆုံး စာလုံး 16 လုံး သုံးပါ။",
+        "chatIdRequired": "Cloud Agent ချတ် ID (⁦ဝပ်ခ်စပေ့စ်_⁩…) ကို ထည့်သွင်းပါ။",
+        "chatIdInvalid": "ချတ်တစ်ခုကို ရွေးချယ်ပါ သို့မဟုတ် မှန်ကန်သော Cloud Agent ချတ် ID ကို ထည့်သွင်းပါ။"
+      },
+      "fieldTarget": "ပစ်မှတ်",
+      "targetNewWorkspace": "ဝပ်ခ်စပေ့စ် အသစ်",
+      "targetExistingChat": "ရှိပြီးသား ချတ်",
+      "recentChats": "မကြာသေးမီက ဝပ်ခ်စပေ့စ် ချတ်များ",
+      "selectChat": "ချတ်တစ်ခုကို ရွေးချယ်ပါ",
+      "searchChats": "ချတ်များကို ရှာဖွေပါ…",
+      "noChatsFound": "ချတ်များ မတွေ့ပါ",
+      "noRecentChats": "မကြာသေးမီက ဝပ်ခ်စပေ့စ် ချတ်များ မရှိသေးပါ",
+      "noRecentChatsDescription": "Cloud Agent နှင့် ချတ်တစ်ခု စတင်ပါက ဤနေရာတွင် ပေါ်လာမည်။",
+      "untitledChat": "အမည်မပေးထားသော ချတ်",
+      "chatIdLabel": "Cloud Agent ချတ် ID",
+      "chatIdPlaceholder": "ဥပမာ workspace_…",
+      "chatIdLocked": "အခြား ချတ်တစ်ခုကို အသုံးပြုရန် အစပျိုးချက်အသစ် ဖန်တီးပါ။",
+      "existingChatHelp": "ချတ်တစ်ခုကို ရွေးချယ်ပါ သို့မဟုတ် ၎င်း၏ ⁦ဝပ်ခ်စပေ့စ်_⁩ ID ကို ကူးထည့်ပါ။ ချတ်သည် အလုပ်များနေသောအခါ မက်ဆေ့ချ်များသည် ချတ်တန်းစီစာရင်းတွင် စောင့်ဆိုင်းနေမည်။"
     }
   },
   "sessionShare": {

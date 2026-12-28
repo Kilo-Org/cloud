@@ -67,8 +67,12 @@ function TriggerRow({
     trigger.activationMode === 'scheduled'
       ? t('common.scheduled')
       : t('cloudAgent.triggers.activationWebhook');
-  const details =
-    trigger.githubRepo === null ? activation : `${trigger.githubRepo} · ${activation}`;
+  let details = `${trigger.githubRepo} · ${activation}`;
+  if (trigger.targetType === 'cloud_agent_chat') {
+    details = `${t('cloudAgent.triggers.targetExistingChat')} · ${activation}`;
+  } else if (trigger.githubRepo === null) {
+    details = activation;
+  }
   // A scheduled trigger has no inbound URL, and a row this viewer may not write
   // (another member's run-as-creator trigger, or a role outside the write
   // roles) keeps its saved state but not a control the server would refuse.

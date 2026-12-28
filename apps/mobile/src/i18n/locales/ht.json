@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Antre yon objè JSON, oswa kite sa vid.",
         "authHeaderRequired": "Antre non antèt la.",
         "authSecretRequired": "Antre sekrè pataje a.",
-        "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
-      }
+        "authSecretTooShort": "Sèvi ak omwen 16 karaktè.",
+        "chatIdRequired": "Antre ID chat Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Chwazi yon chat oswa antre yon ID chat Cloud Agent ki valab."
+      },
+      "fieldTarget": "Sib",
+      "targetNewWorkspace": "Nouvo espas travay",
+      "targetExistingChat": "Chat ki deja egziste",
+      "recentChats": "Chat resan nan espas travay la",
+      "selectChat": "Chwazi yon chat",
+      "searchChats": "Chèche chat…",
+      "noChatsFound": "Pa jwenn okenn chat",
+      "noRecentChats": "Pa gen chat resan nan espas travay la",
+      "noRecentChatsDescription": "Kòmanse yon chat ak Cloud Agent epi l ap parèt isit la.",
+      "untitledChat": "Chat san tit",
+      "chatIdLabel": "ID chat Cloud Agent",
+      "chatIdPlaceholder": "pa egz. workspace_…",
+      "chatIdLocked": "Kreye yon nouvo deklanchè pou w itilize yon lòt chat.",
+      "existingChatHelp": "Chwazi yon chat oswa kole ID ⁦workspace_⁩ li a. Mesaj yo rete tann nan file chat la lè li okipe."
     }
   },
   "sessionShare": {

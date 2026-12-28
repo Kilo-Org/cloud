@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Внесете JSON објект или оставете го ова празно.",
         "authHeaderRequired": "Внесете име на заглавјето.",
         "authSecretRequired": "Внесете ја заедничката тајна.",
-        "authSecretTooShort": "Користете најмалку 16 знаци."
-      }
+        "authSecretTooShort": "Користете најмалку 16 знаци.",
+        "chatIdRequired": "Внесете го ID-то на разговорот во Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Изберете разговор или внесете валиден ID на разговор во Cloud Agent."
+      },
+      "fieldTarget": "Цел",
+      "targetNewWorkspace": "Нов работен простор",
+      "targetExistingChat": "Постоечки разговор",
+      "recentChats": "Неодамнешни разговори во работниот простор",
+      "selectChat": "Изберете разговор",
+      "searchChats": "Пребарајте разговори…",
+      "noChatsFound": "Не се пронајдени разговори",
+      "noRecentChats": "Нема неодамнешни разговори во работниот простор",
+      "noRecentChatsDescription": "Започнете разговор со Cloud Agent и ќе се појави тука.",
+      "untitledChat": "Разговор без наслов",
+      "chatIdLabel": "ID на разговор во Cloud Agent",
+      "chatIdPlaceholder": "на пр. workspace_…",
+      "chatIdLocked": "Создадете нов активатор за да користите друг разговор.",
+      "existingChatHelp": "Изберете разговор или залепете го неговиот ⁦workspace_⁩ ID. Пораките чекаат во редицата за разговор кога тој е зафатен."
     }
   },
   "sessionShare": {

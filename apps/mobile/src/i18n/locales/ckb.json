@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "ئۆبجێکتێکی JSON بنووسە، یان ئەمە بەتاڵ بهێڵەوە۔",
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
-        "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
-      }
+        "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔",
+        "chatIdRequired": "IDی چاتی Cloud Agent (⁦workspace_⁩…) بنووسە.",
+        "chatIdInvalid": "چاتێک هەڵبژێرە یان IDی دروستی چاتی Cloud Agent بنووسە."
+      },
+      "fieldTarget": "ئامانج",
+      "targetNewWorkspace": "شوێنی کاری نوێ",
+      "targetExistingChat": "چاتی هەبوو",
+      "recentChats": "چاتەکانی ئەمدواییەی شوێنی کار",
+      "selectChat": "چاتێک هەڵبژێرە",
+      "searchChats": "گەڕان لە چاتەکاندا…",
+      "noChatsFound": "هیچ چاتێک نەدۆزرایەوە",
+      "noRecentChats": "هیچ چاتێکی ئەمدواییەی شوێنی کار نییە",
+      "noRecentChatsDescription": "لەگەڵ Cloud Agent چاتێک دەست پێ بکە و لێرە دەردەکەوێت.",
+      "untitledChat": "چاتی بێ ناونیشان",
+      "chatIdLabel": "IDی چاتی Cloud Agent",
+      "chatIdPlaceholder": "بۆ نموونە workspace_…",
+      "chatIdLocked": "بۆ بەکارهێنانی چاتێکی جیاواز، چالاککەرێکی نوێ دروست بکە.",
+      "existingChatHelp": "چاتێک هەڵبژێرە یان IDی ⁦workspace_⁩ی ئەو چاتە بچەسپێنە. نامەکان لە ڕیزی چاتەکەدا دەمێننەوە کاتێک سەرقاڵە."
     }
   },
   "sessionShare": {

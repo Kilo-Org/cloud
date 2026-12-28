@@ -5254,8 +5254,24 @@
         "bodySchemaInvalid": "Ievadiet JSON objektu vai atstājiet šo lauku tukšu.",
         "authHeaderRequired": "Ievadiet galvenes nosaukumu.",
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
-        "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
-      }
+        "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes.",
+        "chatIdRequired": "Ievadiet Cloud Agent tērzēšanas ID (⁦workspace_⁩…).",
+        "chatIdInvalid": "Izvēlieties tērzēšanu vai ievadiet derīgu Cloud Agent tērzēšanas ID."
+      },
+      "fieldTarget": "Mērķis",
+      "targetNewWorkspace": "Jauna darbvieta",
+      "targetExistingChat": "Esoša tērzēšana",
+      "recentChats": "Nesenas darbvietas tērzēšanas",
+      "selectChat": "Izvēlieties tērzēšanu",
+      "searchChats": "Meklēt tērzēšanas…",
+      "noChatsFound": "Tērzēšanas nav atrastas",
+      "noRecentChats": "Nav nesenu darbvietas tērzēšanu",
+      "noRecentChatsDescription": "Sāciet tērzēšanu ar Cloud Agent, un tā parādīsies šeit.",
+      "untitledChat": "Nenosaukta tērzēšana",
+      "chatIdLabel": "Cloud Agent tērzēšanas ID",
+      "chatIdPlaceholder": "piem. workspace_…",
+      "chatIdLocked": "Izveidojiet jaunu trigeri, lai izmantotu citu tērzēšanu.",
+      "existingChatHelp": "Izvēlieties tērzēšanu vai ielīmējiet tās ⁦workspace_⁩ ID. Ziņojumi gaida tērzēšanas rindā, kad tā ir aizņemta."
     }
   },
   "sessionShare": {

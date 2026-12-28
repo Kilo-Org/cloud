@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Objektii JSON galchi, yookaan kana duwwaa dhiisi.",
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
-        "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+        "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami.",
+        "chatIdRequired": "ID chaataa Cloud Agent galchi (⁦workspace_⁩…).",
+        "chatIdInvalid": "Chaata filadhu yookaan ID chaataa Cloud Agent sirrii ta'e galchi."
+      },
+      "fieldTarget": "Kaayyoo",
+      "targetNewWorkspace": "Iddoo hojii haaraa",
+      "targetExistingChat": "Chaata jiru",
+      "recentChats": "Chaatota iddoo hojii yeroo dhiyoo",
+      "selectChat": "Chaata filadhu",
+      "searchChats": "Chaatota barbaadi…",
+      "noChatsFound": "Chaatota hin argamne",
+      "noRecentChats": "Chaatota iddoo hojii yeroo dhiyoo hin jiran",
+      "noRecentChatsDescription": "Cloud Agent waliin chaata jalqabi, innis asitti mul'ata.",
+      "untitledChat": "Chaata mata duree hin qabne",
+      "chatIdLabel": "ID chaataa Cloud Agent",
+      "chatIdPlaceholder": "fkn. workspace_…",
+      "chatIdLocked": "Chaata biraa fayyadamuuf kakaawwaa haaraa uumi.",
+      "existingChatHelp": "Chaata filadhu yookaan ID isaa ⁦workspace_⁩ maxxansi. Yeroo chaataan sun hojii baay'ee qabu, ergaawwan tarree chaataa keessa eegu."
     }
   },
   "sessionShare": {

@@ -5442,8 +5442,24 @@
         "bodySchemaInvalid": "Daħħal oġġett JSON, jew ħalli dan vojt.",
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
-        "authSecretTooShort": "Uża mill-inqas 16-il karattru."
-      }
+        "authSecretTooShort": "Uża mill-inqas 16-il karattru.",
+        "chatIdRequired": "Daħħal l-ID tal-chat tal-Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Agħżel chat jew daħħal ID tal-chat tal-Cloud Agent validu."
+      },
+      "fieldTarget": "Mira",
+      "targetNewWorkspace": "Workspace ġdid",
+      "targetExistingChat": "Chat eżistenti",
+      "recentChats": "Chats riċenti tal-workspace",
+      "selectChat": "Agħżel chat",
+      "searchChats": "Fittex chats…",
+      "noChatsFound": "Ma nstab l-ebda chat",
+      "noRecentChats": "L-ebda chat riċenti tal-workspace",
+      "noRecentChatsDescription": "Ibda chat mal-Cloud Agent u dan se jidher hawn.",
+      "untitledChat": "Chat mingħajr titlu",
+      "chatIdLabel": "ID tal-chat tal-Cloud Agent",
+      "chatIdPlaceholder": "eż. workspace_…",
+      "chatIdLocked": "Oħloq skattatur ġdid biex tuża chat differenti.",
+      "existingChatHelp": "Agħżel chat jew waħħal l-ID ⁦workspace_⁩ tiegħu. Il-messaġġi jistennew fil-kju tal-chat meta jkun okkupat."
     }
   },
   "sessionShare": {

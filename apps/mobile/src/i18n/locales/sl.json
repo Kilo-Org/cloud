@@ -5348,8 +5348,24 @@
         "bodySchemaInvalid": "Vnesite objekt JSON ali pustite prazno.",
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
-        "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+        "authSecretTooShort": "Uporabite vsaj 16 znakov.",
+        "chatIdRequired": "Vnesite ID klepeta Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Izberite klepet ali vnesite veljaven ID klepeta Cloud Agent."
+      },
+      "fieldTarget": "Cilj",
+      "targetNewWorkspace": "Nov delovni prostor",
+      "targetExistingChat": "Obstoječi klepet",
+      "recentChats": "Nedavni klepeti v delovnem prostoru",
+      "selectChat": "Izberite klepet",
+      "searchChats": "Iščite klepete…",
+      "noChatsFound": "Ni najdenih klepetov",
+      "noRecentChats": "Ni nedavnih klepetov v delovnem prostoru",
+      "noRecentChatsDescription": "Začnite klepet s Cloud Agent in prikazal se bo tukaj.",
+      "untitledChat": "Klepet brez naslova",
+      "chatIdLabel": "ID klepeta Cloud Agent",
+      "chatIdPlaceholder": "npr. delovni_prostor_…",
+      "chatIdLocked": "Ustvarite nov sprožilec za uporabo drugega klepeta.",
+      "existingChatHelp": "Izberite klepet ali prilepite njegov ⁦workspace_⁩ ID. Sporočila čakajo v čakalni vrsti klepeta, ko je ta zaseden."
     }
   },
   "sessionShare": {

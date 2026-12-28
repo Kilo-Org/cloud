@@ -392,12 +392,15 @@ export function redirectSystemPath({
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =
       /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
-    if (kiloPassFixture) {
-      return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (kiloPassFixture) return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // Dev-only existing-chat trigger target states (`dev/trigger-chat-target-fixture/<state>`).
+    const targetState = /dev\/trigger-chat-target-fixture\/([^/?#]+)/.exec(path)?.[1];
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (targetState) return `/(auth)/trigger-chat-target-fixture?state=${targetState}`;
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

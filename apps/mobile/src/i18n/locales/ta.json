@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "JSON பொருளை உள்ளிடவும் அல்லது இதைக் காலியாக விடவும்.",
         "authHeaderRequired": "தலைப்பின் பெயரை உள்ளிடவும்.",
         "authSecretRequired": "பகிரப்பட்ட ரகசியத்தை உள்ளிடவும்.",
-        "authSecretTooShort": "குறைந்தது 16 எழுத்துகளைப் பயன்படுத்தவும்."
-      }
+        "authSecretTooShort": "குறைந்தது 16 எழுத்துகளைப் பயன்படுத்தவும்.",
+        "chatIdRequired": "Cloud Agent அரட்டை ஐடியை (⁦workspace_⁩…) உள்ளிடவும்.",
+        "chatIdInvalid": "அரட்டையைத் தேர்ந்தெடுக்கவும் அல்லது செல்லுபடியாகும் Cloud Agent அரட்டை ஐடியை உள்ளிடவும்."
+      },
+      "fieldTarget": "இலக்கு",
+      "targetNewWorkspace": "புதிய பணியிடம்",
+      "targetExistingChat": "ஏற்கனவே உள்ள அரட்டை",
+      "recentChats": "சமீபத்திய பணியிட அரட்டைகள்",
+      "selectChat": "அரட்டையைத் தேர்ந்தெடுக்கவும்",
+      "searchChats": "அரட்டைகளைத் தேடவும்…",
+      "noChatsFound": "அரட்டைகள் எதுவும் கிடைக்கவில்லை",
+      "noRecentChats": "சமீபத்திய பணியிட அரட்டைகள் எதுவும் இல்லை",
+      "noRecentChatsDescription": "Cloud Agent உடன் அரட்டையைத் தொடங்குங்கள், அது இங்கே தோன்றும்.",
+      "untitledChat": "தலைப்பில்லாத அரட்டை",
+      "chatIdLabel": "Cloud Agent அரட்டை ஐடி",
+      "chatIdPlaceholder": "எ.கா. workspace_…",
+      "chatIdLocked": "வேறு அரட்டையைப் பயன்படுத்த புதிய தூண்டியை உருவாக்குங்கள்.",
+      "existingChatHelp": "அரட்டையைத் தேர்ந்தெடுக்கவும் அல்லது அதன் ⁦workspace_⁩ ஐடியை ஒட்டவும். அது பிஸியாக இருக்கும்போது செய்திகள் அரட்டை வரிசையில் காத்திருக்கும்."
     }
   },
   "sessionShare": {

@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Introduce un obxecto JSON ou deixa isto baleiro.",
         "authHeaderRequired": "Introduce o nome da cabeceira.",
         "authSecretRequired": "Introduce o segredo compartido.",
-        "authSecretTooShort": "Usa polo menos 16 caracteres."
-      }
+        "authSecretTooShort": "Usa polo menos 16 caracteres.",
+        "chatIdRequired": "Introduce o ID do chat de Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Selecciona un chat ou introduce un ID de chat de Cloud Agent válido."
+      },
+      "fieldTarget": "Destino",
+      "targetNewWorkspace": "Novo espazo de traballo",
+      "targetExistingChat": "Chat existente",
+      "recentChats": "Chats recentes do espazo de traballo",
+      "selectChat": "Selecciona un chat",
+      "searchChats": "Buscar chats…",
+      "noChatsFound": "Non se atoparon chats",
+      "noRecentChats": "Non hai chats recentes no espazo de traballo",
+      "noRecentChatsDescription": "Inicia un chat co Cloud Agent e aparecerá aquí.",
+      "untitledChat": "Chat sen título",
+      "chatIdLabel": "ID do chat de Cloud Agent",
+      "chatIdPlaceholder": "p. ex. workspace_…",
+      "chatIdLocked": "Crea un novo disparador para usar un chat diferente.",
+      "existingChatHelp": "Selecciona un chat ou pega o seu ID ⁦workspace_⁩. As mensaxes agardan na cola do chat cando está ocupado."
     }
   },
   "sessionShare": {

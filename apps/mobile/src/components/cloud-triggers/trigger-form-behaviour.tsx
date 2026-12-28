@@ -67,6 +67,7 @@ export function TriggerFormBehaviour({
 }: TriggerFormBehaviourProps) {
   const { t } = useTranslation();
   const isScheduled = draft.activation === 'scheduled';
+  const isExistingChat = draft.targetType === 'cloud_agent_chat';
   const { markTouched, shownProblem } = useTouchedProblems(problems);
   const secretHelpKey = secretHelpKeyFor({ authConfigured, runAsCreator: draft.runAsCreator });
   return (
@@ -93,25 +94,29 @@ export function TriggerFormBehaviour({
 
       {isScheduled ? null : (
         <>
-          <FormField
-            label={t('cloudAgent.triggers.fieldBodySchema')}
-            multiline
-            defaultValue={draft.bodySchemaJson}
-            onChangeText={bodySchemaJson => {
-              onDraftChange({ ...draft, bodySchemaJson });
-            }}
-            error={triggerProblemText(shownProblem('bodySchema'))}
-            onBlur={() => {
-              markTouched('bodySchema');
-            }}
-            placeholder={TRIGGER_FIELD_EXAMPLES.bodySchema}
-            autoCapitalize="none"
-            autoCorrect={false}
-            spellCheck={false}
-            className="min-h-32 font-mono text-xs"
-            textAlignVertical="top"
-          />
-          <Text variant="caption">{t('cloudAgent.triggers.bodySchemaHelp')}</Text>
+          {isExistingChat ? null : (
+            <>
+              <FormField
+                label={t('cloudAgent.triggers.fieldBodySchema')}
+                multiline
+                defaultValue={draft.bodySchemaJson}
+                onChangeText={bodySchemaJson => {
+                  onDraftChange({ ...draft, bodySchemaJson });
+                }}
+                error={triggerProblemText(shownProblem('bodySchema'))}
+                onBlur={() => {
+                  markTouched('bodySchema');
+                }}
+                placeholder={TRIGGER_FIELD_EXAMPLES.bodySchema}
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                className="min-h-32 font-mono text-xs"
+                textAlignVertical="top"
+              />
+              <Text variant="caption">{t('cloudAgent.triggers.bodySchemaHelp')}</Text>
+            </>
+          )}
 
           <View className="gap-1">
             <TriggerSwitchRow
@@ -205,6 +210,7 @@ export function TriggerFormBehaviour({
             title={t('cloudAgent.triggers.runAsCreator')}
             description={t('cloudAgent.triggers.runAsCreatorDescription')}
             value={draft.runAsCreator}
+            disabled={isExistingChat}
             onValueChange={runAsCreator => {
               onDraftChange(withRunAsCreator(draft, runAsCreator));
             }}

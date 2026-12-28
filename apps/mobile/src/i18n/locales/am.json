@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "የጄሰን ነገር ያስገቡ፣ ወይም ይህን ባዶ ይተዉት።",
         "authHeaderRequired": "የራስጌ ስም ያስገቡ።",
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
-        "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
-      }
+        "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።",
+        "chatIdRequired": "የCloud Agent የውይይት መታወቂያውን (⁦workspace_⁩…) ያስገቡ።",
+        "chatIdInvalid": "ውይይት ይምረጡ ወይም ትክክለኛ የCloud Agent የውይይት መታወቂያ ያስገቡ።"
+      },
+      "fieldTarget": "ዒላማ",
+      "targetNewWorkspace": "አዲስ የሥራ ቦታ",
+      "targetExistingChat": "ነባር ውይይት",
+      "recentChats": "የቅርብ ጊዜ የሥራ ቦታ ውይይቶች",
+      "selectChat": "ውይይት ይምረጡ",
+      "searchChats": "ውይይቶችን ይፈልጉ…",
+      "noChatsFound": "ምንም ውይይቶች አልተገኙም",
+      "noRecentChats": "ምንም የቅርብ ጊዜ የሥራ ቦታ ውይይቶች የሉም",
+      "noRecentChatsDescription": "ከCloud Agent ጋር ውይይት ይጀምሩ እና እዚህ ይታያል።",
+      "untitledChat": "ያልተሰየመ ውይይት",
+      "chatIdLabel": "የCloud Agent የውይይት መታወቂያ",
+      "chatIdPlaceholder": "ለምሳሌ workspace_…",
+      "chatIdLocked": "ሌላ ውይይት ለመጠቀም አዲስ ቀስቅሴ ይፍጠሩ።",
+      "existingChatHelp": "ውይይት ይምረጡ ወይም የ⁦workspace_⁩ መታወቂያውን ይለጥፉ። መልዕክቶች ውይይቱ በሥራ ላይ ሲሆን በውይይት ወረፋ ውስጥ ይጠብቃሉ።"
     }
   },
   "sessionShare": {

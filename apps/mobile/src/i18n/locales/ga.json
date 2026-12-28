@@ -5442,8 +5442,24 @@
         "bodySchemaInvalid": "Cuir isteach oibiacht JSON, nó fág seo folamh.",
         "authHeaderRequired": "Cuir isteach ainm an cheanntáisc.",
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
-        "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
-      }
+        "authSecretTooShort": "Úsáid 16 charachtar ar a laghad.",
+        "chatIdRequired": "Iontráil ID comhrá Cloud Agent (⁦spás_oibre_⁩…).",
+        "chatIdInvalid": "Roghnaigh comhrá nó iontráil ID bailí comhrá Cloud Agent."
+      },
+      "fieldTarget": "Sprioc",
+      "targetNewWorkspace": "Spás oibre nua",
+      "targetExistingChat": "Comhrá atá ann cheana",
+      "recentChats": "Comhráí spáis oibre le déanaí",
+      "selectChat": "Roghnaigh comhrá",
+      "searchChats": "Cuardaigh comhráí…",
+      "noChatsFound": "Níor aimsíodh aon chomhrá",
+      "noRecentChats": "Níl comhráí spáis oibre le déanaí ar bith ann",
+      "noRecentChatsDescription": "Tosaigh comhrá leis an Cloud Agent agus taispeánfar é anseo.",
+      "untitledChat": "Comhrá gan ainm",
+      "chatIdLabel": "ID comhrá Cloud Agent",
+      "chatIdPlaceholder": "m.sh. workspace_…",
+      "chatIdLocked": "Cruthaigh truicear nua chun comhrá eile a úsáid.",
+      "existingChatHelp": "Roghnaigh comhrá nó greamaigh a ID ⁦spás_oibre_⁩. Fanann teachtaireachtaí sa scuaith chomhrá nuair a bhíonn sé gnóthach."
     }
   },
   "sessionShare": {

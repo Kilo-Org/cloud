@@ -5074,8 +5074,24 @@
         "bodySchemaInvalid": "Masukkan objek JSON, atau biarkan kosong.",
         "authHeaderRequired": "Masukkan nama pengepala.",
         "authSecretRequired": "Masukkan rahsia dikongsi.",
-        "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
-      }
+        "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara.",
+        "chatIdRequired": "Masukkan ID sembang Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Pilih sembang atau masukkan ID sembang Cloud Agent yang sah."
+      },
+      "fieldTarget": "Sasaran",
+      "targetNewWorkspace": "Ruang kerja baharu",
+      "targetExistingChat": "Sembang sedia ada",
+      "recentChats": "Sembang ruang kerja terkini",
+      "selectChat": "Pilih sembang",
+      "searchChats": "Cari sembang…",
+      "noChatsFound": "Tiada sembang ditemui",
+      "noRecentChats": "Belum ada sembang ruang kerja terkini",
+      "noRecentChatsDescription": "Mulakan sembang dengan Cloud Agent dan ia akan dipaparkan di sini.",
+      "untitledChat": "Sembang tanpa tajuk",
+      "chatIdLabel": "ID sembang Cloud Agent",
+      "chatIdPlaceholder": "cth. workspace_…",
+      "chatIdLocked": "Cipta pencetus baharu untuk menggunakan sembang yang lain.",
+      "existingChatHelp": "Pilih sembang atau tampal ID ⁦workspace_⁩nya. Mesej menunggu dalam baris gilir sembang apabila sembang itu sibuk."
     }
   },
   "sessionShare": {

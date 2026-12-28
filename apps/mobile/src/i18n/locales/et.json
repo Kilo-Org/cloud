@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Sisesta JSON-objekt või jäta see väli tühjaks.",
         "authHeaderRequired": "Sisesta päise nimi.",
         "authSecretRequired": "Sisesta jagatud saladus.",
-        "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
-      }
+        "authSecretTooShort": "Kasuta vähemalt 16 tähemärki.",
+        "chatIdRequired": "Sisesta Cloud Agent vestluse ID (⁦workspace_⁩…).",
+        "chatIdInvalid": "Vali vestlus või sisesta kehtiv Cloud Agent vestluse ID."
+      },
+      "fieldTarget": "Sihtmärk",
+      "targetNewWorkspace": "Uus tööruum",
+      "targetExistingChat": "Olemasolev vestlus",
+      "recentChats": "Hiljutised tööruumi vestlused",
+      "selectChat": "Vali vestlus",
+      "searchChats": "Otsi vestlusi…",
+      "noChatsFound": "Vestlusi ei leitud",
+      "noRecentChats": "Hiljutisi tööruumi vestlusi pole",
+      "noRecentChatsDescription": "Alusta vestlust Cloud Agentiga ja see ilmub siia.",
+      "untitledChat": "Pealkirjata vestlus",
+      "chatIdLabel": "Cloud Agent vestluse ID",
+      "chatIdPlaceholder": "nt workspace_…",
+      "chatIdLocked": "Loo uus päästik, et kasutada teist vestlust.",
+      "existingChatHelp": "Vali vestlus või kleebi selle ⁦workspace_⁩ ID. Sõnumid ootavad vestlusjärjekorras, kui see on hõivatud."
     }
   },
   "sessionShare": {

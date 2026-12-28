@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "შეიყვანეთ JSON ობიექტი ან დატოვეთ ეს ცარიელი.",
         "authHeaderRequired": "შეიყვანეთ ჰედერის სახელი.",
         "authSecretRequired": "შეიყვანეთ საერთო საიდუმლო.",
-        "authSecretTooShort": "გამოიყენეთ მინიმუმ 16 სიმბოლო."
-      }
+        "authSecretTooShort": "გამოიყენეთ მინიმუმ 16 სიმბოლო.",
+        "chatIdRequired": "შეიყვანეთ Cloud Agent-ის ჩატის ID (⁦workspace_⁩…).",
+        "chatIdInvalid": "აირჩიეთ ჩატი ან შეიყვანეთ სწორი Cloud Agent-ის ჩატის ID."
+      },
+      "fieldTarget": "სამიზნე",
+      "targetNewWorkspace": "ახალი სამუშაო სივრცე",
+      "targetExistingChat": "არსებული ჩატი",
+      "recentChats": "სამუშაო სივრცის ბოლო ჩატები",
+      "selectChat": "აირჩიეთ ჩატი",
+      "searchChats": "ჩატების ძიება…",
+      "noChatsFound": "ჩატები ვერ მოიძებნა",
+      "noRecentChats": "სამუშაო სივრცის ბოლო ჩატები არ არის",
+      "noRecentChatsDescription": "დაიწყეთ ჩატი Cloud Agent-თან და ის აქ გამოჩნდება.",
+      "untitledChat": "უსახელო ჩატი",
+      "chatIdLabel": "Cloud Agent-ის ჩატის ID",
+      "chatIdPlaceholder": "მაგ. workspace_…",
+      "chatIdLocked": "სხვა ჩატის გამოსაყენებლად შექმენით ახალი ტრიგერი.",
+      "existingChatHelp": "აირჩიეთ ჩატი ან ჩასვით მისი ⁦workspace_⁩ ID. შეტყობინებები ელოდება ჩატის რიგში, როცა ის დაკავებულია."
     }
   },
   "sessionShare": {

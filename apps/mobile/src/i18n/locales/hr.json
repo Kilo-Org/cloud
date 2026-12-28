@@ -5254,8 +5254,24 @@
         "bodySchemaInvalid": "Unesite JSON objekt ili ostavite ovo prazno.",
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite dijeljenu tajnu.",
-        "authSecretTooShort": "Upotrijebite najmanje 16 znakova."
-      }
+        "authSecretTooShort": "Upotrijebite najmanje 16 znakova.",
+        "chatIdRequired": "Unesite ID razgovora Cloud Agenta (⁦workspace_⁩…).",
+        "chatIdInvalid": "Odaberite razgovor ili unesite valjan ID razgovora Cloud Agenta."
+      },
+      "fieldTarget": "Odredište",
+      "targetNewWorkspace": "Novi radni prostor",
+      "targetExistingChat": "Postojeći razgovor",
+      "recentChats": "Nedavni razgovori u radnom prostoru",
+      "selectChat": "Odaberite razgovor",
+      "searchChats": "Pretraži razgovore…",
+      "noChatsFound": "Nije pronađen nijedan razgovor",
+      "noRecentChats": "Nema nedavnih razgovora u radnom prostoru",
+      "noRecentChatsDescription": "Započnite razgovor s Cloud Agentom i pojavit će se ovdje.",
+      "untitledChat": "Razgovor bez naslova",
+      "chatIdLabel": "ID razgovora Cloud Agenta",
+      "chatIdPlaceholder": "npr. workspace_…",
+      "chatIdLocked": "Stvorite novi okidač kako biste koristili drugi razgovor.",
+      "existingChatHelp": "Odaberite razgovor ili zalijepite njegov ID ⁦workspace_⁩. Poruke čekaju u redu razgovora kada je zauzet."
     }
   },
   "sessionShare": {

@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "ଏକ JSON ଅବଜେକ୍ଟ ଦିଅନ୍ତୁ, କିମ୍ବା ଏହାକୁ ଖାଲି ଛାଡ଼ନ୍ତୁ।",
         "authHeaderRequired": "ହେଡର ନାମ ଦିଅନ୍ତୁ।",
         "authSecretRequired": "ଅଂଶୀଦାର ଗୁପ୍ତ କୋଡ୍ ଦିଅନ୍ତୁ।",
-        "authSecretTooShort": "ଅତିକମରେ ୧୬ଟି ଅକ୍ଷର ବ୍ୟବହାର କରନ୍ତୁ।"
-      }
+        "authSecretTooShort": "ଅତିକମରେ ୧୬ଟି ଅକ୍ଷର ବ୍ୟବହାର କରନ୍ତୁ।",
+        "chatIdRequired": "Cloud Agent ଚାଟ୍ ID (⁦ୱାର୍କସ୍ପେସ୍_⁩…) ପ୍ରବେଶ କରନ୍ତୁ।",
+        "chatIdInvalid": "ଏକ ଚାଟ୍ ବାଛନ୍ତୁ କିମ୍ବା ବୈଧ Cloud Agent ଚାଟ୍ ID ପ୍ରବେଶ କରନ୍ତୁ।"
+      },
+      "fieldTarget": "ଲକ୍ଷ୍ୟ",
+      "targetNewWorkspace": "ନୂଆ ୱାର୍କସ୍ପେସ୍",
+      "targetExistingChat": "ବିଦ୍ୟମାନ ଚାଟ୍",
+      "recentChats": "ସାମ୍ପ୍ରତିକ ୱାର୍କସ୍ପେସ୍ ଚାଟ୍‌ଗୁଡ଼ିକ",
+      "selectChat": "ଏକ ଚାଟ୍ ବାଛନ୍ତୁ",
+      "searchChats": "ଚାଟ୍‌ଗୁଡ଼ିକ ଖୋଜନ୍ତୁ…",
+      "noChatsFound": "କୌଣସି ଚାଟ୍ ମିଳିଲା ନାହିଁ",
+      "noRecentChats": "କୌଣସି ସାମ୍ପ୍ରତିକ ୱାର୍କସ୍ପେସ୍ ଚାଟ୍ ନାହିଁ",
+      "noRecentChatsDescription": "Cloud Agent ସହିତ ଏକ ଚାଟ୍ ଆରମ୍ଭ କରନ୍ତୁ ଏବଂ ଏହା ଏଠାରେ ଦେଖାଯିବ।",
+      "untitledChat": "ଶୀର୍ଷକହୀନ ଚାଟ୍",
+      "chatIdLabel": "Cloud Agent ଚାଟ୍ ID",
+      "chatIdPlaceholder": "ଯଥା workspace_…",
+      "chatIdLocked": "ଅଲଗା ଚାଟ୍ ବ୍ୟବହାର କରିବାକୁ ଏକ ନୂଆ ଟ୍ରିଗର୍ ସୃଷ୍ଟି କରନ୍ତୁ।",
+      "existingChatHelp": "ଏକ ଚାଟ୍ ବାଛନ୍ତୁ କିମ୍ବା ଏହାର ⁦ୱାର୍କସ୍ପେସ୍_⁩ ID ପେଷ୍ଟ୍ କରନ୍ତୁ। ଏହା ବ୍ୟସ୍ତ ଥିଲେ ବାର୍ତ୍ତାଗୁଡ଼ିକ ଚାଟ୍ ଧାଡ଼ିରେ ଅପେକ୍ଷା କରିଥାଏ।"
     }
   },
   "sessionShare": {

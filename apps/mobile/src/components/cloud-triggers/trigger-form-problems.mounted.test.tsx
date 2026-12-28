@@ -57,6 +57,9 @@ vi.mock('@/components/ui/form-field', async () => {
 });
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/profiles/repo-picker-sheet', () => ({ RepoPickerSheet: 'RepoPickerSheet' }));
+vi.mock('./trigger-chat-picker-sheet', () => ({
+  TriggerChatPickerSheet: 'TriggerChatPickerSheet',
+}));
 vi.mock('./trigger-form-rows', () => ({
   TriggerSelectRow: 'TriggerSelectRow',
   TriggerSwitchRow: 'TriggerSwitchRow',

@@ -83,6 +83,37 @@ export function useTriggerEnvironments(
   };
 }
 
+export type TriggerChatTarget = Readonly<{
+  id: string;
+  title: string | null;
+  workspaceName: string | null;
+}>;
+
+/**
+ * The recent Cloud Agent chats a trigger can target in the current scope.
+ * Idle until the picker opens, so a form that stays on a new workspace never
+ * reads the chat list.
+ */
+export function useTriggerChatTargets(organizationId: string | undefined, enabled: boolean) {
+  const trpc = useTRPC();
+  const query = useQuery(
+    trpc.webhookTriggers.listChatTargets.queryOptions(
+      organizationId === undefined ? {} : { organizationId },
+      { enabled }
+    )
+  );
+  return {
+    chats: query.data ?? [],
+    isLoading: enabled && query.isPending,
+    // A failed background refetch over cached chats keeps the loaded list
+    // selectable instead of replacing it with an error.
+    isError: enabled && query.data === undefined && query.isError,
+    refetch: () => {
+      void query.refetch();
+    },
+  };
+}
+
 export type TriggerProfileOption = Readonly<{ id: string; name: string }>;
 
 /** The scope's agent profiles, as the form's profile picker names them. */

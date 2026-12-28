@@ -5536,8 +5536,24 @@
         "bodySchemaInvalid": "أدخل كائن JSON، أو اترك هذا فارغاً.",
         "authHeaderRequired": "أدخل اسم الترويسة.",
         "authSecretRequired": "أدخل السر المشترك.",
-        "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
-      }
+        "authSecretTooShort": "استخدم 16 حرفاً على الأقل.",
+        "chatIdRequired": "أدخل معرف محادثة Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "اختر محادثة أو أدخل معرف محادثة Cloud Agent صالحًا."
+      },
+      "fieldTarget": "الهدف",
+      "targetNewWorkspace": "مساحة عمل جديدة",
+      "targetExistingChat": "محادثة موجودة",
+      "recentChats": "المحادثات الأخيرة في مساحة العمل",
+      "selectChat": "اختر محادثة",
+      "searchChats": "ابحث في المحادثات…",
+      "noChatsFound": "لم يتم العثور على محادثات",
+      "noRecentChats": "لا توجد محادثات أخيرة في مساحة العمل",
+      "noRecentChatsDescription": "ابدأ محادثة مع Cloud Agent وستظهر هنا.",
+      "untitledChat": "محادثة بدون عنوان",
+      "chatIdLabel": "معرف محادثة Cloud Agent",
+      "chatIdPlaceholder": "مثال: workspace_…",
+      "chatIdLocked": "أنشئ مشغلاً جديدًا لاستخدام محادثة مختلفة.",
+      "existingChatHelp": "اختر محادثة أو الصق معرف ⁦workspace_⁩ الخاص بها. تنتظر الرسائل في قائمة انتظار المحادثة عندما تكون مشغولة."
     }
   },
   "sessionShare": {

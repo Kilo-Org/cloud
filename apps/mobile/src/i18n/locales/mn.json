@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "JSON объект оруулах эсвэл хоосон орхино уу.",
         "authHeaderRequired": "Толгойн нэрийг оруулна уу.",
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
-        "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
-      }
+        "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу.",
+        "chatIdRequired": "Cloud Agent-ийн чатын ID-г оруулна уу (⁦workspace_⁩…).",
+        "chatIdInvalid": "Чат сонгох эсвэл хүчинтэй Cloud Agent-ийн чатын ID оруулна уу."
+      },
+      "fieldTarget": "Зорилтот",
+      "targetNewWorkspace": "Шинэ ажлын орчин",
+      "targetExistingChat": "Одоо байгаа чат",
+      "recentChats": "Ажлын орчны сүүлийн чатууд",
+      "selectChat": "Чат сонгох",
+      "searchChats": "Чатуудыг хайх…",
+      "noChatsFound": "Чат олдсонгүй",
+      "noRecentChats": "Ажлын орчны сүүлийн чат байхгүй",
+      "noRecentChatsDescription": "Cloud Agent-тай чат эхлүүлбэл энэ энд харагдана.",
+      "untitledChat": "Гарчиггүй чат",
+      "chatIdLabel": "Cloud Agent-ийн чатын ID",
+      "chatIdPlaceholder": "жишээ нь: workspace_…",
+      "chatIdLocked": "Өөр чат ашиглахын тулд шинэ триггер үүсгэнэ үү.",
+      "existingChatHelp": "Чат сонгох эсвэл түүний ⁦workspace_⁩ ID-г буулгана уу. Чат завгүй үед мессежүүд чатын дараалалд хүлээнэ."
     }
   },
   "sessionShare": {

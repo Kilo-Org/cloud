@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "JSON ಆಬ್ಜೆಕ್ಟ್ ನಮೂದಿಸಿ, ಅಥವಾ ಇದನ್ನು ಖಾಲಿ ಬಿಡಿ.",
         "authHeaderRequired": "ಹೆಡರ್ ಹೆಸರು ನಮೂದಿಸಿ.",
         "authSecretRequired": "ಹಂಚಿದ ಸೀಕ್ರೆಟ್ ನಮೂದಿಸಿ.",
-        "authSecretTooShort": "ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ."
-      }
+        "authSecretTooShort": "ಕನಿಷ್ಠ 16 ಅಕ್ಷರಗಳನ್ನು ಬಳಸಿ.",
+        "chatIdRequired": "Cloud Agent ಚಾಟ್ ID ಅನ್ನು ನಮೂದಿಸಿ (⁦workspace_⁩…).",
+        "chatIdInvalid": "ಚಾಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ ಅಥವಾ ಮಾನ್ಯ Cloud Agent ಚಾಟ್ ID ಅನ್ನು ನಮೂದಿಸಿ."
+      },
+      "fieldTarget": "ಗುರಿ",
+      "targetNewWorkspace": "ಹೊಸ ವರ್ಕ್‌ಸ್ಪೇಸ್",
+      "targetExistingChat": "ಅಸ್ತಿತ್ವದಲ್ಲಿರುವ ಚಾಟ್",
+      "recentChats": "ಇತ್ತೀಚಿನ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಚಾಟ್‌ಗಳು",
+      "selectChat": "ಚಾಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ",
+      "searchChats": "ಚಾಟ್‌ಗಳನ್ನು ಹುಡುಕಿ…",
+      "noChatsFound": "ಯಾವುದೇ ಚಾಟ್‌ಗಳು ಕಂಡುಬಂದಿಲ್ಲ",
+      "noRecentChats": "ಯಾವುದೇ ಇತ್ತೀಚಿನ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಚಾಟ್‌ಗಳು ಕಂಡುಬಂದಿಲ್ಲ",
+      "noRecentChatsDescription": "Cloud Agent ನೊಂದಿಗೆ ಚಾಟ್ ಪ್ರಾರಂಭಿಸಿ ಮತ್ತು ಅದು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತದೆ.",
+      "untitledChat": "ಶೀರ್ಷಿಕೆ ಇಲ್ಲದ ಚಾಟ್",
+      "chatIdLabel": "Cloud Agent ಚಾಟ್ ID",
+      "chatIdPlaceholder": "ಉದಾ. workspace_…",
+      "chatIdLocked": "ಬೇರೆ ಚಾಟ್ ಅನ್ನು ಬಳಸಲು ಹೊಸ ಟ್ರಿಗರ್ ಅನ್ನು ರಚಿಸಿ.",
+      "existingChatHelp": "ಚಾಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ ಅಥವಾ ಅದರ ⁦workspace_⁩ ID ಅನ್ನು ಅಂಟಿಸಿ. ಅದು ಕಾರ್ಯನಿರತವಾಗಿದ್ದಾಗ ಸಂದೇಶಗಳು ಚಾಟ್ ಸರತಿಯಲ್ಲಿ ಕಾಯುತ್ತವೆ."
     }
   },
   "sessionShare": {

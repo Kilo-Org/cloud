@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Indtast et JSON-objekt, eller lad feltet være tomt.",
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
-        "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+        "authSecretTooShort": "Brug mindst 16 tegn.",
+        "chatIdRequired": "Indtast Cloud Agent-chat-ID'et (⁦workspace_⁩…).",
+        "chatIdInvalid": "Vælg en chat, eller indtast et gyldigt Cloud Agent-chat-ID."
+      },
+      "fieldTarget": "Mål",
+      "targetNewWorkspace": "Nyt arbejdsområde",
+      "targetExistingChat": "Eksisterende chat",
+      "recentChats": "Seneste chats i arbejdsområdet",
+      "selectChat": "Vælg en chat",
+      "searchChats": "Søg i chats…",
+      "noChatsFound": "Ingen chats fundet",
+      "noRecentChats": "Ingen seneste chats i arbejdsområdet",
+      "noRecentChatsDescription": "Start en chat med Cloud Agent, og den vises her.",
+      "untitledChat": "Chat uden titel",
+      "chatIdLabel": "Cloud Agent-chat-ID",
+      "chatIdPlaceholder": "f.eks. workspace_…",
+      "chatIdLocked": "Opret en ny udløser for at bruge en anden chat.",
+      "existingChatHelp": "Vælg en chat, eller indsæt dens ⁦workspace_⁩ ID. Beskeder venter i chatkøen, når chatten er optaget."
     }
   },
   "sessionShare": {

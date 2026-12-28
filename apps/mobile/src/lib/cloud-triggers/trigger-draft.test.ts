@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the pure draft suite covers validation, both targets and both payload builders. */
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { triggerNameProblem } from '@kilocode/app-shared/utils';
@@ -16,7 +17,10 @@ import {
   triggerDraftFromDetail,
   triggerDraftProblems,
   withRunAsCreator,
+  withTriggerTargetType,
 } from './trigger-draft';
+
+const CHAT_ID = 'workspace_00000000-0000-4000-8000-000000000001';
 
 const TIME_ZONE = 'Europe/Belgrade';
 
@@ -87,6 +91,48 @@ describe('withRunAsCreator', () => {
     expect(withRunAsCreator(webhookDraft({ profileId: 'org-profile' }), false).profileId).toBe(
       'org-profile'
     );
+  });
+});
+
+describe('withTriggerTargetType', () => {
+  it('clears workspace-only fields when switching to an existing chat', () => {
+    const next = withTriggerTargetType(
+      webhookDraft({
+        environmentId: 'env-1',
+        bodySchemaJson: '{"type":"object"}',
+      }),
+      'cloud_agent_chat',
+      undefined
+    );
+    expect(next).toMatchObject({
+      targetType: 'cloud_agent_chat',
+      repository: '',
+      environmentId: null,
+      bodySchemaJson: '',
+    });
+  });
+
+  it('forces creator execution and webhook auth in an organization scope', () => {
+    const next = withTriggerTargetType(
+      webhookDraft({
+        profileId: 'org-profile',
+        authEnabled: false,
+        runAsCreator: false,
+      }),
+      'cloud_agent_chat',
+      'org-1'
+    );
+    expect(next).toMatchObject({
+      targetType: 'cloud_agent_chat',
+      profileId: null,
+      runAsCreator: true,
+      authEnabled: true,
+    });
+  });
+
+  it('keeps the draft when the target does not change', () => {
+    const draft = webhookDraft();
+    expect(withTriggerTargetType(draft, 'cloud_agent', 'org-1')).toBe(draft);
   });
 });
 
@@ -177,6 +223,120 @@ describe('triggerDraftProblems', () => {
         }
       ).bodySchema
     ).toBeUndefined();
+  });
+});
+
+describe('buildCreateInput existing chat', () => {
+  it('posts the chat target without workspace-only fields', () => {
+    const input = buildCreateInput(
+      webhookDraft({
+        targetType: 'cloud_agent_chat',
+        chatId: ` ${CHAT_ID} `,
+        profileId: 'org-profile',
+        environmentId: 'env-1',
+        bodySchemaJson: '{"type":"object"}',
+      }),
+      'org-1'
+    );
+    expect(input).toMatchObject({
+      triggerId: 'nightly-deps',
+      organizationId: 'org-1',
+      targetType: 'cloud_agent_chat',
+      cloudAgentSessionId: CHAT_ID,
+      mode: 'code',
+      model: 'anthropic/claude-sonnet-4',
+      promptTemplate: 'Describe this webhook request payload:\n\n{{body}}',
+      autoCommit: false,
+      condenseOnComplete: false,
+    });
+    expect(input).not.toHaveProperty('githubRepo');
+    expect(input).not.toHaveProperty('environmentId');
+    expect(input).not.toHaveProperty('profileId');
+    expect(input).not.toHaveProperty('bodySchema');
+  });
+
+  it('refuses a missing or malformed chat id', () => {
+    expect(
+      buildCreateInput(webhookDraft({ targetType: 'cloud_agent_chat', chatId: '' }), undefined)
+    ).toBeNull();
+    expect(
+      buildCreateInput(
+        webhookDraft({ targetType: 'cloud_agent_chat', chatId: 'workspace_not-a-uuid' }),
+        undefined
+      )
+    ).toBeNull();
+  });
+});
+
+describe('triggerDraftProblems existing chat', () => {
+  it('requires a valid chat id instead of a repository', () => {
+    expect(
+      triggerDraftProblems(
+        webhookDraft({ targetType: 'cloud_agent_chat', repository: '', chatId: '' }),
+        { mode: 'create', authConfigured: false }
+      )
+    ).toMatchObject({ chatId: 'chatIdRequired' });
+    expect(
+      triggerDraftProblems(
+        webhookDraft({ targetType: 'cloud_agent_chat', repository: '', chatId: 'workspace_nope' }),
+        { mode: 'create', authConfigured: false }
+      )
+    ).toMatchObject({ chatId: 'chatIdInvalid' });
+    const valid = triggerDraftProblems(
+      webhookDraft({ targetType: 'cloud_agent_chat', repository: '', chatId: CHAT_ID }),
+      { mode: 'create', authConfigured: false }
+    );
+    expect(valid.chatId).toBeUndefined();
+    expect(valid.repository).toBeUndefined();
+  });
+
+  it('ignores the hidden body schema for an existing chat', () => {
+    const problems = triggerDraftProblems(
+      webhookDraft({
+        targetType: 'cloud_agent_chat',
+        repository: '',
+        chatId: CHAT_ID,
+        bodySchemaJson: '{oops',
+      }),
+      { mode: 'create', authConfigured: false }
+    );
+    expect(problems.bodySchema).toBeUndefined();
+  });
+});
+
+describe('buildUpdateInput existing chat', () => {
+  it('never sends the chat id or workspace-only fields', () => {
+    const draft = triggerDraftFromDetail(
+      detail({
+        targetType: 'cloud_agent_chat',
+        cloudAgentSessionId: CHAT_ID,
+        githubRepo: null,
+        environmentId: 'env-1',
+        profileId: 'org-profile',
+        bodySchema: { type: 'object' },
+      })
+    );
+    const input = buildUpdateInput(draft, {
+      triggerId: 'nightly-deps',
+      organizationId: 'org-1',
+      authConfigured: true,
+    });
+    expect(input).not.toBeNull();
+    expect(input).not.toHaveProperty('cloudAgentSessionId');
+    expect(input).not.toHaveProperty('githubRepo');
+    expect(input).not.toHaveProperty('environmentId');
+    expect(input).not.toHaveProperty('profileId');
+    expect(input).not.toHaveProperty('bodySchema');
+    expect(input).toMatchObject({ triggerId: 'nightly-deps', organizationId: 'org-1' });
+  });
+});
+
+describe('triggerDraftFromDetail existing chat', () => {
+  it('keeps the target type and chat id', () => {
+    const draft = triggerDraftFromDetail(
+      detail({ targetType: 'cloud_agent_chat', cloudAgentSessionId: CHAT_ID })
+    );
+    expect(draft).toMatchObject({ targetType: 'cloud_agent_chat', chatId: CHAT_ID });
   });
 });
 

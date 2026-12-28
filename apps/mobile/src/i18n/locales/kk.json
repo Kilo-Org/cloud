@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "JSON нысанын енгізіңіз немесе бұл өрісті бос қалдырыңыз.",
         "authHeaderRequired": "Тақырыпша атауын енгізіңіз.",
         "authSecretRequired": "Ортақ құпияны енгізіңіз.",
-        "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз."
-      }
+        "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз.",
+        "chatIdRequired": "Cloud Agent чат ID-ін енгізіңіз (⁦workspace_⁩…).",
+        "chatIdInvalid": "Чат таңдаңыз немесе жарамды Cloud Agent чат ID-ін енгізіңіз."
+      },
+      "fieldTarget": "Мақсат",
+      "targetNewWorkspace": "Жаңа жұмыс кеңістігі",
+      "targetExistingChat": "Бар чат",
+      "recentChats": "Соңғы жұмыс кеңістігі чаттары",
+      "selectChat": "Чат таңдаңыз",
+      "searchChats": "Чаттарды іздеу…",
+      "noChatsFound": "Чаттар табылмады",
+      "noRecentChats": "Соңғы жұмыс кеңістігі чаттары жоқ",
+      "noRecentChatsDescription": "Cloud Agent-пен чат бастаңыз, ол осында көрінеді.",
+      "untitledChat": "Атаусыз чат",
+      "chatIdLabel": "Cloud Agent чат ID-і",
+      "chatIdPlaceholder": "мыс. workspace_…",
+      "chatIdLocked": "Басқа чатты пайдалану үшін жаңа триггер жасаңыз.",
+      "existingChatHelp": "Чат таңдаңыз немесе оның ⁦workspace_⁩ ID-ін қойыңыз. Хабарламалар чат бос емес кезде чат кезегінде күтеді."
     }
   },
   "sessionShare": {

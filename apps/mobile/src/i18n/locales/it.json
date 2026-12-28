@@ -5254,8 +5254,24 @@
         "bodySchemaInvalid": "Inserisci un oggetto JSON o lascia questo campo vuoto.",
         "authHeaderRequired": "Inserisci il nome dell'intestazione.",
         "authSecretRequired": "Inserisci il segreto condiviso.",
-        "authSecretTooShort": "Usa almeno 16 caratteri."
-      }
+        "authSecretTooShort": "Usa almeno 16 caratteri.",
+        "chatIdRequired": "Inserisci l'ID chat di Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Seleziona una chat o inserisci un ID chat di Cloud Agent valido."
+      },
+      "fieldTarget": "Destinazione",
+      "targetNewWorkspace": "Nuovo workspace",
+      "targetExistingChat": "Chat esistente",
+      "recentChats": "Chat recenti del workspace",
+      "selectChat": "Seleziona una chat",
+      "searchChats": "Cerca chat…",
+      "noChatsFound": "Nessuna chat trovata",
+      "noRecentChats": "Nessuna chat recente nel workspace",
+      "noRecentChatsDescription": "Avvia una chat con Cloud Agent e comparirà qui.",
+      "untitledChat": "Chat senza titolo",
+      "chatIdLabel": "ID chat di Cloud Agent",
+      "chatIdPlaceholder": "es. workspace_…",
+      "chatIdLocked": "Crea un nuovo attivatore per usare una chat diversa.",
+      "existingChatHelp": "Seleziona una chat o incolla il suo ID ⁦workspace_⁩. I messaggi attendono nella coda della chat quando è occupata."
     }
   },
   "sessionShare": {

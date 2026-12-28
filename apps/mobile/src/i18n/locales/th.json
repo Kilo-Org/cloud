@@ -5074,8 +5074,24 @@
         "bodySchemaInvalid": "กรอกออบเจ็กต์ JSON หรือเว้นช่องนี้ว่างไว้",
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
-        "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
-      }
+        "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว",
+        "chatIdRequired": "กรอก ID แชต Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "เลือกแชตหรือกรอก ID แชต Cloud Agent ที่ถูกต้อง."
+      },
+      "fieldTarget": "เป้าหมาย",
+      "targetNewWorkspace": "เวิร์กสเปซใหม่",
+      "targetExistingChat": "แชตที่มีอยู่",
+      "recentChats": "แชตล่าสุดในเวิร์กสเปซ",
+      "selectChat": "เลือกแชต",
+      "searchChats": "ค้นหาแชต…",
+      "noChatsFound": "ไม่พบแชต",
+      "noRecentChats": "ไม่มีแชตล่าสุดในเวิร์กสเปซ",
+      "noRecentChatsDescription": "เริ่มแชตกับ Cloud Agent แล้วแชตจะปรากฏที่นี่.",
+      "untitledChat": "แชตไม่มีชื่อ",
+      "chatIdLabel": "ID แชต Cloud Agent",
+      "chatIdPlaceholder": "เช่น workspace_…",
+      "chatIdLocked": "สร้างทริกเกอร์ใหม่เพื่อใช้แชตอื่น.",
+      "existingChatHelp": "เลือกแชตหรือวาง ID ⁦workspace_⁩ ของแชต ข้อความจะรอในคิวแชตเมื่อแชตไม่ว่าง."
     }
   },
   "sessionShare": {

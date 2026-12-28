@@ -16,6 +16,8 @@ const PROBLEM_KEYS = {
   characters: 'cloudAgent.triggers.problems.nameCharacters',
   reserved: 'cloudAgent.triggers.problems.nameReserved',
   cronRequired: 'cloudAgent.triggers.problems.cronRequired',
+  chatIdRequired: 'cloudAgent.triggers.problems.chatIdRequired',
+  chatIdInvalid: 'cloudAgent.triggers.problems.chatIdInvalid',
   repositoryRequired: 'cloudAgent.triggers.problems.repositoryRequired',
   agentRequired: 'cloudAgent.triggers.problems.agentRequired',
   agentInvalid: 'cloudAgent.triggers.problems.agentInvalid',

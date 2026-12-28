@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "JSON වස්තුවක් ඇතුළත් කරන්න, නැතහොත් මෙය හිස්ව තබන්න෴",
         "authHeaderRequired": "ශීර්ෂ නම ඇතුළත් කරන්න෴",
         "authSecretRequired": "හවුල් රහස ඇතුළත් කරන්න෴",
-        "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴"
-      }
+        "authSecretTooShort": "අවම වශයෙන් අක්ෂර 16ක් භාවිත කරන්න෴",
+        "chatIdRequired": "Cloud Agent කතාබසේ අයිඩී එක (⁦workspace_⁩…) ඇතුළත් කරන්න.",
+        "chatIdInvalid": "කතාබසක් තෝරන්න හෝ වලංගු Cloud Agent කතාබස අයිඩී එකක් ඇතුළත් කරන්න."
+      },
+      "fieldTarget": "ඉලක්කය",
+      "targetNewWorkspace": "නව වැඩබිම",
+      "targetExistingChat": "පවතින කතාබස",
+      "recentChats": "වැඩබිමේ මෑත කතාබස්",
+      "selectChat": "කතාබසක් තෝරන්න",
+      "searchChats": "කතාබස් සොයන්න…",
+      "noChatsFound": "කතාබස් හමු නොවීය",
+      "noRecentChats": "වැඩබිමේ මෑත කතාබස් නැත",
+      "noRecentChatsDescription": "Cloud Agent සමඟ කතාබසක් ආරම්භ කරන්න, එය මෙහි දිස්වේ.",
+      "untitledChat": "මාතෘකා නැති කතාබස",
+      "chatIdLabel": "Cloud Agent කතාබස අයිඩී",
+      "chatIdPlaceholder": "උදා. workspace_…",
+      "chatIdLocked": "වෙනස් කතාබසක් භාවිත කිරීමට නව ට්‍රිගරයක් සාදන්න.",
+      "existingChatHelp": "කතාබසක් තෝරන්න හෝ එහි ⁦workspace_⁩ අයිඩී එක අලවන්න. එය කාර්යබහුල වූ විට පණිවිඩ කතාබස පෝලිමේ රැඳී සිටී."
     }
   },
   "sessionShare": {

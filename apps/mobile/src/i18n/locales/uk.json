@@ -5348,8 +5348,24 @@
         "bodySchemaInvalid": "Введіть об’єкт JSON або залиште поле порожнім.",
         "authHeaderRequired": "Введіть назву заголовка.",
         "authSecretRequired": "Введіть спільний секрет.",
-        "authSecretTooShort": "Використовуйте щонайменше 16 символів."
-      }
+        "authSecretTooShort": "Використовуйте щонайменше 16 символів.",
+        "chatIdRequired": "Введіть ідентифікатор чату Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Виберіть чат або введіть дійсний ідентифікатор чату Cloud Agent."
+      },
+      "fieldTarget": "Ціль",
+      "targetNewWorkspace": "Новий робочий простір",
+      "targetExistingChat": "Наявний чат",
+      "recentChats": "Нещодавні чати робочого простору",
+      "selectChat": "Виберіть чат",
+      "searchChats": "Пошук чатів…",
+      "noChatsFound": "Чатів не знайдено",
+      "noRecentChats": "Немає нещодавніх чатів робочого простору",
+      "noRecentChatsDescription": "Почніть чат із Cloud Agent, і він з’явиться тут.",
+      "untitledChat": "Чат без назви",
+      "chatIdLabel": "Ідентифікатор чату Cloud Agent",
+      "chatIdPlaceholder": "напр. workspace_…",
+      "chatIdLocked": "Створіть новий тригер, щоб використати інший чат.",
+      "existingChatHelp": "Виберіть чат або вставте його ідентифікатор ⁦workspace_⁩. Повідомлення очікують у черзі чату, коли він зайнятий."
     }
   },
   "sessionShare": {

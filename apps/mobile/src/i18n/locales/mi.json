@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Whakaurua he ahanoa JSON, waiho rānei kia wātea.",
         "authHeaderRequired": "Whakaurua te ingoa pane.",
         "authSecretRequired": "Whakaurua te muna tiritahi.",
-        "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
-      }
+        "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu.",
+        "chatIdRequired": "Whakaurua te ID kōrerorero o te Cloud Agent (⁦mokowā_mahi_⁩…).",
+        "chatIdInvalid": "Tīpakohia he kōrerorero, whakaurua rānei he ID kōrerorero o te Cloud Agent whaimana."
+      },
+      "fieldTarget": "Whāinga",
+      "targetNewWorkspace": "Mokowā mahi hou",
+      "targetExistingChat": "Kōrerorero o mua",
+      "recentChats": "Ngā kōrerorero mokowā mahi o mua tata",
+      "selectChat": "Tīpakohia he kōrerorero",
+      "searchChats": "Kimihia ngā kōrerorero…",
+      "noChatsFound": "Kāore i kitea he kōrerorero",
+      "noRecentChats": "Kāore he kōrerorero mokowā mahi o mua tata",
+      "noRecentChatsDescription": "Tīmatahia he kōrerorero ki te Cloud Agent, ā ka puta mai ki konei.",
+      "untitledChat": "Kōrerorero kore taitara",
+      "chatIdLabel": "ID kōrerorero o te Cloud Agent",
+      "chatIdPlaceholder": "hei tauira, workspace_…",
+      "chatIdLocked": "Waihangatia he kaiwhakaara hou hei whakamahi i tētahi kōrerorero kē.",
+      "existingChatHelp": "Tīpakohia he kōrerorero, whakapiri rānei i tana ⁦mokowā_mahi_⁩ ID. Ka tatari ngā karere i te rārangi kōrerorero ina pukumahi ana."
     }
   },
   "sessionShare": {

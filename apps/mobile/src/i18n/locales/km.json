@@ -5073,8 +5073,24 @@
         "bodySchemaInvalid": "សូមបញ្ចូលវត្ថុជេសុន ឬទុកវាទទេ។",
         "authHeaderRequired": "សូមបញ្ចូលឈ្មោះបឋមកថា។",
         "authSecretRequired": "សូមបញ្ចូលសម្ងាត់រួម។",
-        "authSecretTooShort": "ប្រើយ៉ាងតិច 16 តួអក្សរ។"
-      }
+        "authSecretTooShort": "ប្រើយ៉ាងតិច 16 តួអក្សរ។",
+        "chatIdRequired": "បញ្ចូលលេខសម្គាល់ការជជែករបស់ Cloud Agent (⁦workspace_⁩…)។",
+        "chatIdInvalid": "ជ្រើសរើសការជជែក ឬបញ្ចូលលេខសម្គាល់ការជជែករបស់ Cloud Agent ដែលមានសុពលភាព។"
+      },
+      "fieldTarget": "គោលដៅ",
+      "targetNewWorkspace": "កន្លែងធ្វើការថ្មី",
+      "targetExistingChat": "ការជជែកដែលមានស្រាប់",
+      "recentChats": "ការជជែកថ្មីៗនៅក្នុងកន្លែងធ្វើការ",
+      "selectChat": "ជ្រើសរើសការជជែក",
+      "searchChats": "ស្វែងរកការជជែក…",
+      "noChatsFound": "រកមិនឃើញការជជែក",
+      "noRecentChats": "មិនទាន់មានការជជែកថ្មីៗនៅក្នុងកន្លែងធ្វើការនៅឡើយទេ",
+      "noRecentChatsDescription": "ចាប់ផ្តើមការជជែកជាមួយ Cloud Agent ហើយវានឹងបង្ហាញនៅទីនេះ។",
+      "untitledChat": "ការជជែកដែលគ្មានចំណងជើង",
+      "chatIdLabel": "លេខសម្គាល់ការជជែករបស់ Cloud Agent",
+      "chatIdPlaceholder": "ឧទាហរណ៍ workspace_…",
+      "chatIdLocked": "បង្កើតការកេះថ្មី ដើម្បីប្រើការជជែកផ្សេង។",
+      "existingChatHelp": "ជ្រើសរើសការជជែក ឬបិទភ្ជាប់លេខសម្គាល់ ⁦workspace_⁩ របស់វា។ សារនឹងរង់ចាំនៅក្នុងជួររង់ចាំការជជែក នៅពេលវារវល់។"
     }
   },
   "sessionShare": {

@@ -85,6 +85,7 @@ export function TriggerForm({
   footer,
 }: TriggerFormProps) {
   const [repositoryPickerOpen, setRepositoryPickerOpen] = useState(false);
+  const [chatPickerOpen, setChatPickerOpen] = useState(false);
   const [agentSheet, setAgentSheet] = useState<TriggerAgentSheet>(null);
   return (
     // One 16dp gap governs every break on the form — section to section and the
@@ -99,6 +100,8 @@ export function TriggerForm({
         onDraftChange={onDraftChange}
         repositoryPickerOpen={repositoryPickerOpen}
         onRepositoryPickerOpenChange={setRepositoryPickerOpen}
+        chatPickerOpen={chatPickerOpen}
+        onChatPickerOpenChange={setChatPickerOpen}
       />
       <TriggerFormAgent
         organizationId={organizationId}

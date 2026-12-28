@@ -5254,8 +5254,24 @@
         "bodySchemaInvalid": "הזינו אובייקט JSON, או השאירו ריק.",
         "authHeaderRequired": "הזינו את שם הכותרת.",
         "authSecretRequired": "הזינו את הסוד המשותף.",
-        "authSecretTooShort": "השתמשו בלפחות 16 תווים."
-      }
+        "authSecretTooShort": "השתמשו בלפחות 16 תווים.",
+        "chatIdRequired": "הזן את מזהה הצ'אט של Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "בחר צ'אט או הזן מזהה צ'אט תקין של Cloud Agent."
+      },
+      "fieldTarget": "יעד",
+      "targetNewWorkspace": "סביבת עבודה חדשה",
+      "targetExistingChat": "צ'אט קיים",
+      "recentChats": "צ'אטים אחרונים בסביבת העבודה",
+      "selectChat": "בחר צ'אט",
+      "searchChats": "חיפוש צ'אטים…",
+      "noChatsFound": "לא נמצאו צ'אטים",
+      "noRecentChats": "אין צ'אטים אחרונים בסביבת העבודה",
+      "noRecentChatsDescription": "התחל צ'אט עם Cloud Agent והוא יופיע כאן.",
+      "untitledChat": "צ'אט ללא כותרת",
+      "chatIdLabel": "מזהה צ'אט של Cloud Agent",
+      "chatIdPlaceholder": "לדוגמה workspace_…",
+      "chatIdLocked": "צור טריגר חדש כדי להשתמש בצ'אט אחר.",
+      "existingChatHelp": "בחר צ'אט או הדבק את מזהה ה-⁦workspace_⁩ שלו. ההודעות ממתינות בתור של הצ'אט כשהוא עסוק."
     }
   },
   "sessionShare": {

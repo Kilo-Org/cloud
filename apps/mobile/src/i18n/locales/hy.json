@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Մուտքագրեք JSON օբյեկտ կամ թողեք այս դաշտը դատարկ։",
         "authHeaderRequired": "Մուտքագրեք վերնագրի անվանումը։",
         "authSecretRequired": "Մուտքագրեք ընդհանուր գաղտնիքը։",
-        "authSecretTooShort": "Օգտագործեք առնվազն 16 նիշ։"
-      }
+        "authSecretTooShort": "Օգտագործեք առնվազն 16 նիշ։",
+        "chatIdRequired": "Մուտքագրեք Cloud Agent-ի զրույցի ID-ն (⁦workspace_⁩…)։",
+        "chatIdInvalid": "Ընտրեք զրույց կամ մուտքագրեք Cloud Agent-ի զրույցի վավեր ID։"
+      },
+      "fieldTarget": "Թիրախ",
+      "targetNewWorkspace": "Նոր աշխատանքային տարածք",
+      "targetExistingChat": "Առկա զրույց",
+      "recentChats": "Վերջին աշխատանքային տարածքի զրույցներ",
+      "selectChat": "Ընտրեք զրույց",
+      "searchChats": "Փնտրեք զրույցներ…",
+      "noChatsFound": "Զրույցներ չեն գտնվել",
+      "noRecentChats": "Վերջին աշխատանքային տարածքի զրույցներ չկան",
+      "noRecentChatsDescription": "Սկսեք զրույց Cloud Agent-ի հետ, և այն կհայտնվի այստեղ։",
+      "untitledChat": "Անվերնագիր զրույց",
+      "chatIdLabel": "Cloud Agent-ի զրույցի ID",
+      "chatIdPlaceholder": "օրինակ՝ workspace_…",
+      "chatIdLocked": "Ստեղծեք նոր գործարկիչ՝ տարբեր զրույց օգտագործելու համար։",
+      "existingChatHelp": "Ընտրեք զրույց կամ տեղադրեք դրա ⁦workspace_⁩ ID-ն։ Հաղորդագրությունները սպասում են զրույցի հերթում, երբ այն զբաղված է։"
     }
   },
   "sessionShare": {

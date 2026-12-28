@@ -5254,8 +5254,24 @@
         "bodySchemaInvalid": "Saisissez un objet JSON, ou laissez ce champ vide.",
         "authHeaderRequired": "Saisissez le nom de l’en-tête.",
         "authSecretRequired": "Saisissez le secret partagé.",
-        "authSecretTooShort": "Utilisez au moins 16 caractères."
-      }
+        "authSecretTooShort": "Utilisez au moins 16 caractères.",
+        "chatIdRequired": "Saisissez l’ID de discussion Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Sélectionnez une discussion ou saisissez un ID de discussion Cloud Agent valide."
+      },
+      "fieldTarget": "Cible",
+      "targetNewWorkspace": "Nouvel espace de travail",
+      "targetExistingChat": "Discussion existante",
+      "recentChats": "Discussions récentes de l’espace de travail",
+      "selectChat": "Sélectionner une discussion",
+      "searchChats": "Rechercher des discussions…",
+      "noChatsFound": "Aucune discussion trouvée",
+      "noRecentChats": "Aucune discussion récente de l’espace de travail",
+      "noRecentChatsDescription": "Démarrez une discussion avec Cloud Agent et elle apparaîtra ici.",
+      "untitledChat": "Discussion sans titre",
+      "chatIdLabel": "ID de discussion Cloud Agent",
+      "chatIdPlaceholder": "ex. workspace_…",
+      "chatIdLocked": "Créez un nouveau déclencheur pour utiliser une autre discussion.",
+      "existingChatHelp": "Sélectionnez une discussion ou collez son ID ⁦workspace_⁩. Les messages attendent dans la file d’attente de la discussion lorsqu’elle est occupée."
     }
   },
   "sessionShare": {

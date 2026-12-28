@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Shigar da abin JSON, ko bar wannan fanko.",
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
-        "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
-      }
+        "authSecretTooShort": "Yi amfani da aƙalla haruffa 16.",
+        "chatIdRequired": "Shigar da ID ɗin hirar Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Zaɓi hira ko shigar da ID ɗin hirar Cloud Agent mai inganci."
+      },
+      "fieldTarget": "Manufa",
+      "targetNewWorkspace": "Sabon wurin aiki",
+      "targetExistingChat": "Hirar da ke akwai",
+      "recentChats": "Hirarrakin wurin aiki na kwanan nan",
+      "selectChat": "Zaɓi hira",
+      "searchChats": "Bincika hirarraki…",
+      "noChatsFound": "Ba a sami hirarraki ba",
+      "noRecentChats": "Babu hirarrakin wurin aiki na kwanan nan",
+      "noRecentChatsDescription": "Fara hira da Cloud Agent, kuma za ta bayyana a nan.",
+      "untitledChat": "Hira mara take",
+      "chatIdLabel": "ID ɗin hirar Cloud Agent",
+      "chatIdPlaceholder": "misali workspace_…",
+      "chatIdLocked": "Ƙirƙiri sabon mai jawowa don amfani da wata hira.",
+      "existingChatHelp": "Zaɓi hira ko manna ID ɗin ⁦workspace_⁩ nata. Saƙonni suna jira a jerin hirar lokacin da take aiki."
     }
   },
   "sessionShare": {

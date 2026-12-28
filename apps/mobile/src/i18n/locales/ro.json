@@ -5254,8 +5254,24 @@
         "bodySchemaInvalid": "Introdu un obiect JSON sau lasă acest câmp gol.",
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
-        "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+        "authSecretTooShort": "Folosește cel puțin 16 caractere.",
+        "chatIdRequired": "Introdu ID-ul conversației Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Selectează o conversație sau introdu un ID de conversație Cloud Agent valid."
+      },
+      "fieldTarget": "Țintă",
+      "targetNewWorkspace": "Spațiu de lucru nou",
+      "targetExistingChat": "Conversație existentă",
+      "recentChats": "Conversații recente din spațiul de lucru",
+      "selectChat": "Selectează o conversație",
+      "searchChats": "Caută conversații…",
+      "noChatsFound": "Nu s-au găsit conversații",
+      "noRecentChats": "Nicio conversație recentă din spațiul de lucru",
+      "noRecentChatsDescription": "Pornește o conversație cu Cloud Agent și va apărea aici.",
+      "untitledChat": "Conversație fără titlu",
+      "chatIdLabel": "ID de conversație Cloud Agent",
+      "chatIdPlaceholder": "de ex. workspace_…",
+      "chatIdLocked": "Creează un declanșator nou pentru a folosi o altă conversație.",
+      "existingChatHelp": "Selectează o conversație sau lipește-i ID-ul ⁦workspace_⁩. Mesajele așteaptă în coada conversației când este ocupată."
     }
   },
   "sessionShare": {

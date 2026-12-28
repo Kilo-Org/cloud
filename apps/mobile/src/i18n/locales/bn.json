@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "একটি JSON অবজেক্ট লিখুন, অথবা এটি খালি রাখুন।",
         "authHeaderRequired": "হেডারের নাম লিখুন।",
         "authSecretRequired": "শেয়ারড সিক্রেট লিখুন।",
-        "authSecretTooShort": "কমপক্ষে ১৬ অক্ষর ব্যবহার করুন।"
-      }
+        "authSecretTooShort": "কমপক্ষে ১৬ অক্ষর ব্যবহার করুন।",
+        "chatIdRequired": "Cloud Agent চ্যাট আইডি (⁦workspace_⁩…) লিখুন।",
+        "chatIdInvalid": "একটি চ্যাট নির্বাচন করুন বা একটি বৈধ Cloud Agent চ্যাট আইডি লিখুন।"
+      },
+      "fieldTarget": "টার্গেট",
+      "targetNewWorkspace": "নতুন ওয়ার্কস্পেস",
+      "targetExistingChat": "বিদ্যমান চ্যাট",
+      "recentChats": "সাম্প্রতিক ওয়ার্কস্পেস চ্যাট",
+      "selectChat": "একটি চ্যাট নির্বাচন করুন",
+      "searchChats": "চ্যাট খুঁজুন…",
+      "noChatsFound": "কোনো চ্যাট পাওয়া যায়নি",
+      "noRecentChats": "কোনো সাম্প্রতিক ওয়ার্কস্পেস চ্যাট নেই",
+      "noRecentChatsDescription": "Cloud Agent-এর সঙ্গে একটি চ্যাট শুরু করুন এবং এটি এখানে দেখাবে।",
+      "untitledChat": "শিরোনামহীন চ্যাট",
+      "chatIdLabel": "Cloud Agent চ্যাট আইডি",
+      "chatIdPlaceholder": "যেমন workspace_…",
+      "chatIdLocked": "ভিন্ন চ্যাট ব্যবহার করতে নতুন ট্রিগার তৈরি করুন।",
+      "existingChatHelp": "একটি চ্যাট নির্বাচন করুন বা এর ⁦workspace_⁩ আইডি পেস্ট করুন। যখন এটি ব্যস্ত থাকে, তখন বার্তাগুলি চ্যাট সারিতে অপেক্ষা করে।"
     }
   },
   "sessionShare": {

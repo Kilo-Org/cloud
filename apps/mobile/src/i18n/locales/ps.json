@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "یو جی‌سون څیز ولیکئ، یا دا خالي پرېږدئ.",
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
-        "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+        "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ.",
+        "chatIdRequired": "د Cloud Agent چټ ID داخل کړئ (⁦workspace_⁩…).",
+        "chatIdInvalid": "یو چټ وټاکئ یا د Cloud Agent د چټ معتبر ID داخل کړئ."
+      },
+      "fieldTarget": "موخه",
+      "targetNewWorkspace": "نوی کاري ځای",
+      "targetExistingChat": "موجوده چټ",
+      "recentChats": "د کاري ځای وروستي چټونه",
+      "selectChat": "یو چټ وټاکئ",
+      "searchChats": "چټونه ولټوئ…",
+      "noChatsFound": "هېڅ چټونه ونه موندل شول",
+      "noRecentChats": "د کاري ځای وروستي چټونه نشته",
+      "noRecentChatsDescription": "له Cloud Agent سره چټ پیل کړئ، دا به دلته ښکاره شي.",
+      "untitledChat": "بې نومه چټ",
+      "chatIdLabel": "د Cloud Agent چټ ID",
+      "chatIdPlaceholder": "لکه workspace_…",
+      "chatIdLocked": "د بل چټ کارولو لپاره نوی ټرېګر جوړ کړئ.",
+      "existingChatHelp": "یو چټ وټاکئ یا د هغه ⁦workspace_⁩ ID پېسټ کړئ. کله چې بوخت وي، پیغامونه د چټ په کتار کې انتظار کوي."
     }
   },
   "sessionShare": {

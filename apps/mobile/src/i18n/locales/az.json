@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "JSON obyekti daxil edin və ya bu sahəni boş buraxın.",
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
-        "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
-      }
+        "authSecretTooShort": "Ən azı 16 simvol istifadə edin.",
+        "chatIdRequired": "Cloud Agent söhbət ID-sini daxil edin (⁦workspace_⁩…).",
+        "chatIdInvalid": "Söhbət seçin və ya etibarlı Cloud Agent söhbət ID-si daxil edin."
+      },
+      "fieldTarget": "Hədəf",
+      "targetNewWorkspace": "Yeni iş sahəsi",
+      "targetExistingChat": "Mövcud söhbət",
+      "recentChats": "Son iş sahəsi söhbətləri",
+      "selectChat": "Söhbət seçin",
+      "searchChats": "Söhbətlərdə axtar…",
+      "noChatsFound": "Söhbət tapılmadı",
+      "noRecentChats": "Son iş sahəsi söhbəti yoxdur",
+      "noRecentChatsDescription": "Cloud Agent ilə söhbətə başlayın və o, burada görünəcək.",
+      "untitledChat": "Adsız söhbət",
+      "chatIdLabel": "Cloud Agent söhbət ID-si",
+      "chatIdPlaceholder": "məs. workspace_…",
+      "chatIdLocked": "Fərqli söhbətdən istifadə etmək üçün yeni tətikləyici yaradın.",
+      "existingChatHelp": "Söhbət seçin və ya onun ⁦workspace_⁩ ID-sini yapışdırın. Söhbət məşğul olduqda mesajlar söhbət növbəsində gözləyir."
     }
   },
   "sessionShare": {

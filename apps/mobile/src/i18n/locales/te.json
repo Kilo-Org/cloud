@@ -5162,8 +5162,24 @@
         "bodySchemaInvalid": "JSON ఆబ్జెక్ట్ నమోదు చేయండి, లేదా దీన్ని ఖాళీగా వదిలేయండి.",
         "authHeaderRequired": "హెడర్ పేరు నమోదు చేయండి.",
         "authSecretRequired": "షేర్డ్ సీక్రెట్ నమోదు చేయండి.",
-        "authSecretTooShort": "కనీసం 16 అక్షరాలు ఉపయోగించండి."
-      }
+        "authSecretTooShort": "కనీసం 16 అక్షరాలు ఉపయోగించండి.",
+        "chatIdRequired": "Cloud Agent చాట్ IDని నమోదు చేయండి (⁦workspace_⁩…).",
+        "chatIdInvalid": "చాట్‌ను ఎంచుకోండి లేదా చెల్లుబాటు అయ్యే Cloud Agent చాట్ IDని నమోదు చేయండి."
+      },
+      "fieldTarget": "లక్ష్యం",
+      "targetNewWorkspace": "కొత్త వర్క్‌స్పేస్",
+      "targetExistingChat": "ఇప్పటికే ఉన్న చాట్",
+      "recentChats": "ఇటీవలి వర్క్‌స్పేస్ చాట్‌లు",
+      "selectChat": "చాట్‌ను ఎంచుకోండి",
+      "searchChats": "చాట్‌లను శోధించండి…",
+      "noChatsFound": "చాట్‌లు కనుగొనబడలేదు",
+      "noRecentChats": "ఇటీవలి వర్క్‌స్పేస్ చాట్‌లు లేవు",
+      "noRecentChatsDescription": "Cloud Agent‌తో చాట్‌ను ప్రారంభించండి, అది ఇక్కడ కనిపిస్తుంది.",
+      "untitledChat": "శీర్షిక లేని చాట్",
+      "chatIdLabel": "Cloud Agent చాట్ ID",
+      "chatIdPlaceholder": "ఉదా. workspace_…",
+      "chatIdLocked": "వేరే చాట్‌ను ఉపయోగించడానికి కొత్త ట్రిగ్గర్ను సృష్టించండి.",
+      "existingChatHelp": "చాట్‌ను ఎంచుకోండి లేదా దాని ⁦workspace_⁩ IDని అతికించండి. అది బిజీగా ఉన్నప్పుడు సందేశాలు చాట్ క్యూలో వేచి ఉంటాయి."
     }
   },
   "sessionShare": {

@@ -5254,8 +5254,24 @@
         "bodySchemaInvalid": "Introdueix un objecte JSON o deixa-ho buit.",
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
-        "authSecretTooShort": "Utilitza almenys 16 caràcters."
-      }
+        "authSecretTooShort": "Utilitza almenys 16 caràcters.",
+        "chatIdRequired": "Introdueix l'ID del xat del Cloud Agent (⁦espai_de_treball_⁩…).",
+        "chatIdInvalid": "Selecciona un xat o introdueix un ID vàlid del xat del Cloud Agent."
+      },
+      "fieldTarget": "Destí",
+      "targetNewWorkspace": "Espai de treball nou",
+      "targetExistingChat": "Xat existent",
+      "recentChats": "Xats recents de l'espai de treball",
+      "selectChat": "Selecciona un xat",
+      "searchChats": "Cerca xats…",
+      "noChatsFound": "No s'han trobat xats",
+      "noRecentChats": "No hi ha xats recents de l'espai de treball",
+      "noRecentChatsDescription": "Inicia un xat amb el Cloud Agent i apareixerà aquí.",
+      "untitledChat": "Xat sense títol",
+      "chatIdLabel": "ID del xat del Cloud Agent",
+      "chatIdPlaceholder": "p. ex. workspace_…",
+      "chatIdLocked": "Crea un disparador nou per utilitzar un xat diferent.",
+      "existingChatHelp": "Selecciona un xat o enganxa'n l'ID ⁦espai_de_treball_⁩. Els missatges esperen a la cua del xat quan està ocupat."
     }
   },
   "sessionShare": {

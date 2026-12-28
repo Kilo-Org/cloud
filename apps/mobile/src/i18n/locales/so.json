@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Geli shay JSON, ama tan madhan u dhaaf.",
         "authHeaderRequired": "Geli magaca madaxa.",
         "authSecretRequired": "Geli sirta la wadaago.",
-        "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
-      }
+        "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf.",
+        "chatIdRequired": "Geli ID-ga wadahadalka Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Dooro wadahadal ama geli ID-ga saxda ah ee wadahadalka Cloud Agent."
+      },
+      "fieldTarget": "Hadafka",
+      "targetNewWorkspace": "Goob shaqo oo cusub",
+      "targetExistingChat": "Wadahadal jira",
+      "recentChats": "Wadahadallada goobta shaqada ee ugu dambeeyay",
+      "selectChat": "Dooro wadahadal",
+      "searchChats": "Raadi wadahadallo…",
+      "noChatsFound": "Wadahadal lama helin",
+      "noRecentChats": "Wadahadallada goobta shaqada ee ugu dambeeyay lama helin",
+      "noRecentChatsDescription": "Bilow wadahadal Cloud Agent, wuxuuna halkan ka soo muuqan doonaa.",
+      "untitledChat": "Wadahadal aan cinwaan lahayn",
+      "chatIdLabel": "ID-ga wadahadalka Cloud Agent",
+      "chatIdPlaceholder": "tusaale ahaan workspace_…",
+      "chatIdLocked": "Samee kiciye cusub si aad u isticmaasho wadahadal kale.",
+      "existingChatHelp": "Dooro wadahadal ama ku dheji ID-giisa ⁦workspace_⁩. Fariinnada waxay sugaan safka wadahadalka marka uu mashquulsan yahay."
     }
   },
   "sessionShare": {

@@ -26,7 +26,8 @@ const state = vi.hoisted(() => {
     orgId: null as string | null,
     createdAt: '2026-01-01T00:00:00.000Z',
     isActive: true,
-    targetType: 'kiloclaw_chat' as 'kiloclaw_chat' | 'cloud_agent',
+    targetType: 'kiloclaw_chat' as 'kiloclaw_chat' | 'cloud_agent' | 'cloud_agent_chat',
+    cloudAgentSessionId: null as string | null,
     kiloclawInstanceId: '00000000-0000-4000-8000-000000000001' as string | null,
     executionUserId: null as string | null,
     githubRepo: null as string | null,
@@ -228,6 +229,42 @@ describe('TriggerDetailScreen target type', () => {
     await mount({ triggerId: 'x', organizationId: 'org-1' });
 
     expect(state.calls.profiles).toEqual([[undefined, false]]);
+  });
+
+  it('opens the edit panel for an editable existing-chat trigger', async () => {
+    state.detail = {
+      ...state.detail,
+      targetType: 'cloud_agent_chat',
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+      kiloclawInstanceId: null,
+      githubRepo: null,
+    };
+
+    const root = await mount({ triggerId: 'x', organizationId: 'org-1' });
+
+    expect(root.findAll(node => Object.is(node.type, EDIT_PANEL))).toHaveLength(1);
+    expect(state.calls.profiles).toEqual([['org-1', true]]);
+  });
+
+  it('shows the chat id instead of a repository for a read-only existing-chat trigger', async () => {
+    state.detail = {
+      ...state.detail,
+      targetType: 'cloud_agent_chat',
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
+      kiloclawInstanceId: null,
+      githubRepo: null,
+      canEdit: false,
+      canEditReason: 'role',
+    };
+
+    const root = await mount({ triggerId: 'x', organizationId: 'org-1' });
+
+    expect(root.findAll(node => Object.is(node.type, EDIT_PANEL))).toHaveLength(0);
+    const kvRows = root.findAll(node => Object.is(node.type, 'KvRow'));
+    expect(kvRows.some(node => node.props.label === 'Cloud Agent chat ID')).toBe(true);
+    expect(
+      kvRows.some(node => node.props.value === 'workspace_00000000-0000-4000-8000-000000000001')
+    ).toBe(true);
   });
 
   it('sends the header Back control to the scoped triggers list', async () => {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the activation, target and chat-picker cases share one form harness. */
 /**
  * The create form's activation switch and the prompt beside it.
  *
@@ -13,7 +14,11 @@ import { createElement, type ElementType, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { createTriggerDraft, defaultPrompt } from '@/lib/cloud-triggers/trigger-draft';
+import {
+  createTriggerDraft,
+  defaultPrompt,
+  type TriggerDraft,
+} from '@/lib/cloud-triggers/trigger-draft';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
@@ -78,6 +83,9 @@ vi.mock('./trigger-form-rows', () => ({
   TriggerSwitchRow: 'TriggerSwitchRow',
 }));
 vi.mock('@/components/profiles/repo-picker-sheet', () => ({ RepoPickerSheet: 'RepoPickerSheet' }));
+vi.mock('./trigger-chat-picker-sheet', () => ({
+  TriggerChatPickerSheet: 'TriggerChatPickerSheet',
+}));
 vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
   useTriggerRepositories: () => ({
     repositories: [],
@@ -98,21 +106,44 @@ vi.mock('@/lib/cloud-triggers/use-trigger-options', () => ({
     isError: false,
     refetch: vi.fn(),
   }),
+  useTriggerChatTargets: () => ({
+    chats: [
+      {
+        id: 'workspace_00000000-0000-4000-8000-000000000001',
+        title: 'Investigate the flaky deploy',
+        workspaceName: 'kilo/cloud',
+      },
+    ],
+    isLoading: false,
+    isError: false,
+    refetch: vi.fn(),
+  }),
 }));
 
 const FIELD = 'FormField' as ElementType;
 const SEGMENT = 'Segment' as ElementType;
+const CHAT_TARGET = 'TriggerChatPickerSheet' as ElementType;
+const CHAT_ID = 'workspace_00000000-0000-4000-8000-000000000001';
 
 let renderer: ReactTestRenderer | undefined = undefined;
 
+type HarnessOptions = Readonly<{
+  organizationId?: string;
+  initial?: Partial<TriggerDraft>;
+}>;
+
 /** The two form blocks, driven by the same state a create screen holds. */
-function CreateFormHarness() {
-  const [draft, setDraft] = useState(() => createTriggerDraft('UTC'));
+function CreateFormHarness({ organizationId, initial }: HarnessOptions = {}) {
+  const [draft, setDraft] = useState<TriggerDraft>(() => ({
+    ...createTriggerDraft('UTC'),
+    ...initial,
+  }));
   return createElement(
     'View',
     null,
     createElement(TriggerFormBasics, {
       mode: 'create',
+      organizationId,
       draft,
       problems: {},
       onDraftChange: setDraft,
@@ -123,6 +154,7 @@ function CreateFormHarness() {
     }),
     createElement(TriggerFormBehaviour, {
       mode: 'create',
+      organizationId,
       draft,
       problems: {},
       authConfigured: false,
@@ -132,8 +164,8 @@ function CreateFormHarness() {
   );
 }
 
-async function mount(): Promise<ReactTestRenderer['root']> {
-  const view = await renderWithProviders(createElement(CreateFormHarness));
+async function mount(options: HarnessOptions = {}): Promise<ReactTestRenderer['root']> {
+  const view = await renderWithProviders(createElement<HarnessOptions>(CreateFormHarness, options));
   renderer = view.renderer;
   return view.renderer.root;
 }
@@ -148,6 +180,10 @@ function promptField(root: ReactTestRenderer['root']) {
 }
 
 function pressActivation(root: ReactTestRenderer['root'], value: string): void {
+  pressSegment(root, value);
+}
+
+function pressSegment(root: ReactTestRenderer['root'], value: string): void {
   const segment = root.findAll(node => Object.is(node.type, SEGMENT) && node.props.value === value);
   const [only] = segment;
   if (!only || segment.length !== 1) {
@@ -156,6 +192,10 @@ function pressActivation(root: ReactTestRenderer['root'], value: string): void {
   act(() => {
     (only.props.onPress as () => void)();
   });
+}
+
+function formField(root: ReactTestRenderer['root'], label: string) {
+  return root.findAll(node => Object.is(node.type, FIELD) && node.props.label === label);
 }
 
 function typePrompt(root: ReactTestRenderer['root'], value: string): void {
@@ -201,6 +241,90 @@ describe('trigger create form prompt', () => {
     pressActivation(root, 'scheduled');
 
     expect(promptField(root).props.shownValue).toBe('Summarise the payload for me.');
+  });
+});
+
+describe('trigger create form existing chat target', () => {
+  it('switches to an existing chat with a compact chat ID field and isolated helper text', async () => {
+    const root = await mount({
+      initial: {
+        repository: 'kilo/org',
+        environmentId: 'env-1',
+        bodySchemaJson: '{"type":"object"}',
+      },
+    });
+    pressSegment(root, 'cloud_agent_chat');
+
+    const chatIdFields = formField(root, i18n.t('cloudAgent.triggers.chatIdLabel'));
+    expect(chatIdFields).toHaveLength(1);
+    expect(
+      root.findAll(
+        node =>
+          Object.is(node.type, 'Pressable') &&
+          node.props.accessibilityLabel === i18n.t('common.repository')
+      )
+    ).toHaveLength(0);
+    expect(formField(root, i18n.t('cloudAgent.triggers.fieldBodySchema'))).toHaveLength(0);
+    const chatField = chatIdFields[0];
+    if (!chatField) {
+      throw new Error('missing the chat id field');
+    }
+    expect(String(chatField.props.className)).toContain('pl-2');
+    expect(String(chatField.props.className)).toContain('pr-2');
+    expect(String(chatField.props.className)).toContain('text-xs');
+    expect(chatField.props.style).toEqual({ direction: 'ltr', writingDirection: 'ltr' });
+    expect(i18n.t('cloudAgent.triggers.existingChatHelp')).toContain('\u2066workspace_\u2069');
+    expect(
+      root.findAll(node => Object.is(node.type, 'Text')).map(node => node.props.children)
+    ).toContain(i18n.t('cloudAgent.triggers.existingChatHelp'));
+  });
+
+  it('remounts the chat ID field with the picked chat', async () => {
+    const root = await mount();
+    pressSegment(root, 'cloud_agent_chat');
+    const recentChats = root
+      .findAll(
+        node =>
+          Object.is(node.type, 'Pressable') &&
+          node.props.accessibilityLabel === i18n.t('cloudAgent.triggers.recentChats')
+      )
+      .at(0);
+    if (!recentChats) {
+      throw new Error('missing the recent chats picker');
+    }
+    act(() => {
+      (recentChats.props.onPress as () => void)();
+    });
+    const sheet = root.findAll(node => Object.is(node.type, CHAT_TARGET)).at(0);
+    if (!sheet) {
+      throw new Error('missing the chat picker sheet');
+    }
+    expect(sheet.props.chats).toHaveLength(1);
+    act(() => {
+      (sheet.props.onSelect as (chat: { id: string }) => void)({ id: CHAT_ID });
+    });
+    const chatField = formField(root, i18n.t('cloudAgent.triggers.chatIdLabel')).at(0);
+    expect(chatField?.props.shownValue).toBe(CHAT_ID);
+  });
+
+  it('forces creator execution and webhook auth for an organization chat target', async () => {
+    const root = await mount({
+      organizationId: 'org-1',
+      initial: { profileId: 'org-profile', authEnabled: false, runAsCreator: false },
+    });
+    pressSegment(root, 'cloud_agent_chat');
+
+    const row = (title: string) =>
+      root.findAll(node => Object.is(node.type, 'TriggerSwitchRow') && node.props.title === title);
+    expect(row(i18n.t('cloudAgent.triggers.runAsCreator')).at(0)?.props).toMatchObject({
+      value: true,
+      disabled: true,
+    });
+    expect(row(i18n.t('cloudAgent.triggers.authTitle')).at(0)?.props).toMatchObject({
+      value: true,
+      disabled: true,
+    });
+    expect(formField(root, i18n.t('cloudAgent.triggers.authHeaderLabel'))).toHaveLength(1);
   });
 });
 

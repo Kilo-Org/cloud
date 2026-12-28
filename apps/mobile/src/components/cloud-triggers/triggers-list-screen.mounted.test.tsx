@@ -15,13 +15,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { type CloudTriggerListRow } from '@/lib/cloud-triggers/trigger-draft';
 import { triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { TriggersListScreen } from './triggers-list-screen';
 
-const rows = [
+const DEFAULT_ROWS = [
   {
     id: 'row-a',
     triggerId: 'trigger-a',
@@ -55,6 +56,7 @@ const rows = [
     canEditReason: 'creator_run' as const,
   },
 ];
+let rows: CloudTriggerListRow[] = DEFAULT_ROWS;
 
 const copyWebhookUrl = vi.hoisted(() => vi.fn());
 const router = vi.hoisted(() => ({ push: vi.fn() }));
@@ -148,6 +150,7 @@ async function mount(): Promise<ReactTestRenderer['root']> {
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
+  rows = DEFAULT_ROWS;
   copyWebhookUrl.mockClear();
   router.push.mockClear();
   setActive.mutate.mockClear();
@@ -223,6 +226,29 @@ describe('TriggersListScreen rows', () => {
     for (const [index, press] of presses.entries()) {
       expect(switches[index]?.parent).toBe(press.parent);
     }
+  });
+
+  it('renders an existing-chat trigger row with its chat target label', async () => {
+    const [baseRow] = DEFAULT_ROWS;
+    if (!baseRow) {
+      throw new Error('missing the base trigger row');
+    }
+    rows = [
+      ...DEFAULT_ROWS,
+      {
+        ...baseRow,
+        id: 'row-chat',
+        triggerId: 'trigger-chat',
+        targetType: 'cloud_agent_chat' as const,
+        githubRepo: null,
+        inboundUrl: 'https://Inbound.example/trigger-chat',
+      },
+    ];
+    const root = await mount();
+    const texts = root.findAll(node => Object.is(node.type, TEXT)).map(node => node.props.children);
+    expect(texts).toContain(
+      `${i18n.t('cloudAgent.triggers.targetExistingChat')} · ${i18n.t('cloudAgent.triggers.activationWebhook')}`
+    );
   });
 
   it('opens the trigger from the press beside the switch', async () => {

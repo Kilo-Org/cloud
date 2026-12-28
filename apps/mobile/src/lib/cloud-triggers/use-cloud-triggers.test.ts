@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useTriggerMutations } from './use-cloud-triggers';
+import { useCloudTriggers, useTriggerMutations } from './use-cloud-triggers';
 
 type MutationOptions = {
   onError?: (error: Error, input: unknown, context: unknown) => void;
@@ -12,6 +12,15 @@ const capturedMutations: MutationOptions[] = [];
 const invalidateQueriesMock = vi.fn();
 const toastErrorMock = vi.hoisted(() => vi.fn());
 const announceMock = vi.hoisted(() => vi.fn());
+const useQueryMock = vi.hoisted(() =>
+  vi.fn(
+    (_options?: {
+      input?: unknown;
+      enabled?: boolean;
+      select?: (rows: { triggerId: string; targetType: string }[]) => unknown;
+    }) => ({ data: [] as unknown[] })
+  )
+);
 
 const queryClientMock = {
   invalidateQueries: (...args: unknown[]) => invalidateQueriesMock(...args),
@@ -26,7 +35,7 @@ vi.mock('@tanstack/react-query', () => ({
     capturedMutations.push(options);
     return options;
   },
-  useQuery: vi.fn(),
+  useQuery: useQueryMock,
   useQueryClient: () => queryClientMock,
 }));
 
@@ -43,6 +52,10 @@ vi.mock('@/lib/trpc', () => ({
     webhookTriggers: {
       list: {
         queryKey: (input: unknown) => ['webhookTriggers', 'list', input],
+        queryOptions: (input: unknown, options?: { enabled?: boolean }) => ({
+          input,
+          ...options,
+        }),
         pathFilter: () => ({ queryKey: ['webhookTriggers', 'list'] }),
       },
       get: {
@@ -57,6 +70,22 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
+
+describe('useCloudTriggers list filter', () => {
+  it('lists both Cloud Agent targets and hides legacy KiloClaw rows', () => {
+    useQueryMock.mockClear();
+    useCloudTriggers('org-1', true);
+    const options = useQueryMock.mock.calls[0]?.[0];
+    expect(options?.input).toEqual({ organizationId: 'org-1', withEditability: true });
+    expect(options?.enabled).toBe(true);
+    const rows = [
+      { triggerId: 'workspace-trigger', targetType: 'cloud_agent' },
+      { triggerId: 'chat-trigger', targetType: 'cloud_agent_chat' },
+      { triggerId: 'claw-trigger', targetType: 'kiloclaw_chat' },
+    ];
+    expect(options?.select?.(rows)).toEqual([rows[0], rows[1]]);
+  });
+});
 
 describe('useTriggerMutations error announcements', () => {
   beforeEach(() => {

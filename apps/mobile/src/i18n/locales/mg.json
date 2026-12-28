@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Ampidiro ny zavatra JSON, na avelao foana.",
         "authHeaderRequired": "Ampidiro ny anaran'ny lohateny.",
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
-        "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
-      }
+        "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra.",
+        "chatIdRequired": "Ampidiro ny ID-n'ny resaka Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Safidio ny resaka na ampidiro ny ID-n'ny resaka Cloud Agent manan-kery."
+      },
+      "fieldTarget": "Tanjon'ny fanentanana",
+      "targetNewWorkspace": "Toeram-piasana vaovao",
+      "targetExistingChat": "Resaka efa misy",
+      "recentChats": "Resaka vao haingana tao amin'ny toeram-piasana",
+      "selectChat": "Safidio ny resaka",
+      "searchChats": "Tadiavo ny resaka…",
+      "noChatsFound": "Tsy nisy resaka hita",
+      "noRecentChats": "Tsy misy resaka vao haingana tao amin'ny toeram-piasana",
+      "noRecentChatsDescription": "Atombohy ny resaka miaraka amin'ny Cloud Agent, dia hiseho eto izany.",
+      "untitledChat": "Resaka tsy misy lohateny",
+      "chatIdLabel": "ID-n'ny resaka Cloud Agent",
+      "chatIdPlaceholder": "ohatra: workspace_…",
+      "chatIdLocked": "Mamorona fanentanana vaovao mba hampiasana resaka hafa.",
+      "existingChatHelp": "Safidio ny resaka na apetaho ny ID ⁦workspace_⁩-any. Miandry ao amin'ny filaharan'ny resaka ny hafatra rehefa sahirana izy."
     }
   },
   "sessionShare": {

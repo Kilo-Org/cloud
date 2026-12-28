@@ -5348,8 +5348,24 @@
         "bodySchemaInvalid": "Zadejte objekt JSON, nebo toto pole ponechte prázdné.",
         "authHeaderRequired": "Zadejte název hlavičky.",
         "authSecretRequired": "Zadejte sdílené tajemství.",
-        "authSecretTooShort": "Použijte alespoň 16 znaků."
-      }
+        "authSecretTooShort": "Použijte alespoň 16 znaků.",
+        "chatIdRequired": "Zadejte ID chatu Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Vyberte chat nebo zadejte platné ID chatu Cloud Agent"
+      },
+      "fieldTarget": "Cíl",
+      "targetNewWorkspace": "Nový pracovní prostor",
+      "targetExistingChat": "Existující chat",
+      "recentChats": "Nedávné chaty v pracovním prostoru",
+      "selectChat": "Vyberte chat",
+      "searchChats": "Hledat chaty…",
+      "noChatsFound": "Nebyly nalezeny žádné chaty",
+      "noRecentChats": "Žádné nedávné chaty v pracovním prostoru",
+      "noRecentChatsDescription": "Zahajte chat s Cloud Agent a objeví se zde.",
+      "untitledChat": "Chat bez názvu",
+      "chatIdLabel": "ID chatu Cloud Agent",
+      "chatIdPlaceholder": "např. workspace_…",
+      "chatIdLocked": "Vytvořte nový spouštěč pro použití jiného chatu.",
+      "existingChatHelp": "Vyberte chat nebo vložte jeho ⁦workspace_⁩ ID. Zprávy čekají ve frontě chatu, když je zaneprázdněný."
     }
   },
   "sessionShare": {

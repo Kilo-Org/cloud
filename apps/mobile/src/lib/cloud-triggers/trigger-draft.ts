@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one pure module owns the draft, its validation and both payload builders. */
 /**
  * The draft a trigger form edits, and the two wire payloads it produces.
  *
@@ -25,6 +26,7 @@ import {
   triggerNameProblem,
   type TriggerNameProblem,
 } from '@kilocode/app-shared/utils';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
 import { i18n } from '@/i18n';
@@ -51,9 +53,14 @@ const DEFAULT_PROMPT_KEYS = {
 
 export type TriggerActivation = 'webhook' | 'scheduled';
 
+export type TriggerTargetType = 'cloud_agent' | 'cloud_agent_chat';
+
 export type TriggerDraft = Readonly<{
   name: string;
   activation: TriggerActivation;
+  targetType: TriggerTargetType;
+  /** The Cloud Agent chat a `cloud_agent_chat` trigger targets. */
+  chatId: string;
   cron: string;
   timezone: string;
   repository: string;
@@ -78,6 +85,7 @@ export type TriggerDraft = Readonly<{
 export type TriggerDraftField =
   | 'name'
   | 'cron'
+  | 'chatId'
   | 'repository'
   | 'agent'
   | 'model'
@@ -89,6 +97,8 @@ export type TriggerDraftField =
 export type TriggerProblem =
   | TriggerNameProblem
   | 'cronRequired'
+  | 'chatIdRequired'
+  | 'chatIdInvalid'
   | 'repositoryRequired'
   | 'agentRequired'
   | 'agentInvalid'
@@ -119,6 +129,8 @@ export function createTriggerDraft(timezone: string): TriggerDraft {
   return {
     name: '',
     activation: 'webhook',
+    targetType: 'cloud_agent',
+    chatId: '',
     cron: '',
     timezone,
     repository: '',
@@ -153,11 +165,42 @@ export function withRunAsCreator(draft: TriggerDraft, runAsCreator: boolean): Tr
   };
 }
 
+/**
+ * The draft after the target selector changes. An existing chat uses its
+ * workspace settings, so switching to one clears the workspace-only fields. In
+ * an organization scope the trigger must run as its creator with webhook auth
+ * on, matching the server's rule for existing-chat triggers.
+ */
+export function withTriggerTargetType(
+  draft: TriggerDraft,
+  targetType: TriggerTargetType,
+  organizationId: string | undefined
+): TriggerDraft {
+  if (targetType === draft.targetType) {
+    return draft;
+  }
+  if (targetType === 'cloud_agent') {
+    return { ...draft, targetType };
+  }
+  return {
+    ...draft,
+    targetType,
+    repository: '',
+    environmentId: null,
+    bodySchemaJson: '',
+    ...(organizationId === undefined
+      ? {}
+      : { profileId: null, runAsCreator: true, authEnabled: true }),
+  };
+}
+
 /** The draft an existing trigger's configuration fills, for the edit form. */
 export function triggerDraftFromDetail(detail: CloudTriggerDetail): TriggerDraft {
   return {
     name: detail.triggerId,
     activation: detail.activationMode === 'scheduled' ? 'scheduled' : 'webhook',
+    targetType: detail.targetType === 'cloud_agent_chat' ? 'cloud_agent_chat' : 'cloud_agent',
+    chatId: detail.cloudAgentSessionId ?? '',
     cron: detail.cronExpression ?? '',
     timezone: detail.cronTimezone ?? '',
     repository: detail.githubRepo ?? '',
@@ -216,10 +259,18 @@ export function triggerDraftProblems(
     problems.name = nameProblem;
   }
   const isScheduled = draft.activation === 'scheduled';
+  const isExistingChat = draft.targetType === 'cloud_agent_chat';
   if (isScheduled && draft.cron.trim().length === 0) {
     problems.cron = 'cronRequired';
   }
-  if (draft.repository.trim().length === 0) {
+  if (isExistingChat) {
+    const chatId = draft.chatId.trim();
+    if (chatId.length === 0) {
+      problems.chatId = 'chatIdRequired';
+    } else if (!cloudAgentSessionIdSchema.safeParse(chatId).success) {
+      problems.chatId = 'chatIdInvalid';
+    }
+  } else if (draft.repository.trim().length === 0) {
     problems.repository = 'repositoryRequired';
   }
   if (draft.agent.length === 0) {
@@ -233,7 +284,7 @@ export function triggerDraftProblems(
   if (draft.prompt.trim().length === 0) {
     problems.prompt = 'promptRequired';
   }
-  if (!isScheduled && readBodySchema(draft.bodySchemaJson) === undefined) {
+  if (!isScheduled && !isExistingChat && readBodySchema(draft.bodySchemaJson) === undefined) {
     problems.bodySchema = 'bodySchemaInvalid';
   }
   if (!isScheduled && draft.authEnabled) {
@@ -256,41 +307,58 @@ export function hasTriggerDraftProblems(problems: TriggerDraftProblems): boolean
 
 /**
  * The create payload, or `null` when the body schema text is not a JSON object
- * (the form already shows that problem on the field).
+ * (the form already shows that problem on the field) or the existing chat ID is
+ * invalid.
  *
- * Only a Cloud Agent trigger is ever created here: the app does not offer a
- * KiloClaw Chat target, so `targetType` stays at its server default.
+ * The app offers the two Cloud Agent targets only: a new workspace sends its
+ * repository, while an existing chat sends its chat ID and none of the
+ * workspace-only fields.
  */
 export function buildCreateInput(
   draft: TriggerDraft,
   organizationId: string | undefined
 ): CloudTriggerCreateInput | null {
   const isScheduled = draft.activation === 'scheduled';
+  const isExistingChat = draft.targetType === 'cloud_agent_chat';
   const bodySchema = readBodySchema(draft.bodySchemaJson);
-  if (!isScheduled && bodySchema === undefined) {
+  if (!isScheduled && !isExistingChat && bodySchema === undefined) {
     return null;
   }
   const authHeader = draft.authHeader.trim();
   const authSecret = draft.authSecret.trim();
-  return {
+  const common = {
     triggerId: draft.name,
     ...(organizationId === undefined ? {} : { organizationId }),
     ...(organizationId !== undefined && draft.runAsCreator ? { runAsCreator: true } : {}),
     activationMode: draft.activation,
     ...(isScheduled ? { cronExpression: draft.cron.trim(), cronTimezone: draft.timezone } : {}),
-    githubRepo: draft.repository,
     mode: draft.agent,
     model: draft.model,
     ...(draft.variant.length > 0 ? { variant: draft.variant } : {}),
     promptTemplate: draft.prompt.trim(),
-    environmentId: draft.environmentId,
-    profileId: draft.profileId,
-    ...(!isScheduled && bodySchema !== null ? { bodySchema } : {}),
     autoCommit: draft.autoCommit,
     condenseOnComplete: draft.condenseOnComplete,
     ...(!isScheduled && draft.authEnabled
       ? { webhookAuth: { header: authHeader, secret: authSecret } }
       : {}),
+  };
+  if (isExistingChat) {
+    const parsedChatId = cloudAgentSessionIdSchema.safeParse(draft.chatId.trim());
+    if (!parsedChatId.success) {
+      return null;
+    }
+    return {
+      ...common,
+      targetType: 'cloud_agent_chat' as const,
+      cloudAgentSessionId: parsedChatId.data,
+    };
+  }
+  return {
+    ...common,
+    githubRepo: draft.repository,
+    environmentId: draft.environmentId,
+    profileId: draft.profileId,
+    ...(!isScheduled && bodySchema !== null ? { bodySchema } : {}),
   };
 }
 
@@ -305,8 +373,9 @@ export function buildUpdateInput(
   context: Readonly<{ triggerId: string; organizationId?: string; authConfigured: boolean }>
 ): CloudTriggerUpdateInput | null {
   const isScheduled = draft.activation === 'scheduled';
+  const isExistingChat = draft.targetType === 'cloud_agent_chat';
   const bodySchema = readBodySchema(draft.bodySchemaJson);
-  if (!isScheduled && bodySchema === undefined) {
+  if (!isScheduled && !isExistingChat && bodySchema === undefined) {
     return null;
   }
   const authHeader = draft.authHeader.trim();
@@ -329,9 +398,8 @@ export function buildUpdateInput(
     model: draft.model,
     variant: draft.variant.length > 0 ? draft.variant : null,
     promptTemplate: draft.prompt.trim(),
-    environmentId: draft.environmentId,
-    profileId: draft.profileId,
-    ...(!isScheduled ? { bodySchema } : {}),
+    ...(isExistingChat ? {} : { environmentId: draft.environmentId, profileId: draft.profileId }),
+    ...(!isScheduled && !isExistingChat ? { bodySchema } : {}),
     autoCommit: draft.autoCommit,
     condenseOnComplete: draft.condenseOnComplete,
     isActive: draft.active,

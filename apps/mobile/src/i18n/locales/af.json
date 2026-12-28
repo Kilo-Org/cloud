@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Voer ’n JSON-voorwerp in, of laat dit leeg.",
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
-        "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+        "authSecretTooShort": "Gebruik minstens 16 karakters.",
+        "chatIdRequired": "Voer die Cloud Agent-klets-ID (⁦werkruimte_⁩…) in.",
+        "chatIdInvalid": "Kies ’n klets of voer ’n geldige Cloud Agent-klets-ID in."
+      },
+      "fieldTarget": "Teiken",
+      "targetNewWorkspace": "Nuwe werkruimte",
+      "targetExistingChat": "Bestaande klets",
+      "recentChats": "Onlangse werkruimte-kletse",
+      "selectChat": "Kies ’n klets",
+      "searchChats": "Soek kletse…",
+      "noChatsFound": "Geen kletse gevind nie",
+      "noRecentChats": "Geen onlangse werkruimte-kletse nie",
+      "noRecentChatsDescription": "Begin ’n klets met die Cloud Agent en dit sal hier verskyn.",
+      "untitledChat": "Naamlose klets",
+      "chatIdLabel": "Cloud Agent-klets-ID",
+      "chatIdPlaceholder": "bv. workspace_…",
+      "chatIdLocked": "Skep ’n nuwe sneller om ’n ander klets te gebruik.",
+      "existingChatHelp": "Kies ’n klets of plak sy ⁦werkruimte_⁩ ID. Boodskappe wag in die kletstou wanneer dit besig is."
     }
   },
   "sessionShare": {

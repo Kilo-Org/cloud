@@ -5080,8 +5080,24 @@
         "bodySchemaInvalid": "Tẹ ohun JSON kan, tàbí fi èyí sílẹ̀ ní òfo.",
         "authHeaderRequired": "Tẹ orúkọ àkọlé náà.",
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
-        "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
-      }
+        "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà.",
+        "chatIdRequired": "Fi ID ìjíròrò Cloud Agent sílẹ̀ (⁦workspace_⁩…).",
+        "chatIdInvalid": "Yan ìjíròrò kan tàbí fi ID ìjíròrò Cloud Agent tí ó tọ́ sílẹ̀."
+      },
+      "fieldTarget": "Ibi tí a fẹ́ dé",
+      "targetNewWorkspace": "Workspace tuntun",
+      "targetExistingChat": "Ìjíròrò tí ó ti wà",
+      "recentChats": "Àwọn ìjíròrò workspace tí ó ṣẹ̀ṣẹ̀",
+      "selectChat": "Yan ìjíròrò kan",
+      "searchChats": "Wá àwọn ìjíròrò…",
+      "noChatsFound": "A kò rí ìjíròrò kankan",
+      "noRecentChats": "Kò sí ìjíròrò workspace tí ó ṣẹ̀ṣẹ̀",
+      "noRecentChatsDescription": "Bẹ̀rẹ̀ ìjíròrò kan pẹ̀lú Cloud Agent, yóò sì farahàn níbí.",
+      "untitledChat": "Ìjíròrò láì ní àkọlé",
+      "chatIdLabel": "ID ìjíròrò Cloud Agent",
+      "chatIdPlaceholder": "fún àpẹẹrẹ workspace_…",
+      "chatIdLocked": "Ṣẹ̀dá ìmúṣiṣẹ́ tuntun láti lo ìjíròrò mìíràn.",
+      "existingChatHelp": "Yan ìjíròrò kan tàbí lẹ̀ ID ⁦workspace_⁩ rẹ̀. Àwọn ìfiránṣẹ́ máa dúró nínú ìlà ìjíròrò nígbà tí ó bá níṣẹ́."
     }
   },
   "sessionShare": {

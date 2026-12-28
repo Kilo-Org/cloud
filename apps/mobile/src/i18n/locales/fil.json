@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Maglagay ng JSON object, o iwanang blangko ito.",
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
-        "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+        "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter.",
+        "chatIdRequired": "Ilagay ang ID ng chat ng Cloud Agent (⁦workspace_⁩…).",
+        "chatIdInvalid": "Pumili ng chat o ilagay ang wastong ID ng chat ng Cloud Agent."
+      },
+      "fieldTarget": "Target",
+      "targetNewWorkspace": "Bagong workspace",
+      "targetExistingChat": "Umiiral na chat",
+      "recentChats": "Mga kamakailang chat sa workspace",
+      "selectChat": "Pumili ng chat",
+      "searchChats": "Maghanap ng mga chat…",
+      "noChatsFound": "Walang nahanap na chat",
+      "noRecentChats": "Walang kamakailang chat sa workspace",
+      "noRecentChatsDescription": "Magsimula ng chat sa Cloud Agent at lalabas ito rito.",
+      "untitledChat": "Chat na walang pamagat",
+      "chatIdLabel": "ID ng chat ng Cloud Agent",
+      "chatIdPlaceholder": "hal. workspace_…",
+      "chatIdLocked": "Gumawa ng bagong pampapagana para gumamit ng ibang chat.",
+      "existingChatHelp": "Pumili ng chat o i-paste ang ⁦workspace_⁩ ID nito. Naghihintay ang mga mensahe sa pila ng chat kapag abala ito."
     }
   },
   "sessionShare": {

@@ -5072,8 +5072,24 @@
         "bodySchemaInvalid": "请输入 JSON 对象，或留空。",
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
-        "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+        "authSecretTooShort": "请使用至少 16 个字符。",
+        "chatIdRequired": "请输入 Cloud Agent 聊天 ID（⁦workspace_⁩…）。",
+        "chatIdInvalid": "请选择一个聊天，或输入有效的 Cloud Agent 聊天 ID。"
+      },
+      "fieldTarget": "目标",
+      "targetNewWorkspace": "新建工作区",
+      "targetExistingChat": "现有聊天",
+      "recentChats": "最近的工作区聊天",
+      "selectChat": "选择一个聊天",
+      "searchChats": "搜索聊天…",
+      "noChatsFound": "未找到聊天",
+      "noRecentChats": "还没有最近的工作区聊天",
+      "noRecentChatsDescription": "与 Cloud Agent 开始聊天，它将显示在这里。",
+      "untitledChat": "无标题聊天",
+      "chatIdLabel": "Cloud Agent 聊天 ID",
+      "chatIdPlaceholder": "例如 workspace_…",
+      "chatIdLocked": "创建新触发器以使用其他聊天。",
+      "existingChatHelp": "选择一个聊天，或粘贴其 ⁦workspace_⁩ ID。当聊天繁忙时，消息会等待在聊天队列中。"
     }
   },
   "sessionShare": {

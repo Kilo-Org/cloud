@@ -792,6 +792,7 @@ async function assertSandboxAllocationAvailable(
 
 export const webhookTriggersRouter = createTRPCRouter({
   listChatTargets: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.webhooksRead })
     .input(z.object({ organizationId: z.string().uuid().optional() }))
     .query(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organizationId);

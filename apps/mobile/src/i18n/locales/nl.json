@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Voer een JSON-object in, of laat dit leeg.",
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
-        "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+        "authSecretTooShort": "Gebruik minstens 16 tekens.",
+        "chatIdRequired": "Voer de Cloud Agent chat-ID (⁦workspace_⁩…) in.",
+        "chatIdInvalid": "Selecteer een chat of voer een geldige Cloud Agent chat-ID in."
+      },
+      "fieldTarget": "Doel",
+      "targetNewWorkspace": "Nieuwe workspace",
+      "targetExistingChat": "Bestaande chat",
+      "recentChats": "Recente workspace-chats",
+      "selectChat": "Selecteer een chat",
+      "searchChats": "Zoek chats…",
+      "noChatsFound": "Geen chats gevonden",
+      "noRecentChats": "Geen recente workspace-chats",
+      "noRecentChatsDescription": "Start een chat met de Cloud Agent en hij verschijnt hier.",
+      "untitledChat": "Naamloze chat",
+      "chatIdLabel": "Cloud Agent chat-ID",
+      "chatIdPlaceholder": "bijv. workspace_…",
+      "chatIdLocked": "Maak een nieuwe trigger aan om een andere chat te gebruiken.",
+      "existingChatHelp": "Selecteer een chat of plak zijn ⁦workspace_⁩ ID. Berichten wachten in de chatwachtrij wanneer de chat bezet is."
     }
   },
   "sessionShare": {

@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Sartu JSON objektu bat, edo utzi hau hutsik.",
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
-        "authSecretTooShort": "Erabili gutxienez 16 karaktere."
-      }
+        "authSecretTooShort": "Erabili gutxienez 16 karaktere.",
+        "chatIdRequired": "Sartu Cloud Agent txataren IDa (⁦workspace_⁩…).",
+        "chatIdInvalid": "Hautatu txat bat edo sartu Cloud Agent txataren ID baliozkoa."
+      },
+      "fieldTarget": "Helburua",
+      "targetNewWorkspace": "Lan-eremu berria",
+      "targetExistingChat": "Lehendik dagoen txata",
+      "recentChats": "Lan-eremuko azken txatak",
+      "selectChat": "Hautatu txat bat",
+      "searchChats": "Bilatu txatak…",
+      "noChatsFound": "Ez da txatarik aurkitu",
+      "noRecentChats": "Ez dago lan-eremuko azken txatarik",
+      "noRecentChatsDescription": "Hasi txat bat Cloud Agent-ekin eta hemen agertuko da.",
+      "untitledChat": "Izenbururik gabeko txata",
+      "chatIdLabel": "Cloud Agent txataren IDa",
+      "chatIdPlaceholder": "adib. workspace_…",
+      "chatIdLocked": "Sortu abiarazle berri bat beste txat bat erabiltzeko.",
+      "existingChatHelp": "Hautatu txat bat edo itsatsi bere ⁦workspace_⁩ IDa. Mezuak txataren ilaran itxaroten dute lanpetuta dagoenean."
     }
   },
   "sessionShare": {

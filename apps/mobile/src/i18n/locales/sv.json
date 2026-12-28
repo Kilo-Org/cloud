@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Ange ett JSON-objekt eller lämna detta tomt.",
         "authHeaderRequired": "Ange sidhuvudets namn.",
         "authSecretRequired": "Ange den delade hemligheten.",
-        "authSecretTooShort": "Använd minst 16 tecken."
-      }
+        "authSecretTooShort": "Använd minst 16 tecken.",
+        "chatIdRequired": "Ange Cloud Agent-chatt-ID (⁦arbetsyta_⁩…).",
+        "chatIdInvalid": "Välj en chatt eller ange ett giltigt Cloud Agent-chatt-ID."
+      },
+      "fieldTarget": "Mål",
+      "targetNewWorkspace": "Ny arbetsyta",
+      "targetExistingChat": "Befintlig chatt",
+      "recentChats": "Senaste chattar i arbetsytan",
+      "selectChat": "Välj en chatt",
+      "searchChats": "Sök chattar…",
+      "noChatsFound": "Inga chattar hittades",
+      "noRecentChats": "Inga senaste chattar i arbetsytan",
+      "noRecentChatsDescription": "Starta en chatt med Cloud Agent så visas den här.",
+      "untitledChat": "Namnlös chatt",
+      "chatIdLabel": "Cloud Agent-chatt-ID",
+      "chatIdPlaceholder": "t.ex. workspace_…",
+      "chatIdLocked": "Skapa en ny utlösare för att använda en annan chatt.",
+      "existingChatHelp": "Välj en chatt eller klistra in dess ⁦arbetsyta_⁩ ID. Meddelanden väntar i chattkön när den är upptagen."
     }
   },
   "sessionShare": {

@@ -5160,8 +5160,24 @@
         "bodySchemaInvalid": "Weka kitu cha JSON, au acha sehemu hii tupu.",
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
-        "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+        "authSecretTooShort": "Tumia angalau herufi 16.",
+        "chatIdRequired": "Ingiza ID ya gumzo ya Cloud Agent (⁦eneo_la_kazi_⁩…).",
+        "chatIdInvalid": "Chagua gumzo au ingiza ID halali ya gumzo ya Cloud Agent."
+      },
+      "fieldTarget": "Lengo",
+      "targetNewWorkspace": "Eneo jipya la kazi",
+      "targetExistingChat": "Gumzo lililopo",
+      "recentChats": "Gumzo za hivi karibuni za eneo la kazi",
+      "selectChat": "Chagua gumzo",
+      "searchChats": "Tafuta gumzo…",
+      "noChatsFound": "Hakuna gumzo zilizopatikana",
+      "noRecentChats": "Hakuna gumzo za hivi karibuni za eneo la kazi",
+      "noRecentChatsDescription": "Anzisha gumzo na Cloud Agent na litaonekana hapa.",
+      "untitledChat": "Gumzo bila jina",
+      "chatIdLabel": "ID ya gumzo ya Cloud Agent",
+      "chatIdPlaceholder": "km. workspace_…",
+      "chatIdLocked": "Unda kichocheo kipya ili utumie gumzo tofauti.",
+      "existingChatHelp": "Chagua gumzo au ubandike ID yake ya ⁦eneo_la_kazi_⁩. Ujumbe husubiri katika foleni ya gumzo wakati lina shughuli nyingi."
     }
   },
   "sessionShare": {

@@ -4187,6 +4187,13 @@
       "when": 1798411480912,
       "tag": "0597_kilocode_users_internal_bots_index",
       "breakpoints": true
+    },
+    {
+      "idx": 598,
+      "version": "7",
+      "when": 1798412480912,
+      "tag": "0598_credit_transactions_category_free_created_index",
+      "breakpoints": true
     }
   ]
 }

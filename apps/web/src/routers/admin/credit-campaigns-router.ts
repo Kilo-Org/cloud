@@ -283,10 +283,19 @@ export const creditCampaignsRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Campaign not found' });
       }
 
+      // Exclude expiration "negative transaction" rows that share the
+      // same credit_category but represent a debit, not a user-facing
+      // redemption. The original row is what admins expect to see in
+      // the redemption list.
+      const redemptionFilter = and(
+        eq(credit_transactions.credit_category, campaign.credit_category),
+        eq(credit_transactions.is_free, true)
+      );
+
       // Only expose fields the admin UI renders. Email is included
       // intentionally (admins need a way to identify who redeemed);
       // no full user row — minimal API responses rule.
-      const rows = await db
+      const rowsQuery = db
         .select({
           transaction_id: credit_transactions.id,
           kilo_user_id: credit_transactions.kilo_user_id,
@@ -297,16 +306,7 @@ export const creditCampaignsRouter = createTRPCRouter({
         })
         .from(credit_transactions)
         .innerJoin(kilocode_users, eq(credit_transactions.kilo_user_id, kilocode_users.id))
-        .where(
-          and(
-            eq(credit_transactions.credit_category, campaign.credit_category),
-            // Exclude expiration "negative transaction" rows that share
-            // the same credit_category but represent a debit, not a
-            // user-facing redemption. The original row is what admins
-            // expect to see in the redemption list.
-            eq(credit_transactions.is_free, true)
-          )
-        )
+        .where(redemptionFilter)
         .orderBy(desc(credit_transactions.created_at))
         .limit(input.limit)
         .offset(input.offset);
@@ -314,17 +314,14 @@ export const creditCampaignsRouter = createTRPCRouter({
       // Return `total` alongside `rows` so the UI can render page
       // navigation ("showing X of Y") without a second round-trip. A
       // separate COUNT(*) query is cleaner than a window function here:
-      // the index scan is identical and drizzle's type inference stays
-      // simple.
-      const [totalRow] = await db
+      // the partial composite index serves both queries identically and
+      // drizzle's type inference stays simple.
+      const totalQuery = db
         .select({ n: count() })
         .from(credit_transactions)
-        .where(
-          and(
-            eq(credit_transactions.credit_category, campaign.credit_category),
-            eq(credit_transactions.is_free, true)
-          )
-        );
+        .where(redemptionFilter);
+
+      const [rows, [totalRow]] = await Promise.all([rowsQuery, totalQuery]);
 
       return { rows, total: totalRow?.n ?? 0 };
     }),

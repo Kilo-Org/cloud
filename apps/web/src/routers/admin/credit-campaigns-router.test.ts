@@ -407,6 +407,60 @@ describe('creditCampaigns.getRedemptions', () => {
     expect(page.total).toBe(3);
   });
 
+  it('orders redemptions by created_at descending and excludes non-free rows', async () => {
+    const caller = await createSessionCallerForUser(creditManager.id);
+    const created = await caller.admin.creditCampaigns.create(
+      makeValidInput({ slug: 'orderedredemptions' })
+    );
+    const older = await insertTestUser({
+      google_user_email: `cc-order-older-${Math.random()}@example.com`,
+    });
+    const newer = await insertTestUser({
+      google_user_email: `cc-order-newer-${Math.random()}@example.com`,
+    });
+    await db.insert(credit_transactions).values([
+      {
+        kilo_user_id: older.id,
+        amount_microdollars: 1_000_000,
+        is_free: true,
+        credit_category: created.credit_category,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        kilo_user_id: newer.id,
+        amount_microdollars: 2_000_000,
+        is_free: true,
+        credit_category: created.credit_category,
+        created_at: '2026-01-02T00:00:00.000Z',
+      },
+      {
+        kilo_user_id: older.id,
+        amount_microdollars: -1_000_000,
+        is_free: false,
+        credit_category: created.credit_category,
+        created_at: '2026-01-03T00:00:00.000Z',
+      },
+    ]);
+
+    const result = await caller.admin.creditCampaigns.getRedemptions({
+      id: created.id,
+      limit: 1,
+      offset: 1,
+    });
+    expect(result.total).toBe(2);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0].kilo_user_id).toBe(older.id);
+    expect(new Date(result.rows[0].created_at).toISOString()).toBe('2026-01-01T00:00:00.000Z');
+
+    const firstPage = await caller.admin.creditCampaigns.getRedemptions({
+      id: created.id,
+      limit: 1,
+      offset: 0,
+    });
+    expect(firstPage.rows).toHaveLength(1);
+    expect(firstPage.rows[0].kilo_user_id).toBe(newer.id);
+  });
+
   it('returns NOT_FOUND when the campaign does not exist', async () => {
     const caller = await createSessionCallerForUser(creditManager.id);
     await expect(

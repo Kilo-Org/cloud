@@ -94,6 +94,31 @@ describe('kiloApiUtsProcedurePolicy', () => {
     });
   });
 
+  test.each([
+    'autoRouting.customRouterDecide',
+    'autoRouting.customRouterEvalPlan',
+    'autoRouting.customRouterEvalCase',
+    'autoRouting.customRouterEvalResult',
+  ])('%s narrows the write scope to CLI and web, denying mobile', path => {
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', path))).toEqual({
+      scope: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      allowedClients: ['kilo-cli', 'kilo-web'],
+      requiresSession: true,
+    });
+  });
+
+  test('a settings write batched with an execution proxy denies mobile for the whole request', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'autoRouting.createCustomRouter', 'autoRouting.customRouterDecide')
+      )
+    ).toEqual({
+      scope: KILO_API_UTS_SCOPES.autoRoutingWrite,
+      allowedClients: ['kilo-cli', 'kilo-web'],
+      requiresSession: true,
+    });
+  });
+
   test('an approved batch under one scope takes that scope', () => {
     expect(kiloApiUtsProcedurePolicy(calls('query', 'user.getMe', 'user.getBalance'))).toEqual({
       scope: KILO_API_UTS_SCOPES.profileRead,

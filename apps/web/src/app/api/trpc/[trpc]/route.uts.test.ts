@@ -142,6 +142,19 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
   };
 });
 
+// Counts server-side legacy token mints; the mint itself stays real.
+const mockGenerateApiToken = jest.fn();
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual<typeof KiloTokenSigning>('@/lib/auth/kilo-token-signing');
+  return {
+    ...actual,
+    generateApiToken: (...args: Parameters<typeof actual.generateApiToken>) => {
+      mockGenerateApiToken(...args);
+      return actual.generateApiToken(...args);
+    },
+  };
+});
+
 const mockPage = jest.fn();
 jest.mock('@/lib/session-ingest-client', () => ({
   ...jest.requireActual('@/lib/session-ingest-client'),
@@ -220,6 +233,7 @@ import type * as EventService from '@kilocode/event-service';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import type * as KiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import jwt from 'jsonwebtoken';
 import { rootRouter } from '@/routers/root-router';
 import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
@@ -427,6 +441,43 @@ test.each(UTS_SCOPE_SAMPLES)(
     expect(refused.status).toBe(403);
     const [item] = (await refused.json()) as BatchItem[];
     expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
+  }
+);
+
+test.each([
+  'autoRouting.customRouterDecide',
+  'autoRouting.customRouterEvalPlan',
+  'autoRouting.customRouterEvalCase',
+  'autoRouting.customRouterEvalResult',
+])(
+  '%s refuses a mobile auto-routing write token at the gate and mints no Worker credential',
+  async path => {
+    useRegisteredPolicy();
+    const subject = crypto.randomUUID();
+    // An admitted token stops at the post-verification account lookup (503); the gate
+    // refusal (403) therefore precedes the handler that mints the Worker credential.
+    mockFailingAccountReads.add(subject);
+    mockGenerateApiToken.mockClear();
+    const scope = KILO_API_UTS_SCOPES.autoRoutingWrite;
+    const tokenFor = (clientId: string) =>
+      policyFixture.token({ sub: subject, client_id: clientId, sid: crypto.randomUUID(), scope });
+    const refused = await trpcPostBatch([path], [null], await tokenFor(KILO_MOBILE_CLIENT_ID));
+    expect(refused.status).toBe(403);
+    const [item] = (await refused.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'insufficient_scope', scope });
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    for (const clientId of [KILO_CLI_CLIENT_ID, 'kilo-web']) {
+      const admitted = await trpcPostBatch([path], [null], await tokenFor(clientId));
+      expect(admitted.status).toBe(503);
+    }
+    // A settings write in the same batch does not widen the proxy back to mobile.
+    const mixed = await trpcPostBatch(
+      ['autoRouting.createCustomRouter', path],
+      [null, null],
+      await tokenFor(KILO_MOBILE_CLIENT_ID)
+    );
+    expect(mixed.status).toBe(403);
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
   }
 );
 

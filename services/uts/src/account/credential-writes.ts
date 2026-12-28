@@ -29,7 +29,7 @@ import {
 } from '../oidc-exchange/store';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
-import { tierBChecks } from '../signin/gates-store';
+import { tierBChecks, type TierBCheck as GateCheck } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
 import { botKeyLivenessSql } from '../subjects/predicates';
@@ -60,8 +60,7 @@ const keys = orgBotKeys;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
 const QuotaCounts = z.object({ live: z.number(), recent: z.number() });
 type Holder = CredentialHolder;
-type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep' | 'oidc_policy_create';
-type GateCheck = 'recent_sign_in' | 'passkey';
+/* oxfmt-ignore */ type Action = Extract<typeof gatePasses.$inferInsert.action, 'pat_create' | 'bot_key_create' | 'bot_key_keep' | 'oidc_policy_create'>;
 
 function validateLifetime(days: number) {
   if (!Number.isInteger(days) || days < 1 || days > UTS_CREDENTIAL_MAX_LIFETIME_DAYS) {

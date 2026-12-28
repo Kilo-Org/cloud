@@ -25,6 +25,56 @@ function toBase64url(bytes: Uint8Array): string {
   return btoa(binString).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+function unboundedCanonicalArgument(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${Array.from(value, unboundedCanonicalArgument).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype === Object.prototype || prototype === null) {
+      const members = Object.entries(value)
+        .filter(([, member]) => member !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : 1))
+        .map(([key, member]) => `${JSON.stringify(key)}:${unboundedCanonicalArgument(member)}`);
+      return `{${members.join(',')}}`;
+    }
+  }
+  throw new TypeError('a broker RPC argument is not plain data');
+}
+
+async function mintUnboundedProof(
+  method: BrokerMethod,
+  caller: string,
+  args: readonly unknown[]
+): Promise<string> {
+  const encoder = new TextEncoder();
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', encoder.encode(unboundedCanonicalArgument(args)))
+  );
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(KEY),
+    { name: 'HMAC', hash: 'SHA-384' },
+    false,
+    ['sign']
+  );
+  const bucket = Math.floor(NOW / BROKER_CALLER_BUCKET_MS);
+  const message = `v3\nSecretsBroker\n${method}\nproduction\n${caller}\n${bucket}\n${toBase64url(digest)}`;
+  const tag = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(message)));
+  return `v3.${toBase64url(tag)}`;
+}
+
+function nestedValue(containers: number): unknown {
+  let value: unknown = 'leaf';
+  for (let index = 0; index < containers; index += 1) value = { next: value };
+  return value;
+}
+
 describe('broker caller proof', () => {
   it('accepts v2 proofs during rotation and rejects legacy v1 and malformed tags', async () => {
     const args = ['getBundle', 'production', 'o11y'] as const;
@@ -168,9 +218,9 @@ describe('broker caller proof', () => {
     }
   });
 
-  it('bounds v3 proof argument canonicalization before verification', async () => {
+  it('refuses v3 proof arguments outside canonicalization bounds even with an unbounded proof', async () => {
     const call = ['mintTokens', 'production', 'uts'] as const;
-    const forged = `v3.${'A'.repeat(64)}`;
+    const placeholder = `v3.${'A'.repeat(64)}`;
     let deeplyNested: unknown = 'leaf';
     for (let depth = 0; depth < 12; depth += 1) deeplyNested = { next: deeplyNested };
     const cyclicObject: Record<string, unknown> = {};
@@ -187,8 +237,6 @@ describe('broker caller proof', () => {
 
     const cases: unknown[][] = [
       [deeplyNested],
-      [cyclicObject],
-      [cyclicArray],
       [shared],
       [new Array(257)],
       [wide],
@@ -200,9 +248,62 @@ describe('broker caller proof', () => {
       await expect(mintBrokerCallerProof(KEY, ...call, NOW, args)).rejects.toBeInstanceOf(
         RangeError
       );
-      await expect(verifyBrokerCallerProof(KEY, ...call, forged, NOW, args)).resolves.toBe(false);
+      const proof = await mintUnboundedProof(call[0], call[2], args);
+      await expect(verifyBrokerCallerProof(KEY, ...call, proof, NOW, args)).resolves.toBe(false);
+    }
+    for (const cyclic of [cyclicObject, cyclicArray]) {
+      const args = [cyclic];
+      await expect(mintBrokerCallerProof(KEY, ...call, NOW, args)).rejects.toBeInstanceOf(
+        RangeError
+      );
+      await expect(verifyBrokerCallerProof(KEY, ...call, placeholder, NOW, args)).resolves.toBe(
+        false
+      );
     }
   });
+
+  it.each([
+    {
+      boundary: 'nesting depth',
+      accepted: [nestedValue(7)],
+      rejected: [nestedValue(8)],
+    },
+    {
+      boundary: 'node count',
+      accepted: [new Array<number>(254).fill(0)],
+      rejected: [new Array<number>(255).fill(0)],
+    },
+    {
+      boundary: 'object member count',
+      accepted: [
+        Object.fromEntries(Array.from({ length: 254 }, (_, index) => [`k${index}`, index])),
+      ],
+      rejected: [
+        Object.fromEntries(Array.from({ length: 255 }, (_, index) => [`k${index}`, index])),
+      ],
+    },
+    {
+      boundary: 'canonical character count',
+      accepted: ['a'.repeat(16 * 1024 - 4)],
+      rejected: ['a'.repeat(16 * 1024 - 3)],
+    },
+  ])(
+    'mints and verifies v3 proofs at the $boundary limit and refuses one past it',
+    async ({ accepted, rejected }) => {
+      const call = ['mintTokens', 'production', 'uts'] as const;
+      const proof = await mintBrokerCallerProof(KEY, ...call, NOW, accepted);
+      expect(proof).toMatch(/^v3\./);
+      await expect(verifyBrokerCallerProof(KEY, ...call, proof, NOW, accepted)).resolves.toBe(true);
+
+      await expect(mintBrokerCallerProof(KEY, ...call, NOW, rejected)).rejects.toBeInstanceOf(
+        RangeError
+      );
+      const unboundedProof = await mintUnboundedProof(call[0], call[2], rejected);
+      await expect(
+        verifyBrokerCallerProof(KEY, ...call, unboundedProof, NOW, rejected)
+      ).resolves.toBe(false);
+    }
+  );
 
   it('verifies in the same and adjacent buckets, and refuses two buckets away', async () => {
     const proof = await mintBrokerCallerProof(KEY, 'mintTokens', 'development', 'uts', NOW);

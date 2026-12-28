@@ -17,7 +17,14 @@ import { UTS_ENDPOINTS, UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts
 import { renderLocalWorker } from '../../../dev/local/auth/worker';
 import { localIdentityFiles } from '../../../dev/local/auth/state';
 import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry';
-import { localDatabaseUrl } from './e2e-store';
+import {
+  E2E_HYPERDRIVE_LOGINS,
+  E2E_HYPERDRIVE_ROLES,
+  e2eHyperdriveEnv,
+  loginUrl,
+  type E2eHyperdriveUrls,
+  localDatabaseUrl,
+} from './e2e-store';
 
 // Run only in an isolated checkout with network egress blocked outside loopback. Provision the
 // Web database with `pnpm test:db` and the identity store with `bash dev/local/auth/identity-db.sh`.
@@ -394,12 +401,12 @@ try {
       },
     })
   );
-  const database = (role: 'app' | 'import' | 'pat' | 'reader') => {
-    const url = new URL(utsDatabase);
-    url.username = role === 'import' ? 'uts_import' : `uts_${role}_a`;
-    url.password = `uts-local-${role}`;
-    return url.href;
-  };
+  const databaseUrls = Object.fromEntries(
+    E2E_HYPERDRIVE_ROLES.map(role => [
+      role,
+      loginUrl(utsDatabase, E2E_HYPERDRIVE_LOGINS[role], `uts-local-${role}`),
+    ])
+  ) as E2eHyperdriveUrls;
   const mailFixtureKey = randomBytes(32).toString('base64url');
   const workerEnvFile = join(scratch, '.dev.vars');
   await writeFile(workerEnvFile, `UTS_DEV_FIXTURE_HANDOFF=${mailFixtureKey}\n`, { mode: 0o600 });
@@ -421,10 +428,7 @@ try {
     ],
     {
       WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: database('app'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: database('import'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: database('pat'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: database('reader'),
+      ...e2eHyperdriveEnv(databaseUrls),
     }
   );
   await ready('UTS', `${uts}/.well-known/oauth-authorization-server`);

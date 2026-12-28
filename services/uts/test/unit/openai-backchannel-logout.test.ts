@@ -418,6 +418,14 @@ describe('verifyLogoutToken', () => {
     });
     expect(weakRes).toEqual({ ok: false, kind: 'invalid', reason: 'invalid_signing_key' });
 
+    const privateRes = await verifyLogoutToken(await signLogoutToken(), config, {
+      jwks: async () => [
+        { ...primaryJwk, ...(await exportJWK(primaryPrivateKey)), kid: 'openai-k1' },
+      ],
+      nowSeconds: () => NOW,
+    });
+    expect(privateRes).toEqual({ ok: false, kind: 'invalid', reason: 'invalid_signing_key' });
+
     const dupToken = await signLogoutToken();
     const dupRes = await verifyLogoutToken(dupToken, config, {
       jwks: async () => [primaryJwk, { ...primaryJwk }],

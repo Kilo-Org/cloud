@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { IdentityStoreError } from '../../db/client';
 import {
   clearCanonicalJwksCache,
+  isValidRsaPublicSigningKey,
   JWKS_FORCE_REFRESH_COOLDOWN_MS,
   loadBackchannelJwks,
   type JwkKey,
@@ -49,7 +50,6 @@ export const LOGOUT_TOKEN_CLOCK_TOLERANCE_SECONDS = 5;
 export const LOGOUT_TOKEN_MAX_LIFETIME_SECONDS = 120;
 
 const REFUSALS_PER_MINUTE = 30;
-const MIN_RSA_MODULUS_BITS = 2048;
 const MAX_CLAIM_LENGTH = 512;
 
 export type OpenAiBackchannelLogoutConfig = {
@@ -146,49 +146,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-const BASE64URL = /^[A-Za-z0-9_-]+$/;
-
-function decodeBase64UrlBytes(value: unknown): Uint8Array | null {
-  if (typeof value !== 'string' || value.length === 0 || !BASE64URL.test(value)) return null;
-  return new Uint8Array(Buffer.from(value, 'base64url'));
-}
-
-function rsaModulusBitLength(modulus: Uint8Array): number {
-  let offset = 0;
-  while (offset < modulus.length && modulus[offset] === 0) offset++;
-  if (offset === modulus.length) return 0;
-  const leadingByte = modulus[offset];
-  const leadingBits = 32 - Math.clz32(leadingByte);
-  return (modulus.length - offset - 1) * 8 + leadingBits;
-}
-
-function validRsaExponent(exponent: Uint8Array): boolean {
-  let offset = 0;
-  while (offset < exponent.length && exponent[offset] === 0) offset++;
-  const significant = exponent.subarray(offset);
-  if (significant.length === 0 || significant.length > 4) return false;
-  let value = 0;
-  for (const byte of significant) value = value * 256 + byte;
-  return value >= 3 && value <= 2_147_483_647 && value % 2 === 1;
-}
-
 function selectValidRsaSigningKey(keys: readonly JWK[], kid: string): JWK | 'missing' | 'invalid' {
   const matches = keys.filter(key => key.kid === kid);
   if (matches.length === 0) return 'missing';
   if (matches.length > 1) return 'invalid';
   const key = matches[0];
   if (
-    key.kty !== 'RSA' ||
+    !isValidRsaPublicSigningKey(key) ||
     (key.use !== undefined && key.use !== 'sig') ||
     (key.alg !== undefined && key.alg !== 'RS256') ||
     (key.key_ops !== undefined && (!Array.isArray(key.key_ops) || !key.key_ops.includes('verify')))
   ) {
     return 'invalid';
   }
-  const n = decodeBase64UrlBytes(key.n);
-  const e = decodeBase64UrlBytes(key.e);
-  if (n === null || e === null) return 'invalid';
-  if (rsaModulusBitLength(n) < MIN_RSA_MODULUS_BITS || !validRsaExponent(e)) return 'invalid';
   return key;
 }
 

@@ -2854,7 +2854,7 @@ export async function anonymizeCloudUserData(
               inArray(cloud_agent_webhook_triggers.profile_id, ownedProfileIds)
             )
           )
-          .for('update');
+          .for('no key update');
   const clearedOrganizationProfileTriggerIds =
     organizationWebhookTriggers.length === 0
       ? new Set<string>()

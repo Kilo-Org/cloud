@@ -792,6 +792,93 @@ describe('User', () => {
       );
     });
 
+    it('does not deadlock with a concurrent profile deletion during erasure', async () => {
+      const user = await insertTestUser();
+      const owner = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Trigger profile delete race ${randomUUID()}`,
+        owner.id,
+        0
+      );
+      const [profile] = await db
+        .insert(agent_environment_profiles)
+        .values({ owned_by_user_id: user.id, name: `Deleted profile ${randomUUID()}` })
+        .returning({ id: agent_environment_profiles.id });
+      const triggerId = `profile-delete-race-${randomUUID()}`;
+      await db.insert(cloud_agent_webhook_triggers).values({
+        trigger_id: triggerId,
+        organization_id: organization.id,
+        github_repo: 'owner/repo',
+        profile_id: profile!.id,
+      });
+      mockUpdateWorkerTrigger.mockClear();
+
+      const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
+      const { promise: deleteGate, resolve: allowDelete } = Promise.withResolvers<void>();
+      const profileDeletion = db.transaction(async tx => {
+        await tx
+          .select({ id: agent_environment_profiles.id })
+          .from(agent_environment_profiles)
+          .where(eq(agent_environment_profiles.id, profile!.id))
+          .for('update');
+        const backend = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+        const pid = backend.rows[0]?.pid;
+        if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+        signalLockHeld(pid);
+        await deleteGate;
+        await tx
+          .delete(agent_environment_profiles)
+          .where(eq(agent_environment_profiles.id, profile!.id));
+      });
+
+      let erasure: ReturnType<typeof softDeleteUser> | undefined;
+      let blocked = false;
+      try {
+        const holderPid = await lockHeld;
+        erasure = softDeleteUser(user.id);
+
+        for (let attempt = 0; attempt < 500 && !blocked; attempt += 1) {
+          const waiting = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event_type = 'Lock'
+              AND ${holderPid} = ANY(pg_blocking_pids(pid))
+          `);
+          blocked = waiting.rows.length > 0;
+          if (!blocked) await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      } finally {
+        allowDelete();
+      }
+
+      const [erasureResult, deletionResult] = await Promise.allSettled([erasure!, profileDeletion]);
+      expect(blocked).toBe(true);
+      expect(erasureResult.status).toBe('fulfilled');
+      if (deletionResult.status === 'rejected') {
+        const codes: string[] = [];
+        let current: unknown = deletionResult.reason;
+        while (current && typeof current === 'object') {
+          const code = (current as { code?: unknown }).code;
+          if (typeof code === 'string') codes.push(code);
+          current = (current as { cause?: unknown }).cause;
+        }
+        expect(codes.some(code => code === '23001' || code === '23503')).toBe(true);
+      }
+      expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+        undefined,
+        organization.id,
+        triggerId,
+        { clearProfileId: profile!.id },
+        expect.objectContaining({ budgetMs: expect.any(Number) })
+      );
+      expect(
+        await db
+          .select()
+          .from(agent_environment_profiles)
+          .where(eq(agent_environment_profiles.id, profile!.id))
+      ).toEqual([]);
+    });
+
     it('queues worker profile clearing when the organization trigger detach fails after erasure', async () => {
       const user = await insertTestUser();
       const owner = await insertTestUser();

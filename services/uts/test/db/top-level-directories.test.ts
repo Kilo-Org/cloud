@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 // The CI migration gate (test/migration-gate.sh) runs only when one of its
@@ -11,11 +11,11 @@ import { describe, expect, it } from 'vitest';
 // guard runs on the change it guards, not on a later unrelated one.
 describe('services/uts top-level directories', () => {
   it('matches the set the migration gate filter was reviewed against', () => {
-    const dirs = readdirSync(new URL('../../', import.meta.url), { withFileTypes: true })
-      .filter(entry => entry.isDirectory())
-      .map(entry => entry.name)
+    const root = new URL('../../', import.meta.url);
+    const dirs = readdirSync(root)
       // Generated trees (installed dependencies, tool state) are not sources.
       .filter(name => name !== 'node_modules' && !name.startsWith('.'))
+      .filter(name => statSync(new URL(name, root)).isDirectory())
       .sort();
     expect(dirs).toEqual(['drizzle', 'migrations', 'scripts', 'src', 'test']);
   });

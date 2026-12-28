@@ -161,6 +161,19 @@ test('push and disabled packing preserve the original expanded matrix', () => {
   assert.equal(on.matrix.filter(r => r.bin).length, 16);
 });
 
+test('full mode never packs, whatever the event or variable', () => {
+  const rows = broad();
+  for (const env of [
+    { CI_PACK_TESTS: 'on', GITHUB_EVENT_NAME: 'push', FORCE_FULL: 'true', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
+    { CI_PACK_TESTS: 'on', GITHUB_EVENT_NAME: 'pull_request', FORCE_FULL: 'true', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
+    { CI_PACK_TESTS: 'on', GITHUB_EVENT_NAME: 'merge_group', FORCE_FULL: 'true', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
+  ]) {
+    const out = planFromEnv(rows, env, () => {});
+    assert.equal(JSON.stringify(out.matrix), JSON.stringify(rows));
+    assert.deepEqual(out.expected, {});
+  }
+});
+
 test('repository-only STS and UTS selections never widen', () => {
   const rows = [
     row('cloudflare-sts', 'services/sts', 'node-1'),

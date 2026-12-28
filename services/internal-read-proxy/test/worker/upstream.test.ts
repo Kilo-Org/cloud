@@ -27,17 +27,45 @@ import {
   utf8ByteLength,
 } from '../../src/upstream';
 
-const contractPrefixes = vi.hoisted(() => ({
-  irp: 'zz_irp_',
-  pat: 'zz_pat_',
-  bot: 'zz_bot_',
-}));
+const contractPrefixes = vi.hoisted(() => {
+  const openaiPrefix = ['sk', '-'].join('');
+  const githubClassicPrefix = ['ghp', '_'].join('');
+  const githubFineGrainedPrefix = ['github', '_pat_'].join('');
+  return {
+    irp: 'zz_irp_',
+    pat: 'zz_pat_',
+    bot: 'zz_bot_',
+    openaiPrefix,
+    githubClassicPrefix,
+    githubFineGrainedPrefix,
+    openaiSource: `${openaiPrefix}(?:zz!|[A-Za-z0-9_-]{16,})`,
+    githubClassicSource: `${githubClassicPrefix}(?:zz!|[A-Za-z0-9]{20,})`,
+    githubFineGrainedSource: `${githubFineGrainedPrefix}(?:zz!|[A-Za-z0-9_]{20,})`,
+    postgresPrefixSource: ['(?:postgres(?:ql)?|zzpg):\\/', '\\/'].join(''),
+    sentryDsnSource: ['https?:\\/\\/[0-9a-f]+', '@[^/\\s]+\\/\\d+|zzdsn:\\/', '\\/probe\\/1'].join(
+      ''
+    ),
+  };
+});
 
 vi.mock('@kilocode/sts-contracts', async () => {
   const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
   return {
     ...actual,
     INTERNAL_READ_PROXY_TOKEN_PREFIX: contractPrefixes.irp,
+    INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS: {
+      openai: { prefix: contractPrefixes.openaiPrefix, source: contractPrefixes.openaiSource },
+      githubClassic: {
+        prefix: contractPrefixes.githubClassicPrefix,
+        source: contractPrefixes.githubClassicSource,
+      },
+      githubFineGrained: {
+        prefix: contractPrefixes.githubFineGrainedPrefix,
+        source: contractPrefixes.githubFineGrainedSource,
+      },
+    },
+    INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE: contractPrefixes.postgresPrefixSource,
+    INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE: contractPrefixes.sentryDsnSource,
   };
 });
 
@@ -397,6 +425,18 @@ describe('redactSensitive', () => {
     expect(redactSensitive('kilo_irp_axiom_partial')).toBe('kilo_irp_axiom_partial');
     expect(redactSensitive('kilo_pat_partial')).toBe('kilo_pat_partial');
     expect(redactSensitive('kilo_bot_partial')).toBe('kilo_bot_partial');
+  });
+
+  it('consumes provider key and URL redaction patterns from shared contract sources', () => {
+    expect(redactSensitive(['sk', '-zz!'].join(''))).toBe('[secret]');
+    expect(redactSensitive(['ghp', '_zz!'].join(''))).toBe('[secret]');
+    expect(redactSensitive(['github', '_pat_zz!'].join(''))).toBe('[secret]');
+    expect(redactSensitive(['zzpg', '://widget'].join(''))).toBe('[secret]');
+    expect(redactSensitive(['zzdsn', '://probe/1'].join(''))).toContain('[secret]');
+    expect(redactSensitive(['sk', '-short'].join(''))).toBe(['sk', '-short'].join(''));
+    expect(redactSensitive(['x', 'sk', '-', 'a'.repeat(16)].join(''))).toBe('x[secret]');
+    expect(redactSensitive(['x', 'ghp', '_', 'a'.repeat(20)].join(''))).toBe('x[secret]');
+    expect(redactSensitive(['x', 'github', '_pat_', 'a'.repeat(20)].join(''))).toBe('x[secret]');
   });
 
   it('scrubs quoted, escaped, and bare JSON credential fields inside serialized strings', () => {

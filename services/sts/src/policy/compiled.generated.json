@@ -847,7 +847,7 @@
           }
         ],
         "intendedScripts": [],
-        "ttlSeconds": 3600,
+        "ttlSeconds": 2700,
         "maxActive": 1,
         "maxPerHour": 30
       }

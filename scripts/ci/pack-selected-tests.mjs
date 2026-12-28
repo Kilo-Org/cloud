@@ -280,7 +280,10 @@ export function packingEnabled(env = process.env, warn = () => {}) {
     return false;
   }
   if (value !== 'on') return false;
-  if (env.CI_PACK_FORCE_FULL === 'true' || env.FORCED_FULL === 'true') return false;
+  // Full mode (the enforcing main-push deploy gate) always runs the legacy
+  // matrix: the full inventory and verdict name the unpacked workspace steps.
+  if (env.FORCE_FULL === 'true' || env.CI_PACK_FORCE_FULL === 'true' || env.FORCED_FULL === 'true')
+    return false;
   return env.GITHUB_EVENT_NAME === 'pull_request' || env.GITHUB_EVENT_NAME === 'merge_group';
 }
 

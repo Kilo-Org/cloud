@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { RetryAfterSchema } from './bundle';
+import { RetryAfterSchema, SecretNameSchema } from './bundle';
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
   SECRET_CRUD_APPROVAL_ACTIONS,
@@ -10,6 +10,7 @@ import {
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
+  WORKLOAD_NAME_PATTERN,
 } from './service-names';
 
 export {
@@ -126,12 +127,14 @@ export type SecretChangeReasonCode = z.infer<typeof SecretChangeReasonCodeSchema
 export const TicketRefSchema = z.string().regex(/^[A-Z0-9#/_-]{2,40}$/);
 
 /** Secret key names are SCREAMING_SNAKE_CASE env names. */
-export const SecretKeySchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);
+export const SecretKeySchema = SecretNameSchema;
+
+const SECRET_FOLDER_PATTERN = new RegExp(
+  `^\\/(shared|(workloads|ci)\\/${WORKLOAD_NAME_PATTERN.source.slice(1, -1)})$`
+);
 
 /** Canonical Infisical folders: `/workloads/<w>`, `/shared`, `/ci/<w>`. */
-export const SecretFolderSchema = z
-  .string()
-  .regex(/^\/(shared|(workloads|ci)\/[a-z0-9][a-z0-9-]{0,62})$/);
+export const SecretFolderSchema = z.string().regex(SECRET_FOLDER_PATTERN);
 
 export const MINTING_FOLDER_PATH = '/ci/minting';
 

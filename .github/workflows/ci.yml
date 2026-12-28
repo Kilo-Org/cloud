@@ -8,8 +8,10 @@ on:
 
 # Cancel in-progress runs when a new commit is pushed to the same PR; give main
 # pushes and merge groups unique run groups so queued runs are never cancelled.
+# Under the enforcing deploy gate, main pushes share one group instead: one
+# full run executes and only the newest pending push waits.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce' && github.run_attempt == '1' && 'ci-main-deploy-gate' || format('{0}-{1}', github.workflow, github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -27,7 +29,12 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
+    # The full mode of this workflow: a canonical main push while the deploy gate
+    # enforces. Every other job reads it from this job's `force_full` output.
+    env:
+      FORCE_FULL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce' }}
     outputs:
+      force_full: ${{ env.FORCE_FULL }}
       main_reused: ${{ steps.main_reuse.outputs.reused }}
       browser_acl: ${{ steps.filters.outputs.browser_acl }}
       vercel_firewall_rules: ${{ steps.filters.outputs.vercel_firewall_rules }}
@@ -175,7 +182,7 @@ jobs:
       # closed to full CI on direct pushes, admin bypasses, or any API error.
       - name: Verify canonical merge-queue CI reuse on main
         id: main_reuse
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && env.FORCE_FULL != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -278,7 +285,12 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
-        run: node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"
+        run: |
+          if [ "${FORCE_FULL:-}" = "true" ]; then
+            node scripts/ci/match-path-filters.mjs --full >> "$GITHUB_OUTPUT"
+          else
+            node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"
+          fi
 
       # Only dependency-input diffs call scripts/changed-dependencies.mjs
       # (which imports js-yaml), so the detector reads manifests directly and
@@ -317,7 +329,11 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          affected=$(node scripts/affected-workspaces.mjs "$BASE_SHA")
+          if [ "${FORCE_FULL:-}" = "true" ]; then
+            affected=$(node scripts/affected-workspaces.mjs --full "$BASE_SHA")
+          else
+            affected=$(node scripts/affected-workspaces.mjs "$BASE_SHA")
+          fi
           jq . <<< "$affected"
           groups=$(node scripts/affected-workspaces.mjs --groups <<< "$affected")
           # extension-ci.yml has no merge_group trigger, so a scoped merge_group
@@ -412,7 +428,11 @@ jobs:
           AFFECTED: ${{ steps.affected.outputs.affected }}
         run: |
           set -euo pipefail
-          plan=$(printf '%s' "${AFFECTED:-}" | node scripts/ci/cloud-agent-plan.mjs)
+          if [ "${FORCE_FULL:-}" = "true" ]; then
+            plan=$(printf '%s' "${AFFECTED:-}" | node scripts/ci/cloud-agent-plan.mjs --full)
+          else
+            plan=$(printf '%s' "${AFFECTED:-}" | node scripts/ci/cloud-agent-plan.mjs)
+          fi
           case "$plan" in
             parts=\[*) ;;
             *) echo "::error::The Cloud Agent planner wrote no parts line" >&2; exit 1 ;;
@@ -443,10 +463,17 @@ jobs:
           fi
           mapfile -t includes < <(jq -r '.test_only_dirs[] | ("--include", .)' <<< "$AFFECTED")
           excludes=(--exclude services/cloud-agent-next --exclude apps/web --exclude apps/mobile)
+          if [ "${FORCE_FULL:-}" = "true" ]; then
+            excludes+=(--exclude apps/extension)
+          fi
           if [ "$HARNESS_SDK" = "true" ]; then
             excludes+=(--exclude packages/harness-sdk)
           fi
-          matrix=$(scripts/changed-workspaces.sh "${excludes[@]}" "${includes[@]}")
+          if [ "${FORCE_FULL:-}" = "true" ]; then
+            matrix=$(scripts/changed-workspaces.sh --all "${excludes[@]}" "${includes[@]}")
+          else
+            matrix=$(scripts/changed-workspaces.sh "${excludes[@]}" "${includes[@]}")
+          fi
           matrix=$(jq -c --arg med "$RUNNER_MEDIUM" --arg default "$RUNNER_DEFAULT" --argjson affected "$AFFECTED" '
             [
               "cloudflare-usage-ingest",
@@ -543,6 +570,22 @@ jobs:
           # row shape. Off/unset/push keep the matrix above byte-for-byte.
           printf '%s' "$matrix" | node scripts/ci/pack-selected-tests.mjs >> "$GITHUB_OUTPUT"
 
+      # A re-run of a superseded main push must not select, migrate or gate: only
+      # the run for the current tip of main may carry the full mode.
+      - name: Refuse a stale full-mode re-run
+        if: ${{ env.FORCE_FULL == 'true' && github.run_attempt != '1' }}
+        run: |
+          set -euo pipefail
+          tip=$(timeout 30 git ls-remote origin refs/heads/main | cut -f1)
+          if [ -z "$tip" ]; then
+            echo "::error::could not read the tip of main for this re-run" >&2
+            exit 1
+          fi
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::error::stale re-run: this run is for $GITHUB_SHA but main is at $tip; re-run the newest main push instead" >&2
+            exit 1
+          fi
+
       - name: Compute full inventory in shadow
         if: ${{ vars.CI_DEPLOY_GATE != '' }}
         continue-on-error: true
@@ -552,6 +595,33 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base_sha }}
           MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
           SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
+          SELECTED_FILTERS: ${{ toJSON(steps.filters.outputs) }}
+          SELECTED_AFFECTED: ${{ steps.affected.outputs.affected }}
+          SELECTED_TYPECHECK: ${{ steps.affected.outputs.typecheck_groups }}
+          SELECTED_LINT: ${{ steps.affected.outputs.lint_groups }}
+          SELECTED_DB_SUITES: ${{ steps.affected.outputs.test_scripts_db_suites }}
+          SELECTED_AGENT_ROWS: ${{ steps.cloud_agent.outputs.rows }}
+          SELECTED_WORKSPACES: ${{ steps.workspaces.outputs.matrix }}
+        run: timeout 30 node scripts/ci/full-inventory.mjs
+
+      # In the full mode the same check is mandatory: a selection that differs
+      # from the independent full inventory fails this job.
+      - name: Enforce full selection v1
+        if: ${{ env.FORCE_FULL == 'true' }}
+        timeout-minutes: 1
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
+          MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          SKIP_HEAVY: ${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}
+          SELECTED_FILTERS: ${{ toJSON(steps.filters.outputs) }}
+          SELECTED_AFFECTED: ${{ steps.affected.outputs.affected }}
+          SELECTED_TYPECHECK: ${{ steps.affected.outputs.typecheck_groups }}
+          SELECTED_LINT: ${{ steps.affected.outputs.lint_groups }}
+          SELECTED_DB_SUITES: ${{ steps.affected.outputs.test_scripts_db_suites }}
+          SELECTED_AGENT_ROWS: ${{ steps.cloud_agent.outputs.rows }}
+          SELECTED_WORKSPACES: ${{ steps.workspaces.outputs.matrix }}
+          FIREWALL_CONFIGURED: ${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}
         run: timeout 30 node scripts/ci/full-inventory.mjs
 
   # The workflow wiring suites and the checks that read the workflows. No job
@@ -855,6 +925,7 @@ jobs:
 
       - name: Compute typecheck check cache key
         id: typecheck_key
+        if: ${{ needs.changes.outputs.force_full != 'true' }}
         env:
           CHECK_KIND: typecheck
           CHECK_TARGET: trpc
@@ -879,6 +950,7 @@ jobs:
 
       - name: Compute lint check cache key
         id: lint_key
+        if: ${{ needs.changes.outputs.force_full != 'true' }}
         env:
           CHECK_KIND: lint
           CHECK_TARGET: trpc
@@ -1095,6 +1167,7 @@ jobs:
     if: needs.changes.outputs.typecheck_groups_non_trpc != '[]'
     strategy:
       fail-fast: false
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
       matrix:
         group: ${{ fromJSON(needs.changes.outputs.typecheck_groups_non_trpc) }}
     name: typecheck (${{ matrix.group }})
@@ -1173,6 +1246,7 @@ jobs:
 
       - name: Compute check cache key
         id: check_key
+        if: ${{ needs.changes.outputs.force_full != 'true' }}
         env:
           CHECK_KIND: typecheck
           CHECK_TARGET: ${{ matrix.group }}
@@ -1279,6 +1353,7 @@ jobs:
     if: needs.changes.outputs.lint_groups_non_trpc != '[]'
     strategy:
       fail-fast: false
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
       matrix:
         group: ${{ fromJSON(needs.changes.outputs.lint_groups_non_trpc) }}
     name: lint (${{ matrix.group }})
@@ -1357,6 +1432,7 @@ jobs:
 
       - name: Compute check cache key
         id: check_key
+        if: ${{ needs.changes.outputs.force_full != 'true' }}
         env:
           CHECK_KIND: lint
           CHECK_TARGET: ${{ matrix.group }}
@@ -1666,6 +1742,7 @@ jobs:
     name: ${{ needs.changes.outputs.web_test_mode == 'related' && 'web-test (related)' || (needs.changes.outputs.web_test_mode == 'related-sharded' && format('web-test (related {0}/{1})', matrix.shard, needs.changes.outputs.web_test_shard_count) || format('web-test ({0}/36)', matrix.shard)) }}
     strategy:
       fail-fast: false
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 12 || 256 }}
       matrix:
         shard: ${{ fromJSON(needs.changes.outputs.web_test_shards) }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
@@ -1721,7 +1798,7 @@ jobs:
       # Use 8 Jest workers per slot on 2-slot 16-vCPU warm Spot runners (16 workers/VM) and
       # 7 workers on 8-vCPU Blacksmith runners, keeping headroom for Postgres/Redis/SRH.
       JEST_MAX_WORKERS: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '8' || '7' }}
-      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ needs.changes.outputs.force_full == 'true' && '0' || ((((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}
       CI_EXECUTION_RECORDS: ${{ vars.CI_EXECUTION_RECORDS }}
 
     steps:
@@ -1846,6 +1923,7 @@ jobs:
     name: test-scripts (${{ matrix.shard }}/2)
     strategy:
       fail-fast: false
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 2 || 256 }}
       matrix:
         shard: [1, 2]
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
@@ -1855,6 +1933,10 @@ jobs:
       TERM: xterm-256color
       CI_EXECUTION_RECORDS: ${{ vars.CI_EXECUTION_RECORDS }}
     steps:
+      - name: Run every test in the full mode
+        if: ${{ needs.changes.outputs.force_full == 'true' }}
+        run: echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"
+
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -1943,6 +2025,7 @@ jobs:
     name: test-scripts-db (${{ matrix.suite }})
     strategy:
       fail-fast: false
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 4 || 256 }}
       matrix:
         suite: ${{ fromJSON(needs.changes.outputs.test_scripts_db_suites) }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
@@ -1998,6 +2081,10 @@ jobs:
       JEST_MAX_WORKERS: 2
 
     steps:
+      - name: Run every test in the full mode
+        if: ${{ needs.changes.outputs.force_full == 'true' }}
+        run: echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"
+
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2357,6 +2444,7 @@ jobs:
 
       - name: Compute check cache key
         id: check_key
+        if: ${{ needs.changes.outputs.force_full != 'true' }}
         env:
           CHECK_KIND: build
           CHECK_TARGET: apps/web
@@ -2510,6 +2598,7 @@ jobs:
 
       - name: Compute check cache key
         id: check_key
+        if: ${{ needs.changes.outputs.force_full != 'true' }}
         env:
           CHECK_KIND: build
           CHECK_TARGET: apps/ai-gateway
@@ -2701,6 +2790,7 @@ jobs:
     # checkout and install; test:all chains the same suites.
     strategy:
       fail-fast: false
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 10 || 256 }}
       matrix:
         # unit, workers, wrapper-process, wrapper-other, other and other-pg.
         # process.test.ts alone takes about as long as the rest of the wrapper
@@ -2712,7 +2802,7 @@ jobs:
 
     env:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
-      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ needs.changes.outputs.force_full == 'true' && '0' || ((((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}
 
     # Only the `other-pg-1..3` parts run the Postgres tests; on warm GCE Spot hosts the
     # pre-started loopback tmpfs sidecar (`localhost:5432`) serves it directly.
@@ -2855,6 +2945,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
+      - name: Run every test in the full mode
+        if: ${{ needs.changes.outputs.force_full == 'true' }}
+        run: echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"
+
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -2962,6 +3056,10 @@ jobs:
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
+      - name: Run every test in the full mode
+        if: ${{ needs.changes.outputs.force_full == 'true' }}
+        run: echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"
+
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           persist-credentials: false
@@ -3041,6 +3139,10 @@ jobs:
       POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
 
     steps:
+      - name: Run every test in the full mode
+        if: ${{ needs.changes.outputs.force_full == 'true' }}
+        run: echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"
+
       - name: Fast warm checkout
         if: ${{ needs.changes.outputs.auto_routing_postgres != 'true' && startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -3291,12 +3393,157 @@ jobs:
   # job only grants its permission ceiling. Dispatch `UTS production migrations` on main to read
   # the ledger or to apply by hand.
   uts-migrations:
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && (vars.CI_DEPLOY_GATE == '' || vars.CI_DEPLOY_GATE == 'off' || vars.CI_DEPLOY_GATE == 'shadow')
     permissions:
       contents: read
       actions: read
       id-token: write
     uses: ./.github/workflows/uts-production-migrations.yml
+
+  # The same call in the full mode, where it waits for the verdict. It is its own
+  # job because `needs` cannot differ by mode: a skipped `full-tests` in the
+  # needs of the job above would delay it and could skip the called jobs. The
+  # name stays `uts-migrations`: the deploy guards look up `uts-migrations / migrate`.
+  uts-migrations-gated:
+    name: uts-migrations
+    needs: [changes, full-tests]
+    if: ${{ !cancelled() && needs.changes.outputs.force_full == 'true' && needs.full-tests.result == 'success' && needs.full-tests.outputs.attempt == github.run_attempt }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/uts-production-migrations.yml
+
+  # The full mode owns the mobile and extension suites; their own main push runs
+  # stand down while the deploy gate enforces.
+  mobile-full:
+    needs: changes
+    if: needs.changes.outputs.force_full == 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/kilo-app-ci.yml
+    with:
+      force_full: true
+
+  extension-full:
+    needs: changes
+    if: needs.changes.outputs.force_full == 'true'
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    uses: ./.github/workflows/extension-ci.yml
+    with:
+      force_full: true
+
+  # Reconciles what this run executed with the full inventory. Only a
+  # complete-green verdict passes.
+  full-tests:
+    needs:
+      - changes
+      - ci-wiring
+      - repo-guards
+      - browser-acl
+      - vercel-firewall-rules
+      - trpc-checks
+      - typecheck-groups
+      - typecheck
+      - lint-groups
+      - lint
+      - format-check
+      - drizzle-check
+      - web-test
+      - test-scripts
+      - test-scripts-db
+      - dependency-cycle-check
+      - test
+      - build
+      - build-ai-gateway
+      - build-ai-gateway-secure-proxy
+      - cloud-agent-next
+      - harness-sdk
+      - mobile-diagram-host
+      - session-sync-postgres
+      - mobile-ssh-rust
+      - mobile-ssh-rust-integration
+      - uts-postgres
+      - sts-db-lease-postgres
+      - webhook-execution-callbacks
+      - workspace-tests
+      - mobile-full
+      - extension-full
+    if: ${{ always() && needs.changes.outputs.force_full == 'true' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      attempt: ${{ steps.verdict.outputs.attempt }}
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      # A re-run of failed jobs keeps the earlier `changes` result. The gated
+      # migrations and deploy-gate need this job's result from the same attempt.
+      - name: Refuse a stale full-mode re-run
+        if: ${{ github.run_attempt != '1' }}
+        run: |
+          set -euo pipefail
+          tip=$(timeout 30 git ls-remote origin refs/heads/main | cut -f1)
+          if [ -z "$tip" ]; then
+            echo "::error::could not read the tip of main for this re-run" >&2
+            exit 1
+          fi
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "::error::stale re-run: this run is for $GITHUB_SHA but main is at $tip; re-run the newest main push instead" >&2
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Install root dependencies
+        run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
+
+      - name: Enforce deploy gate v1
+        id: verdict
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          FIREWALL_CONFIGURED: ${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}
+        run: |
+          node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' --firewall-configured "$FIREWALL_CONFIGURED"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  # Production readers require this job and its versioned step in the same attempt.
+  deploy-gate:
+    needs: [changes, full-tests, uts-migrations-gated]
+    if: ${{ always() && needs.changes.outputs.force_full == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Enforce deploy gate v1
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          FULL_TESTS: ${{ needs.full-tests.result }}
+          FULL_TESTS_ATTEMPT: ${{ needs.full-tests.outputs.attempt }}
+          MIGRATIONS: ${{ needs.uts-migrations-gated.result }}
+        run: |
+          echo "changes=$CHANGES full-tests=$FULL_TESTS (attempt $FULL_TESTS_ATTEMPT of $GITHUB_RUN_ATTEMPT) uts-migrations=$MIGRATIONS"
+          [ "$CHANGES" = success ] && [ "$FULL_TESTS" = success ] && [ "$FULL_TESTS_ATTEMPT" = "$GITHUB_RUN_ATTEMPT" ] && [ "$MIGRATIONS" = success ]
 
   # The UTS identity-store suites need a Postgres 17.12 server with password
   # authentication; the `test (cloudflare-uts)` row of workspace-tests runs only
@@ -3326,6 +3573,7 @@ jobs:
     name: uts-postgres (${{ matrix.suite }})
     strategy:
       fail-fast: false
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 6 || 256 }}
       matrix:
         suite: ${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}
     # The warm-pool condition (every row except migration-gate, on a merge
@@ -3366,7 +3614,7 @@ jobs:
       UTS_PG_PORT: ${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && '55432' || '5432' }}
       # The suite refuses an admin URL whose host is not a loopback address.
       UTS_TEST_ADMIN_URL: postgres://uts_admin:uts-local-admin@127.0.0.1:${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && '55432' || '5432' }}/uts
-      BLACKSMITH_TEST_SELECTION: ${{ (matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ needs.changes.outputs.force_full == 'true' && '0' || ((matrix.suite != 'migration-gate' && ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}
 
     steps:
       - name: Fast warm checkout
@@ -3548,7 +3796,7 @@ jobs:
     env:
       DB_MIGRATION_LEASE_PG15_URL: postgresql://supabase_admin:postgres@127.0.0.1:55415/postgres
       DB_MIGRATION_LEASE_PG17_URL: postgresql://supabase_admin:postgres@127.0.0.1:55417/postgres
-      BLACKSMITH_TEST_SELECTION: ${{ vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ needs.changes.outputs.force_full == 'true' && '0' || vars.BLACKSMITH_TEST_SELECTION }}
 
     steps:
       - name: Fast warm checkout
@@ -3679,6 +3927,10 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
+      - name: Run every test in the full mode
+        if: ${{ needs.changes.outputs.force_full == 'true' }}
+        run: echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"
+
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
         env:
@@ -3777,6 +4029,7 @@ jobs:
     if: ${{ needs.changes.outputs.workspace_matrix != '[]' }}
     strategy:
       fail-fast: false
+      max-parallel: ${{ needs.changes.outputs.force_full == 'true' && 16 || 256 }}
       matrix:
         workspace: ${{ fromJson(needs.changes.outputs.workspace_matrix) }}
     name: ${{ format('test ({0}{1})', matrix.workspace.name, matrix.workspace.suite && format(' {0}', matrix.workspace.suite) || '') }}
@@ -3802,7 +4055,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && matrix.workspace.suite != 'python' && ((matrix.workspace.fast == true && startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (matrix.workspace.runner || vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ matrix.workspace.bin && 30 || 15 }}
     env:
-      BLACKSMITH_TEST_SELECTION: ${{ matrix.workspace.suite != 'python' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ needs.changes.outputs.force_full == 'true' && '0' || (matrix.workspace.suite != 'python' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}
     steps:
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
@@ -3882,7 +4135,7 @@ jobs:
 
       - name: Compute check cache key
         id: check_key
-        if: ${{ !matrix.workspace.bin && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') }}
+        if: ${{ !matrix.workspace.bin && needs.changes.outputs.force_full != 'true' && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') }}
         env:
           CHECK_KIND: test
           CHECK_TARGET: ${{ matrix.workspace.name }}

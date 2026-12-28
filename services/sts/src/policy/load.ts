@@ -34,42 +34,27 @@ import {
   reservedScriptTagIndex,
   type DynamicGrant,
   type Policy,
+  type PolicySnapshotEntry,
 } from './schema';
 
 /**
- * One policy as `RefresherDO` stores it to diff the next policy change against, as STS applies it
- * in the refresher's environment: an environment's own grants appear merged into the lists, never
- * as a field, so a rollback's strict parser reads the entry. A policy without token grants leaves
- * out `audiences` and `scopes`, so its entry keeps the format of the version before token grants.
+ * One key per dynamic grant:
+ * - `db-migration-lease:<target>:<ttlSeconds>:run<maxPerRun>:hour<maxPerHour>`, followed by
+ *   `:defaultTimeout<ms>` and `:maxTimeout<ms>` when the grant sets them;
+ * - `github-app-token:<installation>:<maxPerHour>:<repositories>:<permissions>`, with
+ *   `+`-joined, sorted repository names and `+`-joined, sorted `name:level` permission pairs,
+ *   followed by `:run<maxPerRun>` when the grant sets it;
+ * - `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
+ *   with `<groups>` as a JSON array of sorted `[id, scope, name]` tuples (sorted by id), then the
+ *   sorted zone ids, then the sorted
+ *   `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
+ *   grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
+ *   `scriptTags`, `:allScripts` when it allows all scripts, then
+ *   `:routesByScript:<json>` and `:groupsByScript:<json>` when those narrow routes or groups per
+ *   script. Every field that changes what the policy grants or reviews moves the hash.
+ * Absent when the policy has none, so the snapshot and its hash stay what a reader without
+ * dynamic grants expects (a rollback to it then parses the stored snapshot).
  */
-export type PolicySnapshotEntry = {
-  workload: string;
-  environments: string[];
-  identity: string;
-  secrets: string[];
-  audiences?: string[];
-  scopes?: string[];
-  /**
-   * One key per dynamic grant:
-   * - `db-migration-lease:<target>:<ttlSeconds>:run<maxPerRun>:hour<maxPerHour>`, followed by
-   *   `:defaultTimeout<ms>` and `:maxTimeout<ms>` when the grant sets them;
-   * - `github-app-token:<installation>:<maxPerHour>:<repositories>:<permissions>`, with
-   *   `+`-joined, sorted repository names and `+`-joined, sorted `name:level` permission pairs,
-   *   followed by `:run<maxPerRun>` when the grant sets it;
-   * - `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
-   *   with `<groups>` as a JSON array of sorted `[id, scope, name]` tuples (sorted by id), then the
-   *   sorted zone ids, then the sorted
-   *   `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
-   *   grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
-   *   `scriptTags`, `:allScripts` when it allows all scripts, then
-   *   `:routesByScript:<json>` and `:groupsByScript:<json>` when those narrow routes or groups per
-   *   script. Every field that changes what the policy grants or reviews moves the hash.
-   * Absent when the policy has none, so the snapshot and its hash stay what a reader without
-   * dynamic grants expects (a rollback to it then parses the stored snapshot).
-   */
-  dynamic?: string[];
-};
-
 function dynamicKey(entry: DynamicGrant): string {
   if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
     const defaultTimeout =

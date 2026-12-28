@@ -181,6 +181,7 @@
     "services/cloud-agent-next/scripts/**",
     "services/usage-ingest/scripts/provision-queues.mjs",
     "**/wrangler*.json",
+    "**/wrangler*.jsonc",
     "**/wrangler*.toml",
     "services/**/wrangler*.json*",
     "services/**/wrangler*.toml",

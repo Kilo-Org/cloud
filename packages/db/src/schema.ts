@@ -4315,6 +4315,8 @@ export const stytch_fingerprints = pgTable(
     index('idx_stytch_fingerprints_reasons_gin').using('gin', table.reasons),
     index('idx_verdict_action').on(table.verdict_action),
     index('idx_visitor_fingerprint').on(table.visitor_fingerprint),
+    index('idx_browser_fingerprint').on(table.browser_fingerprint).concurrently(),
+    index('idx_network_fingerprint').on(table.network_fingerprint).concurrently(),
   ]
 );
 
@@ -6773,6 +6775,19 @@ export const code_indexing_manifest = pgTable(
     index('IDX_code_indexing_manifest_project_id').on(table.project_id),
     index('IDX_code_indexing_manifest_git_branch').on(table.git_branch),
     index('IDX_code_indexing_manifest_created_at').on(table.created_at),
+    // Covering composite index for manifest aggregation queries that filter by
+    // (organization_id, project_id, git_branch) and order by file_path, file_hash
+    index('IDX_code_indexing_manifest_org_project_branch_path_hash')
+      .on(
+        table.organization_id,
+        table.project_id,
+        table.git_branch,
+        table.file_path,
+        table.file_hash,
+        table.total_lines,
+        table.total_ai_lines
+      )
+      .concurrently(),
     // Unique index to prevent race conditions during concurrent indexing
     // Using unique constraint with nullsNotDistinct to treat NULL values as equal
     unique('UQ_code_indexing_manifest_org_user_project_hash_branch')

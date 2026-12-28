@@ -323,6 +323,7 @@ import {
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import {
+  assertOpenAiIdentitiesReservable,
   isBlockedOpenAiIdentity,
   prepareOpenAiIdentityHasher,
   type PreparedOpenAiIdentityHasher,
@@ -3786,6 +3787,7 @@ export async function softDeleteUser(userId: string) {
     );
   }
   const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
+  await assertOpenAiIdentitiesReservable(userId, hashOpenAiIdentity);
   let erasedDeviceSessionIds: string[] = [];
   if (holdRequired) {
     const effects = [

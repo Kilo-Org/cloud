@@ -11,7 +11,10 @@ import {
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { accountDeletedAuthorityEvent } from './deletion-access';
-import { prepareOpenAiIdentityHasher } from '../blocked-openai-identities';
+import {
+  assertOpenAiIdentitiesReservable,
+  prepareOpenAiIdentityHasher,
+} from '../blocked-openai-identities';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
@@ -151,10 +154,6 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     return result;
   }
 
-  // Without the key the reservation fails after UTS holds the account, so stop before the hold.
-  if (hashOpenAiIdentity instanceof Error)
-    return handlePreflightError(requestId, hashOpenAiIdentity);
-
   const { subject } = result;
   const nowIso = new Date().toISOString();
   const load = async (tx: DrizzleTransaction) => {
@@ -173,6 +172,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     };
   };
   try {
+    await assertOpenAiIdentitiesReservable(subject, hashOpenAiIdentity);
     const heldResult =
       (await runHeldWebAuthorityMutation({
         subject,

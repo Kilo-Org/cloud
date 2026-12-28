@@ -24,6 +24,7 @@ import {
   clearOpenAiChatGptConnection,
   openAiChatGptPersonalOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { DeletionHmacCredentialUnavailableError } from '@/lib/user/deletion-queue/deletion-hmac';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import {
   credentialResetAuthorityEvent,
@@ -356,6 +357,7 @@ const RETRYABLE_POSTGRES_CODES: Record<string, true> = {
 
 /** Whether a failed reset hit a transient database condition that a retry can clear. */
 export function isRetryableRecoveryError(error: unknown): boolean {
+  if (error instanceof DeletionHmacCredentialUnavailableError) return true;
   const code = getPostgresErrorCode(error);
   return code !== null && RETRYABLE_POSTGRES_CODES[code] === true;
 }

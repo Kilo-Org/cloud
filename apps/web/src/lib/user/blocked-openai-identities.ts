@@ -85,6 +85,28 @@ export async function reserveOpenAiIdentities(
   }
 }
 
+/**
+ * Throws when the account's ChatGPT identity could not be reserved. Call it before work that a
+ * failure inside the transaction cannot undo, such as a UTS hold.
+ */
+export async function assertOpenAiIdentitiesReservable(
+  kiloUserId: string,
+  hashIdentity: PreparedOpenAiIdentityHasher | null
+) {
+  if (!(hashIdentity instanceof DeletionHmacError)) return;
+  const [linked] = await db
+    .select({ id: user_auth_provider.provider_account_id })
+    .from(user_auth_provider)
+    .where(
+      and(
+        eq(user_auth_provider.kilo_user_id, kiloUserId),
+        eq(user_auth_provider.provider, 'openai')
+      )
+    )
+    .limit(1);
+  if (linked) throw hashIdentity;
+}
+
 /** Reserves every ChatGPT identity the account has or had, without keeping a user reference. */
 export async function reserveDeletedOpenAiIdentities(
   tx: DrizzleTransaction,

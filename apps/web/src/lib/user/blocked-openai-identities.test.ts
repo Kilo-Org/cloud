@@ -11,8 +11,12 @@ import {
   softDeleteUser,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
-import { resetAccountToMagicLink } from './account-recovery';
-import { prepareOpenAiIdentityHasher } from './blocked-openai-identities';
+import { isRetryableRecoveryError, resetAccountToMagicLink } from './account-recovery';
+import {
+  assertOpenAiIdentitiesReservable,
+  prepareOpenAiIdentityHasher,
+} from './blocked-openai-identities';
+import { DeletionHmacCredentialUnavailableError } from './deletion-queue/deletion-hmac';
 
 const refused = { success: false, error: 'ACCOUNT-ALREADY-LINKED' };
 
@@ -160,4 +164,25 @@ it('serializes an unlink with a concurrent link on another account', async () =>
     .from(user_auth_provider)
     .where(eq(user_auth_provider.provider_account_id, method.provider_account_id));
   expect(owners).toEqual([]);
+});
+
+it('refuses deletion and a sign-in reset without the key only when ChatGPT is linked', async () => {
+  const { user } = await accountWithChatGpt();
+  const unlinked = await insertTestUser();
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    USER_DELETION_AUDIT_HMAC_KEY: '',
+  });
+  try {
+    const hashIdentity = await prepareOpenAiIdentityHasher();
+    await expect(assertOpenAiIdentitiesReservable(unlinked.id, hashIdentity)).resolves.toBe(
+      undefined
+    );
+    await expect(softDeleteUser(user.id)).rejects.toThrow(DeletionHmacCredentialUnavailableError);
+    const reset = await resetAccountToMagicLink(user.id).catch((error: unknown) => error);
+    expect(isRetryableRecoveryError(reset)).toBe(true);
+  } finally {
+    env.restore();
+  }
+  expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toContain('openai');
 });

@@ -204,7 +204,49 @@ const hasTrue = value => {
 
 const malformedPlan = message => ({ ok: false, violations: [], error: message });
 
-function checkPolicyPlan(plan, { request, policy, allowedKeys = new Set() } = {}) {
+const COMPUTED_FIELDS = {
+  cloudflare_d1_database: ['file_size', 'num_tables', 'version'],
+  cloudflare_queue: [
+    'consumers',
+    'consumers_total_count',
+    'modified_on',
+    'producers',
+    'producers_total_count',
+  ],
+};
+
+const omitPaths = (object, paths) => {
+  if (!isPlainObject(object) || paths.length === 0) return object;
+  const copy = {};
+  for (const [key, value] of Object.entries(object)) {
+    if (paths.includes(key)) continue;
+    const nested = paths
+      .filter(path => path.startsWith(`${key}.`))
+      .map(path => path.slice(key.length + 1));
+    copy[key] = nested.length > 0 ? omitPaths(value, nested) : value;
+  }
+  return copy;
+};
+
+const driftIsOnlyComputed = entry => {
+  if (!isPlainObject(entry) || !isPlainObject(entry.change)) return false;
+  const change = entry.change;
+  if (!areKnownActions(change.actions)) return false;
+  if (!isPlainObject(change.before) || !isPlainObject(change.after)) return false;
+  const computed = COMPUTED_FIELDS[entry.type] ?? [];
+  if (!sameJson(omitPaths(change.before, computed), omitPaths(change.after, computed))) {
+    return false;
+  }
+  for (const field of ['before_unknown', 'after_unknown', 'before_sensitive', 'after_sensitive']) {
+    const map = change[field];
+    if (map === undefined) continue;
+    if (!isPlainObject(map)) return false;
+    if (hasTrue(omitPaths(map, computed))) return false;
+  }
+  return true;
+};
+
+function checkPolicyPlan(plan, { request, policy } = {}) {
   if (!isPlainObject(plan)) {
     return malformedPlan('Invalid plan JSON: expected top-level object');
   }
@@ -217,11 +259,28 @@ function checkPolicyPlan(plan, { request, policy, allowedKeys = new Set() } = {}
       'Invalid plan JSON: the plan must have a format_version, no error and a resource_changes array'
     );
   }
+  if (plan.output_changes !== undefined) {
+    if (!isPlainObject(plan.output_changes)) {
+      return malformedPlan('Invalid plan JSON: output_changes must be an object when present');
+    }
+    for (const output of Object.values(plan.output_changes)) {
+      if (
+        !isPlainObject(output) ||
+        !Array.isArray(output.actions) ||
+        output.actions.length !== 1 ||
+        output.actions[0] !== 'no-op'
+      ) {
+        return malformedPlan('Refusing plan: output changes are not approved');
+      }
+    }
+  }
   if (plan.resource_drift !== undefined && !Array.isArray(plan.resource_drift)) {
     return malformedPlan('Invalid plan JSON: resource_drift must be an array when present');
   }
-  if (Array.isArray(plan.resource_drift) && plan.resource_drift.length > 0) {
-    return malformedPlan('Refusing plan with resource drift; inspect and reconcile drift first');
+  for (const entry of plan.resource_drift ?? []) {
+    if (!driftIsOnlyComputed(entry)) {
+      return malformedPlan('Refusing plan with resource drift; inspect and reconcile drift first');
+    }
   }
   const policyCheck = validatePolicy(policy);
   if (!policyCheck.ok) return malformedPlan(policyCheck.error);
@@ -249,12 +308,7 @@ function checkPolicyPlan(plan, { request, policy, allowedKeys = new Set() } = {}
     if (rc.previous_address !== undefined) labels.push('move');
     const harmless = labels.length === 1 && (labels[0] === 'no-op' || labels[0] === 'read');
     if (!harmless) {
-      return malformedPlan(
-        `Refusing plan with a change outside the approved request: ${sanitizeAddress(
-          rc.address,
-          allowedKeys
-        )} (${labels.join(',')})`
-      );
+      return malformedPlan('Refusing plan: a resource change is outside the approved request');
     }
   }
   if (!target) return malformedPlan('Refusing plan: the requested change is missing');
@@ -273,19 +327,21 @@ function checkPolicyPlan(plan, { request, policy, allowedKeys = new Set() } = {}
   if (!isPlainObject(target.change.before) || !isPlainObject(target.change.after)) {
     return malformedPlan('Invalid plan JSON: the requested change has no before and after objects');
   }
+  const computed = COMPUTED_FIELDS[resource.type] ?? [];
   for (const field of ['before_unknown', 'after_unknown', 'before_sensitive', 'after_sensitive']) {
     const map = target.change[field];
     if (map === undefined) continue;
     if (!isPlainObject(map)) {
       return malformedPlan(`Invalid plan JSON: ${field} must be an object when present`);
     }
-    if (hasTrue(map)) {
+    if (hasTrue(omitPaths(map, computed))) {
       return malformedPlan(
         'Refusing plan: the requested change has unknown or sensitive writable values'
       );
     }
   }
-  const { before, after } = target.change;
+  const before = omitPaths(target.change.before, computed);
+  const after = omitPaths(target.change.after, computed);
   for (const [field, expected] of Object.entries(resource.identity)) {
     if (
       !Object.hasOwn(before, field) ||
@@ -293,9 +349,7 @@ function checkPolicyPlan(plan, { request, policy, allowedKeys = new Set() } = {}
       !sameJson(before[field], expected) ||
       !sameJson(after[field], expected)
     ) {
-      return malformedPlan(
-        `Refusing plan: resource identity field ${field} does not match the change policy`
-      );
+      return malformedPlan('Refusing plan: resource identity does not match the change policy');
     }
   }
   const beforeLeaf = readPath(before, attribute);
@@ -490,7 +544,6 @@ function main() {
       changePolicy: {
         request: requestResult.value,
         policy: policyResult.value,
-        allowedKeys: collectHclKeys(root),
       },
     });
     if (!result.ok) {

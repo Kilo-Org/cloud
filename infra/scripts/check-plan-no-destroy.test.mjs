@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -394,11 +394,11 @@ const changePolicy = {
       resources: {
         'approved-replica-pilot': {
           type: 'cloudflare_d1_database',
-          address: 'cloudflare_d1_database.all["pages_dev_auth"]',
+          address: 'cloudflare_d1_database.all["demo_pilot_db"]',
           identity: {
-            id: '13db1af4-e01e-447d-ae51-cc37625d5f77',
-            account_id: 'account-placeholder',
-            name: 'pages-dev-auth',
+            id: '00000000-0000-4000-8000-000000000001',
+            account_id: '11111111111111111111111111111111',
+            name: 'demo-pilot-db',
           },
         },
       },
@@ -422,8 +422,11 @@ const changePolicy = {
       resources: {
         'long-retention': {
           type: 'cloudflare_queue',
-          address: 'cloudflare_queue.all["kilo-audit"]',
-          identity: { queue_name: 'kilo-audit', account_id: 'account-placeholder' },
+          address: 'cloudflare_queue.all["demo-pilot-queue"]',
+          identity: {
+            queue_name: 'demo-pilot-queue',
+            account_id: '11111111111111111111111111111111',
+          },
         },
       },
     },
@@ -445,9 +448,9 @@ const queueRequest = attribute => ({
 });
 
 const d1Before = () => ({
-  id: '13db1af4-e01e-447d-ae51-cc37625d5f77',
-  account_id: 'account-placeholder',
-  name: 'pages-dev-auth',
+  id: '00000000-0000-4000-8000-000000000001',
+  account_id: '11111111111111111111111111111111',
+  name: 'demo-pilot-db',
   read_replication: { mode: 'disabled' },
   preserved: 'unchanged',
 });
@@ -456,8 +459,8 @@ const d1After = () => ({
   read_replication: { mode: 'auto' },
 });
 const queueBefore = attribute => ({
-  queue_name: 'kilo-audit',
-  account_id: 'account-placeholder',
+  queue_name: 'demo-pilot-queue',
+  account_id: '11111111111111111111111111111111',
   settings:
     attribute === 'settings.delivery_delay'
       ? { delivery_delay: 0, message_retention_period: 345600 }
@@ -530,7 +533,7 @@ test('change-policy mode refuses substituted objects, nested siblings and multip
   const cases = [
     [
       policyPlan(updateChange(resource, wrongIdentityBefore, wrongIdentityAfter)),
-      /identity field name/,
+      /identity does not match/,
     ],
     [
       policyPlan({ ...updateChange(resource, d1Before(), d1After()), type: 'cloudflare_queue' }),
@@ -557,7 +560,7 @@ test('change-policy mode refuses substituted objects, nested siblings and multip
       policyPlan([
         updateChange(resource, d1Before(), d1After()),
         {
-          address: 'cloudflare_queue.all["kilo-audit"]',
+          address: 'cloudflare_queue.all["demo-pilot-queue"]',
           type: 'cloudflare_queue',
           change: { actions: ['update'], before: {}, after: {} },
         },
@@ -654,7 +657,7 @@ test('change-policy mode refuses drift, malformed or empty plans and missing pre
   }
 });
 
-test('CLI change-policy mode prints safe summaries, refuses disabled areas and redacts sentinels', () => {
+test('CLI change-policy mode prints safe summaries, refuses disabled areas and fixed refusal text', () => {
   const root = mkdtempSync(join(tmpdir(), 'guard-policy-'));
   const script = fileURLToPath(new URL('./check-plan-no-destroy.mjs', import.meta.url));
   try {
@@ -700,25 +703,114 @@ test('CLI change-policy mode prints safe summaries, refuses disabled areas and r
     assert.equal(disabled.status, 1);
     assert.match(disabled.stderr, /d1 is not switched on yet/);
 
-    const sentinel = 'sentinel-secret-key';
-    const hostile = policyPlan([
-      updateChange(resource, d1Before(), d1After()),
-      {
-        address: `cloudflare_queue.all["${sentinel}"]`,
-        type: 'cloudflare_queue',
-        change: { actions: ['create'] },
-      },
-    ]);
-    writeFileSync(planPath, JSON.stringify(hostile));
-    const refused = spawnSync(
-      process.execPath,
-      [script, planPath, '--change-policy', requestPath, '--policy', policyPath],
-      { encoding: 'utf8' }
-    );
-    assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /cloudflare_queue\.all\["<redacted>"\] \(create\)/);
-    assert.equal(`${refused.stdout}${refused.stderr}`.includes(sentinel), false);
+    const sentinel = 'sentinel_secret_identifier';
+    for (const address of [`cloudflare_queue.${sentinel}`, `cloudflare_queue.all["${sentinel}"]`]) {
+      const hostile = policyPlan([
+        updateChange(resource, d1Before(), d1After()),
+        {
+          address,
+          type: 'cloudflare_queue',
+          change: { actions: ['create'] },
+        },
+      ]);
+      writeFileSync(planPath, JSON.stringify(hostile));
+      const refused = spawnSync(
+        process.execPath,
+        [script, planPath, '--change-policy', requestPath, '--policy', policyPath],
+        { encoding: 'utf8' }
+      );
+      assert.equal(refused.status, 1);
+      assert.equal(
+        refused.stderr,
+        '::error::Refusing plan: a resource change is outside the approved request\n'
+      );
+      assert.equal(`${refused.stdout}${refused.stderr}`.includes(sentinel), false);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const fixture = name =>
+  JSON.parse(readFileSync(new URL(`./fixtures/cloudflare/${name}.json`, import.meta.url), 'utf8'));
+
+test('change-policy mode admits real provider plans with computed-only noise and drift', () => {
+  const cases = [
+    ['d1-replication', d1Request],
+    ['d1-replication-drift', d1Request],
+    ['queue-retention', queueRequest('settings.message_retention_period')],
+    ['queue-retention-drift', queueRequest('settings.message_retention_period')],
+    ['queue-retention-d1-drift', queueRequest('settings.message_retention_period')],
+    ['queue-delay', queueRequest('settings.delivery_delay')],
+    ['queue-delay-drift', queueRequest('settings.delivery_delay')],
+  ];
+  for (const [name, request] of cases) {
+    const result = guardPolicy(fixture(name), request);
+    assert.equal(result.ok, true, `${name}: ${result.error}`);
+  }
+  const versionDrift = fixture('d1-replication-drift');
+  versionDrift.resource_drift[0].change.after.version = 'development';
+  const versionResult = guardPolicy(versionDrift, d1Request);
+  assert.equal(versionResult.ok, true, versionResult.error);
+});
+
+test('change-policy mode refuses writable queue noise and non-computed drift or unknowns', () => {
+  const queue = fixture('queue-retention');
+  const queueChange = queue.resource_changes.find(
+    change => change.type === 'cloudflare_queue' && change.change.actions[0] === 'update'
+  );
+  queueChange.change.after_unknown.settings.delivery_paused = true;
+  const paused = guardPolicy(queue, queueRequest('settings.message_retention_period'));
+  assert.equal(paused.ok, false);
+  assert.match(paused.error, /unknown or sensitive writable values/);
+
+  const realDrift = fixture('d1-replication-drift');
+  realDrift.resource_drift[0].change.after.name = 'other-db';
+  const drift = guardPolicy(realDrift, d1Request);
+  assert.equal(drift.ok, false);
+  assert.match(drift.error, /drift/);
+
+  const queueDrift = fixture('queue-retention-drift');
+  queueDrift.resource_drift[0].change.after.settings.delivery_paused = true;
+  const settingsDrift = guardPolicy(queueDrift, queueRequest('settings.message_retention_period'));
+  assert.equal(settingsDrift.ok, false);
+  assert.match(settingsDrift.error, /drift/);
+
+  const unknown = fixture('d1-replication');
+  unknown.resource_changes.find(
+    change => change.type === 'cloudflare_d1_database'
+  ).change.after_unknown.extra = true;
+  const extraUnknown = guardPolicy(unknown, d1Request);
+  assert.equal(extraUnknown.ok, false);
+  assert.match(extraUnknown.error, /unknown or sensitive writable values/);
+
+  const delivery = fixture('queue-delay');
+  const deliveryChange = delivery.resource_changes.find(
+    change => change.type === 'cloudflare_queue' && change.change.actions[0] === 'update'
+  );
+  deliveryChange.change.after_unknown.settings.delivery_paused = true;
+  const unknownDelivery = guardPolicy(delivery, queueRequest('settings.delivery_delay'));
+  assert.equal(unknownDelivery.ok, false);
+});
+
+test('change-policy mode requires every output change entry to be exactly no-op', () => {
+  const plan = fixture('d1-replication');
+  plan.output_changes = { allowed: { actions: ['no-op'], before: 'a', after: 'a' } };
+  const noop = guardPolicy(plan, d1Request);
+  assert.equal(noop.ok, true, noop.error);
+
+  for (const outputChanges of [
+    { changed: { actions: ['update'], before: 'a', after: 'b' } },
+    { changed: { actions: ['create'] } },
+    { changed: { actions: [] } },
+    { changed: { actions: ['delete', 'create'] } },
+    { changed: {} },
+    [],
+  ]) {
+    const hostile = fixture('d1-replication');
+    hostile.output_changes = outputChanges;
+    const result = guardPolicy(hostile, d1Request);
+    assert.equal(result.ok, false, JSON.stringify(outputChanges));
+    assert.match(result.error, /output changes|output_changes/);
   }
 });

@@ -17,11 +17,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
-    name: OpenTofu fmt, validate, and plan-guard tests
-    if: github.repository == 'Kilo-Org/cloud'
+  cloudflare-request:
+    name: Cloudflare change request admission
+    if: github.repository == 'Kilo-Org/cloud' && github.event_name == 'pull_request'
     runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 10
+    timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -37,7 +39,6 @@ jobs:
           node-version-file: '.nvmrc'
 
       - name: Check Cloudflare change request
-        if: github.event_name == 'pull_request'
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -67,6 +68,25 @@ jobs:
           set -e
           sed 's/^/    /' "$RUNNER_TEMP/cf-request.txt" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+
+  validate:
+    name: OpenTofu fmt, validate, and plan-guard tests
+    if: github.repository == 'Kilo-Org/cloud'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
 
       - name: Check self-serve resource diff
         if: github.event_name == 'pull_request'

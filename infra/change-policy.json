@@ -29,40 +29,6 @@
         }
       },
       "resources": {}
-    },
-    "r2_cors": {
-      "enabled": false,
-      "attributes": {
-        "cors.rules": {
-          "kind": "rule_list",
-          "list_field": "rules",
-          "change": "add_or_extend",
-          "forbid": []
-        }
-      },
-      "resources": {}
-    },
-    "r2_lifecycle": {
-      "enabled": false,
-      "attributes": {
-        "lifecycle.rules": {
-          "kind": "rule_list",
-          "list_field": "rules",
-          "change": "add_or_extend",
-          "forbid": ["delete_objects", "shorten_expiry", "widen_prefix"]
-        }
-      },
-      "resources": {}
-    },
-    "r2_event_notifications": {
-      "enabled": false,
-      "attributes": {
-        "event_notifications": {
-          "kind": "event_notifications",
-          "approved_queues": []
-        }
-      },
-      "resources": {}
     }
   }
 }

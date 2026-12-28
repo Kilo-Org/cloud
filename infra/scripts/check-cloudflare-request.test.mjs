@@ -31,11 +31,11 @@ const d1Policy = policyWith({
     resources: {
       'approved-replica-pilot': {
         type: 'cloudflare_d1_database',
-        address: 'cloudflare_d1_database.all["pages_dev_auth"]',
+        address: 'cloudflare_d1_database.all["demo_pilot_db"]',
         identity: {
-          id: '13db1af4-e01e-447d-ae51-cc37625d5f77',
-          account_id: 'account-placeholder',
-          name: 'pages-dev-auth',
+          id: '00000000-0000-4000-8000-000000000001',
+          account_id: '11111111111111111111111111111111',
+          name: 'demo-pilot-db',
         },
       },
     },
@@ -49,8 +49,11 @@ const queuePolicy = policyWith({
     resources: {
       'long-retention': {
         type: 'cloudflare_queue',
-        address: 'cloudflare_queue.all["kilo-audit"]',
-        identity: { queue_name: 'kilo-audit', account_id: 'account-placeholder' },
+        address: 'cloudflare_queue.all["demo-pilot-queue"]',
+        identity: {
+          queue_name: 'demo-pilot-queue',
+          account_id: '11111111111111111111111111111111',
+        },
       },
     },
   },
@@ -86,22 +89,13 @@ const admit = ({ base = null, head = null, changedPaths = [REQUEST_PATH], policy
     policy,
   });
 
-test('the repository policy is valid, empty and reserves the first areas', () => {
+test('the repository policy is valid, empty and covers D1 and Queue only', () => {
   assert.deepEqual(validatePolicy(realPolicy), { ok: true });
-  for (const name of ['d1', 'queue', 'r2_cors', 'r2_lifecycle', 'r2_event_notifications']) {
+  assert.deepEqual(Object.keys(realPolicy.areas).sort(), ['d1', 'queue']);
+  for (const name of ['d1', 'queue']) {
     assert.equal(realPolicy.areas[name].enabled, false);
     assert.deepEqual(realPolicy.areas[name].resources, {});
   }
-  assert.equal(realPolicy.areas.r2_cors.attributes['cors.rules'].kind, 'rule_list');
-  assert.deepEqual(realPolicy.areas.r2_lifecycle.attributes['lifecycle.rules'].forbid, [
-    'delete_objects',
-    'shorten_expiry',
-    'widen_prefix',
-  ]);
-  assert.deepEqual(realPolicy.areas.r2_event_notifications.attributes.event_notifications, {
-    kind: 'event_notifications',
-    approved_queues: [],
-  });
 });
 
 test('absent and empty request files pass and every real request is refused as not switched on', () => {
@@ -111,7 +105,6 @@ test('absent and empty request files pass and every real request is refused as n
   for (const [request, area] of [
     [d1Request, 'd1'],
     [retentionRequest, 'queue'],
-    [{ resource: 'x', attribute: 'lifecycle.rules', from: [], to: [] }, 'r2_lifecycle'],
   ]) {
     const result = admit({ head: requestText(request), policy: realPolicy });
     assert.equal(result.ok, false);
@@ -164,7 +157,7 @@ test('strict JSON rejects escaped duplicates, controls and unsafe integers', () 
 
   const unsafe =
     '{"resource":"long-retention","attribute":"settings.delivery_delay","from":0,"to":9007199254740992}';
-  assert.match(admit({ head: unsafe, policy: queuePolicy }).error, /safe integer/);
+  assert.match(admit({ head: unsafe, policy: queuePolicy }).error, /whole numbers/);
   assert.equal(parseStrictJson('{"a":1,"a":2}').ok, false);
   assert.equal(parseStrictJson('{"a":"\\t"}').ok, false);
   assert.equal(parseStrictJson('01').ok, false);
@@ -553,6 +546,70 @@ test('workflow bootstrap diff compares main with the merge result too', () => {
     const result = runWorkflowStep(repo, branch);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.summary, /validator is not on the base branch yet and no request changed/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+const commitIndex = (repo, parent, message) => {
+  const tree = git(repo, ['write-tree']).stdout.trim();
+  const commit = spawnSync('git', ['-C', repo, 'commit-tree', tree, '-p', parent, '-m', message], {
+    encoding: 'utf8',
+  });
+  assert.equal(commit.status, 0, commit.stderr);
+  return commit.stdout.trim();
+};
+const removeFromParent = (repo, parent, path) => {
+  assert.equal(git(repo, ['read-tree', parent]).status, 0);
+  assert.equal(git(repo, ['update-index', '--force-remove', path]).status, 0);
+  return commitIndex(repo, parent, 'remove request');
+};
+
+test('removal of a malformed or symlink request on main passes, but a head request checks base', () => {
+  const repo = freshRepo();
+  try {
+    writeFiles(repo, { [POLICY_PATH]: JSON.stringify(d1Policy) });
+    const base = commitAll(repo, 'base');
+
+    const malformedBase = addHeadTreeEntry(repo, base, REQUEST_PATH, 100644, '{not json');
+    const malformedRemoved = removeFromParent(repo, malformedBase, REQUEST_PATH);
+    const removedMalformed = runCli(repo, malformedBase, malformedRemoved);
+    assert.equal(removedMalformed.status, 0, removedMalformed.stderr);
+    assert.match(removedMalformed.stdout, /No Cloudflare change request is pending/);
+
+    const validHead = addHeadTreeEntry(
+      repo,
+      malformedBase,
+      REQUEST_PATH,
+      100644,
+      JSON.stringify(d1Request)
+    );
+    const strictMalformed = runCli(repo, malformedBase, validHead);
+    assert.equal(strictMalformed.status, 1);
+    assert.match(strictMalformed.stderr, /Invalid Cloudflare change request/);
+
+    const symlinkBase = addHeadTreeEntry(
+      repo,
+      base,
+      REQUEST_PATH,
+      120000,
+      JSON.stringify(d1Request)
+    );
+    const symlinkRemoved = removeFromParent(repo, symlinkBase, REQUEST_PATH);
+    const removedSymlink = runCli(repo, symlinkBase, symlinkRemoved);
+    assert.equal(removedSymlink.status, 0, removedSymlink.stderr);
+    assert.match(removedSymlink.stdout, /No Cloudflare change request is pending/);
+
+    const validOverSymlink = addHeadTreeEntry(
+      repo,
+      symlinkBase,
+      REQUEST_PATH,
+      100644,
+      JSON.stringify(d1Request)
+    );
+    const strictSymlink = runCli(repo, symlinkBase, validOverSymlink);
+    assert.equal(strictSymlink.status, 1);
+    assert.match(strictSymlink.stderr, /regular Git blob/);
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

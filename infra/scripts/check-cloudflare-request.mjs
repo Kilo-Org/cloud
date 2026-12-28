@@ -16,16 +16,8 @@ export const POLICY_PATH = 'infra/change-policy.json';
 export const MAX_REQUEST_BYTES = 4096;
 export const MAX_POLICY_BYTES = 65536;
 const MAX_STRING_LENGTH = 1024;
-export const REQUEST_PARSE_LIMITS = {
-  maxDepth: 4,
-  maxEntries: 16,
-  maxStringLength: MAX_STRING_LENGTH,
-};
-export const POLICY_PARSE_LIMITS = {
-  maxDepth: 12,
-  maxEntries: 256,
-  maxStringLength: MAX_STRING_LENGTH,
-};
+export const REQUEST_PARSE_LIMITS = { maxDepth: 4 };
+export const POLICY_PARSE_LIMITS = { maxDepth: 12 };
 const ALIAS = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const ATTRIBUTE = /^[A-Za-z][A-Za-z0-9_.-]{0,127}$/;
 const AREA = /^[a-z][a-z0-9_]{0,63}$/;
@@ -33,9 +25,6 @@ const FIELD = /^[a-z][a-z0-9_]{0,63}$/;
 const TYPE = /^[a-z][a-z0-9_]{0,127}$/;
 const ADDRESS = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\["[a-z0-9_-]{1,64}"\]$/;
 const PRINTABLE_ASCII = /^[\x20-\x7e]+$/;
-const CONTROL = /[\u0000-\u001f\u007f]/;
-
-class ParseError extends Error {}
 
 export function decodeUtf8(buffer) {
   if (!Buffer.isBuffer(buffer)) return { ok: false, error: 'Input is not a byte buffer.' };
@@ -46,175 +35,57 @@ export function decodeUtf8(buffer) {
   }
 }
 
-/**
- * Strict JSON parser for this trust boundary. It rejects duplicate decoded keys,
- * raw control characters, non-integer or unsafe numbers, excess depth, entries
- * and string length. Error messages never include input text.
- */
-export function parseStrictJson(
-  text,
-  { maxDepth = 10, maxEntries = 256, maxStringLength = MAX_STRING_LENGTH } = {}
-) {
-  if (typeof text !== 'string') return { ok: false, error: 'JSON input must be text.' };
-  if (text.charCodeAt(0) === 0xfeff) {
-    return { ok: false, error: 'JSON must not start with a byte order mark.' };
-  }
-  const length = text.length;
-  let index = 0;
-  const fail = message => {
-    throw new ParseError(message);
-  };
-  const skipWhitespace = () => {
-    while (index < length) {
-      const code = text.charCodeAt(index);
-      if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) index += 1;
-      else break;
-    }
-  };
-  const parseString = () => {
-    index += 1;
-    let out = '';
-    while (index < length) {
-      const ch = text[index];
-      if (ch === '"') {
-        index += 1;
-        if (out.length > maxStringLength) fail('JSON string is too long.');
-        return out;
-      }
-      if (ch === '\\') {
-        index += 1;
-        if (index >= length) fail('Unterminated JSON escape.');
-        const esc = text[index];
-        index += 1;
-        if (esc === '"' || esc === '\\' || esc === '/') out += esc;
-        else if (esc === 'b') out += '\b';
-        else if (esc === 'f') out += '\f';
-        else if (esc === 'n') out += '\n';
-        else if (esc === 'r') out += '\r';
-        else if (esc === 't') out += '\t';
-        else if (esc === 'u') {
-          const hex = text.slice(index, index + 4);
-          if (!/^[0-9a-fA-F]{4}$/.test(hex)) fail('Invalid JSON unicode escape.');
-          out += String.fromCharCode(Number.parseInt(hex, 16));
-          index += 4;
-        } else fail('Invalid JSON escape.');
-        const last = out.charCodeAt(out.length - 1);
-        if (last < 0x20 || last === 0x7f) fail('JSON string contains a control character.');
-      } else {
-        if (ch.charCodeAt(0) < 0x20) fail('JSON string contains a control character.');
-        out += ch;
-        index += 1;
-      }
-      if (out.length > maxStringLength) fail('JSON string is too long.');
-    }
-    return fail('Unterminated JSON string.');
-  };
-  const parseNumber = () => {
-    const match = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(text.slice(index));
-    if (!match) fail('Invalid JSON number.');
-    const raw = match[0];
-    index += raw.length;
-    if (/[.eE]/.test(raw)) fail('JSON numbers must be whole integers.');
-    const value = Number(raw);
-    if (!Number.isSafeInteger(value) || Object.is(value, -0)) {
-      fail('JSON number is outside the safe integer range.');
-    }
-    return value;
-  };
-  const parseValue = depth => {
-    if (depth > maxDepth) fail('JSON is too deeply nested.');
-    skipWhitespace();
-    if (index >= length) fail('Unexpected end of JSON.');
-    const ch = text[index];
-    if (ch === '"') return parseString();
-    if (ch === '{') {
-      index += 1;
-      const object = {};
-      const seen = new Set();
-      skipWhitespace();
-      if (text[index] === '}') {
-        index += 1;
-        return object;
-      }
-      for (;;) {
-        skipWhitespace();
-        if (text[index] !== '"') fail('JSON object keys must be strings.');
-        const key = parseString();
-        if (seen.has(key)) fail('JSON object has a duplicate key.');
-        seen.add(key);
-        if (seen.size > maxEntries) fail('JSON object has too many entries.');
-        skipWhitespace();
-        if (text[index] !== ':') fail('Expected a colon after a JSON object key.');
-        index += 1;
-        const value = parseValue(depth + 1);
-        Object.defineProperty(object, key, {
-          value,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-        skipWhitespace();
-        if (text[index] === ',') {
-          index += 1;
-          continue;
-        }
-        if (text[index] === '}') {
-          index += 1;
-          return object;
-        }
-        fail('Expected a comma or closing brace in a JSON object.');
-      }
-    }
-    if (ch === '[') {
-      index += 1;
-      const array = [];
-      skipWhitespace();
-      if (text[index] === ']') {
-        index += 1;
-        return array;
-      }
-      for (;;) {
-        if (array.length >= maxEntries) fail('JSON array has too many entries.');
-        array.push(parseValue(depth + 1));
-        skipWhitespace();
-        if (text[index] === ',') {
-          index += 1;
-          continue;
-        }
-        if (text[index] === ']') {
-          index += 1;
-          return array;
-        }
-        fail('Expected a comma or closing bracket in a JSON array.');
-      }
-    }
-    if (text.startsWith('true', index)) {
-      index += 4;
-      return true;
-    }
-    if (text.startsWith('false', index)) {
-      index += 5;
-      return false;
-    }
-    if (text.startsWith('null', index)) {
-      index += 4;
-      return null;
-    }
-    return parseNumber();
-  };
-  try {
-    const value = parseValue(0);
-    skipWhitespace();
-    if (index !== length) fail('Unexpected text after the JSON value.');
-    return { ok: true, value };
-  } catch (error) {
-    if (error instanceof ParseError) return { ok: false, error: error.message };
-    return { ok: false, error: 'Invalid JSON.' };
-  }
-}
-
 export function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+const containsControl = value => {
+  if (typeof value === 'string') return /[\u0000-\u001f\u007f]/.test(value);
+  if (Array.isArray(value)) return value.some(containsControl);
+  if (isPlainObject(value)) return Object.values(value).some(containsControl);
+  return false;
+};
+
+const parseLimitError = (root, maxDepth, maxStringLength) => {
+  const stack = [[root, 0]];
+  while (stack.length > 0) {
+    const [value, depth] = stack.pop();
+    if (depth > maxDepth) return 'JSON is too deeply nested.';
+    if (typeof value === 'string' && value.length > maxStringLength) {
+      return 'JSON string is too long.';
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) stack.push([item, depth + 1]);
+    } else if (isPlainObject(value)) {
+      for (const item of Object.values(value)) stack.push([item, depth + 1]);
+    }
+  }
+  return null;
+};
+
+/**
+ * Canonical JSON boundary: JSON.parse plus a whitespace-insensitive round trip.
+ * That refuses duplicate decoded keys, non-integer or unsafe number forms and
+ * escaped spellings. Error messages never include input text.
+ */
+export function parseStrictJson(text, { maxDepth = 10, maxStringLength = MAX_STRING_LENGTH } = {}) {
+  if (typeof text !== 'string') return { ok: false, error: 'JSON input must be text.' };
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'Invalid JSON.' };
+  }
+  const canonical = text.replace(/("(?:\\.|[^"\\])*")|\s+/g, '$1');
+  if (JSON.stringify(value) !== canonical) {
+    return { ok: false, error: 'JSON object has a duplicate key or is not canonical.' };
+  }
+  if (containsControl(value)) {
+    return { ok: false, error: 'JSON string contains a control character.' };
+  }
+  const limitError = parseLimitError(value, maxDepth, maxStringLength);
+  if (limitError) return { ok: false, error: limitError };
+  return { ok: true, value };
 }
 
 const hasExactKeys = (object, keys) => {
@@ -265,36 +136,6 @@ function validateAttributeSpec(spec) {
       (spec.transition !== 'increase' && spec.transition !== 'any')
     ) {
       return fail('Policy integer attribute bounds are invalid.');
-    }
-    return { ok: true };
-  }
-  if (spec.kind === 'rule_list') {
-    if (!hasExactKeys(spec, ['kind', 'list_field', 'change', 'forbid'])) {
-      return fail('Policy rule list attribute has invalid keys.');
-    }
-    const allowedForbid = new Set(['delete_objects', 'shorten_expiry', 'widen_prefix']);
-    if (
-      !validAscii(spec.list_field, FIELD, 64) ||
-      spec.change !== 'add_or_extend' ||
-      !Array.isArray(spec.forbid) ||
-      !spec.forbid.every(value => allowedForbid.has(value)) ||
-      new Set(spec.forbid).size !== spec.forbid.length
-    ) {
-      return fail('Policy rule list attribute is invalid.');
-    }
-    return { ok: true };
-  }
-  if (spec.kind === 'event_notifications') {
-    if (!hasExactKeys(spec, ['kind', 'approved_queues'])) {
-      return fail('Policy event notification attribute has invalid keys.');
-    }
-    if (
-      !Array.isArray(spec.approved_queues) ||
-      spec.approved_queues.length > 64 ||
-      !spec.approved_queues.every(queue => validAscii(queue, ALIAS, 64)) ||
-      new Set(spec.approved_queues).size !== spec.approved_queues.length
-    ) {
-      return fail('Policy event notification queues are invalid.');
     }
     return { ok: true };
   }
@@ -421,18 +262,16 @@ export function validateRequestAgainstPolicy(request, policy) {
   return {
     ok: true,
     resolved: {
-      area: attributeAreaName,
       resourceAlias: request.resource,
       resource,
       attribute: request.attribute,
-      spec,
       from,
       to,
     },
   };
 }
 
-function inspectRequestBuffer(buffer) {
+export function inspectRequestBuffer(buffer) {
   if (buffer === null) return { ok: true, state: 'absent' };
   if (!Buffer.isBuffer(buffer)) return fail('Cloudflare change request is not a Git blob.');
   if (buffer.length > MAX_REQUEST_BYTES) return fail('Cloudflare change request is too large.');
@@ -459,17 +298,14 @@ const canonicalJson = value => {
 export function checkCloudflareRequest({ base = null, head = null, changedPaths = [], policy }) {
   const policyCheck = validatePolicy(policy);
   if (!policyCheck.ok) return policyCheck;
-  const baseState = inspectRequestBuffer(base);
-  if (!baseState.ok) return baseState;
   const headState = inspectRequestBuffer(head);
   if (!headState.ok) return headState;
-  if (baseState.state !== 'request' && headState.state !== 'request') {
+  if (headState.state !== 'request') {
     return { ok: true, summary: 'No Cloudflare change request is pending.' };
   }
-  if (baseState.state === 'request' && headState.state !== 'request') {
-    return { ok: true, summary: 'No Cloudflare change request is pending.' };
-  }
-  if (baseState.state === 'request' && headState.state === 'request') {
+  const baseState = inspectRequestBuffer(base);
+  if (!baseState.ok) return baseState;
+  if (baseState.state === 'request') {
     if (canonicalJson(baseState.value) === canonicalJson(headState.value)) {
       return { ok: true, summary: 'Cloudflare change request is unchanged.' };
     }
@@ -540,10 +376,15 @@ export function checkCloudflareRequestFromGit({ repo, base, head, trustedRev = b
   if (!policyText.ok) return fail('The trusted change policy is not valid UTF-8.');
   const parsedPolicy = parseStrictJson(policyText.text, POLICY_PARSE_LIMITS);
   if (!parsedPolicy.ok) return fail(`Invalid change policy: ${parsedPolicy.error}`);
-  const baseBlob = readGitBlob(repo, base, REQUEST_PATH, MAX_REQUEST_BYTES);
-  if (!baseBlob.ok) return baseBlob;
   const headBlob = readGitBlob(repo, head, REQUEST_PATH, MAX_REQUEST_BYTES);
   if (!headBlob.ok) return headBlob;
+  const headState = inspectRequestBuffer(headBlob.absent ? null : headBlob.buffer);
+  if (!headState.ok) return headState;
+  if (headState.state !== 'request') {
+    return { ok: true, summary: 'No Cloudflare change request is pending.' };
+  }
+  const baseBlob = readGitBlob(repo, base, REQUEST_PATH, MAX_REQUEST_BYTES);
+  if (!baseBlob.ok) return baseBlob;
   const diff = runGit(repo, ['diff', '--name-only', '-z', '--no-renames', base, head]);
   if (diff.error || diff.status !== 0)
     return fail('Failed to list changed paths between Git revisions.');

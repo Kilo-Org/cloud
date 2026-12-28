@@ -1,6 +1,9 @@
 import { ORGANIZATION_BROWSER_CONTROL_MODES } from '@kilocode/app-shared/organizations';
 import * as z from 'zod';
 
+import { parseHttpUrlAuthority } from '@/lib/url-authority';
+import { canonicalizeHttpUrlHost } from '@/lib/url-host-canonical';
+
 export type OrganizationBrowserControl = (typeof ORGANIZATION_BROWSER_CONTROL_MODES)[number];
 
 export const MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS = 200;
@@ -49,29 +52,23 @@ function defaultPolicy(): OrganizationBrowserPolicy {
   return { browserControl: 'allow', browserAllowedOrigins: [] };
 }
 
-function tryParseUrl(value: string): URL | null {
-  try {
-    return new URL(value);
-  } catch {
+function parseHttpOrigin(value: string): string | null {
+  const authority = parseHttpUrlAuthority(value);
+  if (authority === null || authority.hasUserInfo) {
     return null;
   }
-}
-
-function parseHttpOrigin(value: string): URL | null {
-  const url = tryParseUrl(value);
-  if (url === null) {
+  const schemeEnd = value.indexOf('://');
+  const remainder = value.slice(schemeEnd + 3);
+  const authorityEnd = remainder.search(/[/?#]/);
+  const path = authorityEnd === -1 ? '' : remainder.slice(authorityEnd);
+  if (path !== '' && path !== '/') {
     return null;
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+  const host = canonicalizeHttpUrlHost(authority);
+  if (host === null) {
     return null;
   }
-  if (url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') {
-    return null;
-  }
-  if (url.pathname !== '/') {
-    return null;
-  }
-  return url;
+  return `${authority.protocol}://${host}`;
 }
 
 /**
@@ -80,7 +77,7 @@ function parseHttpOrigin(value: string): URL | null {
  * stored value would silently grant nothing usable.
  */
 export function normalizeOrganizationBrowserOrigin(value: string): string | null {
-  return parseHttpOrigin(value.trim())?.origin ?? null;
+  return parseHttpOrigin(value.trim());
 }
 
 /**

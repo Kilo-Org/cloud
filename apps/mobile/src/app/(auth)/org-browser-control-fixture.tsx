@@ -16,6 +16,7 @@ import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { TabBarLabelContext } from '@/lib/tab-bar-clearance';
 import { TRPCProvider } from '@/lib/trpc';
 
 const FIXTURE_STATES = ['happy', 'loading', 'unreadable', 'error', 'denied'] as const;
@@ -50,13 +51,16 @@ function createFixtureClient() {
     links: [
       httpLink({
         url: 'https://example.test/api/trpc',
-        fetch: () =>
-          Promise.resolve(
-            fixtureResponse({
-              browserControl: 'allow',
-              browserAllowedOrigins: [],
-            })
-          ),
+        fetch: async (_input, init) => {
+          await Promise.resolve();
+          if (init?.method !== 'GET') {
+            throw new Error('Browser control fixture does not allow writes');
+          }
+          return fixtureResponse({
+            browserControl: 'allow',
+            browserAllowedOrigins: [],
+          });
+        },
       }),
     ],
   });
@@ -150,7 +154,9 @@ export default function OrgBrowserControlFixtureRoute() {
   const fixtureState = normalizeState(state);
   return (
     <BrowserControlFixtureProviders>
-      <BrowserControlFixtureScreen key={fixtureState} state={fixtureState} />
+      <TabBarLabelContext value={null}>
+        <BrowserControlFixtureScreen key={fixtureState} state={fixtureState} />
+      </TabBarLabelContext>
     </BrowserControlFixtureProviders>
   );
 }

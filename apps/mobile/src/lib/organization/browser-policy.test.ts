@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   inspectOrganizationBrowserPolicy,
@@ -7,6 +7,10 @@ import {
   normalizeOrganizationBrowserOrigin,
   parseOrganizationBrowserOrigins,
 } from '@/lib/organization/browser-policy';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('inspectOrganizationBrowserPolicy', () => {
   it('uses the client default when the organization never stored a policy', () => {
@@ -86,6 +90,37 @@ describe('normalizeOrganizationBrowserOrigin', () => {
     expect(normalizeOrganizationBrowserOrigin('https://user@example.com')).toBeNull();
     expect(normalizeOrganizationBrowserOrigin('ftp://example.com')).toBeNull();
     expect(normalizeOrganizationBrowserOrigin('not an origin')).toBeNull();
+    expect(normalizeOrganizationBrowserOrigin('https://example.com//')).toBeNull();
+    expect(
+      normalizeOrganizationBrowserOrigin(`https://example.com${String.fromCodePoint(92)}@evil.test`)
+    ).toBeNull();
+  });
+
+  it('canonicalizes default ports, leading-zero ports and international hosts', () => {
+    expect(normalizeOrganizationBrowserOrigin('https://Example.com:443/')).toBe(
+      'https://example.com'
+    );
+    expect(normalizeOrganizationBrowserOrigin('https://example.com:0443')).toBe(
+      'https://example.com'
+    );
+    expect(normalizeOrganizationBrowserOrigin('http://example.com:80/')).toBe('http://example.com');
+    expect(normalizeOrganizationBrowserOrigin('https://münich.example')).toBe(
+      'https://xn--mnich-kva.example'
+    );
+  });
+
+  it('normalizes without the React Native URL polyfill', () => {
+    function UnusableUrl(): never {
+      throw new Error('the URL polyfill must not be used');
+    }
+    vi.stubGlobal('URL', UnusableUrl);
+    expect(normalizeOrganizationBrowserOrigin('https://Example.com:443/')).toBe(
+      'https://example.com'
+    );
+    expect(parseOrganizationBrowserOrigins('https://Example.com/\nhttps://example.com')).toEqual({
+      kind: 'ok',
+      origins: ['https://example.com'],
+    });
   });
 });
 

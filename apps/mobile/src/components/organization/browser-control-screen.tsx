@@ -127,7 +127,8 @@ export function BrowserControlEditor({
   }
 
   const controlUnreadable = baseline.controlUnreadable;
-  const dirty = controlUnreadable || !matchesBaseline;
+  const dirty = !matchesBaseline;
+  const canSave = controlUnreadable || dirty;
   const saving = feedback.status === 'pending';
   const guard = useMetadataLeaveGuard({
     enabled: guardUnsavedChanges,
@@ -170,6 +171,7 @@ export function BrowserControlEditor({
         origins: result.browserAllowedOrigins,
         controlUnreadable: false,
       };
+      setSyncedKey(serverKeyOf(saved));
       setBaseline(saved);
       resetDraft(saved);
       attempt.succeed();
@@ -259,7 +261,7 @@ export function BrowserControlEditor({
           <Button
             className="flex-1"
             loading={saving}
-            disabled={!dirty || saving || originsError !== null}
+            disabled={!canSave || saving || originsError !== null}
             onPress={() => void onSave()}
           >
             <Text>{t('common.save')}</Text>

@@ -2789,7 +2789,7 @@ describe('organization review agent router: source branch exclusions', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
-  it('keeps a list a concurrent writer committed when the organization save omits it', async () => {
+  it('keeps concurrent allocation and list changes when the organization save omits them', async () => {
     const { owner, organization } = await createFixtureOrganization();
     const caller = await createCallerForUser(owner.id);
     await caller.organizations.reviewAgent.saveReviewConfig({
@@ -2805,6 +2805,7 @@ describe('organization review agent router: source branch exclusions', () => {
       owner: { type: 'org', id: organization.id },
       platform: 'github',
       concurrentConfigPatch: {
+        sandbox_allocation: 'aws-ec2-4g',
         excluded_base_branches: ['concurrent-global'],
         repository_excluded_base_branches: [
           { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
@@ -2821,6 +2822,7 @@ describe('organization review agent router: source branch exclusions', () => {
     const stored = await getAgentConfig(organization.id, 'code_review', 'github');
     expect(stored?.config).toEqual(
       expect.objectContaining({
+        sandbox_allocation: 'aws-ec2-4g',
         excluded_base_branches: [],
         repository_excluded_base_branches: [
           { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
@@ -2829,7 +2831,7 @@ describe('organization review agent router: source branch exclusions', () => {
     );
   });
 
-  it('keeps concurrent lists when the organization patch omits them', async () => {
+  it('keeps concurrent allocation and list changes when the organization patch omits them', async () => {
     const { owner, organization } = await createFixtureOrganization();
     const caller = await createCallerForUser(owner.id);
     await caller.organizations.reviewAgent.saveReviewConfig({
@@ -2845,6 +2847,7 @@ describe('organization review agent router: source branch exclusions', () => {
       owner: { type: 'org', id: organization.id },
       platform: 'github',
       concurrentConfigPatch: {
+        sandbox_allocation: 'aws-ec2-4g',
         excluded_base_branches: ['concurrent-global'],
         repository_excluded_base_branches: [
           { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
@@ -2861,6 +2864,7 @@ describe('organization review agent router: source branch exclusions', () => {
     const stored = await getAgentConfig(organization.id, 'code_review', 'github');
     expect(stored?.config).toEqual(
       expect.objectContaining({
+        sandbox_allocation: 'aws-ec2-4g',
         excluded_base_branches: ['concurrent-global'],
         repository_excluded_base_branches: [
           { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },

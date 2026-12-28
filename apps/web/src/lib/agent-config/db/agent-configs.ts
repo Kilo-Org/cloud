@@ -172,6 +172,15 @@ function configForAtomicUpdate(
   // extra SQL.
   const configRecord = config as Record<string, unknown>;
   const preservedKeyFragments = [
+    ...(configRecord.sandbox_allocation === undefined
+      ? [
+          sql<CodeReviewAgentConfig | Record<string, unknown>>`CASE
+            WHEN ${agent_configs.config} ? 'sandbox_allocation'
+              THEN jsonb_build_object('sandbox_allocation', ${agent_configs.config}->'sandbox_allocation')
+            ELSE '{}'::jsonb
+          END`,
+        ]
+      : []),
     ...(configRecord.excluded_base_branches === undefined
       ? [
           sql<CodeReviewAgentConfig | Record<string, unknown>>`CASE

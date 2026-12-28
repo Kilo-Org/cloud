@@ -1036,11 +1036,39 @@ describe('/api/trpc managed organization history', () => {
         bearer
       );
       expect(refused.status).toBe(400);
-      expect((await getAgentConfig(organizationId, 'code_review', 'github'))?.config).toMatchObject(
-        {
+      const stored = async () =>
+        (await getAgentConfig(organizationId, 'code_review', 'github'))?.config;
+      const before = await stored();
+      expect(before).toMatchObject({ sandbox_allocation: 'aws-ec2-4g' });
+
+      upstream.mockClear();
+      const personal = await mobileToken(scope);
+      const clear = { ...input, sandboxAllocation: null };
+      expect((await trpcPostBatch([procedure], [clear], personal)).status).toBe(403);
+      expect(await stored()).toEqual(before);
+
+      const omitted = {
+        organizationId,
+        platform: 'github',
+        reviewStyle: 'strict',
+        focusAreas: [],
+        modelSlug: 'anthropic/claude-sonnet-5',
+      };
+      const response = await trpcPostBatch([procedure], [omitted], personal);
+      if (method === 'patchReviewConfig') {
+        expect(response.status).toBe(200);
+        expect(await stored()).toMatchObject({
+          review_style: 'strict',
           sandbox_allocation: 'aws-ec2-4g',
-        }
-      );
+        });
+      } else {
+        expect(response.status).toBe(403);
+        expect(await stored()).toEqual(before);
+      }
+
+      expect((await trpcPostBatch([procedure], [clear], bearer)).status).toBe(200);
+      expect(await stored()).toMatchObject({ sandbox_allocation: null });
+      expect(upstream).not.toHaveBeenCalled();
     }
   );
 

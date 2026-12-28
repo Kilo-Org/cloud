@@ -39,6 +39,7 @@ export type SandboxOffersContext = Pick<
   | 'headersList'
   | 'userBearerFamily'
   | 'signedOrganizationId'
+  | 'utsSignedOrganizationId'
   | 'scopedUtsBrowserSession'
   | 'webSessionId'
   | 'webSessionPepper'

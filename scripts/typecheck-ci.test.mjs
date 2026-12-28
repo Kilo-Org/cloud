@@ -42,6 +42,7 @@ import {
 } from './ci/private-postgres.mjs';
 import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
+import { deferrableQueueJobs } from './ci/queue-overlap.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -442,6 +443,183 @@ test('each required check has one publisher on every pull request and merge grou
   // their unprefixed names and must not move to ci.yml or another workflow.
   assert.deepEqual(publishers.get('i18n-leftover'), ['kilo-app-ci.yml:i18n-leftover']);
   assert.deepEqual(publishers.get('check-unused'), ['kilo-app-ci.yml:check-unused']);
+});
+
+test('merge-queue static deferral is inert without the fast gate and defers only proven jobs', () => {
+  const ci = workflows['ci.yml'];
+  const changes = ci.jobs.changes;
+  assert.equal(
+    changes.outputs.static_deferred,
+    "${{ steps.queue_overlap.outputs.static_deferred || 'false' }}"
+  );
+  const step = changes.steps.find(candidate => candidate.id === 'queue_overlap');
+  assert.ok(step, 'the changes job evaluates queue overlap');
+  assert.equal(
+    step.if,
+    "github.event_name == 'merge_group' && (vars.CI_FAST_GATE == 'enforce' || vars.CI_FAST_GATE == 'packed')"
+  );
+  assert.match(step.run, /node scripts\/ci\/queue-overlap\.mjs/);
+  assert.match(step.run, /static_deferred=\$\{deferred\}/);
+
+  let cases = 0;
+  for (const event of ['pull_request', 'push', 'merge_group', 'workflow_dispatch']) {
+    for (const gate of [undefined, '', 'off', 'shadow', 'bogus', 'enforce', 'packed']) {
+      const context = {
+        ...ciJobContext({ event }),
+        vars: gate === undefined ? {} : { CI_FAST_GATE: gate },
+      };
+      const active = event === 'merge_group' && (gate === 'enforce' || gate === 'packed');
+      assert.equal(evaluateStepCondition(step.if, context), active, `${event}/${gate}`);
+      cases++;
+      if (!active) {
+        const rendered = renderGha(changes.outputs.static_deferred, { ...context, steps: {} });
+        assert.equal(rendered, 'false', `${event}/${gate} keeps static checks`);
+        cases++;
+      }
+    }
+  }
+
+  const oldConditions = {
+    'typecheck-groups': "needs.changes.outputs.typecheck_groups_non_trpc != '[]'",
+    'lint-groups': "needs.changes.outputs.lint_groups_non_trpc != '[]'",
+    'trpc-checks':
+      "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
+    'format-check': undefined,
+  };
+  const groupOutputs = [
+    {},
+    { typecheck_groups_non_trpc: '["web"]', lint_groups_non_trpc: '["web-1"]' },
+    { typecheck_groups: '["trpc"]' },
+    { lint_groups: '["trpc"]' },
+    {
+      typecheck_groups: '["web","trpc"]',
+      lint_groups: '["packages","trpc"]',
+      typecheck_groups_non_trpc: '["web"]',
+      lint_groups_non_trpc: '["packages"]',
+    },
+  ];
+  for (const [jobName, oldCondition] of Object.entries(oldConditions)) {
+    const job = ci.jobs[jobName];
+    assert.ok(job, jobName);
+    for (const rawOutputs of groupOutputs) {
+      const outputs = {
+        typecheck_groups: '[]',
+        lint_groups: '[]',
+        typecheck_groups_non_trpc: '[]',
+        lint_groups_non_trpc: '[]',
+        ...rawOutputs,
+      };
+      for (const deferred of ['false', '']) {
+        const context = ciJobContext({
+          event: 'merge_group',
+          needsChanges: { static_deferred: deferred, ...outputs },
+        });
+        context.needs.changes.result = 'success';
+        assert.equal(
+          evaluateStepCondition(job.if, context),
+          evaluateStepCondition(oldCondition, context),
+          `${jobName} matches origin/main when not deferred (${JSON.stringify(outputs)})`
+        );
+        cases++;
+      }
+      const deferredContext = ciJobContext({
+        event: 'merge_group',
+        needsChanges: { static_deferred: 'true', ...outputs },
+      });
+      deferredContext.needs.changes.result = 'success';
+      assert.equal(
+        evaluateStepCondition(job.if, deferredContext),
+        false,
+        `${jobName} skips when deferred`
+      );
+      cases++;
+    }
+  }
+  assert.equal(cases, 114);
+
+  const deferringJobs = Object.entries(ci.jobs)
+    .filter(([, job]) => String(job.if ?? '').includes('static_deferred'))
+    .map(([name]) => name)
+    .sort();
+  assert.deepEqual(deferringJobs, [
+    'format-check',
+    'lint-groups',
+    'trpc-checks',
+    'typecheck-groups',
+  ]);
+
+  const build = ci.jobs.build;
+  assert.match(String(build.if), /github\.event_name != 'pull_request'/);
+  assert.ok(
+    !String(build.if).includes('static_deferred'),
+    'a disjoint entry still runs build when selected'
+  );
+  for (const jobName of ['build-ai-gateway', 'build-ai-gateway-secure-proxy']) {
+    assert.ok(
+      !String(ci.jobs[jobName].if ?? '').includes('static_deferred'),
+      `${jobName} is never deferred`
+    );
+  }
+
+  assert.deepEqual(
+    [
+      ...new Set(
+        deferrableQueueJobs({ typecheckGroups: ['web', 'trpc'], lintGroups: ['packages'] }).map(
+          job => job.id
+        )
+      ),
+    ].sort(),
+    deferringJobs
+  );
+
+  for (const [fanIn, groupsJob] of [
+    ['typecheck', 'typecheck-groups'],
+    ['lint', 'lint-groups'],
+  ]) {
+    const check = ci.jobs[fanIn].steps[0];
+    assert.equal(check.env.STATIC_DEFERRED, '${{ needs.changes.outputs.static_deferred }}');
+    assert.equal(check.env.GROUPS_RESULT, `\${{ needs.${groupsJob}.result }}`);
+    const runFanIn = env =>
+      spawnSync('bash', ['-c', check.run], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          RESULTS: '{"changes":"success","groups":"skipped","trpc":"skipped"}',
+          GROUPS_SELECTED: 'true',
+          GROUPS_RESULT: 'skipped',
+          TRPC_SELECTED: 'false',
+          TRPC_RESULT: 'skipped',
+          STATIC_DEFERRED: 'true',
+          ...env,
+        },
+      }).status;
+    assert.equal(runFanIn({}), 0, `${fanIn}: deferred groups pass`);
+    assert.equal(
+      runFanIn({
+        STATIC_DEFERRED: 'false',
+        GROUPS_RESULT: 'success',
+        RESULTS: '{"changes":"success","groups":"success"}',
+      }),
+      0,
+      `${fanIn}: ran groups pass`
+    );
+    assert.equal(
+      runFanIn({ STATIC_DEFERRED: 'false' }),
+      1,
+      `${fanIn}: skipped selected groups fail when not deferred`
+    );
+    assert.equal(runFanIn({ STATIC_DEFERRED: '' }), 1, `${fanIn}: a missing decision fails`);
+    assert.equal(
+      runFanIn({ RESULTS: '{"changes":"success","groups":"failure"}' }),
+      1,
+      `${fanIn}: a failed group fails even when deferred`
+    );
+    assert.equal(
+      runFanIn({ RESULTS: '{"changes":"failure"}' }),
+      1,
+      `${fanIn}: a failed changes job fails`
+    );
+  }
 });
 
 test('the mobile workflow publishes no colliding required check name', () => {
@@ -2205,7 +2383,7 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
   assert.equal(job.needs, 'changes');
   assert.equal(
     job.if,
-    "contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')",
+    "needs.changes.outputs.static_deferred != 'true' && (contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc'))",
     'a run that selects neither trpc check must not pay for the job'
   );
   assert.equal(
@@ -2295,8 +2473,8 @@ test('one trpc-checks job builds the declarations once and runs typecheck and li
     assert.equal(groupJob.needs, 'changes', `${name} must not wait for trpc-checks`);
     assert.equal(
       groupJob.if,
-      `needs.changes.outputs.${matrix} != '[]'`,
-      `${name} runs whenever its own list is non-empty`
+      `needs.changes.outputs.static_deferred != 'true' && needs.changes.outputs.${matrix} != '[]'`,
+      `${name} runs whenever its own list is non-empty and static checks are not deferred`
     );
     assert.equal(
       groupJob.strategy.matrix.group,

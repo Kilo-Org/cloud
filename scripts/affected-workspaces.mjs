@@ -981,7 +981,7 @@ function matchesAlias(specifier, pattern) {
   );
 }
 
-function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Set()) {
+export function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Set()) {
   const ownerOf = ownerLookup(dirs);
   const statCache = new Map();
   const moduleCache = new Map();

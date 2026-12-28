@@ -64,6 +64,7 @@ jobs:
       web_test_from_test_only: ${{ steps.affected.outputs.web_test_from_test_only }}
       workspace_matrix: ${{ steps.workspaces.outputs.matrix }}
       affected: ${{ steps.affected.outputs.affected }}
+      static_deferred: ${{ steps.queue_overlap.outputs.static_deferred || 'false' }}
       typecheck_groups: ${{ steps.affected.outputs.typecheck_groups }}
       typecheck_groups_non_trpc: ${{ steps.affected.outputs.typecheck_groups_non_trpc }}
       lint_groups: ${{ steps.affected.outputs.lint_groups }}
@@ -367,6 +368,24 @@ jobs:
             echo "web_test_from_test_only=$web_test_from_test_only"
           } >> "$GITHUB_OUTPUT"
 
+      # On merge_group with the fast gate on, defer static checks only when the
+      # entry's pull-request runs prove the same jobs on the exact head SHAs
+      # and nothing in the changed workspaces' closure drifted since the
+      # tested bases. Every lookup failure leaves static checks running.
+      - name: Evaluate merge queue static overlap
+        id: queue_overlap
+        if: github.event_name == 'merge_group' && (vars.CI_FAST_GATE == 'enforce' || vars.CI_FAST_GATE == 'packed')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
+          TYPECHECK_GROUPS: ${{ steps.affected.outputs.typecheck_groups }}
+          LINT_GROUPS: ${{ steps.affected.outputs.lint_groups }}
+        run: |
+          set -uo pipefail
+          res=$(node scripts/ci/queue-overlap.mjs) || res=''
+          deferred=$(jq -r 'if .deferred == true and .decision == "disjoint" then "true" else "false" end' <<< "$res" 2>/dev/null) || deferred='false'
+          echo "static_deferred=${deferred}" >> "$GITHUB_OUTPUT"
+
       - name: Read pull request labels
         id: pr_labels
         if: github.event_name == 'pull_request'
@@ -666,6 +685,7 @@ jobs:
           scripts/ci/trpc-program-probe.test.mjs
           scripts/ci/pnpm-seed.test.mjs
           scripts/ci/pnpm-seed-consumer.test.mjs
+          scripts/ci/queue-overlap.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
@@ -819,7 +839,7 @@ jobs:
   # built tree stays in the job; nothing is uploaded or downloaded.
   trpc-checks:
     needs: changes
-    if: contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc')
+    if: needs.changes.outputs.static_deferred != 'true' && (contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') || contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc'))
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:
@@ -1122,7 +1142,7 @@ jobs:
   # `changes` alone, so they start as soon as the group lists exist.
   typecheck-groups:
     needs: changes
-    if: needs.changes.outputs.typecheck_groups_non_trpc != '[]'
+    if: needs.changes.outputs.static_deferred != 'true' && needs.changes.outputs.typecheck_groups_non_trpc != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -1296,17 +1316,30 @@ jobs:
       - name: Check typecheck results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          STATIC_DEFERRED: ${{ needs.changes.outputs.static_deferred }}
+          GROUPS_RESULT: ${{ needs.typecheck-groups.result }}
+          GROUPS_SELECTED: ${{ needs.changes.outputs.typecheck_groups_non_trpc != '[]' }}
+          TRPC_RESULT: ${{ needs.trpc-checks.result }}
+          TRPC_SELECTED: ${{ contains(fromJSON(needs.changes.outputs.typecheck_groups), 'trpc') }}
         run: |
           echo "$RESULTS"
+          case "$STATIC_DEFERRED" in
+            true | false) ;;
+            *) exit 1 ;;
+          esac
           if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
             exit 1
+          fi
+          if [ "$STATIC_DEFERRED" != "true" ]; then
+            if [ "$GROUPS_SELECTED" = "true" ] && [ "$GROUPS_RESULT" != "success" ]; then exit 1; fi
+            if [ "$TRPC_SELECTED" = "true" ] && [ "$TRPC_RESULT" != "success" ]; then exit 1; fi
           fi
 
   # The lint rows that read no trpc-declarations artifact. They need `changes`
   # alone, so they start as soon as the group lists exist.
   lint-groups:
     needs: changes
-    if: needs.changes.outputs.lint_groups_non_trpc != '[]'
+    if: needs.changes.outputs.static_deferred != 'true' && needs.changes.outputs.lint_groups_non_trpc != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -1463,19 +1496,34 @@ jobs:
       - name: Check lint results
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          STATIC_DEFERRED: ${{ needs.changes.outputs.static_deferred }}
+          GROUPS_RESULT: ${{ needs.lint-groups.result }}
+          GROUPS_SELECTED: ${{ needs.changes.outputs.lint_groups_non_trpc != '[]' }}
+          TRPC_RESULT: ${{ needs.trpc-checks.result }}
+          TRPC_SELECTED: ${{ contains(fromJSON(needs.changes.outputs.lint_groups), 'trpc') }}
         run: |
           echo "$RESULTS"
+          case "$STATIC_DEFERRED" in
+            true | false) ;;
+            *) exit 1 ;;
+          esac
           if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
             exit 1
+          fi
+          if [ "$STATIC_DEFERRED" != "true" ]; then
+            if [ "$GROUPS_SELECTED" = "true" ] && [ "$GROUPS_RESULT" != "success" ]; then exit 1; fi
+            if [ "$TRPC_SELECTED" = "true" ] && [ "$TRPC_RESULT" != "success" ]; then exit 1; fi
           fi
 
   # Required check: the repo-wide formatter gate runs on every pull request,
   # merge-queue entry and main push (extension-ci.yml and kilo-app-ci.yml add
-  # no formatter job of their own). It reads no selection, so it has no `needs`
-  # and starts with the run at the same time as `changes`. On kwf-spot warm VMs
+  # no formatter job of their own). It needs `changes` only for the merge-queue
+  # static deferral decision. On kwf-spot warm VMs
   # a host-cached oxfmt binary, keyed by the exact root oxfmt version and
   # OS/arch, runs the check without mounting the pnpm store or installing.
   format-check:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.static_deferred != 'true') }}
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 15
     steps:

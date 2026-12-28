@@ -59,6 +59,7 @@ export const wiringSuites = [
   'scripts/ci/trpc-program-probe.test.mjs',
   'scripts/ci/pnpm-seed.test.mjs',
   'scripts/ci/pnpm-seed-consumer.test.mjs',
+  'scripts/ci/queue-overlap.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

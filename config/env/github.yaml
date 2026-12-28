@@ -71,6 +71,11 @@ vars:
     production: '1'
     targets:
       - github:repo
+  CI_FAST_GATE:
+    description: Fast merge-queue gate mode ('off' disables; 'enforce' defers proven non-overlapping static checks in merge_group runs; 'packed' is reserved for packed queue execution and behaves as 'enforce' for static deferral).
+    production: 'off'
+    targets:
+      - github:repo
   CLOUD_AGENT_RUNTIME_ACCOUNT_ID:
     description: Cloudflare account ID hosting the Cloud Agent runtime bucket.
     production: e115e769bcdd4c3d66af59d3332cb394

@@ -276,11 +276,11 @@ in the incident.
 ### 3a. `NEXTAUTH_SECRET` (legacy HS256 credentials)
 
 Blast radius: legacy cookies, API tokens and assertions that still use this shared secret.
-Rotation invalidates those signatures and can require affected users to sign in again. It does
-not revoke UTS access tokens, STS service tokens or their signing keys. Use 1b or 1a respectively
-for a compromised asymmetric signer. Keep any deployed Worker fallback copies in sync with the
-STS bundle during rotation; do not roll back to the compromised value.
-That is expected and acceptable during a compromise.
+Rotation invalidates those signatures and can require affected users to sign in again.
+That is expected and acceptable during a compromise. Rotation does not revoke UTS access tokens,
+STS service tokens or their signing keys. Use 1b or 1a respectively for a compromised asymmetric
+signer. Keep any deployed Worker fallback copies in sync with the STS bundle during rotation;
+do not roll back to the compromised value.
 
 1. Rotate through the approved Infisical EU workflow. The value is generated into a pipe, never
    printed, and never placed on a command line. The project, environment and path are explicit:

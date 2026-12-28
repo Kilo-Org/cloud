@@ -1,7 +1,7 @@
 import { type Context, Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { AppEnv } from '../types';
-import { readNextAuthSecret } from '../secrets';
+import { readRequestSigner } from '../secrets';
 import {
   KILOCLAW_AUTH_COOKIE,
   KILOCLAW_AUTH_COOKIE_MAX_AGE,
@@ -340,6 +340,7 @@ function dbErrorSummary(error: unknown): { name: string; code?: string } {
  */
 async function redeemCodeAndSetCookie(
   c: Context<AppEnv>,
+  secret: string | undefined,
   code: string,
   userId: string,
   instanceId?: string
@@ -350,7 +351,6 @@ async function redeemCodeAndSetCookie(
     return { error: 'Server configuration error.', status: 500 };
   }
 
-  const secret = await readNextAuthSecret(c.env);
   if (!secret) {
     console.error('[access-gateway] NEXTAUTH_SECRET not configured');
     return { error: 'Server configuration error.', status: 500 };
@@ -458,7 +458,8 @@ accessGatewayRoutes.get('/kilo-access-gateway', async c => {
   const instanceId = c.req.query('instanceId') || undefined;
 
   // If the user already has a valid cookie, derive the gateway token and redirect
-  const secret = await readNextAuthSecret(c.env);
+  const secret = await readRequestSigner(c.env);
+  if (secret instanceof Response) return secret;
   if (secret) {
     const cookie = getCookie(c, KILOCLAW_AUTH_COOKIE);
     if (await hasValidCookie(cookie, userId, secret, c.env.WORKER_ENV)) {
@@ -503,7 +504,7 @@ accessGatewayRoutes.get('/kilo-access-gateway', async c => {
   // This lets the dashboard embed the code in the Open link so users skip manual entry.
   const authCode = c.req.query('auth_code')?.trim().toUpperCase();
   if (authCode) {
-    const result = await redeemCodeAndSetCookie(c, authCode, userId, instanceId);
+    const result = await redeemCodeAndSetCookie(c, secret, authCode, userId, instanceId);
     if ('redirectUrl' in result) {
       return c.html(renderLoadingPage(result.redirectUrl));
     }
@@ -530,7 +531,9 @@ accessGatewayRoutes.post('/kilo-access-gateway', async c => {
     );
   }
 
-  const result = await redeemCodeAndSetCookie(c, code, userId, instanceId);
+  const secret = await readRequestSigner(c.env);
+  if (secret instanceof Response) return secret;
+  const result = await redeemCodeAndSetCookie(c, secret, code, userId, instanceId);
   if ('redirectUrl' in result) {
     return c.html(renderLoadingPage(result.redirectUrl));
   }

@@ -13,6 +13,17 @@ export async function readNextAuthSecret(env: KiloClawEnv): Promise<string | und
   return values.NEXTAUTH_SECRET ?? env.NEXTAUTH_SECRET;
 }
 
+export async function readRequestSigner(env: KiloClawEnv): Promise<string | undefined | Response> {
+  try {
+    return await readNextAuthSecret(env);
+  } catch {
+    return Response.json(
+      { error: 'Signer is temporarily unavailable' },
+      { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '5' } }
+    );
+  }
+}
+
 /**
  * Every provider credential this Worker reads. KiloClaw stays frozen on the wire: it reads each
  * one from its own deployed Worker secret, and no STS policy grants them.

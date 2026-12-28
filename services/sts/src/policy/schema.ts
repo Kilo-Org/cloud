@@ -166,7 +166,11 @@ export const GithubIdentitySchema = z.strictObject({
   repositoryId: NumericIdSchema,
   repositoryOwnerId: NumericIdSchema,
   environment: GithubEnvironmentSchema.optional(),
-  runnerEnvironments: z.array(z.enum(['github-hosted', 'self-hosted'])).min(1).max(2).optional(),
+  runnerEnvironments: z
+    .array(z.enum(['github-hosted', 'self-hosted']))
+    .min(1)
+    .max(2)
+    .optional(),
   refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
   jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
   events: GithubEventListSchema,

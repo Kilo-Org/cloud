@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { type Href, useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -36,6 +37,7 @@ import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refr
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { selectInvoiceErrorVariant } from '@/lib/organization-invoice-error-variant';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
 
@@ -55,7 +57,10 @@ const STATUS_BADGE_TEXT_CLASS = {
   canceled: 'text-muted-foreground',
 } satisfies Record<CodingPlanDisplayStatus, string>;
 
-function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubscription }>) {
+function CodingPlanRow({
+  subscription,
+  onPress,
+}: Readonly<{ subscription: CodingPlanSubscription; onPress?: () => void }>) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const status = getCodingPlanDisplayStatus(subscription);
@@ -77,7 +82,11 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
   const title = `${subscription.providerName} ${subscription.planName}`;
 
   return (
-    <RowFrame icon={Code}>
+    <RowFrame
+      icon={Code}
+      onPress={onPress}
+      trailing={onPress === undefined ? undefined : { kind: 'chevron' }}
+    >
       <View className="gap-1">
         <Text
           numberOfLines={2}
@@ -118,6 +127,7 @@ type CodingPlansListViewProps = Readonly<{
   onRetry: () => void;
   refreshing: boolean;
   onRefresh: () => void;
+  onSelectSubscription?: (subscriptionId: string) => void;
 }>;
 
 /**
@@ -136,9 +146,16 @@ export function CodingPlansListView({
   onRetry,
   refreshing,
   onRefresh,
+  onSelectSubscription,
 }: CodingPlansListViewProps) {
   const { t } = useTranslation();
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
+  const rowPress = (subscriptionId: string) =>
+    onSelectSubscription === undefined
+      ? undefined
+      : () => {
+          onSelectSubscription(subscriptionId);
+        };
   const staleNotice =
     (state.kind === 'empty' || state.kind === 'rows') && state.stale ? (
       <View className="flex-row items-center justify-between gap-3">
@@ -227,7 +244,11 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionLive')}>
               <RowGroup leadingTile>
                 {state.live.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onPress={rowPress(subscription.id)}
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -236,7 +257,11 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionEnded')}>
               <RowGroup leadingTile>
                 {state.ended.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onPress={rowPress(subscription.id)}
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -262,6 +287,7 @@ export function CodingPlansListView({
 export function CodingPlansScreen() {
   const { t } = useTranslation();
   const trpc = useTRPC();
+  const router = useRouter();
   const query = useQuery(trpc.codingPlans.listSubscriptions.queryOptions());
   const committedConnectivity = useCommittedConnectivityStatus();
   const [refreshing, onRefresh] = useManualRefresh(query.refetch, t('common.couldNotRefresh'));
@@ -289,6 +315,11 @@ export function CodingPlansScreen() {
       }}
       refreshing={refreshing}
       onRefresh={onRefresh}
+      onSelectSubscription={subscriptionId => {
+        router.push(
+          `/(app)/(tabs)/(3_profile)/coding-plans/${encodeRouteSegment(subscriptionId)}` as Href
+        );
+      }}
     />
   );
 }

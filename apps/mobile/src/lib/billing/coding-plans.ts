@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Coding Plan list, detail, quota, routing, and billing helpers share one pure module. */
 import {
   type CodingPlanBillingDateKind,
   type CodingPlanSubscriptionDisplayStatus,
@@ -7,6 +8,7 @@ import {
 } from '@kilocode/app-shared/commerce';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { formatNumber } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
 
 /** One owned Coding Plan subscription as returned by `codingPlans.listSubscriptions`. */
@@ -153,4 +155,206 @@ export function deriveCodingPlansListState({
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };
+}
+
+type CodingPlanUsage = inferRouterOutputs<MobileRouter>['codingPlans']['getUsage'];
+export type CodingPlanQuotaWindow = CodingPlanUsage['subscription']['windows'][number];
+
+type CodingPlanBillingHistory =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getBillingHistory'];
+type CodingPlanBillingHistoryWireEntry = CodingPlanBillingHistory['entries'][number];
+type CodingPlanBillingHistoryEntry = Extract<
+  CodingPlanBillingHistoryWireEntry,
+  { kind: 'credits' }
+>;
+type CodingPlanBillingHistoryPage = Readonly<{
+  entries: readonly CodingPlanBillingHistoryWireEntry[];
+  hasMore: boolean;
+  cursor: string | null;
+}>;
+
+const LOW_REMAINING_PERCENT_THRESHOLD = 10;
+
+const QUOTA_PERIOD_LABEL_KEYS = {
+  hour: 'codingPlans.quotaPeriodHour',
+  day: 'codingPlans.quotaPeriodDay',
+  week: 'codingPlans.quotaPeriodWeek',
+  month: 'codingPlans.quotaPeriodMonth',
+} as const satisfies Record<CodingPlanQuotaWindow['period']['unit'], string>;
+
+export function codingPlanQuotaPeriodLabelKey(
+  unit: CodingPlanQuotaWindow['period']['unit']
+): (typeof QUOTA_PERIOD_LABEL_KEYS)[CodingPlanQuotaWindow['period']['unit']] {
+  return QUOTA_PERIOD_LABEL_KEYS[unit];
+}
+
+export function formatCodingPlanRemainingPercent(remainingPercent: number, locale: string): string {
+  return `${formatNumber(remainingPercent, locale, { maximumFractionDigits: 2 })}%`;
+}
+
+export function getCodingPlanQuotaDepletion(remainingPercent: number): number {
+  return Math.min(100, Math.max(0, 100 - remainingPercent));
+}
+
+export function isCodingPlanQuotaLow(remainingPercent: number): boolean {
+  return remainingPercent <= LOW_REMAINING_PERCENT_THRESHOLD;
+}
+
+const CODING_PLAN_BILLING_PREFIX = 'Coding plan: ';
+
+/**
+ * Split a fallback billing description into the plan it charged so the row can
+ * use the reader's language around the proper-noun plan name. Descriptions
+ * without the generated prefix stay as recorded.
+ */
+export function parseCodingPlanBillingEntryDescription(
+  description: string
+):
+  | { readonly kind: 'coding-plan'; readonly plan: string }
+  | { readonly kind: 'text'; readonly text: string } {
+  if (!description.startsWith(CODING_PLAN_BILLING_PREFIX)) {
+    return { kind: 'text', text: description };
+  }
+  const plan = description.slice(CODING_PLAN_BILLING_PREFIX.length).trim();
+  return plan.length === 0 ? { kind: 'text', text: description } : { kind: 'coding-plan', plan };
+}
+
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'error' }
+  | {
+      readonly kind: 'happy';
+      readonly subscription: CodingPlanSubscription;
+      readonly stale: boolean;
+    };
+
+export function deriveCodingPlanDetailState({
+  subscriptionId,
+  isPending,
+  isError,
+  data,
+}: Readonly<{
+  subscriptionId: string | null;
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanSubscription | undefined;
+}>): CodingPlanDetailState {
+  if (subscriptionId === null) {
+    return { kind: 'empty' };
+  }
+  if (data !== undefined) {
+    return { kind: 'happy', subscription: data, stale: isError };
+  }
+  return isPending ? { kind: 'loading' } : { kind: 'error' };
+}
+
+export type CodingPlanQuotaState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'error' }
+  | {
+      readonly kind: 'happy';
+      readonly windows: readonly CodingPlanQuotaWindow[];
+      readonly stale: boolean;
+    };
+
+export function deriveCodingPlanQuotaState({
+  canQueryUsage,
+  isPending,
+  isError,
+  data,
+}: Readonly<{
+  canQueryUsage: boolean;
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanUsage | undefined;
+}>): CodingPlanQuotaState {
+  if (!canQueryUsage) {
+    return { kind: 'empty' };
+  }
+  if (data !== undefined) {
+    const windows = data.subscription.windows;
+    return windows.length === 0 ? { kind: 'empty' } : { kind: 'happy', windows, stale: isError };
+  }
+  return isPending ? { kind: 'loading' } : { kind: 'error' };
+}
+
+export type CodingPlanApiKeyRouting =
+  | {
+      readonly kind: 'managed';
+      readonly setupKey: 'codingPlans.apiKeyInstalled';
+      readonly routeLabel: string;
+    }
+  | {
+      readonly kind: 'unmanaged';
+      readonly setupKey: 'codingPlans.apiKeyNotInstalled';
+      readonly routingKey: 'codingPlans.routingNotConfigured';
+    };
+
+export function getCodingPlanApiKeyRouting(
+  subscription: Pick<CodingPlanSubscription, 'hasInstalledByokKey' | 'routeLabel'>
+): CodingPlanApiKeyRouting {
+  return subscription.hasInstalledByokKey
+    ? {
+        kind: 'managed',
+        setupKey: 'codingPlans.apiKeyInstalled',
+        routeLabel: subscription.routeLabel,
+      }
+    : {
+        kind: 'unmanaged',
+        setupKey: 'codingPlans.apiKeyNotInstalled',
+        routingKey: 'codingPlans.routingNotConfigured',
+      };
+}
+
+export type CodingPlanBillingHistoryState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty'; readonly stale: boolean }
+  | {
+      readonly kind: 'rows';
+      readonly entries: readonly CodingPlanBillingHistoryEntry[];
+      readonly hasMore: boolean;
+      readonly stale: boolean;
+    };
+
+function mergeCodingPlanBillingHistoryPages(
+  pages: readonly CodingPlanBillingHistoryPage[]
+): CodingPlanBillingHistoryEntry[] {
+  const seen = new Set<string>();
+  const entries: CodingPlanBillingHistoryEntry[] = [];
+  for (const page of pages) {
+    for (const entry of page.entries) {
+      if (entry.kind === 'credits' && !seen.has(entry.id)) {
+        seen.add(entry.id);
+        entries.push(entry);
+      }
+    }
+  }
+  return entries;
+}
+
+export function deriveCodingPlanBillingHistoryState({
+  isPending,
+  isError,
+  pages,
+  hasMore,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  pages: readonly CodingPlanBillingHistoryPage[] | undefined;
+  hasMore: boolean;
+}>): CodingPlanBillingHistoryState {
+  if (isPending && pages === undefined) {
+    return { kind: 'loading' };
+  }
+  if (pages === undefined) {
+    return { kind: 'error' };
+  }
+  const entries = mergeCodingPlanBillingHistoryPages(pages);
+  if (entries.length === 0) {
+    return { kind: 'empty', stale: isError };
+  }
+  return { kind: 'rows', entries, hasMore, stale: isError };
 }

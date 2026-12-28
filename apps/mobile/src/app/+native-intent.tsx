@@ -337,6 +337,10 @@ export function redirectSystemPath({
       }
       return `/(auth)/child-session-callback-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Coding Plan detail states (`kiloapp:///dev/coding-plan-detail-fixture/<state>`).
+    const m = /dev\/coding-plan-detail-fixture\/(happy|low-quota|empty|loading|error)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (m) return `/(auth)/coding-plan-detail-fixture?state=${m[1]}`;
     // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
     // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
     const codingPlansFixture =

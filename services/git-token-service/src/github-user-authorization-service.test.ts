@@ -6,6 +6,7 @@ import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import {
   kilocode_users,
   oauth_refresh_exchange_leases,
+  user_github_app_tokens,
   user_github_forge_grants,
 } from '@kilocode/db/schema';
 
@@ -71,6 +72,17 @@ vi.mock('@kilocode/db/client', () => ({
       select: (selection?: unknown) => ({
         from: (table: unknown) => {
           let joinedTable: unknown;
+          const selectTokenRows = () => {
+            if (database.selectSequence && database.selectSequence.length > 0) {
+              return [database.selectSequence.shift()].filter(Boolean) as Array<
+                Record<string, unknown>
+              >;
+            }
+            if (database.deleted && !database.deleteWinsRace) {
+              return [database.rowAfterDelete].filter(Boolean) as Array<Record<string, unknown>>;
+            }
+            return [database.rows[0]].filter(Boolean) as Array<Record<string, unknown>>;
+          };
           const selectRows = () => {
             if (
               database.accountBlocked &&
@@ -79,20 +91,22 @@ vi.mock('@kilocode/db/client', () => ({
             ) {
               return [];
             }
-            let rows: Array<Record<string, unknown>>;
             if (table === kilocode_users) {
-              rows = [{ blockedReason: null, deletionRequestedAt: null }];
-            } else if (table === user_github_forge_grants) {
+              const row: Record<string, unknown> = {
+                blockedReason: null,
+                deletionRequestedAt: null,
+              };
+              if (joinedTable === user_github_app_tokens && selection) {
+                row.authorization = selectTokenRows()[0] ?? null;
+              }
+              return [row];
+            }
+            let rows: Array<Record<string, unknown>>;
+            if (table === user_github_forge_grants) {
               database.forgeGrantSelects += 1;
               rows = database.grantRows;
-            } else if (database.selectSequence && database.selectSequence.length > 0) {
-              rows = [database.selectSequence.shift()].filter(Boolean) as Array<
-                Record<string, unknown>
-              >;
-            } else if (database.deleted && !database.deleteWinsRace) {
-              rows = [database.rowAfterDelete].filter(Boolean) as Array<Record<string, unknown>>;
             } else {
-              rows = [database.rows[0]].filter(Boolean) as Array<Record<string, unknown>>;
+              rows = selectTokenRows();
             }
             if (joinedTable !== user_github_forge_grants || !selection) return rows;
             const projection = selection as Record<string, { name?: string; table?: unknown }>;

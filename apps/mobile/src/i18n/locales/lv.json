@@ -3818,7 +3818,8 @@
       "ownerAuthority": "Tikai organizācijas īpašnieks var pārvaldīt īpašniekus.",
       "ownRoleChange": "Jūs nevarat mainīt savu lomu.",
       "inviteExpired": "Šis uzaicinājums ir zaudējis derīgumu.",
-      "inviteAccepted": "Šis uzaicinājums jau ir apstiprināts."
+      "inviteAccepted": "Šis uzaicinājums jau ir apstiprināts.",
+      "childTeamsSummary": "Apakškomandas: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organizācijas iestatījumi tīmeklī",
@@ -3935,6 +3936,14 @@
       "processingNeedsReview": "Apstrāde jāpārbauda",
       "retryHint": "Atkārtoti mēģina ielādēt Kilo Pass statusu.",
       "paidSeat_zero": "{{displayCount}} apmaksātu vietu"
+    },
+    "memberChildOrgs": {
+      "description": "Piešķiriet šo vecākorganizācijas dalībnieku apakškomandām.",
+      "emptyDescription": "Šai organizācijai vēl nav apakškomandu.",
+      "emptyTitle": "Nav apakškomandu",
+      "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
+      "roleInChildTeam": "{{role}} apakškomandā",
+      "title": "Apakškomandas"
     }
   },
   "authErrors": {

@@ -3693,7 +3693,8 @@
       "ownerAuthority": "組織のオーナーのみがオーナーを管理できます。",
       "ownRoleChange": "自分の役割は変更できません。",
       "inviteExpired": "この招待は有効期限が切れています。",
-      "inviteAccepted": "この招待はすでに承諾されています。"
+      "inviteAccepted": "この招待はすでに承諾されています。",
+      "childTeamsSummary": "子チーム: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Webでの組織設定",
@@ -3794,6 +3795,14 @@
       "processingBlocked": "処理がブロックされています",
       "processingNeedsReview": "処理内容の確認が必要",
       "retryHint": "Kilo Passのステータスの読み込みを再試行します。"
+    },
+    "memberChildOrgs": {
+      "description": "この親メンバーを子チームに割り当てます。",
+      "emptyDescription": "この組織にはまだ子チームがありません。",
+      "emptyTitle": "子チームはありません",
+      "permissionDenied": "子チームを管理できるのは、組織のオーナー、管理者、または請求管理者のみです。",
+      "roleInChildTeam": "子チームでの{{role}}",
+      "title": "子チーム"
     }
   },
   "feedback": {

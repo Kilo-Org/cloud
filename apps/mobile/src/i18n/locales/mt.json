@@ -3954,7 +3954,8 @@
       "ownerAuthority": "Biss min huwa sid tal-organizzazzjoni jista' jamministra lis-sidien.",
       "ownRoleChange": "Ma tistax tibdel ir-rwol tiegħek.",
       "inviteExpired": "Din l-istedina skadiet.",
-      "inviteAccepted": "Din l-istedina diġà ġiet aċċettata."
+      "inviteAccepted": "Din l-istedina diġà ġiet aċċettata.",
+      "childTeamsSummary": "Timijiet sekondarji: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Issettjar tal-organizzazzjoni fuq il-web",
@@ -4075,6 +4076,14 @@
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
       "paidSeat_many": "{{displayCount}}-il post imħallas"
+    },
+    "memberChildOrgs": {
+      "description": "Assenja dan il-membru prinċipali lit-timijiet sekondarji.",
+      "emptyDescription": "Din l-organizzazzjoni għad m'għandhiex timijiet sekondarji.",
+      "emptyTitle": "L-ebda tim sekondarju",
+      "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
+      "roleInChildTeam": "{{role}} f'tim sekondarju",
+      "title": "Timijiet sekondarji"
     }
   },
   "authErrors": {

@@ -3750,7 +3750,8 @@
       "ownerAuthority": "Só un propietario da organización pode xestionar os propietarios.",
       "ownRoleChange": "Non podes cambiar o teu propio rol.",
       "inviteExpired": "Esta invitación caducou.",
-      "inviteAccepted": "Esta invitación xa foi aceptada."
+      "inviteAccepted": "Esta invitación xa foi aceptada.",
+      "childTeamsSummary": "Equipos fillos: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Configuración da organización na web",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "Procesamento bloqueado",
       "processingNeedsReview": "Cómpre revisar o procesamento",
       "retryHint": "Volve tentar cargar o estado de Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Asigna este membro pai aos equipos fillos.",
+      "emptyDescription": "Esta organización aínda non ten equipos fillos.",
+      "emptyTitle": "Non hai equipos fillos",
+      "permissionDenied": "Só un propietario, administrador ou xestor de facturación dunha organización pode xestionar equipos fillos.",
+      "roleInChildTeam": "{{role}} no equipo fillo",
+      "title": "Equipos fillos"
     }
   },
   "authErrors": {

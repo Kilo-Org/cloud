@@ -620,7 +620,20 @@ jobs:
           BASE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          inputs=(services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts)
           emit() {
+            # Every write, including a full rebuild, must still match main.
+            if [[ "$2" == true && ( "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ) ]]; then
+              git fetch --no-tags --filter=blob:none origin main || exit 1
+              for input in "${inputs[@]}"; do
+                latest=$(git rev-parse --verify "FETCH_HEAD:$input") || exit 1
+                current=$(git rev-parse --verify "HEAD:$input") || exit 1
+                if [[ "$latest" != "$current" ]]; then
+                  set -- "Index input $input has changed on main; skipping stale upsert." false
+                  break
+                fi
+              done
+            fi
             echo "::notice::$1"
             echo "needs_upsert=$2" >> "$GITHUB_OUTPUT"
             exit 0
@@ -634,22 +647,26 @@ jobs:
             runs=$(gh api "$api/workflows/kilo-mcp-catalog.yml/runs?event=push&branch=main&per_page=30" |
               jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] |
                 select(.event == "push" and .head_branch == "main" and .head_repository.full_name == $repo) |
-                .id')
+                [.id, .head_sha] | @tsv')
+            if ! grep -Fxq -- "$GITHUB_RUN_ID"$'\t'"$GITHUB_SHA" <<< "$runs"; then
+              emit "Run outside the 30-push receipt window; skipping upsert." false
+            fi
             # Rechecks under the writer lock use the latest actual write, not
             # the enclosing job's cleanup result or just its last attempt.
             # Truncation, a tie, or a partial last write forces a full rebuild.
             base=$(
-              for id in $runs; do
-                gh api "$api/runs/$id/jobs?filter=all&per_page=100" |
-                  jq -c '
-                    if .total_count != (.jobs | length) then {}
-                    else .jobs[] | select(.name == "catalog Vectorize index (main)") |
-                      .head_sha as $sha | .steps[]? |
+              while read -r id sha; do
+                gh api "$api/runs/$id/jobs?filter=all&per_page=100" --paginate |
+                  jq -sc --arg sha "$sha" '
+                    [.[].jobs[]] as $jobs |
+                    if length == 0 or any(.[]; .total_count != ($jobs | length)) then {}
+                    else $jobs[] | select(.name == "catalog Vectorize index (main)") |
+                      .steps[]? |
                       select(.name == "Upsert Vectorize index and prune removed procedures" and
                         .conclusion != "skipped" and (.started_at != null or .conclusion != null)) |
                       {sha: $sha, at: .completed_at, outcome: .conclusion}
                     end' || exit 1
-              done | jq -sr '
+              done <<< "$runs" | jq -sr '
                 if any(.[]; .at == null) then empty
                 else group_by(.at) | last | select(length == 1) | .[0] |
                   select(.outcome == "success") | .sha // empty
@@ -675,21 +692,22 @@ jobs:
             git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
               || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
           fi
-          inputs=(services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts)
           if ! changed="$(git diff --name-only "$base" HEAD -- "${inputs[@]}")"; then
             emit "Could not diff index inputs against $base; failing closed and upserting the catalog index." true
           fi
           if [ -z "$changed" ]; then
             emit "Index inputs unchanged since $base; skipping STS mint and Vectorize upsert." false
           fi
-          if git fetch --no-tags --filter=blob:none origin main > /dev/null 2>&1; then
-            latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
-            current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
-            if [ "$latest" != "$current" ]; then
-              emit "main moved past this run's services/kilo-mcp/catalog.json; skipping STS mint and stale Vectorize upsert because the newer push owns the latest catalog." false
+          if [[ "$CI_DEPLOY_GATE" != enforce && "$CI_DEPLOY_GATE" != hold ]]; then
+            if git fetch --no-tags --filter=blob:none origin main > /dev/null 2>&1; then
+              latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
+              current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
+              if [ "$latest" != "$current" ]; then
+                emit "main moved past this run's services/kilo-mcp/catalog.json; skipping STS mint and stale Vectorize upsert because the newer push owns the latest catalog." false
+              fi
+            else
+              echo "::warning::Could not fetch main for the stale-catalog check; failing closed and upserting."
             fi
-          else
-            echo "::warning::Could not fetch main for the stale-catalog check; failing closed and upserting."
           fi
           emit "Index inputs changed and the catalog is latest on main; upserting the catalog index." true
 

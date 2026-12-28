@@ -1631,11 +1631,16 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       git('commit', '-qm', body);
       return git('rev-parse', 'HEAD');
     };
+    for(const dir of ['scripts','src'])mkdirSync(join(repo,'services/kilo-mcp',dir));
+    const inputs=['services/kilo-mcp/catalog.json','services/kilo-mcp/scripts/embed-catalog.ts','services/kilo-mcp/src/embedding.ts'];
+    for (const input of inputs.slice(1)) commit(input,'unchanged');
     const base = commit('services/kilo-mcp/catalog.json', 'before');
     const x = commit('services/kilo-mcp/catalog.json', 'after');
     const y = commit('unrelated', 'red');
     const z = commit('unrelated', 'fixed');
-    const check = (step, history, mode = 'enforce') => {
+    const check = (step, history, mode = 'enforce', currentRun = true) => {
+      const head=git('rev-parse','HEAD');
+      if(currentRun) history=[[head],...history];
       const runs = history.map(([head_sha], id) => ({
         id,
         event: 'push',
@@ -1647,7 +1652,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
         total_count: attempts.length + (attempts.includes('truncated') ? 1 : 0),
         jobs: attempts.map((result, attempt) => {
           const outcome =
-            result === 'truncated' ? 'skipped' : result === 'cleanup-failure' ? 'success' : result;
+            result === 'running' ? null : result === 'truncated' ? 'skipped' : result === 'cleanup-failure' ? 'success' : result;
           const at = new Date(100000 - i * 1000 + attempt * 100).toISOString();
           return {
             head_sha,
@@ -1658,7 +1663,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
                 name: 'Upsert Vectorize index and prune removed procedures',
                 conclusion: outcome,
                 started_at: at,
-                completed_at: at,
+                completed_at: result==='running'?null:at,
               },
             ],
           };
@@ -1673,8 +1678,13 @@ test('the first green unrelated push repairs a held catalog once, including a ne
         gh(){
           [[ "$CI_DEPLOY_GATE" == enforce ]] || return 9
           case "$2" in
-            */workflows/kilo-mcp-catalog.yml/runs*) echo "$RUNS";;
-            */runs/*/jobs*filter=all*) local id=\${2#*/runs/}; jq -c ".[\${id%%/*}]" <<< "$RECEIPTS";;
+            */workflows/kilo-mcp-catalog.yml/runs*per_page=30) echo "$RUNS";;
+            */runs/*/jobs*filter=all*)
+              local id=\${2#*/runs/}
+              jq -c --argjson id "\${id%%/*}" --arg option "\${3:-}" '.[$id] |
+                if (.jobs | length) <= 1 then .
+                elif $option == "--paginate" then (.jobs[] as $job | .jobs = [$job])
+                else .jobs = [.jobs[0]] end' <<< "$RECEIPTS";;
             *) return 8;;
           esac
         }
@@ -1686,6 +1696,8 @@ test('the first green unrelated push repairs a held catalog once, including a ne
           env: {
             ...env,
             BASE_SHA: y,
+            GITHUB_SHA:head,
+            GITHUB_RUN_ID:currentRun?'0':'9999',
             CI_DEPLOY_GATE: mode,
             RUNS: JSON.stringify({ workflow_runs: runs }),
             RECEIPTS: JSON.stringify(receipts),
@@ -1709,17 +1721,20 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     }
     assert.equal(check(before, []), 'needs_upsert=true');
     assert.equal(check(locked, [], 'shadow'), 'needs_upsert=false');
+    assert.equal(check(locked,[[base,'success']],'enforce',false),'needs_upsert=false');
+    assert.equal(check(locked,[[z,'skipped','success']]),'needs_upsert=false');
     const revert = commit('services/kilo-mcp/catalog.json', 'before');
     for (const writes of [
       [x, 'cleanup-failure'],
       [x, 'success', 'skipped'],
       [x, 'failure'],
       [x, 'cancelled'],
+      [x, 'running'],
     ]) {
       const history = [writes, [base, 'success']];
       assert.equal(check(before, history), 'needs_upsert=true');
       assert.equal(check(locked, history), 'needs_upsert=true');
-      assert.equal(check(locked, [[revert, 'success'], ...history]), 'needs_upsert=false');
+      assert.equal(check(locked, [[revert, 'success'], ...history]), writes[1]==='running'?'needs_upsert=true':'needs_upsert=false');
     }
     assert.equal(
       check(locked, [
@@ -1728,13 +1743,18 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       ]),
       'needs_upsert=true'
     );
-    assert.equal(
-      check(locked, [
-        [x, 'skipped'],
-        [base, 'success'],
-      ]),
-      'needs_upsert=false'
-    );
+    assert.equal(check(locked,[[x,'skipped'],[base,'success']]),'needs_upsert=false');
+    for(const input of inputs){
+      const old=git('rev-parse','HEAD');
+      commit(input,'changed');
+      git('switch','--detach','-q',old);
+      assert.equal(check(locked,[]),'needs_upsert=false',input);
+      assert.equal(check(locked,[[x,'success']]),'needs_upsert=false',input);
+      git('switch','-q','main');
+    }
+    git('remote','remove','origin');
+    assert.throws(()=>check(locked,[]),/Command failed/);
+    assert.equal(readFileSync(env.GITHUB_OUTPUT,'utf8'),'');
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }

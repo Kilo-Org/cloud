@@ -1216,7 +1216,7 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
       steps.slice(start, end).map(step => step.name),
       [
         'Classify deploy gate mode',
-        ...(job === production.jobs['db-gate'] ? ['Check reader destination'] : []),
+        ...(!manual ? ['Check reader destination'] : []),
         'Checkout trusted deploy gate reader',
         ...(manual ? ['Select CI-green commit'] : []),
       ]
@@ -1527,12 +1527,12 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       assert.equal(result.status, 0, result.stderr);
       verifyRuntimeSourceCheckout(source, cwd);
     }
-    const db = production.jobs['db-gate'];
-    const dbPairs = gatePairs(db);
-    const envFile = join(cwd, '.git/db-env');
+    for (const job of [production.jobs['db-gate'],production.jobs['deploy-github-app-relay']]) {
+    const envFile = join(cwd, '.git/reader-env');
+    writeFileSync(envFile,'');
     const tools = {};
-    for (const [index, pair] of dbPairs.entries()) {
-      const guard = db.steps[pair.checkoutIndex - 1];
+    for (const [index, pair] of gatePairs(job).entries()) {
+      const guard = job.steps[pair.checkoutIndex - 1];
       assert.equal(guard.name, 'Check reader destination');
       assert.equal(guard.if, DEPLOY_GATE_NONLEGACY_IF);
       assert.equal(guard['continue-on-error'], undefined);
@@ -1576,6 +1576,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       const isolated = execute('0', { ...pinned, PATH: '/nonexistent' });
       assert.equal(isolated.result.status, 0, isolated.result.stderr);
       verifyRuntimeSourceCheckout(source, cwd);
+    }
     }
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
@@ -1983,7 +1984,7 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.ok(
               [
                 'Classify deploy gate mode',
-                ...(key === 'deploy-production/db-gate' ? ['Check reader destination'] : []),
+                ...(['deploy-production/db-gate','deploy-production/deploy-github-app-relay'].includes(key) ? ['Check reader destination'] : []),
                 'Verify main branch',
                 'Authorize pinned deployment operator',
                 'Authorize manual deployment operator',
@@ -8850,6 +8851,11 @@ test('deploy-github-app-relay deploys only on relay changes, keyless via WIF, be
   const installStep = relayJob.steps.find(step => step.name === 'Install relay dependencies');
   assert.ok(installStep);
   assert.match(installStep.run, /--ignore-scripts/);
+  for(const gate of ['legacy','on']){
+    const installs=relayJob.steps.filter(step=>step.run?.startsWith('pnpm install') && evaluateExpression(step.if.slice(3,-2),{steps:{deploy_gate_mode:{outputs:{gate}}}}));
+    assert.deepEqual(installs.map(step=>step.run),[gate==='legacy'?installStep.run:installStep.run+' --ignore-pnpmfile']);
+    assert.ok(relayJob.steps.indexOf(installs[0])<gatePairs(relayJob)[1].checkoutIndex);
+  }
 
   const deployStep = relayJob.steps.find(step => step.name === 'Deploy GitHub App relay');
   assert.ok(deployStep);

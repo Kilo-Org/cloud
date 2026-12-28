@@ -11,8 +11,15 @@ import {
   isKeylessAttestationType,
 } from '@kilocode/uts-contracts';
 import {
+  EMAIL_CODE_OPEN_STATUSES,
+  EMAIL_SIGN_IN_METHODS,
+  EMAIL_SIGN_IN_PURPOSES,
+  SIGN_UP_METHODS,
   attestationType,
+  authMethod,
   codeAttestations,
+  emailCodePurpose,
+  emailCodeStatus,
   noticeAttemptOutcome,
   noticeDelivery,
   noticeKind,
@@ -73,6 +80,19 @@ const PERSISTED_TICKET_PURPOSES = [
   'dispatch',
   'download',
 ] as const;
+const PERSISTED_AUTH_METHODS = [
+  'oauth',
+  'sso',
+  'email_link',
+  'email_code',
+  'passkey',
+  'device_grant',
+  'native',
+  'access_code',
+  'legacy_session',
+] as const;
+const PERSISTED_EMAIL_CODE_PURPOSES = ['sign_in', 'tier_a', 'mailbox_recovery'] as const;
+const PERSISTED_EMAIL_CODE_STATUSES = ['pending', 'consumed', 'exhausted'] as const;
 
 describe('database enums derive from shared contracts', () => {
   it('keeps the attestation type enum and contract list in the persisted order', () => {
@@ -113,5 +133,23 @@ describe('database enums derive from shared contracts', () => {
   it('keeps sign_in plus the shared ticket purposes in the persisted order', () => {
     expect(UTS_TICKET_PURPOSES).toEqual(PERSISTED_TICKET_PURPOSES.slice(1));
     expect(ticketPurpose.enumValues).toEqual(PERSISTED_TICKET_PURPOSES);
+  });
+
+  it('keeps the auth method members and email code status/purpose subsets in the persisted enums', () => {
+    expect(authMethod.enumValues).toEqual(PERSISTED_AUTH_METHODS);
+    expect(SIGN_UP_METHODS).toEqual(['oauth', 'email_code', 'email_link']);
+    for (const method of SIGN_UP_METHODS) expect(PERSISTED_AUTH_METHODS).toContain(method);
+    expect(EMAIL_SIGN_IN_METHODS).toEqual(['email_code', 'email_link']);
+    for (const method of EMAIL_SIGN_IN_METHODS) expect(PERSISTED_AUTH_METHODS).toContain(method);
+
+    expect(emailCodeStatus.enumValues).toEqual(PERSISTED_EMAIL_CODE_STATUSES);
+    expect(EMAIL_CODE_OPEN_STATUSES).toEqual(['pending', 'exhausted']);
+    for (const status of EMAIL_CODE_OPEN_STATUSES)
+      expect(PERSISTED_EMAIL_CODE_STATUSES).toContain(status);
+
+    expect(emailCodePurpose.enumValues).toEqual(PERSISTED_EMAIL_CODE_PURPOSES);
+    expect(EMAIL_SIGN_IN_PURPOSES).toEqual(['sign_in', 'mailbox_recovery']);
+    for (const purpose of EMAIL_SIGN_IN_PURPOSES)
+      expect(PERSISTED_EMAIL_CODE_PURPOSES).toContain(purpose);
   });
 });

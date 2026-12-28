@@ -130,6 +130,15 @@ export const authMethod = uts.enum('auth_method', [
   'access_code',
   'legacy_session',
 ]);
+export const SIGN_UP_METHODS = [
+  'oauth',
+  'email_code',
+  'email_link',
+] as const satisfies readonly (typeof authMethod.enumValues)[number][];
+export const EMAIL_SIGN_IN_METHODS = [
+  'email_code',
+  'email_link',
+] as const satisfies readonly (typeof authMethod.enumValues)[number][];
 export const botKeyStatus = uts.enum('bot_key_status', ['active', 'flagged', 'kept', 'revoked']);
 const mobileCatalogClient = firstPartyClient(KILO_MOBILE_CLIENT_ID);
 if (mobileCatalogClient?.kind !== 'public_native') {
@@ -157,6 +166,10 @@ export const emailCodePurpose = uts.enum('email_code_purpose', [
   'mailbox_recovery',
 ]);
 export const emailCodeStatus = uts.enum('email_code_status', ['pending', 'consumed', 'exhausted']);
+export const EMAIL_CODE_OPEN_STATUSES = [
+  'pending',
+  'exhausted',
+] as const satisfies readonly (typeof emailCodeStatus.enumValues)[number][];
 export const gateCheck = uts.enum('gate_check', [
   'recent_sign_in',
   'passkey',

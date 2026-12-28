@@ -41,12 +41,12 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: mockFindUserById,
 }));
 
-function request(body: unknown) {
+function request(body: unknown, headers: Record<string, string> = {}) {
   return new Request(
     'http://localhost/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh',
     {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...headers },
       body: typeof body === 'string' ? body : JSON.stringify(body),
     }
   );
@@ -116,6 +116,25 @@ describe('POST internal hosted workspace PR refresh', () => {
     expect(mockCreateCaller).toHaveBeenCalledWith(
       expect.objectContaining({ user: { id: userId, is_admin: false } })
     );
+  });
+
+  it('forwards inbound trace context to the caller context', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'vendor=value';
+
+    const response = await POST(request(validBody(), { traceparent, tracestate }));
+
+    expect(response.status).toBe(200);
+    expect(mockCreateCaller).toHaveBeenCalledTimes(1);
+    const context = mockCreateCaller.mock.calls[0]?.[0] as {
+      user: unknown;
+      headersList: Headers;
+      internalApiUse: boolean;
+    };
+    expect(context.user).toEqual({ id: userId, is_admin: false });
+    expect(context.internalApiUse).toBe(true);
+    expect(context.headersList.get('traceparent')).toBe(traceparent);
+    expect(context.headersList.get('tracestate')).toBe(tracestate);
   });
 
   it('reports no PR through one rate-limited refresh attempt', async () => {

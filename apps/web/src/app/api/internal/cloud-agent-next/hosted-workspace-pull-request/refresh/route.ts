@@ -82,7 +82,11 @@ export async function POST(request: Request) {
   if (!user) {
     return NextResponse.json({ error: 'Workspace not found' }, { status: 404 });
   }
-  const caller = createCaller({ user, headersList: new Headers(), internalApiUse: true });
+  const caller = createCaller({
+    user,
+    headersList: new Headers(request.headers),
+    internalApiUse: true,
+  });
 
   try {
     const result = await caller.cliSessionsV2.refreshAssociatedPullRequest({

@@ -29,7 +29,7 @@ interface ExistingServiceAccountRow {
   kilo_user_id: string;
 }
 
-async function main() {
+export async function main() {
   const apply = process.argv.includes('--apply');
   const appUrl = process.env.POSTGRES_URL;
   const utsUrl = process.env.UTS_POSTGRES_URL;
@@ -76,33 +76,33 @@ async function main() {
       const keyCount = Number(row.key_count);
 
       try {
-        const liveOrg = await appPool.query<{ id: string }>(
-          `SELECT id::text AS id
-           FROM organizations
-           WHERE id = $1::uuid
-             AND deleted_at IS NULL
-           LIMIT 1`,
-          [orgId]
-        );
-
-        if (!liveOrg.rows[0]) {
-          console.log(`[SKIP] org=${orgId} keys=${keyCount} (organization missing or deleted)`);
-          continue;
-        }
-
-        const existing = await appPool.query<ExistingServiceAccountRow>(
-          `SELECT id::text AS id, kilo_user_id
-           FROM organization_service_accounts
-           WHERE organization_id = $1::uuid
-             AND name = $2
-             AND status = 'active'
-             AND deleted_at IS NULL
-           ORDER BY created_at ASC
-           LIMIT 1`,
-          [orgId, DEFAULT_SERVICE_ACCOUNT_NAME]
-        );
-
         if (!apply) {
+          const liveOrg = await appPool.query<{ id: string }>(
+            `SELECT id::text AS id
+             FROM organizations
+             WHERE id = $1::uuid
+               AND deleted_at IS NULL
+             LIMIT 1`,
+            [orgId]
+          );
+
+          if (!liveOrg.rows[0]) {
+            console.log(`[SKIP] org=${orgId} keys=${keyCount} (organization missing or deleted)`);
+            continue;
+          }
+
+          const existing = await appPool.query<ExistingServiceAccountRow>(
+            `SELECT id::text AS id, kilo_user_id
+             FROM organization_service_accounts
+             WHERE organization_id = $1::uuid
+               AND name = $2
+               AND status = 'active'
+               AND deleted_at IS NULL
+             ORDER BY created_at ASC
+             LIMIT 1`,
+            [orgId, DEFAULT_SERVICE_ACCOUNT_NAME]
+          );
+
           console.log(
             `[DRY_RUN] org=${orgId} keys=${keyCount} -> ${
               existing.rows[0]
@@ -216,7 +216,7 @@ async function main() {
         }
 
         if (!botUserId) {
-          console.log(`[SKIP] org=${orgId} deleted concurrently`);
+          console.log(`[SKIP] org=${orgId} keys=${keyCount} (organization missing or deleted)`);
           continue;
         }
 
@@ -259,7 +259,9 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error('Backfill failed:', error);
-  process.exit(1);
-});
+if (typeof require === 'undefined' || require.main === module) {
+  main().catch(error => {
+    console.error('Backfill failed:', error);
+    process.exit(1);
+  });
+}

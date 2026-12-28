@@ -6795,10 +6795,10 @@ test('production migrations and the deploy gate wait for a complete-green verdic
   );
   assert.deepEqual(verdict.permissions, { contents: 'read', actions: 'read' });
   assert.match(verdict.if, /always\(\)/);
-  assert.equal(
-    verdict.steps.at(-1).run.trim().split('\n').at(-1),
-    `node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' --firewall-configured "$FIREWALL_CONFIGURED"`
-  );
+  assert.deepEqual(verdict.steps.at(-1).run.trim().split('\n'), [
+    `node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' --firewall-configured "$FIREWALL_CONFIGURED"`,
+    'echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"',
+  ]);
   assert.ok(verdict.steps.every(step => step['continue-on-error'] === undefined));
 
   assert.deepEqual(gate.needs, ['changes', 'full-tests', 'uts-migrations-gated']);
@@ -6836,11 +6836,13 @@ test('production migrations and the deploy gate wait for a complete-green verdic
       `a verdict from attempt ${attempt || 'none'} cannot migrate attempt 1`
     );
   }
-  const stale = ciJobs.changes.steps.find(
-    step => step.name === 'Refuse a stale full-mode re-run'
-  );
+  const stale = ciJobs.changes.steps.find(step => step.name === 'Refuse a stale full-mode re-run');
   assert.ok(stale, 'the changes job refuses stale re-runs');
-  assert.equal(evaluateStepCondition(stale.if, enforcing()), false, 'a first attempt is never stale');
+  assert.equal(
+    evaluateStepCondition(stale.if, enforcing()),
+    false,
+    'a first attempt is never stale'
+  );
   assert.equal(evaluateStepCondition(stale.if, enforcing({ runAttempt: '2' })), true);
   for (const run of otherRuns) {
     assert.equal(evaluateStepCondition(stale.if, gateContext({ ...run, runAttempt: '2' })), false);
@@ -6853,7 +6855,10 @@ test('production migrations and the deploy gate wait for a complete-green verdic
       git(['init', '-q', 'work'], root);
       const work = join(root, 'work');
       git(['remote', 'add', 'origin', join(root, 'origin.git')], work);
-      git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'one'], work);
+      git(
+        ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'one'],
+        work
+      );
       const old = git(['rev-parse', 'HEAD'], work).stdout.trim();
       git(['push', '-q', 'origin', 'HEAD:main'], work);
       const runStale = sha =>
@@ -6863,7 +6868,10 @@ test('production migrations and the deploy gate wait for a complete-green verdic
           env: { PATH: process.env.PATH, GITHUB_SHA: sha },
         });
       assert.equal(runStale(old).status, 0, 'a re-run of the tip still runs');
-      git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'two'], work);
+      git(
+        ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'two'],
+        work
+      );
       git(['push', '-q', 'origin', 'HEAD:main'], work);
       const refused = runStale(old);
       assert.notEqual(refused.status, 0, 'a re-run behind the tip stands down');
@@ -6883,7 +6891,10 @@ test('production migrations and the deploy gate wait for a complete-green verdic
           context.needs.changes = { result: changesResult, outputs: { force_full: 'true' } };
           context.needs['full-tests'].outputs = { attempt };
           const env = Object.fromEntries(
-            Object.entries(gate.steps[0].env).map(([key, value]) => [key, renderGha(value, context)])
+            Object.entries(gate.steps[0].env).map(([key, value]) => [
+              key,
+              renderGha(value, context),
+            ])
           );
           const { status } = spawnSync('bash', ['-e', '-c', gate.steps[0].run], {
             env: { PATH: process.env.PATH, GITHUB_RUN_ATTEMPT: '1', ...env },
@@ -6900,7 +6911,6 @@ test('production migrations and the deploy gate wait for a complete-green verdic
       }
     }
   }
-
 });
 
 test('the detector steps select exactly the full inventory in the full mode', () => {

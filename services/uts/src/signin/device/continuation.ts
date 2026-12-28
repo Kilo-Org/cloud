@@ -328,7 +328,9 @@ export function continuedReturnPath(path: string): { returnTo: string; cookies: 
   const device = deviceReturnOf(stored);
   if (device === null) return { returnTo: stored, cookies: [] };
   // A live continuation (a step-up tile kept the browser's cookie) returns to its own page.
-  if (device.continuation !== null) return { returnTo: stored, cookies: [] };
+  if (device.continuation !== null) {
+    return { returnTo: flowLocation(device.continuation), cookies: [] };
+  }
   if (device.queryCode === null) return { returnTo: UTS_DEVICE_VERIFICATION_PATH, cookies: [] };
   const continuation = newContinuation(device.queryCode);
   return { returnTo: continuation.location, cookies: [continuation.cookie] };

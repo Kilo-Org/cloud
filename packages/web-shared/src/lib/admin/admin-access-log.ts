@@ -4,12 +4,23 @@ import { captureException } from '@sentry/nextjs';
 import { headers } from 'next/headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
+  AdminAccessSurface,
+  AdminStepUpDecision,
+  AdminStepUpState,
   PrivilegedActionClass,
   PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import type { SupportDecision } from '@kilocode/web-shared/lib/admin/support-access';
-import { deriveCredentialKind } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
+import {
+  deriveCredentialKind,
+  isBrowserSessionCredential,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  firstForwardedHop,
+  platformForwardedFor,
+} from '@kilocode/web-shared/lib/http/forwarded-hop';
+
+export type { AdminAccessSurface };
 
 /**
  * Per-request, identity-attributed audit telemetry for Kilocode admin access.
@@ -51,8 +62,6 @@ import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
  * Security: never include the token itself, the Authorization header, cookies,
  * or any secret in this event.
  */
-
-export type AdminAccessSurface = 'rest' | 'trpc' | 'server-component';
 
 export type AdminAccessTier = 'super_admin' | 'platform_admin';
 
@@ -309,7 +318,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
     credential,
     membershipRole: params.membershipRole ?? null,
     wouldPassWithoutAdmin: params.wouldPassWithoutAdmin ?? null,
-    wouldBlock: params.wouldBlock ?? credential !== 'session',
+    wouldBlock: params.wouldBlock ?? !isBrowserSessionCredential(credential),
     userAgentProduct: params.userAgentProduct ?? null,
     route: params.route,
     method: params.method,
@@ -402,7 +411,7 @@ export function emitPrivilegedAccessEvent(params: PrivilegedAccessEventInput): v
   emitAdminAccessEvent({
     ...params,
     kind: 'privileged_access',
-    authViaToken: params.credential !== 'session' && params.credential !== 'uts_session',
+    authViaToken: !isBrowserSessionCredential(params.credential),
   });
 }
 
@@ -437,11 +446,31 @@ export type AdminAuditContext = {
    */
   auditRoute?: string;
   /**
+   * The static route template a REST handler declares for shared channels (for
+   * example `/admin/api/users/[id]/reset`). The feed uses it instead of the
+   * concrete request pathname, which can carry a user id.
+   */
+  auditRouteTemplate?: string;
+  /**
    * Actual request method for a REST caller. Takes precedence over the
    * `x-http-method` derivation.
    */
   auditMethod?: string;
   delegatedWorkload?: boolean;
+  /**
+   * The step-up verdict the admin guard measured for this request, and the
+   * decision it covered. Absent for a context built outside the tRPC admin
+   * guard (a REST route that named no proof), and for a `bootstrap`/`resolver`
+   * admission that ran no proof check. The Slack admin-actions feed reports
+   * the status and verification time only.
+   */
+  adminStepUpState?: AdminStepUpState;
+  adminStepUpDecision?: AdminStepUpDecision;
+  /**
+   * The network allowlist verdict that admitted the request. Set by the tRPC
+   * admin guard once every network check passed; absent elsewhere.
+   */
+  networkDecision?: 'allowed' | 'denied';
 };
 
 /** Membership observation carried by an elevation event. */
@@ -815,17 +844,12 @@ export function userAgentProductFromHeaders(headersList: Headers): string | null
 }
 
 /**
- * Extract the client IP from request headers.
- *
- * `x-vercel-forwarded-for` is the address the platform observed, so it is read
- * first: `x-forwarded-for` can be rewritten by a proxy in front of the platform.
- * `x-forwarded-for` is the fallback for a request the platform did not label
- * (local development, a direct origin hit). Null when neither header carries a
- * usable hop, so the event records an explicitly unavailable address.
+ * Extract the client IP from request headers; see {@link platformForwardedFor}. Null when no
+ * trusted header carries a usable hop, so the event records an explicitly unavailable address.
  */
-export function clientIpFromHeaders(headersList: Headers): string | null {
-  return (
-    firstForwardedHop(headersList.get('x-vercel-forwarded-for')) ??
-    firstForwardedHop(headersList.get('x-forwarded-for'))
-  );
+export function clientIpFromHeaders(
+  headersList: Headers,
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): string | null {
+  return firstForwardedHop(platformForwardedFor(headersList, runtime));
 }

@@ -42,6 +42,14 @@ describe('isKeychainInteractionRefused', () => {
     ).toBe(true);
   });
 
+  it('recognizes the fixed message iOS builds when no keychain is available', () => {
+    expect(
+      isKeychainInteractionRefused(
+        new Error('No keychain is available. You may need to restart your computer.')
+      )
+    ).toBe(true);
+  });
+
   it('does not treat another failure or a non-Error as a refusal', () => {
     expect(isKeychainInteractionRefused(new Error('disk error'))).toBe(false);
     expect(isKeychainInteractionRefused({ message: 'User interaction is not allowed' })).toBe(
@@ -65,6 +73,32 @@ describe('reportSecureStoreFailure', () => {
         data: { operation: 'read' },
       },
     ]);
+  });
+
+  it('leaves one breadcrumb and no event when no keychain is available', () => {
+    reportSecureStoreFailure(
+      'write',
+      new Error('No keychain is available. You may need to restart your computer.')
+    );
+
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'secure_store',
+        level: 'warning',
+        message: 'keychain refused a call while the device was locked',
+        data: { operation: 'write' },
+      },
+    ]);
+  });
+
+  it('still reports a decode failure at warning level under the fingerprint', () => {
+    reportSecureStoreFailure('read', new Error('Unable to decode the credential errSecDecode'));
+
+    expect(breadcrumbs).toHaveLength(0);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('warning');
+    expect(events[0]?.fingerprint).toEqual(['secure-store-failure', 'read']);
   });
 
   it('reports a real failure under the operation fingerprint', () => {

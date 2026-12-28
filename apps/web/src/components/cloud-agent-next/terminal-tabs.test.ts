@@ -45,11 +45,13 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useEnvironmentSetupRunBySession: () => ({ data: null }),
 }));
 
+let mockStreamTicketAuthRequired = false;
 let mockSessionId: string | null = 'ses_recent';
 let mockAtParam: string | null = null;
 let mockWorktreeId: string | null = 'worktree_shared';
 let mockTabs: ComponentProps<typeof CloudAgentWorkspaceTabs>;
 let mockReview: Partial<ReturnType<typeof useWorktreeReview>> = { scope: null };
+let mockOnReviewAccepted: Parameters<typeof useWorktreeReview>[0]['onAccepted'];
 let mockReviewDialog: ComponentProps<typeof WorktreeReviewDialog>;
 let mockChanges: ComponentProps<typeof WorktreeChangesView>;
 let mockArtifacts: ComponentProps<typeof WorkspaceArtifactsView>;
@@ -80,8 +82,14 @@ const mockChats = [
     worktreeId: 'worktree_shared',
   },
 ] as StoredSession[];
+let mockPagedChats = mockChats;
 const mockSetAtom = jest.fn();
 const mockOpenSession = jest.fn();
+const mockReopenSession = jest.fn();
+let mockClosedChatIds: string[] = [];
+const mockCloseSession = jest.fn();
+const mockCreateWorktreeChat = jest.fn();
+const mockRequestClosedHistory = jest.fn();
 const mockRequestOlderMessages = jest.fn();
 let mockChatInput: Record<string, unknown> | null = null;
 let mockGatewayAvailability: UseSessionModelsResult['gatewaySelectionAvailability'];
@@ -91,6 +99,7 @@ const mockManager = {
   switchSession: jest.fn(),
   destroy: jest.fn(),
   send: jest.fn(async () => true),
+  trimRetainedHistory: jest.fn(),
   setCloudAgentModelOverride: jest.fn(),
 };
 const mockQueryClient = { invalidateQueries: jest.fn(), query: jest.fn() };
@@ -117,7 +126,11 @@ jest.mock('jotai', () => ({
   useAtomValue: (key: string) => mockAtomValues[key] ?? null,
   useSetAtom: () => mockSetAtom,
 }));
+jest.mock('./chat-stream-ticket', () => ({
+  useStreamTicketAuthRequired: () => mockStreamTicketAuthRequired,
+}));
 jest.mock('next/navigation', () => ({
+  usePathname: () => '/cloud/chat',
   useSearchParams: () =>
     new URLSearchParams({
       ...(mockSessionId ? { sessionId: mockSessionId } : {}),
@@ -160,8 +173,14 @@ jest.mock('./use-preview', () => ({
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
   useCloudAgent: () => ({}),
+  useUserWebConnection: () => null,
 }));
-jest.mock('./useWorktreeReview', () => ({ useWorktreeReview: () => mockReview }));
+jest.mock('./useWorktreeReview', () => ({
+  useWorktreeReview: ({ onAccepted }: Parameters<typeof useWorktreeReview>[0]) => {
+    mockOnReviewAccepted = onAccepted;
+    return mockReview;
+  },
+}));
 jest.mock('./WorktreeReviewDialog', () => ({
   WorktreeReviewDialog: (props: ComponentProps<typeof WorktreeReviewDialog>) => {
     mockReviewDialog = props;
@@ -170,18 +189,29 @@ jest.mock('./WorktreeReviewDialog', () => ({
 }));
 jest.mock('./CloudSidebarLayout', () => ({
   useWorktreeChatCreation: () => ({
-    createWorktreeChat: jest.fn(),
+    createWorktreeChat: mockCreateWorktreeChat,
     creatingWorktreeSourceSessionId: null,
   }),
   useWorktreeChatTabs: () => ({
     selectedWorktreeId: mockWorktreeId,
     // Like the real sidebar, which lists only chats of the selected worktree in this scope.
-    worktreeChats: mockWorktreeId ? mockChats : [],
-    openWorktreeChats: mockWorktreeId ? mockChats : [],
-    closedWorktreeChats: [],
+    worktreeChats: mockWorktreeId ? mockPagedChats : [],
+    workspaceControlChats: mockWorktreeId
+      ? mockPagedChats.length > 0
+        ? mockPagedChats
+        : mockChats.slice(0, 1)
+      : [],
+    openWorktreeChats: mockWorktreeId
+      ? mockPagedChats.filter(chat => !mockClosedChatIds.includes(chat.sessionId))
+      : [],
+    closedWorktreeChats: mockWorktreeId
+      ? mockPagedChats.filter(chat => mockClosedChatIds.includes(chat.sessionId))
+      : [],
+    requestClosedHistory: mockRequestClosedHistory,
     deletingSessionIds: [],
     openSession: mockOpenSession,
-    closeSession: jest.fn(),
+    reopenSession: mockReopenSession,
+    closeSession: mockCloseSession,
     renameSession: jest.fn(),
   }),
 }));
@@ -207,6 +237,8 @@ jest.mock('./CloudAgentTerminalDock', () => ({
   },
 }));
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
+  useCombinedProfileMetadata: () => ({}),
+  useProfileMetadata: () => ({}),
   useCombinedProfiles: () => ({}),
   useProfiles: () => ({}),
   useProfile: () => ({}),
@@ -231,6 +263,7 @@ jest.mock('./hooks/useSessionModels', () => ({
   }),
 }));
 jest.mock('./older-messages-scroll', () => ({
+  OLDER_MESSAGES_NEAR_BOTTOM_PX: 100,
   useOlderMessagesPagination: () => ({
     requestOlderMessages: mockRequestOlderMessages,
     tryLoadOlderFromScroll: jest.fn(),
@@ -361,9 +394,12 @@ jest.mock('@/components/SetPageTitle', () => ({
 jest.mock('./QuestionContext', () => ({
   QuestionContextProvider: ({ children }: { children: ReactNode }) => children,
 }));
+jest.mock('./QuestionToolCard', () => ({
+  QuestionToolCard: () => createElement('div', { 'data-question-pending': true }),
+}));
 jest.mock('./PermissionCard', () => ({
   PermissionContextProvider: ({ children }: { children: ReactNode }) => children,
-  PermissionCard: () => null,
+  PermissionCard: () => createElement('div', { 'data-permission-pending': true }),
 }));
 jest.mock('./SuggestionCard', () => ({
   SuggestionContextProvider: ({ children }: { children: ReactNode }) => children,
@@ -613,9 +649,16 @@ describe('CloudChatPage terminal ownership across navigation', () => {
   beforeEach(() => {
     mockReview = { scope: null };
     mockOpenSession.mockClear();
+    mockReopenSession.mockClear();
+    mockClosedChatIds = [];
+    mockCloseSession.mockClear();
+    mockCreateWorktreeChat.mockClear();
+    mockRequestClosedHistory.mockClear();
     mockSessionId = 'ses_recent';
     mockAtParam = null;
+    mockStreamTicketAuthRequired = false;
     mockWorktreeId = 'worktree_shared';
+    mockPagedChats = mockChats;
     mockClosedPtys.length = 0;
     mockQueryClient.query.mockReset();
     mockParentSession = undefined;
@@ -660,6 +703,74 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     const { currentUserId = 'owner', ...rest } = props;
     act(() => root.render(createElement(CloudChatPage, { ...rest, currentUserId })));
   }
+
+  function signInNotice(): HTMLElement | null {
+    return (
+      Array.from(dom.container.querySelectorAll<HTMLElement>('[role="alert"]')).find(element =>
+        element.textContent?.includes('Your sign-in ended')
+      ) ?? null
+    );
+  }
+
+  it('keeps the sign-in action visible while a question is pending and returns to this chat', () => {
+    mockStreamTicketAuthRequired = true;
+    mockAtomValues.activeQuestion = {
+      requestId: 'question-1',
+      questions: [{ question: 'Continue?', header: 'Confirm' }],
+    };
+    render();
+
+    const notice = signInNotice();
+    expect(notice).not.toBeNull();
+    expect(dom.container.querySelector('[data-question-pending]')).not.toBeNull();
+    // The composer block is hidden while an interaction waits; the action must not be.
+    expect(notice?.closest('.hidden')).toBeNull();
+    expect(notice?.querySelector('a')?.getAttribute('href')).toBe(
+      `/users/sign_in?callbackPath=${encodeURIComponent('/cloud/chat?sessionId=ses_recent')}`
+    );
+  });
+
+  it('keeps the sign-in action visible while a permission is pending', () => {
+    mockStreamTicketAuthRequired = true;
+    mockAtomValues.activePermission = {
+      requestId: 'permission-1',
+      permission: 'bash',
+      patterns: ['ls'],
+      metadata: {},
+      always: [],
+    };
+    render();
+
+    const notice = signInNotice();
+    expect(notice).not.toBeNull();
+    expect(dom.container.querySelector('[data-permission-pending]')).not.toBeNull();
+    expect(notice?.closest('.hidden')).toBeNull();
+  });
+
+  it('shows one alert when the sign-in notice covers a retry-exhausted error', () => {
+    mockStreamTicketAuthRequired = true;
+    mockAtomValues.statusIndicator = {
+      type: 'error',
+      message: 'Connection lost. Please retry in a moment.',
+      timestamp: 0,
+    };
+    render();
+
+    const alerts = Array.from(dom.container.querySelectorAll('[role="alert"]'));
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.textContent).toContain('Your sign-in ended');
+  });
+
+  it('keeps the sign-in action visible on a read-only chat', () => {
+    mockStreamTicketAuthRequired = true;
+    mockAtomValues.isReadOnly = true;
+    render();
+
+    const notice = signInNotice();
+    expect(notice).not.toBeNull();
+    // The composer container is hidden for read-only chats; the action is outside it.
+    expect(notice?.closest('[hidden]')).toBeNull();
+  });
 
   it('keeps preview workspace-scoped across main, unregistered sibling and worktree-only views', () => {
     render();
@@ -875,12 +986,14 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     expect(dom.container.querySelector('[data-file-scope="uncommitted"]')).not.toBeNull();
   });
 
-  it('preserves review scope while navigating to its source chat before opening the file', () => {
+  it('reopens a closed review source chat before opening its file in the same scope', () => {
     const committed = reviewComment('committed', 'against-base-branch', 'workspace_historical');
+    mockClosedChatIds = ['ses_historical'];
     enableReview([committed]);
     render();
     act(() => mockReviewDialog.onOpenComment(committed));
-    expect(mockOpenSession).toHaveBeenCalledWith('ses_historical');
+    expect(mockReopenSession).toHaveBeenCalledWith('ses_historical');
+    expect(mockOpenSession).not.toHaveBeenCalled();
     expect(mockTabs.files).toEqual([]);
     mockSessionId = 'ses_historical';
     mockAtomValues.sessionId = 'workspace_historical';
@@ -899,6 +1012,17 @@ describe('CloudChatPage terminal ownership across navigation', () => {
         .querySelector('[data-file-scope="against-base-branch"]')
         ?.getAttribute('data-file-owner')
     ).toBe('workspace_historical');
+  });
+
+  it('reopens a closed destination after review submission succeeds', () => {
+    mockClosedChatIds = ['ses_historical'];
+    enableReview([]);
+    render();
+    const onAccepted = mockOnReviewAccepted;
+    if (!onAccepted) throw new Error('Missing review submission callback');
+    act(() => onAccepted('ses_historical'));
+    expect(mockReopenSession).toHaveBeenCalledWith('ses_historical');
+    expect(mockOpenSession).not.toHaveBeenCalled();
   });
 
   it('counts review comments by exact layer and source while preserving legacy path keys', () => {
@@ -1006,17 +1130,33 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     expect(mockClosedPtys).toEqual([]);
   });
 
-  it('keeps terminals when the final chat closes to the worktree-only route', () => {
+  it('keeps the terminal, preview and new chat when the final chat closes without loading history', () => {
+    mockPagedChats = mockChats.slice(0, 1);
     render();
     const terminal = openTerminal();
+    act(() => mockTabs.onSelectTab(CHAT_TAB_ID));
+    act(() => mockTabs.onCloseChat?.('ses_recent'));
+    expect(mockCloseSession).toHaveBeenCalledWith('ses_recent');
     mockSessionId = null;
+    mockPagedChats = [];
     mockAtomValues.fetchedSessionData = null;
     mockAtomValues.sessionId = null;
+    mockPreviewOptions.mockClear();
     render();
 
     expect(dom.container.querySelector('[data-pty-owner]')).toBe(terminal);
     expect(mockTabs.terminals[0]?.cloudAgentSessionId).toBe('workspace_recent');
     expect(mockClosedPtys).toEqual([]);
+    expect(mockTabs.chatSessions).toEqual([]);
+    expect(mockTabs.canCreateTerminal).toBe(true);
+    expect(mockPreviewOptions).toHaveBeenLastCalledWith(
+      { worktreeId: 'worktree_shared' },
+      undefined
+    );
+    expect(mockTabs.canCreateChat).toBe(true);
+    act(() => mockTabs.onCreateChat?.());
+    expect(mockCreateWorktreeChat).toHaveBeenCalledWith('ses_recent', { composer: null });
+    expect(mockRequestClosedHistory).not.toHaveBeenCalled();
   });
 
   it('passes current session progress to the matching URL session tab', () => {
@@ -1430,6 +1570,40 @@ describe('CloudChatPage terminal ownership across navigation', () => {
           typeof value === 'object' && value !== null && 'shouldAutoScroll' in value
       );
   }
+
+  it('writes chatUI follow state only when scrolling crosses the follow boundary', () => {
+    render();
+    const scroller = dom.container.querySelector<HTMLElement>('div[class*="overflow-y-auto"]');
+    if (!scroller) throw new Error('Missing transcript scroll container');
+    let scrollTop = 0;
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 1000 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(scroller, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    mockSetAtom.mockClear();
+
+    const scrollTo = (top: number) => {
+      scrollTop = top;
+      act(() => {
+        scroller.dispatchEvent(new window.Event('scroll'));
+      });
+    };
+
+    scrollTo(600);
+    scrollTo(500);
+    scrollTo(400);
+    expect(chatUiWrites()).toEqual([{ shouldAutoScroll: false }]);
+
+    scrollTo(850);
+    scrollTo(860);
+    scrollTo(870);
+    expect(chatUiWrites()).toEqual([{ shouldAutoScroll: false }, { shouldAutoScroll: true }]);
+  });
 
   it('hands a resolved but unrendered ?at= anchor back to the tail', () => {
     mockAtParam = 'msg_1';

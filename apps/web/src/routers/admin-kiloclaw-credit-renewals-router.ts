@@ -31,8 +31,8 @@ export const adminKiloclawCreditRenewalsRouter = createTRPCRouter({
           email: ctx.user.google_user_email,
           name: ctx.user.google_user_name,
         },
-        stopped =>
-          recordAdminActions(
+        async stopped => {
+          await recordAdminActions(
             ctx,
             stopped.map(({ subscriptionId, userId }) => ({
               action: 'kiloclaw.subscription.credit_renewal.stop' as const,
@@ -40,7 +40,8 @@ export const adminKiloclawCreditRenewalsRouter = createTRPCRouter({
               message: 'Stopped KiloClaw credit renewal',
               metadata: { subscriptionId },
             }))
-          )
+          );
+        }
       );
       if (result.updated === 0) {
         await recordAdminAction(ctx, {

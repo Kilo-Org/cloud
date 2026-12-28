@@ -6,6 +6,7 @@
  * client component and must read the same codes the server refuses with. A code
  * never changes meaning; copy is carried separately.
  */
+import { AUTH_REFUSAL_CODES } from '@/lib/auth/refusal-codes';
 import {
   SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
   SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES,
@@ -17,7 +18,9 @@ export const DEVICE_AUTH_REFUSAL_CODES = {
   /** The request carried a pending-link secret that matches no live link. */
   pendingLinkExpired: 'PENDING_LINK_EXPIRED',
   /** Too many live pending requests from one address. */
-  rateLimited: 'RATE_LIMITED',
+  rateLimited: AUTH_REFUSAL_CODES.rateLimited,
+  /** The firewall rate limiter could not answer, so the request was not attempted. */
+  rateLimitUnavailable: AUTH_REFUSAL_CODES.rateLimitUnavailable,
   /** The body had content, but it is not the JSON pairing request it claims. */
   invalidRequestBody: 'INVALID_REQUEST_BODY',
   /** The body carried a `pendingLinkToken` that fails its schema. */
@@ -43,6 +46,8 @@ export const DEVICE_AUTH_REFUSAL_CODES = {
   pendingLinkCodeLocked: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.codeLocked,
   /** The approving browser session has no session id to bind the code to. */
   pendingLinkReauthRequired: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.sessionReauthRequired,
+  /** The requesting client still relies on retired legacy credential issuance. */
+  legacyCredentialIssuanceRetired: AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired,
 } as const;
 
 export type DeviceAuthRefusalCode =
@@ -61,6 +66,8 @@ const REFUSAL_COPY: Readonly<Record<DeviceAuthRefusalCode, string>> = {
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkExpired]:
     'This sign-in link has expired. Start the sign-in again.',
   [DEVICE_AUTH_REFUSAL_CODES.rateLimited]: DEVICE_AUTH_PENDING_LIMIT_MESSAGE,
+  [DEVICE_AUTH_REFUSAL_CODES.rateLimitUnavailable]:
+    "We couldn't check sign-in requests right now. Try again in a moment.",
   [DEVICE_AUTH_REFUSAL_CODES.invalidRequestBody]:
     'This sign-in request could not be read. Start the sign-in again.',
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkInvalid]:
@@ -82,6 +89,8 @@ const REFUSAL_COPY: Readonly<Record<DeviceAuthRefusalCode, string>> = {
     SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.codeLocked,
   [DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired]:
     SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES.sessionReauthRequired,
+  [DEVICE_AUTH_REFUSAL_CODES.legacyCredentialIssuanceRetired]:
+    'This version of the Kilo app is no longer supported. Update the app and sign in again.',
 };
 
 const copyByCode = new Map<string, string>(Object.entries(REFUSAL_COPY));

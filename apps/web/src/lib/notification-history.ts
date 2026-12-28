@@ -20,7 +20,7 @@ import {
 } from '@kilocode/notifications/schemas';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, gte, lt, or } from 'drizzle-orm';
+import { and, desc, eq, gte, notInArray, sql } from 'drizzle-orm';
 
 export const NOTIFICATION_HISTORY_MAX_PAGE_SIZE = 100;
 
@@ -66,6 +66,7 @@ function decodeCursor(cursor: string): { createdAt: string; id: string } | null 
 export async function listNotificationHistory(input: {
   userId: string;
   category?: string;
+  excludePushTypes?: readonly string[];
   cursor?: string;
   limit?: number;
   now?: number;
@@ -85,19 +86,17 @@ export async function listNotificationHistory(input: {
   if (input.category !== undefined) {
     conditions.push(eq(user_notification_history.category, input.category));
   }
+  if (input.excludePushTypes && input.excludePushTypes.length > 0) {
+    conditions.push(notInArray(user_notification_history.push_type, [...input.excludePushTypes]));
+  }
   if (input.cursor !== undefined) {
     const cursor = decodeCursor(input.cursor);
     if (!cursor) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid notification history cursor.' });
     }
-    const cursorPredicate = or(
-      lt(user_notification_history.created_at, cursor.createdAt),
-      and(
-        eq(user_notification_history.created_at, cursor.createdAt),
-        lt(user_notification_history.id, cursor.id)
-      )
+    conditions.push(
+      sql`(${user_notification_history.created_at}, ${user_notification_history.id}) < (${cursor.createdAt}::timestamptz, ${cursor.id}::uuid)`
     );
-    if (cursorPredicate) conditions.push(cursorPredicate);
   }
 
   const rows = await db

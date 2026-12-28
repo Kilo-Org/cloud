@@ -5,13 +5,27 @@ import { eq } from 'drizzle-orm';
 import { networkSecretFixture } from '../helpers/network-secrets.js';
 import { ContainersOutbound } from '../../src/sandbox-containers/containers-outbound.js';
 import { admitNetworkSecretCredential } from '../../src/network-secrets/admission.js';
-import { networkSecretSnapshot } from '../../src/control-plane/sandbox/network-secret-snapshot.js';
+import {
+  networkSecretSnapshot,
+  replaceWorkspaceNetworkSecretGrants,
+} from '../../src/control-plane/sandbox/network-secret-snapshot.js';
 import { readRoute, writeRoute } from '../../src/control-plane/sandbox/routes.js';
 import { networkSecretSnapshots } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import {
   retireScopeGrants,
   writeScopeGrant,
 } from '../../src/control-plane/sandbox/scope-grants.js';
+import { initialAllocationState } from '../../src/control-plane/sandbox/allocation.js';
+import { adoptWorkspaceSpec } from '../../src/control-plane/sandbox/workspace-spec.js';
+import { issueWorkspacePrepareGrant } from '../../src/control-plane/sandbox/workspace-grant.js';
+import { networkSecretInfrastructureUrls } from '../../src/network-secrets/grants.js';
+import { NetworkSecretConfigurationError } from '../../src/network-secrets/errors.js';
+import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import { seedAllocation, setEnv } from './helpers/sandbox-control.js';
+import {
+  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+  fakeOutboundContainerId,
+} from './helpers/fake-credentials.js';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -65,7 +79,7 @@ describe('network secrets in Workers', () => {
                     ? { ok: true, isCurrent: () => true }
                     : { ok: false, status: 403, code: 'invalid_identity' },
               },
-              fixture.privateKeyPem,
+              fixture.keys,
               [],
               input.url
             ),
@@ -73,6 +87,9 @@ describe('network secrets in Workers', () => {
       },
       SANDBOX_CONTAINERS: {
         idFromString: (id: string) => id,
+        idFromName: (id: string) => ({
+          toString: () => (id === 'ses-abcdef' ? 'synthetic-container' : id),
+        }),
         get: () => ({
           recordEgressRequest: async (input: unknown) => {
             audits.push(input);
@@ -87,6 +104,7 @@ describe('network secrets in Workers', () => {
           allocationRef: 'synthetic-allocation',
           egressAudit: true,
           egressAllowlist: ['api.example.com', 'other.example.com'],
+          credentialTarget: 'sandbox',
         },
       }),
       workerEnv
@@ -229,5 +247,188 @@ describe('network secrets in Workers', () => {
 
     await stub.release({ sessionId, reason: 'standalone_session_deleted' });
     expect(await readSnapshot()).toBeUndefined();
+  });
+
+  const configuredInfrastructureHosts = [
+    ['KILOCODE_BACKEND_BASE_URL', 'backend.kilo.test'],
+    ['KILO_OPENROUTER_BASE', 'provider.kilo.test'],
+    ['KILO_SESSION_INGEST_URL', 'ingest.kilo.test'],
+  ] as const;
+
+  const infrastructureEnv = {
+    KILOCODE_BACKEND_BASE_URL: 'https://backend.kilo.test',
+    KILO_OPENROUTER_BASE: 'https://provider.kilo.test',
+    KILO_SESSION_INGEST_URL: 'https://ingest.kilo.test',
+  };
+
+  async function seedInfrastructureSandbox(
+    stub: DurableObjectStub<SandboxControlV2>,
+    fixture: Awaited<ReturnType<typeof networkSecretFixture>>
+  ): Promise<void> {
+    await runInDurableObject(stub, async (instance, state) => {
+      await instance.getAllocationState();
+      setEnv(instance, {
+        SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+        WORKER_URL: 'https://worker.example.com',
+        ...infrastructureEnv,
+        AGENT_ENV_VARS_PRIVATE_KEY: fixture.privateKeyPem,
+      });
+      seedAllocation(state, {
+        ...initialAllocationState(),
+        kind: 'connected',
+        allocationId: 'synthetic-allocation',
+        providerRef: 'synthetic-provider',
+        connectionId: 'synthetic-connection',
+      });
+      await state.storage.put('control_plane_owner', fixture.preparation.source.userId);
+    });
+  }
+
+  function seedWorkspaceGrant(
+    state: DurableObjectState,
+    workspaceId: string,
+    sandboxId: string,
+    secrets: unknown
+  ) {
+    const db = drizzle(state.storage);
+    adoptWorkspaceSpec(db, {
+      workspaceId,
+      contract: 'sandbox_v1',
+      origin: 'sandbox-v1',
+      spec: {
+        mode: 'blank',
+        directory: '/workspace/test',
+        owner: { userId: 'synthetic-user', orgId: null },
+        provider: 'kilo-managed',
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+        payer: { type: 'user', id: 'synthetic-user' },
+        placement: {},
+        repositories: [],
+        environment: null,
+        environmentSetupCommandCount: 0,
+        environmentId: null,
+        profileId: null,
+        label: null,
+        idleTimeoutMs: null,
+      },
+    });
+    const now = Date.now();
+    issueWorkspacePrepareGrant(db, {
+      workspaceId,
+      gitHost: null,
+      networkSecretNames: ['SERVICE_TOKEN'],
+      issuedAt: now,
+      expiresAt: now + 60_000,
+    });
+    return replaceWorkspaceNetworkSecretGrants(db, {
+      workspaceId,
+      sandboxId,
+      secrets,
+      excludedUrls: [],
+    });
+  }
+
+  it.each(configuredInfrastructureHosts)(
+    'denies a workspace network secret targeting the configured %s host',
+    async (_envKey, host) => {
+      const fixture = await networkSecretFixture();
+      const sandboxId = fixture.preparation.sandboxId;
+      const workspaceId = 'workspace_22222222-2222-4222-8222-222222222222';
+      const stub = env.SANDBOX_CONTROL.getByName(sandboxId);
+      await seedInfrastructureSandbox(stub, fixture);
+      const grants = await runInDurableObject(stub, (_instance, state) =>
+        seedWorkspaceGrant(state, workspaceId, sandboxId, {
+          SERVICE_TOKEN: { ...fixture.snapshot.SERVICE_TOKEN, allowedHosts: [host] },
+        })
+      );
+      const alias = grants[0]?.alias;
+      if (alias === undefined) throw new Error('Expected a workspace network alias');
+      await expect(
+        stub.resolveCredential({
+          credential: alias,
+          outboundContainerId: fakeOutboundContainerId(sandboxId),
+          url: `https://${host}/resource`,
+          method: 'GET',
+        })
+      ).resolves.toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'policy_denied' });
+    }
+  );
+
+  it.each(configuredInfrastructureHosts)(
+    'denies a session network secret targeting the configured %s host',
+    async (_envKey, host) => {
+      const fixture = await networkSecretFixture();
+      const sandboxId = fixture.preparation.sandboxId;
+      const outboundContainerId = fakeOutboundContainerId(sandboxId);
+      const sessionId = fixture.preparation.sessionId;
+      const stub = env.SANDBOX_CONTROL.getByName(sandboxId);
+      await seedInfrastructureSandbox(stub, fixture);
+      await runInDurableObject(stub, async (_instance, state) => {
+        const db = drizzle(state.storage);
+        const secret = fixture.grant.networkSecrets?.[0];
+        if (secret === undefined) throw new Error('Expected a session network secret');
+        writeScopeGrant(db, {
+          ...fixture.grant,
+          outboundContainerId,
+          networkSecrets: [{ ...secret, allowedHosts: [host] }],
+        });
+        writeRoute(db, {
+          sessionId,
+          spec: {
+            sessionId,
+            kiloSessionId: fixture.preparation.source.kiloSessionId,
+            directory: '/workspace/test',
+            attemptId: 'attempt-1',
+          },
+          grant: null,
+          credentialSource: { ...fixture.preparation.source, scopeId: sessionId },
+          environment: null,
+          state: 'ready',
+          attemptId: 'attempt-1',
+          attemptDeadlineAt: 0,
+          reason: null,
+        });
+      });
+      await expect(
+        stub.resolveCredential({
+          credential: fixture.alias,
+          outboundContainerId,
+          url: `https://${host}/resource`,
+          method: 'GET',
+        })
+      ).resolves.toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'policy_denied' });
+    }
+  );
+
+  it('resolves a workspace network secret targeting a legitimate external host', async () => {
+    const fixture = await networkSecretFixture();
+    const sandboxId = fixture.preparation.sandboxId;
+    const workspaceId = 'workspace_22222222-2222-4222-8222-222222222222';
+    const stub = env.SANDBOX_CONTROL.getByName(sandboxId);
+    await seedInfrastructureSandbox(stub, fixture);
+    const grants = await runInDurableObject(stub, (_instance, state) =>
+      seedWorkspaceGrant(state, workspaceId, sandboxId, fixture.snapshot)
+    );
+    const alias = grants[0]?.alias;
+    if (alias === undefined) throw new Error('Expected a workspace network alias');
+    await expect(
+      stub.resolveCredential({
+        credential: alias,
+        outboundContainerId: fakeOutboundContainerId(sandboxId),
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+      })
+    ).resolves.toMatchObject({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: fixture.value,
+    });
+  });
+
+  it('rejects invalid Kilo target configuration instead of deriving an empty exclusion list', () => {
+    expect(() =>
+      networkSecretInfrastructureUrls({ KILOCODE_BACKEND_BASE_URL: 'http://backend.example.com' })
+    ).toThrow(NetworkSecretConfigurationError);
   });
 });

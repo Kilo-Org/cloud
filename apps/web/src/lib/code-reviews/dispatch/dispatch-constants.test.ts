@@ -1,4 +1,7 @@
-import { CODE_REVIEW_STATUSES } from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_IN_FLIGHT_STATUSES,
+  CODE_REVIEW_STATUSES,
+} from '@kilocode/app-shared/code-review';
 import {
   NON_TERMINAL_CODE_REVIEW_STATUSES,
   TERMINAL_CODE_REVIEW_STATUSES,
@@ -10,5 +13,9 @@ describe('code review status sets', () => {
 
     expect(new Set(classified).size).toBe(classified.length);
     expect([...CODE_REVIEW_STATUSES].sort()).toEqual([...classified, 'interrupted'].sort());
+  });
+
+  it('uses the canonical in-flight status set', () => {
+    expect(NON_TERMINAL_CODE_REVIEW_STATUSES).toEqual(CODE_REVIEW_IN_FLIGHT_STATUSES);
   });
 });

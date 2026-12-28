@@ -34,6 +34,19 @@ describe('GitLab instance URL safety', () => {
     );
   });
 
+  it.each([
+    '/api/v4/projects/1/../../access_tokens',
+    '/api/v4/projects/1/repository/commits/..',
+    '/api/v4/projects/1/repository/commits/%2e%2e',
+    '/api/v4/projects/1/repository/commits/%2E%2E/access_tokens',
+    '/api/v4/projects/1/statuses/abc?foo=bar',
+    '/api/v4/projects/1/statuses/abc#fragment',
+    '/api/v4/projects/1/statuses/abc\\..\\access_tokens',
+    '/api/v4/projects/1/statuses/%zz',
+  ])('rejects unsafe GitLab API path %p', path => {
+    expect(() => buildGitLabUrl('https://gitlab.example.com', path)).toThrow();
+  });
+
   it('builds instance-qualified platform repository IDs', () => {
     expect(buildGitLabPlatformRepositoryId({ instanceUrl: undefined, projectId: 123 })).toBe(
       'https://gitlab.com/-/projects/123'

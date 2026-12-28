@@ -6,7 +6,7 @@ import {
   type TextPart,
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { assistantMessage } from './message-bubble-test-utils';
 import {
@@ -15,7 +15,6 @@ import {
   humanTextParts,
   isPartStreaming,
   isPatchPart,
-  isSnapshotProgressPart,
   shouldRenderReasoningPart,
   withoutReasoningParts,
 } from './part-types';
@@ -79,28 +78,6 @@ function makeFilePart(): FilePart {
 function storedMessage(id: string, parts: StoredMessage['parts']): StoredMessage {
   return { info: assistantMessage(id).info, parts };
 }
-
-describe('isSnapshotProgressPart', () => {
-  it('is true for a synthetic text part whose text includes Initializing snapshot', () => {
-    const part = makeTextPart('⠋ Initializing snapshot…', true);
-    expect(isSnapshotProgressPart(part)).toBe(true);
-  });
-
-  it('is false for the same text when not synthetic', () => {
-    const part = makeTextPart('⠋ Initializing snapshot…', false);
-    expect(isSnapshotProgressPart(part)).toBe(false);
-  });
-
-  it('is false for a synthetic text part with other content', () => {
-    const part = makeTextPart('Hello from the agent', true);
-    expect(isSnapshotProgressPart(part)).toBe(false);
-  });
-
-  it('is false for non-text parts', () => {
-    const part = makeReasoningPart('thinking');
-    expect(isSnapshotProgressPart(part)).toBe(false);
-  });
-});
 
 describe('humanTextParts', () => {
   const contextText =
@@ -261,28 +238,15 @@ describe('withoutReasoningParts', () => {
     const text = makeTextPart('answer');
     const tool = makeToolPart();
     const message = storedMessage('m1', [makeReasoningPart('thinking'), text, tool]);
-
     const result = withoutReasoningParts([message]);
-
     expect(result[0]?.parts).toEqual([text, tool]);
     expect(result[0]?.parts.some(part => part.type === 'reasoning')).toBe(false);
-  });
-
-  it('returns the same array reference when no message has reasoning', () => {
-    const messages: StoredMessage[] = [
-      storedMessage('m1', [makeTextPart('a')]),
-      storedMessage('m2', [makeToolPart()]),
-    ];
-
-    expect(withoutReasoningParts(messages)).toBe(messages);
   });
 
   it('keeps message identity for unchanged messages', () => {
     const unchanged = storedMessage('m1', [makeTextPart('a')]);
     const changed = storedMessage('m2', [makeReasoningPart('thinking'), makeTextPart('b')]);
-
     const result = withoutReasoningParts([unchanged, changed]);
-
     expect(result[0]).toBe(unchanged);
     expect(result[1]).not.toBe(changed);
     expect(result[1]?.info).toBe(changed.info);
@@ -294,7 +258,6 @@ describe('withoutReasoningParts', () => {
 
     const first = withoutReasoningParts([message]);
     const second = withoutReasoningParts([message]);
-
     expect(first[0]).not.toBe(message);
     expect(second[0]).toBe(first[0]);
   });
@@ -303,11 +266,46 @@ describe('withoutReasoningParts', () => {
     const stripped = storedMessage('m1', [makeReasoningPart('thinking'), makeTextPart('a')]);
     const passThrough = storedMessage('m2', [makeTextPart('b')]);
     const before = withoutReasoningParts([stripped, passThrough]);
-
     const changed = storedMessage('m2', [makeTextPart('b changed')]);
     const after = withoutReasoningParts([stripped, changed]);
-
     expect(after[0]).toBe(before[0]);
     expect(after[1]).toBe(changed);
+  });
+
+  it('does not call map or filter when no message has reasoning', () => {
+    const partsA = [makeTextPart('a')];
+    const partsB = [makeToolPart()];
+    const messages: StoredMessage[] = [storedMessage('m1', partsA), storedMessage('m2', partsB)];
+    const filterSpies = [partsA, partsB].map(parts => vi.spyOn(parts, 'filter'));
+    const mapSpy = vi.spyOn(messages, 'map');
+    const result = withoutReasoningParts(messages);
+    expect(result).toBe(messages);
+    expect(mapSpy).not.toHaveBeenCalled();
+    expect(filterSpies[0]).not.toHaveBeenCalled();
+    expect(filterSpies[1]).not.toHaveBeenCalled();
+  });
+
+  it('preserves order, length, and identity across mixed messages without mutating the input', () => {
+    const plainBefore = storedMessage('m1', [makeTextPart('a')]);
+    const reasoning = storedMessage('m2', [makeReasoningPart('thinking'), makeTextPart('b')]);
+    const plainAfter = storedMessage('m3', [makeTextPart('c')]);
+    const reasoningOnly = storedMessage('m4', [makeReasoningPart('only thinking')]);
+    const messages = [plainBefore, reasoning, plainAfter, reasoningOnly];
+    const result = withoutReasoningParts(messages);
+    expect(result).not.toBe(messages);
+    expect(result).toHaveLength(4);
+    expect(result[0]).toBe(plainBefore);
+    expect(result[1]?.parts.map(part => part.type)).toEqual(['text']);
+    expect(result[2]).toBe(plainAfter);
+    expect(result[3]?.parts).toEqual([]);
+    expect(messages).toHaveLength(4);
+    expect(messages[0]).toBe(plainBefore);
+    expect(messages[1]).toBe(reasoning);
+    expect(messages[2]).toBe(plainAfter);
+    expect(messages[3]).toBe(reasoningOnly);
+    expect(plainBefore.parts).toHaveLength(1);
+    expect(reasoning.parts).toHaveLength(2);
+    expect(plainAfter.parts).toHaveLength(1);
+    expect(reasoningOnly.parts).toHaveLength(1);
   });
 });

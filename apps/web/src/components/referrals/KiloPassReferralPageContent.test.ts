@@ -164,6 +164,22 @@ describe('KiloPassReferralPageContent', () => {
     );
   });
 
+  it('treats an unpaid pass as ended for eligibility', () => {
+    const presentation = getKiloPassReferralEligibilityPresentation({
+      status: 'unpaid',
+      cadence: KiloPassCadence.Monthly,
+      cancelAtPeriodEnd: false,
+    });
+
+    expect(presentation.title).toBe(
+      'Any Kilo user can refer! Redeem your reward with an active Kilo Pass.'
+    );
+    expect(presentation.action).toEqual({
+      href: '/subscriptions#kilo-pass',
+      label: 'Choose monthly Kilo Pass',
+    });
+  });
+
   it('summarizes pending, applied, history, and cap-reached reward states', () => {
     const html = renderToStaticMarkup(
       React.createElement(KiloPassReferralPageContent, {

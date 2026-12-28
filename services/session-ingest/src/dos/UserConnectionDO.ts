@@ -1,14 +1,29 @@
+import {
+  createDeviceSocketAdmission,
+  findActiveDeviceSession,
+} from '@kilocode/worker-utils/device-session-auth';
 import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
+import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
+import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { z } from 'zod';
 
 import type { Env } from '../env';
 import { checkCliRelayGrant } from '../middleware/kilo-jwt-auth';
-import { CLI_RELAY_GRANT_HEADER, cliRelayGrantSchema, type CliRelayGrant } from './cli-relay-grant';
+import { sessionGrantSchema, type SessionGrant } from '../types/session-grant';
+import {
+  CLI_RELAY_GRANT_HEADER,
+  cliRelayGrantSchema,
+  cliRelayGrantWireSchema,
+  parseCliRelayGrantHeader,
+  serializeCliRelayGrantWire,
+  type CliRelayGrant,
+} from './cli-relay-grant';
 import { getSessionIngestDO } from './SessionIngestDO';
 import { hoistedAttentionChanges, hoistedChildAttention } from './child-attention';
 import { isNeedsInputStatus } from './session-ingest-attention';
@@ -16,13 +31,18 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
+import { checkLegacyOrganizationSso } from '../services/legacy-organization-sso';
 import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
-import { deleteScopeEnabled } from '../services/session-delete-policy';
-import { readPersonalRelayLineage } from '../services/personal-relay-sessions';
+import {
+  readPersonalRelayLineage,
+  type PersonalLineage,
+} from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import {
   CLIOutboundMessageSchema,
+  MAX_HEARTBEAT_FRAME_SESSIONS,
+  MAX_HEARTBEAT_SESSIONS,
   heartbeatSessionCount,
   type CLIInboundMessage,
   type CLIOutboundMessage,
@@ -32,15 +52,44 @@ import {
   SessionStatusSchema,
   type WebInboundMessage,
   WebOutboundMessageSchema,
+  WorkspaceUpdateIdsSchema,
 } from '../types/user-connection-protocol';
+import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
+import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
+import {
+  CATALOG_REQUEST_PENDING_ERROR,
+  CLI_DISCONNECTED_ERROR,
+  COMMAND_EXPIRED_ERROR,
+  PENDING_COMMAND_LIMIT_ERROR,
+  SESSION_OWNER_CHANGED_ERROR,
+  SESSION_OWNER_NOT_FOUND_ERROR,
+  VIEWER_PING_FRAME,
+  VIEWER_PONG_FRAME,
+  connectionCapabilitiesSchema,
+  prHeadRefSchema,
+  prHeadShaSchema,
+  prNumberSchema,
+  prPlatformSchema,
+  prUrlSchema,
+  type ConnectionCapabilities,
+  type ProducedConnectedInstance,
+} from '@kilocode/session-ingest-contracts';
 
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
 const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
 const oversizedInteractionIdentity = z.object({ id: z.string().min(1).max(256) });
 const RELAY_BATCH_DELAY_MS = 5;
+/**
+ * A terminated backend connection fails the statement it was running, and the
+ * next attempt opens a fresh pool and connection. One repeat absorbs a fast
+ * connection fault, so a personal relay socket does not drop a batch of frames
+ * for it. A fault that survives the repeat still refuses the frame: the read is
+ * an authorization check, and a repeated read must not deliver a frame twice.
+ */
+const PERSONAL_LINEAGE_READ_ATTEMPTS = 2;
 type CliRelaySender = { ws: WebSocket; attachment: CliAttachment };
 type CliRelayBatch = {
   frames: { frame: CliRelayFrame; sender: CliRelaySender }[];
@@ -48,6 +97,19 @@ type CliRelayBatch = {
   done: PromiseWithResolvers<void>;
 };
 type CliRelay = { generation: number; pending?: CliRelayBatch };
+type SocketTag = 'cli' | 'uts-cli' | 'web';
+
+/**
+ * A released frame could not be written to a viewer socket. The fence already
+ * decided the batch, so the failure is a delivery failure and not a database
+ * failure; the drain reports the two apart.
+ */
+class RelayFrameDeliveryError extends Error {
+  constructor(readonly delivery: unknown) {
+    super('Relay frame delivery failed');
+    this.name = 'RelayFrameDeliveryError';
+  }
+}
 
 type HeartbeatSession = {
   id: string;
@@ -79,30 +141,81 @@ type HeartbeatSession = {
   };
 };
 
-const cleanupAttachmentSchema = z.discriminatedUnion('role', [
+const attachmentConnectionCapabilitiesSchema = connectionCapabilitiesSchema.passthrough();
+const attachmentInstanceSchema = z
+  .object({
+    name: z.string(),
+    projectName: z.string(),
+    version: z.string().optional(),
+    kind: z.enum(['cli', 'remote']).optional(),
+    startedAt: z.string().optional(),
+    gitBranch: z.string().optional(),
+  })
+  .passthrough();
+const attachmentHeartbeatSessionSchema = z
+  .object({
+    id: z.string(),
+    status: z.string(),
+    title: z.string(),
+    scheduledAt: z.string().optional(),
+    gitUrl: z.string().optional(),
+    gitBranch: z.string().optional(),
+    parentSessionId: z.string().optional(),
+    platform: z.string().optional(),
+    prLink: z
+      .object({
+        platform: prPlatformSchema,
+        prUrl: prUrlSchema,
+        prNumber: prNumberSchema,
+        headRef: prHeadRefSchema.optional(),
+        headSha: prHeadShaSchema.optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+const attachmentLiveGrantSchema = sessionGrantSchema.passthrough();
+const attachmentCliRelayGrantSchema = cliRelayGrantWireSchema.passthrough();
+const deserializedAttachmentSchema = z.discriminatedUnion('role', [
   z
     .object({
       role: z.literal('cli'),
-      sessions: z.array(z.object({ id: z.string() }).passthrough()),
+      connectionId: z.string().min(1),
+      sessions: z.array(attachmentHeartbeatSessionSchema),
+      heartbeatAt: z.number().optional(),
+      protocolVersion: z.string().optional(),
+      capabilities: attachmentConnectionCapabilitiesSchema.optional(),
+      kiloUserId: z.string().optional(),
+      deviceSessionId: z.string().optional(),
+      grant: attachmentCliRelayGrantSchema.optional(),
+      instance: attachmentInstanceSchema.optional(),
+      sessionsTrimmed: z.number().optional(),
     })
     .passthrough(),
-  z.object({ role: z.literal('web'), subscribedSessions: z.array(z.string()) }).passthrough(),
+  z
+    .object({
+      role: z.literal('web'),
+      connectionId: z.string(),
+      subscribedSessions: z.array(z.string()),
+      replaced: z.union([z.literal(true), z.literal('subscription')]).optional(),
+      kiloUserId: z.string().optional(),
+      deviceSessionId: z.string().optional(),
+      grant: attachmentLiveGrantSchema.optional(),
+      grantCheckBy: z.number().optional(),
+      grantRetryAt: z.number().optional(),
+      grantSsoAuthenticated: z.boolean().optional(),
+      grantSsoOrganizationId: ssoOrganizationIdSchema.optional(),
+      legacyInteractive: z.boolean().optional(),
+      legacySsoOrganizationId: ssoOrganizationIdSchema.optional(),
+    })
+    .passthrough(),
 ]);
 const pendingSessionSchema = z.object({ sessionId: z.string().optional() });
 
 const relaySessionReferenceSchema = z.object({ sessionId: z.string() });
 
-type ConnectionCapabilities = {
-  attachments?: boolean;
-  // Old form is absent sessionClone; treat missing as incapable until
-  // every shipped CLI advertises it.
-  sessionClone?: boolean;
-  // Absent means the CLI cannot clone up to a message (fork from here).
-  sessionCloneAtMessage?: boolean;
-};
-
 /** The verified grant a UTS-minted relay ticket was redeemed for, rechecked on each control frame. */
-type LiveGrant = { sub: string; sid: string; issuedAt: number; expiresAt: number };
+type LiveGrant = SessionGrant;
 
 type WSAttachment =
   | {
@@ -122,6 +235,7 @@ type WSAttachment =
       // Set from the authenticated /user/cli route; undefined on sockets
       // accepted before this field existed. Needed for the session-ready push.
       kiloUserId?: string;
+      deviceSessionId?: string;
       grant?: CliRelayGrant;
       // Identity of the spawning CLI process (`kilo remote`). Undefined on
       // legacy CLIs (no spawner). Persisted in the attachment so the live
@@ -139,32 +253,166 @@ type WSAttachment =
       role: 'web';
       connectionId: string;
       subscribedSessions: string[];
-      replaced?: true;
+      // A rollback that does not recognize subscription tickets ignores their socket frames.
+      replaced?: true | 'subscription';
       // Set from the authenticated /user/web route; undefined on sockets
       // accepted before this field existed. Needed for command/subscribe
       // access rechecks against current session membership.
       kiloUserId?: string;
+      deviceSessionId?: string;
       // The UTS `live.connect` grant a relay ticket named, when the socket came from one. The
       // DO rechecks it against the live revocation feed before each control frame.
       grant?: LiveGrant;
       grantCheckBy?: number;
       grantRetryAt?: number;
+      // Verified interactive SSO proof of the UTS grant, when its amr recorded an SSO sign-in.
+      grantSsoAuthenticated?: boolean;
+      // Verified WorkOS SSO organization provenance of that UTS grant.
+      grantSsoOrganizationId?: string;
+      // An unbound interactive legacy credential redeemed through a web ticket.
+      legacyInteractive?: boolean;
+      // Verified WorkOS SSO organization provenance of that legacy credential.
+      legacySsoOrganizationId?: string;
     };
 
 type CliAttachment = Extract<WSAttachment, { role: 'cli' }>;
 type WebAttachment = Extract<WSAttachment, { role: 'web' }>;
 
+type WebAttachmentSsoProof = {
+  interactiveGrant: boolean;
+  ssoAuthenticated: boolean;
+  legacySsoOrganizationId?: string;
+  grantSsoOrganizationId?: string;
+};
+
+/** The live interactive SSO proof a web socket carries, or null for a bare internal socket. */
+function webAttachmentSsoProof(attachment: WebAttachment): WebAttachmentSsoProof | null {
+  if (attachment.grant !== undefined) {
+    const ssoAuthenticated = attachment.grantSsoAuthenticated === true;
+    return {
+      interactiveGrant: true,
+      ssoAuthenticated,
+      ...(ssoAuthenticated && attachment.grantSsoOrganizationId !== undefined
+        ? { grantSsoOrganizationId: attachment.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  if (attachment.legacyInteractive !== true) return null;
+  return {
+    interactiveGrant: false,
+    ssoAuthenticated: attachment.legacySsoOrganizationId !== undefined,
+    ...(attachment.legacySsoOrganizationId !== undefined
+      ? { legacySsoOrganizationId: attachment.legacySsoOrganizationId }
+      : {}),
+  };
+}
+
+/** The distinct key used to deduplicate organization policy reads across web sockets. */
+function webAttachmentSsoProofKey(proof: WebAttachmentSsoProof): string {
+  return proof.interactiveGrant
+    ? `grant:${proof.ssoAuthenticated ? 'sso' : 'none'}:${proof.grantSsoOrganizationId ?? ''}`
+    : `legacy:${proof.legacySsoOrganizationId ?? ''}`;
+}
+
+/** The checkLegacyOrganizationSso context for a web socket's live SSO proof. */
+function webAttachmentSsoContext(attachment: WebAttachment) {
+  const proof = webAttachmentSsoProof(attachment);
+  if (proof === null) return {};
+  if (proof.interactiveGrant) {
+    return {
+      interactiveGrant: true,
+      ssoAuthenticated: proof.ssoAuthenticated,
+      ...(proof.grantSsoOrganizationId !== undefined
+        ? { grantSsoOrganizationId: proof.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  return {
+    legacyInteractive: true,
+    ...(proof.legacySsoOrganizationId !== undefined
+      ? { legacySsoOrganizationId: proof.legacySsoOrganizationId }
+      : {}),
+  };
+}
+
+/** The readInteractiveOrganizationAccess proof for a web socket's live SSO proof. */
+function webAttachmentInteractiveSsoProof(attachment: WebAttachment): {
+  amr: readonly string[] | undefined;
+  ssoOrganizationId?: string;
+} {
+  const proof = webAttachmentSsoProof(attachment);
+  if (proof === null) return { amr: undefined };
+  if (proof.interactiveGrant) {
+    return {
+      amr: proof.ssoAuthenticated ? ['sso'] : undefined,
+      ...(proof.grantSsoOrganizationId !== undefined
+        ? { ssoOrganizationId: proof.grantSsoOrganizationId }
+        : {}),
+    };
+  }
+  return {
+    amr: proof.legacySsoOrganizationId !== undefined ? ['sso'] : undefined,
+    ...(proof.legacySsoOrganizationId !== undefined
+      ? { ssoOrganizationId: proof.legacySsoOrganizationId }
+      : {}),
+  };
+}
+
+type DeserializedAttachment =
+  | { status: 'empty' }
+  | { status: 'valid'; attachment: WSAttachment }
+  | { status: 'corrupt'; reason: string };
+
+function readDeserializedAttachment(ws: WebSocket): DeserializedAttachment {
+  let raw: unknown;
+  try {
+    raw = ws.deserializeAttachment();
+  } catch (error) {
+    return { status: 'corrupt', reason: `deserialize_threw:${errorClass(error)}` };
+  }
+  if (raw === null || raw === undefined) return { status: 'empty' };
+  const parsed = deserializedAttachmentSchema.safeParse(raw);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const path = issue && issue.path.length > 0 ? issue.path.join('.') : 'root';
+    return {
+      status: 'corrupt',
+      reason: `invalid_attachment:${path}:${issue?.code ?? 'unknown'}`,
+    };
+  }
+  const attachment = parsed.data;
+  if (attachment.role === 'cli' && attachment.grant) {
+    const grant = cliRelayGrantSchema.safeParse({
+      ...attachment.grant,
+      expiresAt: Math.floor(attachment.grant.expiresAt / 1000),
+    });
+    if (!grant.success) {
+      return { status: 'corrupt', reason: 'invalid_attachment:grant' };
+    }
+    return { status: 'valid', attachment: { ...attachment, grant: grant.data } };
+  }
+  return { status: 'valid', attachment };
+}
+
+/** Serialize a CLI attachment grant back into its millisecond wire shape. */
+function toWireAttachment(attachment: WSAttachment): WSAttachment {
+  if (attachment.role !== 'cli' || !attachment.grant) return attachment;
+  return { ...attachment, grant: serializeCliRelayGrantWire(attachment.grant) };
+}
+
+/**
+ * One live CLI connection in the in-memory index. The socket's attachment holds
+ * the connection's session rows, which is the object that is not cheap to read,
+ * so the entry keeps the only attachment field a liveness read needs: the relay
+ * grant, whose expiry decides the socket the same way the attachment does.
+ */
+type LiveCliSocket = { ws: WebSocket; grant?: CliRelayGrant };
+
 // Type re-export so test files and other internal callers can reference the
 // connection-row shape from a single place.
 // Instance metadata stays optional for old producers and hibernated attachments.
 // Remove that compatibility only after every supported old form has retired.
-export type ConnectedInstanceRow = Instance & {
-  connectionId: string;
-  // Latest capabilities from the CLI socket attachment. Omitted when the
-  // attachment has no capabilities (legacy CLI / pre-field build) so the
-  // response stays byte-identical for those clients.
-  capabilities?: ConnectionCapabilities;
-};
+export type ConnectedInstanceRow = ProducedConnectedInstance;
 
 export const MAX_CATALOG_RESULT_BYTES = 512 * 1024;
 
@@ -207,6 +455,45 @@ function attachmentBytes(value: unknown): number {
 }
 
 /**
+ * Session ids whose row carries needs-input attention: a session in a
+ * needs-input status, or a root row that surfaces a subagent raise.
+ */
+function attentionSessionIds<T extends { id: string; status: string; parentSessionId?: string }>(
+  sessions: readonly T[]
+): Set<string> {
+  const ids = new Set(hoistedChildAttention(sessions).keys());
+  for (const session of sessions) {
+    if (isNeedsInputStatus(session.status)) ids.add(session.id);
+  }
+  return ids;
+}
+
+/**
+ * Keep at most `MAX_HEARTBEAT_SESSIONS` rows, in the CLI's order. Attention
+ * rows are kept first so a pending approval or question survives the cut; the
+ * rest follow in the producer's order, which puts presence-owned attached
+ * sessions ahead of status-only rows on the builds that exceed the bound.
+ */
+function boundHeartbeatSessions<T extends { id: string; status: string; parentSessionId?: string }>(
+  sessions: T[]
+): { sessions: T[]; omitted: number } {
+  if (sessions.length <= MAX_HEARTBEAT_SESSIONS) return { sessions, omitted: 0 };
+  const attentionIds = attentionSessionIds(sessions);
+  const keep = new Set<number>();
+  for (const attentionFirst of [true, false]) {
+    sessions.forEach((session, index) => {
+      if (attentionIds.has(session.id) !== attentionFirst) return;
+      if (keep.size >= MAX_HEARTBEAT_SESSIONS) return;
+      keep.add(index);
+    });
+  }
+  return {
+    sessions: sessions.filter((_session, index) => keep.has(index)),
+    omitted: sessions.length - keep.size,
+  };
+}
+
+/**
  * Keep the session rows that fit the budget, in the CLI's order. Attention
  * rows fit first: a pending approval or question must survive a hibernation
  * wake, including the root row that surfaces a subagent raise. The in-memory
@@ -221,10 +508,7 @@ function fitCliAttachment(
   if (attachmentBytes(attachment) <= budgetBytes) {
     return { attachment, droppedSessions: 0 };
   }
-  const attentionIds = new Set(hoistedChildAttention(attachment.sessions).keys());
-  for (const session of attachment.sessions) {
-    if (isNeedsInputStatus(session.status)) attentionIds.add(session.id);
-  }
+  const attentionIds = attentionSessionIds(attachment.sessions);
   const keep = new Set<number>();
   let bytes = attachmentBytes({ ...attachment, sessions: [] });
   for (const attentionFirst of [true, false]) {
@@ -270,6 +554,17 @@ export const ALLOWED_VIEWER_COMMANDS: ReadonlySet<string> = new Set([
   'exit_cli',
 ]);
 
+// Commands that can run against a CLI connection without targeting a session.
+// Every other allowlisted viewer command is session-scoped and must resolve an
+// accessible session before routing or forwarding.
+export const CONNECTION_SCOPED_VIEWER_COMMANDS: ReadonlySet<string> = new Set([
+  'list_models',
+  'list_commands',
+  'list_directories',
+  'list_agents',
+  'create_session',
+]);
+
 // In-flight dedupe and 512 KiB response cap apply to these catalog-style reads.
 const CATALOG_DEDUPE_COMMANDS: ReadonlySet<string> = new Set(['list_models', 'list_commands']);
 
@@ -288,12 +583,6 @@ const CLI_UPGRADE_REQUIRED_COMMANDS: ReadonlySet<string> = new Set([
   'list_agents',
 ]);
 
-const SESSION_OWNER_CHANGED_ERROR = {
-  source: 'relay',
-  code: 'SESSION_OWNER_CHANGED',
-  message: 'Session owner changed',
-};
-
 const SESSION_ACCESS_DENIED_ERROR = {
   source: 'relay',
   code: 'SESSION_ACCESS_DENIED',
@@ -310,24 +599,6 @@ const CATALOG_TOO_LARGE_ERROR = {
   source: 'relay',
   code: 'CATALOG_TOO_LARGE',
   message: 'Model catalog response is too large',
-};
-
-const CATALOG_REQUEST_PENDING_ERROR = {
-  source: 'relay',
-  code: 'CATALOG_REQUEST_PENDING',
-  message: 'Model catalog request already pending',
-};
-
-const PENDING_COMMAND_LIMIT_ERROR = {
-  source: 'relay',
-  code: 'PENDING_COMMAND_LIMIT',
-  message: 'Too many pending commands',
-};
-
-const COMMAND_EXPIRED_ERROR = {
-  source: 'relay',
-  code: 'COMMAND_EXPIRED',
-  message: 'Command expired',
 };
 
 const COMMAND_NOT_ALLOWED_ERROR = {
@@ -398,6 +669,92 @@ function readCreateSessionOrgClaim(msg: {
   return { kind: 'organization', organizationId: orgId };
 }
 
+const PAYLOAD_SESSION_ID_KEYS: Record<string, true> = {
+  sessionID: true,
+  sessionId: true,
+  session_id: true,
+};
+const MAX_COMMAND_DATA_SCAN_NODES = 4096;
+
+type WebCommandSessionResolution =
+  | { kind: 'none' }
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'invalid' };
+
+/**
+ * Resolve the single target session ID referenced by a web command across both
+ * the envelope (`msg.sessionId`) and any payload fields (`data.sessionID`,
+ * `data.sessionId`, `data.session_id`, including nested objects).
+ *
+ * Fails closed: rejects empty/non-string session IDs, rejects any disagreement
+ * between envelope and payload (or between payload fields), and rejects
+ * session-scoped commands that omit a target session ID.
+ */
+function resolveWebCommandSessionId(msg: {
+  command: string;
+  sessionId?: string;
+  data?: unknown;
+}): WebCommandSessionResolution {
+  let resolvedSessionId: string | undefined;
+
+  if (msg.sessionId !== undefined) {
+    if (msg.sessionId.trim().length === 0) return { kind: 'invalid' };
+    resolvedSessionId = msg.sessionId;
+  }
+
+  if (typeof msg.data === 'object' && msg.data !== null) {
+    const stack: unknown[] = [msg.data];
+    let scannedNodes = 0;
+
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (typeof current !== 'object' || current === null) continue;
+
+      scannedNodes += 1;
+      if (scannedNodes > MAX_COMMAND_DATA_SCAN_NODES) {
+        return { kind: 'invalid' };
+      }
+
+      if (Array.isArray(current)) {
+        for (let i = 0; i < current.length; i += 1) {
+          const item: unknown = current[i];
+          if (typeof item === 'object' && item !== null) {
+            stack.push(item);
+          }
+        }
+        continue;
+      }
+
+      for (const key of Object.keys(current)) {
+        const value: unknown = Reflect.get(current, key);
+        if (Object.hasOwn(PAYLOAD_SESSION_ID_KEYS, key)) {
+          if (typeof value !== 'string' || value.trim().length === 0) {
+            return { kind: 'invalid' };
+          }
+          if (resolvedSessionId !== undefined && resolvedSessionId !== value) {
+            return { kind: 'invalid' };
+          }
+          resolvedSessionId = value;
+          continue;
+        }
+        if (typeof value === 'object' && value !== null) {
+          stack.push(value);
+        }
+      }
+    }
+  }
+
+  if (resolvedSessionId !== undefined) {
+    return { kind: 'session', sessionId: resolvedSessionId };
+  }
+
+  if (!CONNECTION_SCOPED_VIEWER_COMMANDS.has(msg.command)) {
+    return { kind: 'invalid' };
+  }
+
+  return { kind: 'none' };
+}
+
 type ReadyPushEntry = {
   kiloUserId: string;
   title: string;
@@ -450,7 +807,43 @@ const READY_PUSH_KEY_PREFIX = 'readyPush:';
 const RENAME_KEY_PREFIX = 'rename:';
 const PENDING_COMMAND_KEY_PREFIX = 'pendingCommand/';
 const ATTENTION_RESET_KEY_PREFIX = 'attentionReset:';
+/** One Durable Object storage `get` call reads at most 128 keys. */
+const STORAGE_READ_KEYS_PER_CALL = 128;
+/**
+ * Most durable pending-command entries one storage read returns. Each entry
+ * can hold a result up to `MAX_DURABLE_RESULT_BYTES` (120 KiB), so a page
+ * stays below about 3 MiB serialized and the whole prefix is never loaded in
+ * one map. Exported for the test that pins the bound.
+ */
+export const PENDING_COMMAND_PAGE_SIZE = 25;
+/**
+ * Backoff before retrying an overdue durable pending-command cleanup that
+ * could not make progress, so a failing entry cannot re-arm the alarm at now
+ * on every tick.
+ */
+export const PENDING_COMMAND_RETRY_BACKOFF_MS = 5_000;
 const SESSION_READY_PUSH_DELAY_MS = 5_000;
+/**
+ * Most queue entries one alarm tick handles per phase. A reconnect burst can
+ * enqueue thousands of due pushes and held clears; firing them all in one tick
+ * is what drove a large object past its memory limit. Leftovers stay durable
+ * and the alarm re-arms at `now`, so they fire on the following ticks.
+ * Exported for the test that pins the bound.
+ */
+export const ALARM_READY_PUSH_BATCH_LIMIT = 100;
+/**
+ * Held attention clears one alarm tick handles. Lower than the ready-push bound
+ * because each entry checks whether a live CLI owns its session, which walks the
+ * CLI sockets until a socket index replaces that scan; the tick's allocation has
+ * to stay far below the isolate limit.
+ */
+export const ALARM_ATTENTION_RESET_BATCH_LIMIT = 25;
+/**
+ * Pending-command pages one alarm tick cleans up. A full scan of a large
+ * retained set stays bounded; leftovers re-arm at `now` so the next tick
+ * continues from the saved cursor.
+ */
+export const ALARM_PENDING_COMMAND_PAGE_LIMIT = 10;
 /** Backoff between ready-push claim retries so the 3-attempt bound spans real time. */
 const READY_PUSH_RETRY_BACKOFF_MS = 5_000;
 const READY_PUSH_MAX_ATTEMPTS = 3;
@@ -480,6 +873,13 @@ const RENAME_ENTRY_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 export const CLI_ABSENCE_ATTENTION_RESET_MS = 600_000;
 
 export class UserConnectionDO extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair(VIEWER_PING_FRAME, VIEWER_PONG_FRAME)
+    );
+  }
+
   private static readonly HEARTBEAT_TIMEOUT_MS = 30_000;
   private static readonly WEB_GRANT_CHECK_MS = 30_000;
   private static readonly WEB_GRANT_REFRESH_LEAD_MS = 10_000;
@@ -497,8 +897,22 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   // Which CLI connection owns each session
   private sessionOwners = new Map<string, string>();
+  /**
+   * The live CLI sockets by connectionId. A read must not deserialize every CLI
+   * attachment to learn which connections are live: the aggregate, a status
+   * update and each ownership lookup read this index instead. It is maintained
+   * on attach, replacement, disconnect, heartbeat timeout and device close, and
+   * rebuilt from the attachments after hibernation.
+   */
+  private liveCliSockets = new Map<string, LiveCliSocket>();
+  // Sockets this object closed. A close frame does not stop a message that was
+  // already in flight, so a heartbeat from a retired socket must not re-enter
+  // the index, restore a revoked connection or displace its replacement.
+  private retiredSockets = new WeakSet<WebSocket>();
   // Last reported attachment shape per CLI connection, so a steady trim logs once
   private trimReport = new Map<string, string>();
+  // Last reported heartbeat shape per CLI connection, so a steady cut logs once
+  private heartbeatTrimReport = new Map<string, string>();
   // Commands waiting for a heartbeat to restore the owner of a shed session
   private ownerWaiters = new Map<string, Set<(owned: boolean) => void>>();
   // Which web sockets want events for a session
@@ -506,6 +920,10 @@ export class UserConnectionDO extends DurableObject<Env> {
   private cliRelay?: CliRelay;
   // Live session snapshots from heartbeats and authoritative status notifications.
   private connectionSessions = new Map<string, HeartbeatSession[]>();
+  private connectionSessionsRowCount = 0;
+  private readonly socketTagsBySocket = new WeakMap<WebSocket, readonly SocketTag[]>();
+  private readonly socketsByTag: Record<SocketTag, number> = { cli: 0, 'uts-cli': 0, web: 0 };
+  private objectFingerprintPromise?: Promise<string>;
   // Protocol version per CLI connection (from heartbeat); absent = legacy CLI
   private connectionProtocolVersion = new Map<string, string | undefined>();
   // Capabilities per CLI connection (from heartbeat); absent = legacy CLI
@@ -532,12 +950,22 @@ export class UserConnectionDO extends DurableObject<Env> {
   private readyPushFireAt = new Map<string, number>();
   // One-shot post-eviction rebuild gate; reset whenever ensureState actually reconstructs
   private readyPushRebuilt = false;
-  // In-memory mirror of attentionReset KV dueAt values — scheduling only; KV is
-  // the source of truth and `alarm()` re-lists it every wake.
+  // In-memory mirror of attentionReset KV dueAt values — the alarm selects its
+  // bounded batch from it; KV is the source of truth and a cold wake rebuilds it.
   private pendingAttentionResetAt = new Map<string, number>();
   // One-shot post-eviction rebuild gate; reset whenever ensureState actually
   // reconstructs. A durable hold whose mirror was lost still needs an alarm.
   private attentionResetsRebuilt = false;
+  // In-memory mirror of durable pendingCommand expiresAt values, including
+  // completed entries that still wait for TTL cleanup. Scheduling uses it so
+  // heartbeats cannot keep pushing the cleanup alarm later; KV is the source
+  // of truth and a cold wake rebuilds it in bounded pages.
+  private durablePendingCommandExpiresAt = new Map<string, number>();
+  private durablePendingCommandsRebuilt = false;
+  private durablePendingCommandRetryAt = new Map<string, number>();
+  private durablePendingCommandSweepCursor: string | undefined;
+  private durablePendingCommandSweepSeen: Set<string> | undefined;
+  private durablePendingCommandSweepMore = false;
 
   // Synchronous reservation set for mutationId dedupe (prevents concurrent same-ID dispatch
   // across asynchronous storage reads in the mutationId path).
@@ -547,9 +975,85 @@ export class UserConnectionDO extends DurableObject<Env> {
   // Prevents the rehydration path from delivering a duplicate response while the
   // durable write to 'done' is still in-flight.
   private completedCorrelationIds = new Set<string>();
+  // Correlations whose COMMAND_EXPIRED response was already delivered. A failed
+  // terminal write retries from the durable sweep without sending it again.
+  private pendingCommandTimeoutDelivered = new Set<string>();
 
   private stateReconstructed = false;
   private readonly latestPersonalHeartbeat = new WeakMap<WebSocket, object>();
+  private readonly personalLineageReadsInFlight = new Map<
+    string,
+    Promise<ReadonlyMap<string, PersonalLineage> | undefined>
+  >();
+
+  private getObjectFingerprint(): Promise<string> {
+    this.objectFingerprintPromise ??= sha256Hex(this.ctx.id.toString()).then(hash =>
+      hash.slice(0, 16)
+    );
+    return this.objectFingerprintPromise;
+  }
+
+  private trackSocket(ws: WebSocket, tags: readonly string[]): void {
+    if (this.socketTagsBySocket.has(ws)) return;
+    const knownTags = tags.filter(
+      (tag): tag is SocketTag => tag === 'cli' || tag === 'uts-cli' || tag === 'web'
+    );
+    this.socketTagsBySocket.set(ws, knownTags);
+    for (const tag of knownTags) this.socketsByTag[tag] += 1;
+  }
+
+  private untrackSocket(ws: WebSocket): void {
+    const tags = this.socketTagsBySocket.get(ws);
+    if (!tags) return;
+    this.socketTagsBySocket.delete(ws);
+    for (const tag of tags) this.socketsByTag[tag] -= 1;
+  }
+
+  private acceptSocket(ws: WebSocket, tags: readonly SocketTag[]): void {
+    this.ctx.acceptWebSocket(ws, [...tags]);
+    this.trackSocket(ws, tags);
+  }
+
+  private closeSocket(ws: WebSocket, code: number, reason: string): void {
+    this.untrackSocket(ws);
+    ws.close(code, reason);
+  }
+
+  private evictCorruptSocket(ws: WebSocket, reason: string): void {
+    if (this.retiredSockets.has(ws)) return;
+    this.retiredSockets.add(ws);
+    this.untrackSocket(ws);
+    console.warn('Evicting WebSocket with corrupt attachment', {
+      reason,
+      readyState: ws.readyState,
+    });
+    try {
+      ws.serializeAttachment(null);
+    } catch {
+      // Closing drops the corrupt attachment from hibernation.
+    }
+    closeWebSocketQuietly(ws, 1011, 'corrupt attachment');
+  }
+
+  private readAttachment(ws: WebSocket): WSAttachment | null {
+    const read = readDeserializedAttachment(ws);
+    if (read.status === 'corrupt') {
+      this.evictCorruptSocket(ws, read.reason);
+      return null;
+    }
+    return read.status === 'valid' ? read.attachment : null;
+  }
+
+  private setConnectionSessions(connectionId: string, sessions: HeartbeatSession[]): void {
+    this.connectionSessionsRowCount -= this.connectionSessions.get(connectionId)?.length ?? 0;
+    this.connectionSessions.set(connectionId, sessions);
+    this.connectionSessionsRowCount += sessions.length;
+  }
+
+  private deleteConnectionSessions(connectionId: string): void {
+    this.connectionSessionsRowCount -= this.connectionSessions.get(connectionId)?.length ?? 0;
+    this.connectionSessions.delete(connectionId);
+  }
 
   private ensureState(): void {
     if (this.stateReconstructed) return;
@@ -561,12 +1065,14 @@ export class UserConnectionDO extends DurableObject<Env> {
     const sockets = this.ctx.getWebSockets();
     const openCliConnectionIds = new Set<string>();
     for (const ws of sockets) {
+      const tags = typeof this.ctx.getTags === 'function' ? this.ctx.getTags(ws) : [];
+      this.trackSocket(ws, tags);
       if (ws.readyState !== WebSocket.OPEN) continue;
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role === 'cli') openCliConnectionIds.add(attachment.connectionId);
     }
     for (const ws of sockets) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (!attachment) continue;
 
       if (attachment.role === 'cli') {
@@ -576,7 +1082,11 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         cliCount++;
         const { connectionId, sessions, protocolVersion, capabilities } = attachment;
-        this.connectionSessions.set(connectionId, sessions);
+        this.liveCliSockets.set(
+          connectionId,
+          attachment.grant ? { ws, grant: attachment.grant } : { ws }
+        );
+        this.setConnectionSessions(connectionId, sessions);
         this.connectionProtocolVersion.set(connectionId, protocolVersion);
         this.connectionCapabilities.set(connectionId, capabilities);
         sessionCount += sessions.length;
@@ -592,7 +1102,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           this.persistCliAttachment(ws, { ...attachment, heartbeatAt }, false);
         }
       } else {
-        if (attachment.replaced) continue;
+        if (attachment.replaced === true) continue;
         webCount++;
         for (const sessionId of attachment.subscribedSessions) {
           let subs = this.webSubscriptions.get(sessionId);
@@ -613,35 +1123,64 @@ export class UserConnectionDO extends DurableObject<Env> {
     });
 
     this.stateReconstructed = true;
-    // Fresh reconstruction must re-list readyPush KV once for scheduling.
+    // Fresh reconstruction must re-list readyPush KV once before the alarm
+    // selects its bounded batch from the mirror.
     this.readyPushRebuilt = false;
     // Same for the held attention resets: the mirror is empty after eviction
     // even though the durable holds are not.
     this.attentionResetsRebuilt = false;
+    // And for durable pending-command cleanup deadlines, including done entries.
+    this.durablePendingCommandsRebuilt = false;
   }
 
-  fetch(request: Request): Response {
-    const upgradeHeader = request.headers.get('Upgrade');
-    if (upgradeHeader !== 'websocket') {
+  private readonly deviceAdmission = createDeviceSocketAdmission('session-ingest');
+
+  fetch(request: Request): Response | Promise<Response> {
+    if (request.headers.get('Upgrade') !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
+    const url = new URL(request.url);
+    const deviceSessionId = url.searchParams.get('deviceSessionId');
+    if (!deviceSessionId) return this.attachSocket(request, url);
+    const userId = url.searchParams.get('kiloUserId') ?? '';
+    return this.deviceAdmission.admit(
+      deviceSessionId,
+      () => findActiveDeviceSession(this.env.HYPERDRIVE.connectionString, deviceSessionId, userId),
+      () => this.attachSocket(request, url),
+      () => {
+        if (!url.pathname.endsWith('/cli')) return new Response('Unauthorized', { status: 401 });
+        const pair = new WebSocketPair();
+        pair[1].accept();
+        pair[1].close(4401, 'unauthorized');
+        return new Response(null, { status: 101, webSocket: pair[0] });
+      }
+    );
+  }
 
+  private attachSocket(request: Request, url: URL): Response {
     this.ensureState();
 
-    const url = new URL(request.url);
     const role = url.pathname.endsWith('/cli') ? 'cli' : 'web';
 
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
-    const connectionId = url.searchParams.get('connectionId') ?? crypto.randomUUID();
+    const connectionId = url.searchParams.get('connectionId') || crypto.randomUUID();
+    const deviceSessionId = url.searchParams.get('deviceSessionId') ?? undefined;
 
     if (role === 'cli') {
       const rawGrant = request.headers.get(CLI_RELAY_GRANT_HEADER);
-      const grant = rawGrant === null ? undefined : cliRelayGrantSchema.parse(JSON.parse(rawGrant));
+      let grant: CliRelayGrant | undefined;
+      if (rawGrant !== null) {
+        try {
+          grant = parseCliRelayGrantHeader(rawGrant);
+        } catch {
+          return new Response('Unauthorized', { status: 401 });
+        }
+      }
       if (
         grant &&
         this.ctx.getWebSockets('cli').some(ws => {
-          const prior = ws.deserializeAttachment() as WSAttachment | null;
+          const prior = this.readAttachment(ws);
           return (
             prior?.role === 'cli' &&
             prior.connectionId === connectionId &&
@@ -664,10 +1203,14 @@ export class UserConnectionDO extends DurableObject<Env> {
         sessions: [],
         heartbeatAt: now,
         kiloUserId,
+        ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant } : {}),
       };
-      this.ctx.acceptWebSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
-      server.serializeAttachment(attachment);
+      this.acceptSocket(server, grant ? ['cli', 'uts-cli'] : ['cli']);
+      server.serializeAttachment(toWireAttachment(attachment));
+      // The replacement takes the connection id before the closing socket's
+      // close event runs, so that event can see it was replaced.
+      this.registerLiveCliSocket(server, connectionId, grant);
       this.lastHeartbeatAt.set(connectionId, now);
       this.scheduleNextAlarm(now);
 
@@ -685,6 +1228,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
       }
     } else {
+      const subscriptionOnly = url.searchParams.get('subscriptionOnly') === 'true';
       const kiloUserId = url.searchParams.get('kiloUserId') ?? undefined;
       // The grant a UTS-minted relay ticket was redeemed for (server-verified). Absent on a
       // legacy internal-token socket, which keeps its current authority model.
@@ -693,7 +1237,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       const sessionIssuedAt = url.searchParams.get('sessionIssuedAt');
       const sessionExpiresAt = url.searchParams.get('sessionExpiresAt');
       const sessionConfirmedAt = url.searchParams.get('sessionConfirmedAt');
-      const grant =
+      const sessionKid = url.searchParams.get('sessionKid');
+      const candidateGrant =
         sessionSub !== null &&
         sessionSid !== null &&
         sessionIssuedAt !== null &&
@@ -708,8 +1253,14 @@ export class UserConnectionDO extends DurableObject<Env> {
               sid: sessionSid,
               issuedAt: Number(sessionIssuedAt),
               expiresAt: Number(sessionExpiresAt),
+              ...(sessionKid !== null && { kid: sessionKid }),
             }
           : undefined;
+      const parsedGrant =
+        candidateGrant === undefined
+          ? undefined
+          : attachmentLiveGrantSchema.safeParse(candidateGrant);
+      const grant = parsedGrant?.success ? parsedGrant.data : undefined;
       const grantCheckBy = grant
         ? Number(sessionConfirmedAt) + UserConnectionDO.WEB_GRANT_CHECK_MS
         : undefined;
@@ -721,15 +1272,48 @@ export class UserConnectionDO extends DurableObject<Env> {
       ) {
         return new Response(null, { status: 401 });
       }
-      this.replaceWebSocket(connectionId);
+      const legacyInteractive = url.searchParams.get('legacyInteractive') === 'true';
+      const rawLegacySsoOrganizationId = url.searchParams.get('legacySsoOrganizationId');
+      const parsedLegacySsoOrganizationId =
+        rawLegacySsoOrganizationId === null
+          ? { success: false as const }
+          : ssoOrganizationIdSchema.safeParse(rawLegacySsoOrganizationId);
+      const legacySsoOrganizationId = parsedLegacySsoOrganizationId.success
+        ? parsedLegacySsoOrganizationId.data
+        : undefined;
+      const grantSsoAuthenticated =
+        grant !== undefined && url.searchParams.get('sessionSsoAuthenticated') === 'true';
+      const rawGrantSsoOrganizationId = url.searchParams.get('sessionSsoOrganizationId');
+      const parsedGrantSsoOrganizationId =
+        grantSsoAuthenticated && rawGrantSsoOrganizationId !== null
+          ? ssoOrganizationIdSchema.safeParse(rawGrantSsoOrganizationId)
+          : { success: false as const };
+      const grantSsoOrganizationId = parsedGrantSsoOrganizationId.success
+        ? parsedGrantSsoOrganizationId.data
+        : undefined;
+      this.replaceWebSocket(connectionId, subscriptionOnly);
       const attachment: WSAttachment = {
         role: 'web',
         connectionId,
         subscribedSessions: [],
+        ...(subscriptionOnly ? { replaced: 'subscription' } : {}),
         kiloUserId,
+        ...(deviceSessionId ? { deviceSessionId } : {}),
         ...(grant ? { grant, grantCheckBy } : {}),
+        ...(grantSsoAuthenticated
+          ? {
+              grantSsoAuthenticated: true as const,
+              ...(grantSsoOrganizationId !== undefined && { grantSsoOrganizationId }),
+            }
+          : {}),
+        ...(legacyInteractive
+          ? {
+              legacyInteractive: true as const,
+              ...(legacySsoOrganizationId !== undefined && { legacySsoOrganizationId }),
+            }
+          : {}),
       };
-      this.ctx.acceptWebSocket(server, ['web']);
+      this.acceptSocket(server, ['web']);
       server.serializeAttachment(attachment);
       if (grant) this.scheduleNextAlarm(Date.now());
 
@@ -754,7 +1338,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     this.ensureState();
 
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     if (!attachment) {
       console.warn('WebSocket message from socket with no attachment');
       return;
@@ -777,51 +1361,148 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (attachment.role === 'cli') {
       if (attachment.grant && !this.isLiveGrantSocket(ws, attachment.grant)) return;
       await this.handleCliMessage(ws, attachment, parsed, raw, binaryByteCount);
-    } else if (!attachment.replaced) {
+    } else if (attachment.replaced !== true) {
       await this.handleWebMessage(ws, attachment, parsed);
     }
   }
 
   webSocketClose(
     ws: WebSocket,
-    _code: number,
-    _reason: string,
+    code: number,
+    reason: string,
     _wasClean: boolean
   ): void | Promise<void> {
-    this.ensureState();
+    try {
+      this.ensureState();
+      this.untrackSocket(ws);
 
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
-    if (!attachment) return;
+      const attachment = this.readAttachment(ws);
+      if (!attachment) return;
 
-    if (attachment.role === 'cli') {
-      // Await attention resets so cli.disconnected is not broadcast until the
-      // stored status write has committed (mobile history refetch races otherwise).
-      return this.handleCliDisconnect(ws, attachment);
+      if (attachment.role === 'cli') {
+        // Await attention resets so cli.disconnected is not broadcast until the
+        // stored status write has committed (mobile history refetch races otherwise).
+        return this.handleCliDisconnect(ws, attachment);
+      }
+      this.handleWebDisconnect(ws);
+    } finally {
+      // The peer's frame ended the connection; complete the handshake with its code.
+      closeWebSocketQuietly(ws, code, reason);
     }
-    this.handleWebDisconnect(ws);
   }
 
   webSocketError(ws: WebSocket): void | Promise<void> {
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     console.error('WebSocket error', {
       role: attachment?.role ?? 'unknown',
       connectionId: attachment?.connectionId ?? 'unknown',
     });
-    return this.webSocketClose(ws, 0, '', false);
+    // 1011 tells the peer the transport failed, not that it asked to close.
+    return this.webSocketClose(ws, 1011, 'Connection error', false);
   }
 
   async alarm(): Promise<void> {
+    const objectFingerprint = await this.getObjectFingerprint();
+    if (!this.stateReconstructed) {
+      console.log('User connection alarm reconstruction started', {
+        stage: 'state_reconstruction',
+        objectFingerprint,
+      });
+    }
     this.ensureState();
 
     const now = Date.now();
+    console.log('User connection alarm started', {
+      objectFingerprint,
+      ...this.alarmStateCounters(),
+    });
+    let schedulingError: unknown;
+    try {
+      // Both queue phases select their batch from these mirrors, so a cold
+      // object restores them before the first phase reads them. Each mirror is
+      // attempted even when the other fails.
+      await this.runAlarmPhase('queue_mirrors', async () => {
+        const failure = await this.rebuildQueueMirrors();
+        if (failure !== undefined) throw failure;
+      });
+      await this.runAlarmPhase('expire_pending_commands', () =>
+        this.expirePendingCommandsForAlarm(now)
+      );
+      await this.runAlarmPhase('close_expired_relay_grants', () => this.closeExpiredRelayGrants());
+      // One failing grant check must not skip the sockets after it.
+      await this.runAlarmPhase('recheck_web_grants', () => this.recheckWebGrants(now));
+      await this.runAlarmPhase('ready_pushes', () => this.fireReadyPushes(now));
+      await this.runAlarmPhase('attention_resets', () => this.firePendingAttentionResets(now));
+      await this.runAlarmPhase('stale_heartbeats', () => this.closeStaleHeartbeats(now));
+    } finally {
+      // The alarm is the only wake-up these queues have: re-arm it even when a
+      // phase failed, so the remaining work is retried on the next tick. Await the real storage
+      // writes, so a rejected `setAlarm` escapes this handler and Cloudflare retries the alarm.
+      try {
+        await this.scheduleNextAlarmNow(now);
+      } catch (error) {
+        schedulingError = error;
+        console.error('Failed to schedule the next alarm', { errorClass: errorClass(error) });
+      }
+      try {
+        await this.scheduleDurablePendingAlarmNow();
+      } catch (error) {
+        if (schedulingError === undefined) schedulingError = error;
+        console.error('Failed to schedule the durable pending alarm', {
+          errorClass: errorClass(error),
+        });
+      }
+    }
+    if (schedulingError !== undefined) throw schedulingError;
+  }
+
+  private async runAlarmPhase(name: string, phase: () => void | Promise<void>): Promise<void> {
+    const startedAt = Date.now();
+    try {
+      await phase();
+    } catch (error) {
+      const durationMs = Date.now() - startedAt;
+      console.error('User connection alarm phase failed', {
+        phase: name,
+        durationMs,
+        errorClass: errorClass(error),
+        objectFingerprint: await this.getObjectFingerprint(),
+        ...this.alarmStateCounters(),
+      });
+    }
+  }
+
+  /**
+   * State counters for alarm attribution, read from counters maintained by the
+   * state owners. No storage scan, socket enumeration, attachment
+   * deserialization, or raw ids.
+   */
+  private alarmStateCounters() {
+    return {
+      socketsByTag: { ...this.socketsByTag },
+      liveCliSockets: this.liveCliSockets.size,
+      connectionSessions: this.connectionSessions.size,
+      connectionSessionsRowCount: this.connectionSessionsRowCount,
+      sessionOwners: this.sessionOwners.size,
+      readyPushFireAt: this.readyPushFireAt.size,
+      pendingAttentionResetAt: this.pendingAttentionResetAt.size,
+      pendingCommands: this.pendingCommands.size,
+      completedCorrelationIds: this.completedCorrelationIds.size,
+      pendingInitialCommandWrites: this.pendingInitialCommandWrites.size,
+      terminalDuringInitialWrite: this.terminalDuringInitialWrite.size,
+      webSubscriptions: this.webSubscriptions.size,
+    };
+  }
+
+  private closeExpiredRelayGrants(): void {
     for (const ws of this.ctx.getWebSockets('uts-cli')) {
-      const attachment = ws.deserializeAttachment() as CliAttachment;
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'cli') continue;
       if (attachment.grant) this.isLiveGrantSocket(ws, attachment.grant);
     }
-    this.expirePendingCommands(now);
-    await this.recheckWebGrants(now);
-    await this.fireReadyPushes(now);
-    await this.firePendingAttentionResets(now);
+  }
+
+  private closeStaleHeartbeats(now: number): void {
     const staleConnectionIds: string[] = [];
 
     for (const [connectionId, lastSeen] of this.lastHeartbeatAt) {
@@ -831,20 +1512,18 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     for (const connectionId of staleConnectionIds) {
-      for (const ws of this.ctx.getWebSockets('cli')) {
-        const att = ws.deserializeAttachment() as WSAttachment | null;
-        if (att?.role === 'cli' && att.connectionId === connectionId) {
-          console.log('Closing stale CLI connection (heartbeat timeout)', {
-            connectionId,
-          });
-          ws.close(4408, 'heartbeat timeout');
-          break;
-        }
-      }
+      const entry = this.liveCliSockets.get(connectionId);
+      if (!entry) continue;
+      console.log('Closing stale CLI connection (heartbeat timeout)', {
+        connectionId,
+      });
+      // Drop the index entry with the socket: a timed-out connection is no
+      // longer routable while the close event is still in flight, and a
+      // heartbeat that is already in flight must not restore it.
+      this.liveCliSockets.delete(connectionId);
+      this.retiredSockets.add(entry.ws);
+      this.closeSocket(entry.ws, 4408, 'heartbeat timeout');
     }
-
-    this.scheduleNextAlarm(now);
-    this.scheduleDurablePendingAlarm();
   }
 
   private async handleCliMessage(
@@ -854,11 +1533,23 @@ export class UserConnectionDO extends DurableObject<Env> {
     raw: string,
     binaryByteCount: number | undefined
   ): Promise<void> {
+    const sessionCount = heartbeatSessionCount(parsed);
+    if (sessionCount !== undefined && sessionCount > MAX_HEARTBEAT_FRAME_SESSIONS) {
+      // Refuse a pathological frame before any per-row validation. The envelope
+      // read is the only work this path does with the frame.
+      console.warn('CLI message parse failed', {
+        role: 'cli',
+        connectionId: attachment.connectionId,
+        byteCount: binaryByteCount ?? new TextEncoder().encode(raw).byteLength,
+        sessionCount,
+        issues: [{ path: ['sessions'], code: 'too_big' }],
+      });
+      return;
+    }
     const result = CLIOutboundMessageSchema.safeParse(parsed);
     if (!result.success) {
       // Report the frame's size beside the byte count so a frame outside the
       // contract is diagnosable from its shape, never from its contents.
-      const sessionCount = heartbeatSessionCount(parsed);
       console.warn('CLI message parse failed', {
         role: 'cli',
         connectionId: attachment.connectionId,
@@ -874,14 +1565,24 @@ export class UserConnectionDO extends DurableObject<Env> {
     const msg = result.data;
 
     switch (msg.type) {
-      case 'heartbeat':
+      case 'heartbeat': {
+        // A heartbeat that was in flight when this object closed the socket must
+        // not touch the connection's live state: a replacement, a timeout or a
+        // revocation already retired it.
+        if (this.retiredSockets.has(ws)) return;
+        // Rows that cannot hold presence must not take retained slots: a
+        // deleted session, or a row outside the connection's personal lineage.
+        // Deleted ids are an in-memory lookup; the personal lineage read is
+        // bounded by the frame ceiling checked before the parse.
+        const advertised = msg.sessions.filter(session => !this.isSessionDeleted(session.id));
+        let eligible = advertised;
         if (attachment.grant?.personal) {
           const marker = {};
           this.latestPersonalHeartbeat.set(ws, marker);
           if (!(await this.authorizeCliSocket(ws, attachment))) return;
           const personal = await this.readPersonalRelaySessions(
             attachment,
-            msg.sessions.map(s => s.id)
+            advertised.map(s => s.id)
           );
           if (
             !personal ||
@@ -889,19 +1590,25 @@ export class UserConnectionDO extends DurableObject<Env> {
             this.latestPersonalHeartbeat.get(ws) !== marker
           )
             return;
-          const claims = msg.sessions.filter(
-            session =>
-              personal.get(session.id)?.parent === (session.parentSessionId ?? null) &&
-              !this.isSessionDeleted(session.id)
+          const claims = advertised.filter(
+            session => personal.get(session.id)?.parent === (session.parentSessionId ?? null)
           );
           const claimed = new Set(claims.map(session => session.id));
-          msg.sessions = claims.filter(session => {
+          eligible = claims.filter(session => {
             const lineage = personal.get(session.id);
             return lineage && claimed.has(lineage.root);
           });
         } else if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) {
           return;
         }
+        // A producer can advertise more rows than the relay holds: the CLI
+        // lists every session a viewer attaches, and builds before the
+        // client-side cap list the whole set. Refusing the frame would also
+        // refuse its liveness, so the CLI would lose presence, reconnect and
+        // resend the same frame. Keep the rows the relay holds and report the
+        // rest; rows cut here are still advertised by the CLI.
+        const bounded = this.limitHeartbeatSessions(attachment.connectionId, eligible);
+        msg.sessions = bounded.sessions;
         this.handleHeartbeat(
           ws,
           attachment,
@@ -909,13 +1616,22 @@ export class UserConnectionDO extends DurableObject<Env> {
           msg.protocolVersion,
           msg.capabilities,
           msg.instance,
-          msg.confirmationId
+          msg.confirmationId,
+          bounded.cutSessionIds
         );
         break;
+      }
       case 'event': {
         const parent = msg.parentSessionId;
         if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) return;
         if (attachment.grant?.personal) {
+          // queueCliEvent drops an event no viewer subscribes to. Check that
+          // before the lineage read so unsubscribed frames open no connection.
+          if (
+            !this.webSubscriptions.has(msg.sessionId) &&
+            (!parent || !this.webSubscriptions.has(parent))
+          )
+            return;
           const lineage = (await this.readPersonalRelaySessions(attachment, [msg.sessionId]))?.get(
             msg.sessionId
           );
@@ -923,10 +1639,6 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         if (attachment.grant && !this.isCurrentCliSocket(ws, attachment, msg.sessionId, parent))
           return;
-        if (!deleteScopeEnabled(this.env)) {
-          this.handleCliEvent(msg);
-          break;
-        }
         return this.queueCliEvent({ ws, attachment }, msg, raw, binaryByteCount);
       }
       case 'response':
@@ -947,6 +1659,35 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Keep at most `MAX_HEARTBEAT_SESSIONS` rows from the eligible heartbeat and
+   * report the cut once per shape. Rows cut here are still advertised by the
+   * CLI, so the caller must not treat them as gone.
+   */
+  private limitHeartbeatSessions<
+    T extends { id: string; status: string; parentSessionId?: string },
+  >(connectionId: string, sessions: T[]): { sessions: T[]; cutSessionIds: ReadonlySet<string> } {
+    const bounded = boundHeartbeatSessions(sessions);
+    const signature = `${bounded.sessions.length}/${bounded.omitted}`;
+    if (this.heartbeatTrimReport.get(connectionId) !== signature) {
+      this.heartbeatTrimReport.set(connectionId, signature);
+      if (bounded.omitted > 0) {
+        console.warn('Cut an oversized CLI heartbeat to the live presence bound', {
+          connectionId,
+          advertisedSessions: sessions.length,
+          keptSessions: bounded.sessions.length,
+          omittedSessions: bounded.omitted,
+        });
+      }
+    }
+    if (bounded.omitted === 0) return { sessions: bounded.sessions, cutSessionIds: new Set() };
+    const kept = new Set(bounded.sessions.map(session => session.id));
+    return {
+      sessions: bounded.sessions,
+      cutSessionIds: new Set(sessions.filter(session => !kept.has(session.id)).map(s => s.id)),
+    };
+  }
+
   private handleHeartbeat(
     ws: WebSocket,
     attachment: WSAttachment & { role: 'cli' },
@@ -954,7 +1695,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     protocolVersion: string | undefined,
     capabilities: ConnectionCapabilities | undefined,
     instance: Instance | undefined,
-    confirmationId: string | undefined
+    confirmationId: string | undefined,
+    cutSessionIds: ReadonlySet<string>
   ): void {
     sessions = sessions.filter(session => !this.isSessionDeleted(session.id));
     // Per-session evidence gate: a heartbeat prLink whose URL names a repo other
@@ -972,32 +1714,38 @@ export class UserConnectionDO extends DurableObject<Env> {
       return rest;
     });
     const { connectionId } = attachment;
-    const previousStatuses = new Map(
-      this.aggregateSessions().map(session => [session.id, session.status])
-    );
+    // Only this connection's rows can change in its own heartbeat, so the status
+    // diff compares two in-memory row lists instead of rebuilding the whole
+    // object's aggregate twice (see `effectiveRootStatuses`).
+    const previousStatuses = new Map(this.effectiveRootStatuses());
+    const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const now = Date.now();
     this.lastHeartbeatAt.set(connectionId, now);
+    this.restoreLiveCliSocket(ws, connectionId, attachment.grant);
     this.connectionProtocolVersion.set(connectionId, protocolVersion);
     this.connectionCapabilities.set(connectionId, capabilities);
     this.scheduleNextAlarm(now);
 
-    const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const currentIds = new Set(sessions.map(s => s.id));
-    for (const prev of previousSessions) {
-      if (!currentIds.has(prev.id) && this.sessionOwners.get(prev.id) === connectionId) {
-        this.sessionOwners.delete(prev.id);
-        this.ctx.waitUntil(
-          this.failPendingCommandsForOwnerChange(prev.id, undefined).catch((error: unknown) => {
-            console.error('Failed to persist terminal commands for dropped session', {
-              sessionId: prev.id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          })
-        );
-      }
+    // Release every owned session the CLI no longer advertises. Rows cut by the
+    // retained-row bound are still advertised, so they keep their owner: a
+    // release would fail their pending commands and falsely complete a forwarded
+    // `exit_cli`.
+    for (const [sessionId, owner] of this.sessionOwners) {
+      if (owner !== connectionId) continue;
+      if (currentIds.has(sessionId) || cutSessionIds.has(sessionId)) continue;
+      this.sessionOwners.delete(sessionId);
+      this.ctx.waitUntil(
+        this.failPendingCommandsForOwnerChange(sessionId, undefined).catch((error: unknown) => {
+          console.error('Failed to persist terminal commands for dropped session', {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })
+      );
     }
 
-    this.connectionSessions.set(connectionId, sessions);
+    this.setConnectionSessions(connectionId, sessions);
     for (const session of sessions) {
       const previousOwner = this.sessionOwners.get(session.id);
       if (previousOwner && previousOwner !== connectionId) {
@@ -1053,6 +1801,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       capabilities,
       kiloUserId: attachment.kiloUserId,
       ...(attachment.grant ? { grant: attachment.grant } : {}),
+      ...(attachment.deviceSessionId ? { deviceSessionId: attachment.deviceSessionId } : {}),
       ...(instance ? { instance } : {}),
     };
     this.persistCliAttachment(ws, updatedAttachment, true);
@@ -1061,19 +1810,20 @@ export class UserConnectionDO extends DurableObject<Env> {
       const changedSessionIds = new Set<string>();
       // `needsApproval` gates the Approve control on the locked surfaces, so a
       // move into or out of `permission` is delivered on the shorter approval
-      // interval. Only the sessions that moved are named: this batch aggregates
-      // every connection, so it can span the personal scope and several orgs,
-      // and the shorter interval belongs only to the scope with the move.
+      // interval. Only the sessions that moved are named: the refresh can span
+      // the personal scope and several orgs, and the shorter interval belongs
+      // only to the scope with the move.
       const approvalChangedSessionIds = new Set<string>();
-      for (const session of this.aggregateSessions()) {
-        const previous = previousStatuses.get(session.id);
-        if (previous !== session.status) {
-          changedSessionIds.add(session.id);
-          if (previous === 'permission' || session.status === 'permission') {
-            approvalChangedSessionIds.add(session.id);
+      const currentStatuses = this.effectiveRootStatuses();
+      for (const [sessionId, status] of currentStatuses) {
+        const previous = previousStatuses.get(sessionId);
+        if (previous !== status) {
+          changedSessionIds.add(sessionId);
+          if (previous === 'permission' || status === 'permission') {
+            approvalChangedSessionIds.add(sessionId);
           }
         }
-        previousStatuses.delete(session.id);
+        previousStatuses.delete(sessionId);
       }
       for (const [sessionId, previous] of previousStatuses) {
         changedSessionIds.add(sessionId);
@@ -1192,27 +1942,40 @@ export class UserConnectionDO extends DurableObject<Env> {
     await stub.claimSessionReadyPush(kiloUserId, sessionId, title);
   }
 
+  /**
+   * Fire the due ready pushes, at most `ALARM_READY_PUSH_BATCH_LIMIT` per tick.
+   * The due set comes from the in-memory fireAt mirror, so a live object never
+   * lists the whole key prefix, and the heartbeat titles are indexed once for the
+   * batch instead of rescanned per entry. Leftovers stay durable and
+   * `scheduleNextAlarmNow` arms the next tick at `now`.
+   */
   private async fireReadyPushes(now: number): Promise<void> {
-    let pending: Map<string, ReadyPushEntry>;
-    try {
-      pending = await this.ctx.storage.list<ReadyPushEntry>({
-        prefix: READY_PUSH_KEY_PREFIX,
-      });
-    } catch (error: unknown) {
-      console.error('Failed to list readyPush entries', { errorClass: errorClass(error) });
-      return;
-    }
+    const sessionIds = this.takeDueReadyPushSessions(now);
+    if (sessionIds.length === 0) return;
+    // A failed read escapes to `runAlarmPhase`, which records the phase and
+    // still lets the later phases run and the alarm re-arm.
+    const pending = await this.readReadyPushEntries(sessionIds);
+    const heartbeatTitles = this.buildHeartbeatTitleIndex();
 
-    for (const [key, entry] of pending) {
-      if (!entry || typeof entry.fireAt !== 'number') continue;
-      if (entry.fireAt > now) continue;
-
-      const sessionId = key.slice(READY_PUSH_KEY_PREFIX.length);
-      if (!sessionId) continue;
+    for (const sessionId of sessionIds) {
+      const key = `${READY_PUSH_KEY_PREFIX}${sessionId}`;
+      const entry = pending.get(key);
+      if (!entry || typeof entry.fireAt !== 'number') {
+        // The mirror outlived the durable entry (or holds a corrupt one): drop
+        // it so it is not reselected on every tick.
+        this.readyPushFireAt.delete(sessionId);
+        continue;
+      }
+      if (entry.fireAt > now) {
+        // KV is the source of truth for the fire time: a retry wrote it after
+        // the mirror was set stale. Take KV's time instead of refiring now.
+        this.readyPushFireAt.set(sessionId, entry.fireAt);
+        continue;
+      }
 
       // Freshest title: heartbeat title only if it exists and differs from stored;
       // else undefined so notifications falls back to the live DB title.
-      const heartbeatTitle = this.findHeartbeatTitle(sessionId);
+      const heartbeatTitle = heartbeatTitles.get(sessionId);
       const freshest =
         heartbeatTitle !== undefined && heartbeatTitle !== entry.title ? heartbeatTitle : undefined;
 
@@ -1233,6 +1996,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         } else {
           const fireAt = now + READY_PUSH_RETRY_BACKOFF_MS;
           await this.ctx.storage.put(key, { ...entry, attempts, fireAt });
+          // Re-insert so a failed push yields its slot: a tick that outlasts the
+          // backoff would otherwise reselect the same leading entries first.
+          this.readyPushFireAt.delete(sessionId);
           this.readyPushFireAt.set(sessionId, fireAt);
           console.error('Session-ready push claim failed; will retry', {
             attempts,
@@ -1242,6 +2008,32 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
       }
     }
+  }
+
+  /** Due ready-push session ids from the fireAt mirror, capped to one tick's batch. */
+  private takeDueReadyPushSessions(now: number): string[] {
+    const due: string[] = [];
+    for (const [sessionId, fireAt] of this.readyPushFireAt) {
+      if (fireAt > now) continue;
+      due.push(sessionId);
+      if (due.length >= ALARM_READY_PUSH_BATCH_LIMIT) break;
+    }
+    return due;
+  }
+
+  /** Read the selected durable entries in storage `get` sized chunks. */
+  private async readReadyPushEntries(
+    sessionIds: readonly string[]
+  ): Promise<Map<string, ReadyPushEntry>> {
+    const entries = new Map<string, ReadyPushEntry>();
+    for (let start = 0; start < sessionIds.length; start += STORAGE_READ_KEYS_PER_CALL) {
+      const keys = sessionIds
+        .slice(start, start + STORAGE_READ_KEYS_PER_CALL)
+        .map(sessionId => `${READY_PUSH_KEY_PREFIX}${sessionId}`);
+      const read = await this.ctx.storage.get<ReadyPushEntry>(keys);
+      for (const [key, entry] of read) entries.set(key, entry);
+    }
+    return entries;
   }
 
   /**
@@ -1269,29 +2061,35 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
-  private findHeartbeatTitle(sessionId: string): string | undefined {
+  /**
+   * Titles by session id from the live heartbeat snapshots, built once per alarm
+   * tick so a due batch does not walk every connection's rows per entry. The
+   * first advertiser of a session id wins, as the per-entry scan did.
+   */
+  private buildHeartbeatTitleIndex(): Map<string, string> {
+    const titles = new Map<string, string>();
     for (const sessions of this.connectionSessions.values()) {
       for (const session of sessions) {
-        if (session.id === sessionId) return session.title;
+        if (!titles.has(session.id)) titles.set(session.id, session.title);
       }
     }
-    return undefined;
+    return titles;
   }
 
+  /**
+   * Re-emit the stored renames whose heartbeat title still differs. Reads the
+   * advertised sessions' keys in bounded batches, so the work follows this
+   * connection's rows and unrelated rename entries stay off the heap.
+   */
   private async catchUpPendingRenames(ws: WebSocket, sessions: HeartbeatSession[]): Promise<void> {
+    if (sessions.length === 0) return;
+    const pending = await this.readPendingRenameEntries(sessions);
+    if (pending.size === 0) return;
+
     const now = Date.now();
     for (const session of sessions) {
       const key = `${RENAME_KEY_PREFIX}${session.id}`;
-      let entry: RenameEntry | undefined;
-      try {
-        entry = await this.ctx.storage.get<RenameEntry>(key);
-      } catch (error: unknown) {
-        console.error('Failed to read rename catch-up entry', {
-          sessionId: session.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        continue;
-      }
+      const entry = pending.get(key);
       if (!entry) continue;
 
       // Prune entries past TTL so finished/ignored renames do not re-emit forever.
@@ -1321,18 +2119,34 @@ export class UserConnectionDO extends DurableObject<Env> {
         continue;
       }
 
-      // An unmarked entry carries no tenant or title policy of its own, so after cutover it is
-      // deferred to its TTL instead of replayed: a current row cannot establish the tenant it
-      // was queued for. The selector-off legacy replay below is unchanged. Only ambiguous
-      // pre-cutover rows reach this branch.
-      if (this.env.SESSION_INGEST_UTS_RENAME_NOTIFY === 'legacy-and-uts') continue;
-
-      this.sendToCli(ws, {
-        type: 'system',
-        event: 'session.renamed',
-        data: { sessionId: session.id, title: entry.title },
-      });
+      // An unmarked entry carries no tenant or title policy of its own, so it is deferred to
+      // its TTL instead of replayed: a current row cannot establish the tenant it was queued for.
+      continue;
     }
+  }
+
+  /**
+   * Read the rename keys this heartbeat can act on, in batches of
+   * `STORAGE_READ_KEYS_PER_CALL`, the limit one storage `get` accepts. Only the
+   * advertised sessions are read, so unrelated entries never reach the heap. A
+   * failed batch keeps the entries read from the other batches.
+   */
+  private async readPendingRenameEntries(
+    sessions: readonly HeartbeatSession[]
+  ): Promise<Map<string, RenameEntry>> {
+    const keys = sessions.map(session => `${RENAME_KEY_PREFIX}${session.id}`);
+    const entries = new Map<string, RenameEntry>();
+    for (let start = 0; start < keys.length; start += STORAGE_READ_KEYS_PER_CALL) {
+      const batch = keys.slice(start, start + STORAGE_READ_KEYS_PER_CALL);
+      try {
+        const read = await this.ctx.storage.get<RenameEntry>(batch);
+        for (const [key, entry] of read) entries.set(key, entry);
+      } catch (error: unknown) {
+        // One stable event so the failure is countable; the other batches still replay.
+        console.error({ event: 'rename_catch_up_read_failed', errorClass: errorClass(error) });
+      }
+    }
+    return entries;
   }
 
   private queueCliEvent(
@@ -1369,11 +2183,15 @@ export class UserConnectionDO extends DurableObject<Env> {
       } else if (frame.event === 'message.part.updated') {
         frame = { ...frame, event: 'session.transcript.invalidate', data: null };
       } else {
+        this.resyncCliViewers();
         return;
       }
       // JSON may escape any UTF-16 code unit as six ASCII bytes.
       wireBytes = 128 + 6 * (sessionId.length + (parentSessionId?.length ?? 0) + requestIdLength);
-      if (wireBytes > 4096) return;
+      if (wireBytes > 4096) {
+        this.resyncCliViewers();
+        return;
+      }
     }
     const relay: CliRelay = this.cliRelay ?? { generation: 0 };
     const batch = (relay.pending ??= {
@@ -1420,21 +2238,28 @@ export class UserConnectionDO extends DurableObject<Env> {
             Array.from(ids),
             retired => {
               if (relay.generation !== generation) return;
-              for (const { frame, sender, serialized } of prepared) {
-                if (
-                  !retired.has(frame.sessionId) &&
-                  (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
-                  this.isCurrentCliSender(sender, frame)
-                ) {
-                  this.handleCliEvent(frame, serialized);
+              try {
+                for (const { frame, sender, serialized } of prepared) {
+                  if (
+                    !retired.has(frame.sessionId) &&
+                    (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
+                    this.isCurrentCliSender(sender, frame)
+                  ) {
+                    this.handleCliEvent(frame, serialized);
+                  }
                 }
+              } catch (error) {
+                throw new RelayFrameDeliveryError(error);
               }
             }
           );
         } catch (error) {
-          console.error('Unable to relay live events; viewers must resync', {
-            errorClass: errorClass(error),
-          });
+          console.error(
+            'Unable to relay live events; viewers must resync',
+            error instanceof RelayFrameDeliveryError
+              ? { operation: 'relay_frame_delivery', errorClass: errorClass(error.delivery) }
+              : dbFailureFields('relay_retirement_fence', error)
+          );
           if (relay.generation === generation) this.resyncCliViewers();
         } finally {
           batch.done.resolve();
@@ -1470,7 +2295,9 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     this.webSubscriptions.clear();
     for (const ws of this.activeWebSockets()) {
-      if (ws.readyState === WebSocket.OPEN) ws.close(1012, 'session stream resync required');
+      if (ws.readyState === WebSocket.OPEN) {
+        this.closeSocket(ws, 1012, 'session stream resync required');
+      }
     }
   }
 
@@ -1492,7 +2319,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     if (serialized !== undefined) {
       for (const ws of merged) {
-        const attachment = ws.deserializeAttachment() as WSAttachment | null;
+        const attachment = this.readAttachment(ws);
         if (attachment?.role === 'web' && !this.canSendToWeb(attachment)) continue;
         if (ws.readyState === WebSocket.OPEN) ws.send(serialized);
       }
@@ -1507,7 +2334,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     result: unknown,
     error: unknown
   ): Promise<void> {
-    const respondingAttachment = respondingWs.deserializeAttachment() as WSAttachment | null;
+    const respondingAttachment = this.readAttachment(respondingWs);
     let entry = this.pendingCommands.get(id);
     let rehydrated = false;
     // Captured at the first durable read so the catalog-too-large branch
@@ -1575,6 +2402,7 @@ export class UserConnectionDO extends DurableObject<Env> {
             state: 'done',
             error: COMMAND_EXPIRED_ERROR,
           });
+          this.trackDurablePendingCommand(id, durable.expiresAt);
           this.completedCorrelationIds.delete(id);
           ownsReservation = false;
           return;
@@ -1601,6 +2429,7 @@ export class UserConnectionDO extends DurableObject<Env> {
             ...(shapedResult !== undefined ? { result: shapedResult } : {}),
             ...(shapedError !== undefined ? { error: shapedError } : {}),
           });
+          this.trackDurablePendingCommand(id, durable.expiresAt);
           // Reservation held through the terminal write; clear after success.
           this.completedCorrelationIds.delete(id);
           ownsReservation = false;
@@ -1676,14 +2505,9 @@ export class UserConnectionDO extends DurableObject<Env> {
             // abandon terminal processing.
             catWebConnectionId = rehydratedDurable?.webConnectionId ?? 'unknown';
           } else {
+            const entryWebAttachment = this.readAttachment(entry.ws);
             catWebConnectionId =
-              (entry.ws.deserializeAttachment() as WSAttachment | null)?.role === 'web'
-                ? (
-                    entry.ws.deserializeAttachment() as WSAttachment & {
-                      role: 'web';
-                    }
-                  ).connectionId
-                : 'unknown';
+              entryWebAttachment?.role === 'web' ? entryWebAttachment.connectionId : 'unknown';
           }
           try {
             await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, {
@@ -1697,6 +2521,7 @@ export class UserConnectionDO extends DurableObject<Env> {
               state: 'done',
               error: CATALOG_TOO_LARGE_ERROR,
             } satisfies PendingCommandEntry);
+            this.trackDurablePendingCommand(id, entry.expiresAt);
           } catch (_error: unknown) {
             this.completedCorrelationIds.delete(id);
             ownsReservation = false;
@@ -1798,10 +2623,11 @@ export class UserConnectionDO extends DurableObject<Env> {
           durableResult = undefined;
           durableError = durableError ?? DURABLE_RESULT_TOO_LARGE_ERROR;
         }
+        const entryWebAttachment = this.readAttachment(entry.ws);
         webConnectionId = rehydrated
           ? (rehydratedDurable?.webConnectionId ?? 'unknown')
-          : (entry.ws.deserializeAttachment() as WSAttachment | null)?.role === 'web'
-            ? (entry.ws.deserializeAttachment() as WSAttachment & { role: 'web' }).connectionId
+          : entryWebAttachment?.role === 'web'
+            ? entryWebAttachment.connectionId
             : 'unknown';
 
         await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, {
@@ -1816,6 +2642,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           ...(durableResult !== undefined ? { result: durableResult } : {}),
           ...(durableError !== undefined ? { error: durableError } : {}),
         } satisfies PendingCommandEntry);
+        this.trackDurablePendingCommand(id, entry.expiresAt);
       } catch (_error: unknown) {
         // Clean the synchronous reservation on storage failure — the error
         // propagates to waitUntil; no live send has occurred.
@@ -1939,6 +2766,16 @@ export class UserConnectionDO extends DurableObject<Env> {
       kiloSessionId: sessionId,
     });
     if (!accessible) return;
+    if (
+      (await checkLegacyOrganizationSso({
+        connectionString: this.env.HYPERDRIVE?.connectionString,
+        kiloUserId,
+        organizationId: accessible.organizationId,
+        ...webAttachmentSsoContext(attachment),
+      })) !== 'admitted'
+    ) {
+      return;
+    }
     if (attachment.grant) {
       const grant = attachment.grant;
       await this.recheckWebGrant(ws, grant);
@@ -2024,7 +2861,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     // Reject anything outside the viewer command allowlist before we touch
     // ownership, allocate a pending slot, or forward to the CLI.
-    if (!ALLOWED_VIEWER_COMMANDS.has(msg.command)) {
+    if (attachment.replaced === 'subscription' || !ALLOWED_VIEWER_COMMANDS.has(msg.command)) {
       this.sendToWeb(ws, {
         type: 'response',
         id: msg.id,
@@ -2070,11 +2907,28 @@ export class UserConnectionDO extends DurableObject<Env> {
       return;
     }
 
+    const sessionResolution = resolveWebCommandSessionId(msg);
+    if (sessionResolution.kind === 'invalid') {
+      this.sendToWeb(ws, {
+        type: 'response',
+        id: msg.id,
+        error: INVALID_COMMAND_ERROR,
+      });
+      return;
+    }
+
+    const targetSessionId =
+      sessionResolution.kind === 'session' ? sessionResolution.sessionId : undefined;
+    const resolvedMsg =
+      targetSessionId !== undefined && msg.sessionId !== targetSessionId
+        ? { ...msg, sessionId: targetSessionId }
+        : msg;
+
     // Command-time access recheck: a removed member must not forward a command
-    // to a session they no longer have access to. Catalog commands without a
-    // sessionId skip this check.
+    // to a session they no longer have access to. Only connection-scoped
+    // commands without any envelope or payload session ID skip this check.
     let accessibleSession: AccessibleKiloSession | null = null;
-    if (msg.sessionId) {
+    if (targetSessionId !== undefined) {
       const kiloUserId = attachment.kiloUserId;
       if (!kiloUserId) {
         this.sendToWeb(ws, {
@@ -2086,9 +2940,24 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
       accessibleSession = await resolveAccessibleKiloSession(this.env, {
         kiloUserId,
-        kiloSessionId: msg.sessionId,
+        kiloSessionId: targetSessionId,
       });
       if (!accessibleSession) {
+        this.sendToWeb(ws, {
+          type: 'response',
+          id: msg.id,
+          error: SESSION_ACCESS_DENIED_ERROR,
+        });
+        return;
+      }
+      if (
+        (await checkLegacyOrganizationSso({
+          connectionString: this.env.HYPERDRIVE?.connectionString,
+          kiloUserId,
+          organizationId: accessibleSession.organizationId,
+          ...webAttachmentSsoContext(attachment),
+        })) !== 'admitted'
+      ) {
         this.sendToWeb(ws, {
           type: 'response',
           id: msg.id,
@@ -2101,18 +2970,33 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (orgClaim.kind === 'organization') {
       const kiloUserId = attachment.kiloUserId;
       const organizationId = orgClaim.organizationId;
-      const allowed =
-        kiloUserId !== undefined &&
-        UUID_RE.test(organizationId) &&
-        (accessibleSession !== null
-          ? accessibleSession.organizationId === organizationId
-          : await hasEffectiveOrganizationAccess(
-              getWorkerDb(this.env.HYPERDRIVE.connectionString),
+      let allowed = false;
+      if (kiloUserId !== undefined && UUID_RE.test(organizationId)) {
+        if (accessibleSession !== null) {
+          allowed = accessibleSession.organizationId === organizationId;
+        } else if (attachment.legacyInteractive === true || attachment.grant !== undefined) {
+          try {
+            const access = await readInteractiveOrganizationAccess(
+              getWorkerDb(this.env.HYPERDRIVE.connectionString, {
+                statement_timeout: 2_000,
+              }),
               {
                 kiloUserId,
                 organizationId,
+                ...webAttachmentInteractiveSsoProof(attachment),
               }
-            ));
+            );
+            allowed = access === 'admitted';
+          } catch {
+            allowed = false;
+          }
+        } else {
+          allowed = await hasEffectiveOrganizationAccess(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString),
+            { kiloUserId, organizationId }
+          );
+        }
+      }
       if (!allowed) {
         this.sendToWeb(ws, {
           type: 'response',
@@ -2125,9 +3009,9 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     let targetCli: WebSocket | undefined;
 
-    if (msg.sessionId && msg.connectionId) {
-      const sessionId = msg.sessionId;
-      const connectionId = msg.connectionId;
+    if (resolvedMsg.sessionId && resolvedMsg.connectionId) {
+      const sessionId = resolvedMsg.sessionId;
+      const connectionId = resolvedMsg.connectionId;
       // Viewers send both fields, so a shed row arrives here with no owner at
       // all. Wait for the heartbeat that restores it before reporting a change;
       // a different owner is still rejected at once.
@@ -2143,12 +3027,12 @@ export class UserConnectionDO extends DurableObject<Env> {
         });
         return;
       }
-    } else if (msg.connectionId) {
-      targetCli = this.findCliByConnectionId(msg.connectionId);
-    } else if (msg.sessionId) {
-      targetCli = this.findCliForSession(msg.sessionId);
+    } else if (resolvedMsg.connectionId) {
+      targetCli = this.findCliByConnectionId(resolvedMsg.connectionId);
+    } else if (resolvedMsg.sessionId) {
+      targetCli = this.findCliForSession(resolvedMsg.sessionId);
       if (!targetCli) {
-        const sessionId = msg.sessionId;
+        const sessionId = resolvedMsg.sessionId;
         if (await this.waitForTrimmedOwner(sessionId)) {
           targetCli = this.findCliForSession(sessionId);
         }
@@ -2162,12 +3046,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.sendToWeb(ws, {
         type: 'response',
         id: msg.id,
-        error: 'Session owner not found',
+        error: SESSION_OWNER_NOT_FOUND_ERROR,
       });
       return;
     }
 
-    const targetAttachment = targetCli.deserializeAttachment() as WSAttachment | null;
+    const targetAttachment = this.readAttachment(targetCli);
     if (targetAttachment?.role !== 'cli') return;
     if (
       targetAttachment.grant?.personal &&
@@ -2178,10 +3062,10 @@ export class UserConnectionDO extends DurableObject<Env> {
       return;
     }
     const expectedOwnerConnectionId =
-      msg.sessionId && msg.connectionId ? msg.connectionId : undefined;
+      resolvedMsg.sessionId && resolvedMsg.connectionId ? resolvedMsg.connectionId : undefined;
     const targetConnectionId = targetAttachment.connectionId;
 
-    const webAttachment = ws.deserializeAttachment() as WSAttachment | null;
+    const webAttachment = this.readAttachment(ws);
     const webConnectionId =
       webAttachment?.role === 'web' && webAttachment.connectionId
         ? webAttachment.connectionId
@@ -2194,7 +3078,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         entry =>
           entry.ws === ws &&
           entry.command === msg.command &&
-          entry.sessionId === msg.sessionId &&
+          entry.sessionId === resolvedMsg.sessionId &&
           entry.targetConnectionId === targetConnectionId
       )
     ) {
@@ -2248,7 +3132,9 @@ export class UserConnectionDO extends DurableObject<Env> {
           try {
             const durable = await this.getDurablePendingCommand(mutationId);
             if (!durable) {
-              const durableCount = await this.countDurablePendingCommands();
+              const durableCount = await this.countDurablePendingCommands(
+                UserConnectionDO.MAX_PENDING_COMMANDS
+              );
               const total = this.pendingCommands.size + durableCount;
               if (total >= UserConnectionDO.MAX_PENDING_COMMANDS) {
                 this.sendToWeb(ws, {
@@ -2260,7 +3146,7 @@ export class UserConnectionDO extends DurableObject<Env> {
               }
               await this.dispatchDurableWebCommand(
                 ws,
-                msg,
+                resolvedMsg,
                 capturedTargetCli,
                 targetConnectionId,
                 expectedOwnerConnectionId,
@@ -2318,7 +3204,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
     this.dispatchWebCommandSync(
       ws,
-      msg,
+      resolvedMsg,
       targetCli,
       targetConnectionId,
       expectedOwnerConnectionId,
@@ -2351,6 +3237,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) return;
     const correlationId = msg.mutationId ?? crypto.randomUUID();
     const pendingCommandKey = `${PENDING_COMMAND_KEY_PREFIX}${correlationId}`;
+    const expiresAt = now + UserConnectionDO.PENDING_COMMAND_TTL_MS;
     this.pendingCommands.set(correlationId, {
       ws,
       sessionId: msg.sessionId,
@@ -2358,7 +3245,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       command: msg.command,
       expectedOwnerConnectionId,
       targetConnectionId,
-      expiresAt: now + UserConnectionDO.PENDING_COMMAND_TTL_MS,
+      expiresAt,
       targetCliWs: targetCli,
     });
     await this.ctx.storage.put(pendingCommandKey, {
@@ -2368,10 +3255,11 @@ export class UserConnectionDO extends DurableObject<Env> {
       expectedOwnerConnectionId,
       targetConnectionId,
       ...this.commandGrantBinding(targetCli),
-      expiresAt: now + UserConnectionDO.PENDING_COMMAND_TTL_MS,
+      expiresAt,
       webConnectionId,
       state: 'pending' as const,
     } satisfies PendingCommandEntry);
+    this.durablePendingCommandExpiresAt.set(correlationId, expiresAt);
     if (grant) await this.recheckWebGrant(ws, grant);
     if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) {
       this.dropUnsentWebCommand(correlationId, pendingCommandKey);
@@ -2418,6 +3306,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) return;
     const correlationId = crypto.randomUUID();
     const pendingCommandKey = `${PENDING_COMMAND_KEY_PREFIX}${correlationId}`;
+    const expiresAt = now + UserConnectionDO.PENDING_COMMAND_TTL_MS;
     this.pendingCommands.set(correlationId, {
       ws,
       sessionId: msg.sessionId,
@@ -2425,7 +3314,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       command: msg.command,
       expectedOwnerConnectionId,
       targetConnectionId,
-      expiresAt: now + UserConnectionDO.PENDING_COMMAND_TTL_MS,
+      expiresAt,
       targetCliWs: targetCli,
     });
     this.pendingInitialCommandWrites.add(correlationId);
@@ -2438,11 +3327,12 @@ export class UserConnectionDO extends DurableObject<Env> {
           expectedOwnerConnectionId,
           targetConnectionId,
           ...this.commandGrantBinding(targetCli),
-          expiresAt: now + UserConnectionDO.PENDING_COMMAND_TTL_MS,
+          expiresAt,
           webConnectionId,
           state: 'pending' as const,
         } satisfies PendingCommandEntry)
         .then(async () => {
+          this.durablePendingCommandExpiresAt.set(correlationId, expiresAt);
           if (grant) await this.recheckWebGrant(ws, grant);
           if (msg.sessionId && this.isSessionDeleted(msg.sessionId)) {
             this.dropUnsentWebCommand(correlationId, pendingCommandKey);
@@ -2503,7 +3393,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private dropUnsentWebCommand(correlationId: string, key: string): void {
     this.pendingCommands.delete(correlationId);
     this.terminalDuringInitialWrite.delete(correlationId);
-    this.completedCorrelationIds.delete(correlationId);
+    this.forgetDurablePendingCommand(correlationId);
     this.ctx.storage.kv.delete(key);
   }
 
@@ -2514,6 +3404,8 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.ctx.storage.kv.put(key, terminal);
       this.terminalDuringInitialWrite.delete(correlationId);
       this.completedCorrelationIds.delete(correlationId);
+      this.pendingCommandTimeoutDelivered.delete(correlationId);
+      this.durablePendingCommandRetryAt.delete(correlationId);
       return;
     }
     if (
@@ -2521,6 +3413,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.ctx.storage.kv.get<PendingCommandEntry>(key)?.state === 'pending'
     ) {
       this.ctx.storage.kv.delete(key);
+      this.forgetDurablePendingCommand(correlationId);
     }
   }
 
@@ -2530,42 +3423,46 @@ export class UserConnectionDO extends DurableObject<Env> {
   ): Promise<void> {
     const { connectionId } = attachment;
 
-    // If another CLI socket already has this connectionId, this is a stale
-    // close from a reconnect — the replacement socket is already active.
-    // Exclude the closing socket: under wrangler/workerd, getWebSockets() still
-    // includes it during webSocketClose, so matching self would always look "replaced"
-    // and skip ownership cleanup + attention reset (DEF-5 E2E failure).
-    const replaced = this.ctx.getWebSockets('cli').some(ws => {
-      if (ws === disconnectedWs) return false;
-      const att = ws.deserializeAttachment() as WSAttachment | null;
-      return att?.role === 'cli' && att.connectionId === connectionId;
-    });
+    // If the index already names a different socket for this connection id, this
+    // is a stale close from a reconnect — the replacement socket is active and
+    // owns the sessions, so it must keep its entry.
+    const current = this.liveCliSockets.get(connectionId);
+    const replaced = current !== undefined && current.ws !== disconnectedWs;
 
     // Fail pending commands that targeted this specific socket.
     // Await so the durable terminal entries are persisted before we proceed
     // to broadcast cli.disconnected. Failed first writes retry in waitUntil.
     await this.failPendingCommandsForSocket(disconnectedWs, !replaced);
 
-    if (replaced) {
+    // A reconnect can attach while the terminal writes are awaited and register
+    // a replacement under the same connection id. This close no longer owns it,
+    // so it must keep the entry and the replacement's live state.
+    const replacement = this.liveCliSockets.get(connectionId);
+    if (replaced || (replacement !== undefined && replacement.ws !== disconnectedWs)) {
       console.log('Stale CLI socket closed (already replaced)', {
         connectionId,
       });
       return;
     }
 
+    this.liveCliSockets.delete(connectionId);
+
     const sessions = this.connectionSessions.get(connectionId) ?? [];
+    // A row the heartbeat cap cut is still advertised by the CLI, so it is not
+    // in `connectionSessions`; scan the ownership map so its entry is released
+    // with the socket and its attention is deferred with the other owned rows.
     const ownedSessions = new Set<string>();
-    for (const session of sessions) {
-      if (this.sessionOwners.get(session.id) === connectionId) {
-        ownedSessions.add(session.id);
-        this.sessionOwners.delete(session.id);
-      }
+    for (const [sessionId, owner] of this.sessionOwners) {
+      if (owner !== connectionId) continue;
+      ownedSessions.add(sessionId);
+      this.sessionOwners.delete(sessionId);
     }
-    this.connectionSessions.delete(connectionId);
+    this.deleteConnectionSessions(connectionId);
     this.connectionProtocolVersion.delete(connectionId);
     this.connectionCapabilities.delete(connectionId);
     this.lastHeartbeatAt.delete(connectionId);
     this.trimReport.delete(connectionId);
+    this.heartbeatTrimReport.delete(connectionId);
 
     console.log('CLI socket disconnected', {
       connectionId,
@@ -2695,26 +3592,30 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   /**
-   * Apply the held attention clears whose window has elapsed. An entry is
-   * dropped without a write when a live CLI owns the session (the CLI came
-   * back), and re-armed briefly when the delegate write fails so a transient
-   * error cannot strand a raise in needs-input.
+   * Apply the held attention clears once their absence window has elapsed, at
+   * most `ALARM_ATTENTION_RESET_BATCH_LIMIT` per tick. An entry is dropped
+   * without a write when a live CLI owns the session (the CLI came back), and
+   * re-armed briefly when the delegate write fails so a transient error cannot
+   * strand a raise in needs-input. The batch comes from the dueAt mirror, so the
+   * tick never lists the prefix and bounds both the socket-ownership checks and
+   * the delegate writes; due holds are selected first, and the rest stay durable.
    */
   private async firePendingAttentionResets(now: number): Promise<void> {
-    let pending: Map<string, PendingAttentionResetEntry>;
-    try {
-      pending = await this.ctx.storage.list<PendingAttentionResetEntry>({
-        prefix: ATTENTION_RESET_KEY_PREFIX,
-      });
-    } catch (error: unknown) {
-      console.error('Failed to list held attention resets', { errorClass: errorClass(error) });
-      return;
-    }
+    const sessionIds = this.takeAttentionResetBatch(now);
+    if (sessionIds.length === 0) return;
+    // A failed read escapes to `runAlarmPhase`, which records the phase and
+    // still lets the later phases run and the alarm re-arm.
+    const pending = await this.readPendingAttentionResetEntries(sessionIds);
 
-    for (const [key, entry] of pending) {
-      if (!entry || typeof entry.dueAt !== 'number') continue;
-      const sessionId = key.slice(ATTENTION_RESET_KEY_PREFIX.length);
-      if (!sessionId) continue;
+    for (const sessionId of sessionIds) {
+      const key = `${ATTENTION_RESET_KEY_PREFIX}${sessionId}`;
+      const entry = pending.get(key);
+      if (!entry || typeof entry.dueAt !== 'number') {
+        // The mirror outlived the durable entry (or holds a corrupt one): drop
+        // it so it is not reselected on every tick.
+        this.pendingAttentionResetAt.delete(sessionId);
+        continue;
+      }
 
       if (this.hasActiveCliSession(sessionId)) {
         // The CLI is back with this session: keep the raise it still waits on.
@@ -2736,6 +3637,10 @@ export class UserConnectionDO extends DurableObject<Env> {
       } catch (error: unknown) {
         const dueAt = now + UserConnectionDO.ATTENTION_RESET_RETRY_BACKOFF_MS;
         await this.ctx.storage.put(key, { ...entry, dueAt });
+        // Re-insert so a failed clear yields its slot: without this a tick that
+        // outlasts the backoff reselects the same leading batch, and later
+        // clears never run while the delegate keeps failing.
+        this.pendingAttentionResetAt.delete(sessionId);
         this.pendingAttentionResetAt.set(sessionId, dueAt);
         console.error('Failed to reset attention status after the CLI absence window', {
           dueAt,
@@ -2745,8 +3650,43 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * One tick's held resets: every due hold first, then the not-yet-due holds that
+   * fill the remaining slots, so a reconnect can still cancel its clear before
+   * the window elapses. A due hold is never left behind a not-yet-due one.
+   */
+  private takeAttentionResetBatch(now: number): string[] {
+    const batch: string[] = [];
+    for (const [sessionId, dueAt] of this.pendingAttentionResetAt) {
+      if (dueAt > now) continue;
+      batch.push(sessionId);
+      if (batch.length >= ALARM_ATTENTION_RESET_BATCH_LIMIT) return batch;
+    }
+    for (const [sessionId, dueAt] of this.pendingAttentionResetAt) {
+      if (dueAt <= now) continue;
+      batch.push(sessionId);
+      if (batch.length >= ALARM_ATTENTION_RESET_BATCH_LIMIT) break;
+    }
+    return batch;
+  }
+
+  /** Read the selected durable entries in storage `get` sized chunks. */
+  private async readPendingAttentionResetEntries(
+    sessionIds: readonly string[]
+  ): Promise<Map<string, PendingAttentionResetEntry>> {
+    const entries = new Map<string, PendingAttentionResetEntry>();
+    for (let start = 0; start < sessionIds.length; start += STORAGE_READ_KEYS_PER_CALL) {
+      const keys = sessionIds
+        .slice(start, start + STORAGE_READ_KEYS_PER_CALL)
+        .map(sessionId => `${ATTENTION_RESET_KEY_PREFIX}${sessionId}`);
+      const read = await this.ctx.storage.get<PendingAttentionResetEntry>(keys);
+      for (const [key, entry] of read) entries.set(key, entry);
+    }
+    return entries;
+  }
+
   private handleWebDisconnect(ws: WebSocket): void {
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     const connectionId = attachment?.role === 'web' ? attachment.connectionId : 'unknown';
 
     // Remove from all subscription sets
@@ -2798,6 +3738,49 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   /**
+   * One session row in the same shape `getActiveSessions` emits, or `null` when
+   * the session is not live on any connected CLI. The owner index answers an
+   * inactive lookup in constant time, before any socket or session scan.
+   */
+  getActiveSession(sessionId: string):
+    | (HeartbeatSession & {
+        connectionId: string;
+        protocolVersion?: string;
+        capabilities?: ConnectionCapabilities;
+      })
+    | null {
+    this.ensureState();
+    const ownerConnectionId = this.sessionOwners.get(sessionId);
+    if (ownerConnectionId === undefined) return null;
+    const liveConnectionIds = this.liveCliConnectionIds();
+    if (!liveConnectionIds.has(ownerConnectionId)) return null;
+    const sessions = this.connectionSessions.get(ownerConnectionId);
+    if (sessions === undefined) return null;
+    const session = sessions.find(row => row.id === sessionId && !row.parentSessionId);
+    if (session === undefined) return null;
+    if (this.sessionOwners.get(session.id) !== ownerConnectionId) return null;
+
+    // Match `aggregateSessions`'s hoisted child attention across live sockets.
+    const hoistedStatus = new Map<string, string>();
+    for (const [connectionId, connectionSessions] of this.connectionSessions) {
+      if (!liveConnectionIds.has(connectionId)) continue;
+      for (const [root, status] of hoistedChildAttention(connectionSessions)) {
+        hoistedStatus.set(root, status);
+      }
+    }
+    const protocolVersion = this.connectionProtocolVersion.get(ownerConnectionId);
+    const capabilities = this.connectionCapabilities.get(ownerConnectionId);
+    return {
+      ...session,
+      status: hoistedStatus.get(session.id) ?? session.status,
+      connectionId: ownerConnectionId,
+      ...(protocolVersion ? { protocolVersion } : {}),
+      ...(capabilities ? { capabilities } : {}),
+      ...(session.platform ? { platform: session.platform } : {}),
+    };
+  }
+
+  /**
    * Live-socket scan of currently connected CLI WebSockets. Each socket whose
    * attachment carries an `instance` (i.e. it is a `kilo remote` spawner)
    * contributes one row; legacy CLIs that predate the spawner never report
@@ -2808,12 +3791,12 @@ export class UserConnectionDO extends DurableObject<Env> {
    * Old attachments can omit metadata; the heartbeat write handles native
    * capacity without discarding their legacy instance identity.
    */
-  getConnectedInstances(): { instances: ConnectedInstanceRow[] } {
+  getConnectedInstances(): { instances: ProducedConnectedInstance[] } {
     this.ensureState();
-    const instances: ConnectedInstanceRow[] = [];
+    const instances: ProducedConnectedInstance[] = [];
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets('cli')) {
-      const att = ws.deserializeAttachment() as WSAttachment | null;
+      const att = this.readAttachment(ws);
       if (att?.role !== 'cli' || !att.instance || ws.readyState !== WebSocket.OPEN) continue;
       if (att.grant && !this.isLiveGrantSocket(ws, att.grant)) continue;
       const heartbeatAt = this.lastHeartbeatAt.get(att.connectionId);
@@ -2842,9 +3825,49 @@ export class UserConnectionDO extends DurableObject<Env> {
   closeViewerSockets(): number {
     const sockets = this.ctx.getWebSockets('web');
     for (const ws of sockets) {
-      ws.close(1000, 'session access revoked');
+      this.closeSocket(ws, 1000, 'session access revoked');
     }
     return sockets.length;
+  }
+
+  /**
+   * Close every live socket authenticated by one device session. Web viewers
+   * and CLI connections both carry the authenticated session in their
+   * attachment. Returns the number of sockets closed.
+   */
+  closeDeviceSockets(deviceSessionId: string): number {
+    this.deviceAdmission.close(deviceSessionId);
+    let closed = 0;
+    const closedSockets = new Set<WebSocket>();
+    for (const ws of this.ctx.getWebSockets()) {
+      const attachment = this.readAttachment(ws);
+      if (attachment?.deviceSessionId !== deviceSessionId) continue;
+      this.retiredSockets.add(ws);
+      this.closeSocket(ws, 1000, 'device session revoked');
+      closedSockets.add(ws);
+      closed++;
+    }
+    this.dropLiveCliSockets(closedSockets);
+    return closed;
+  }
+
+  /** Close every live socket for the user, including legacy sockets with no device identity. */
+  closeAllSockets(): number {
+    this.deviceAdmission.close();
+    const sockets = this.ctx.getWebSockets();
+    for (const ws of sockets) {
+      this.retiredSockets.add(ws);
+      this.closeSocket(ws, 1000, 'device session revoked');
+    }
+    this.liveCliSockets.clear();
+    return sockets.length;
+  }
+
+  /** Remove index entries for sockets this object just closed. */
+  private dropLiveCliSockets(sockets: ReadonlySet<WebSocket>): void {
+    for (const [connectionId, entry] of this.liveCliSockets) {
+      if (sockets.has(entry.ws)) this.liveCliSockets.delete(connectionId);
+    }
   }
 
   private isSessionDeleted(sessionId: string): boolean {
@@ -2873,25 +3896,46 @@ export class UserConnectionDO extends DurableObject<Env> {
     for (const [id, entry] of this.terminalDuringInitialWrite) {
       if (entry.sessionId === sessionId) this.terminalDuringInitialWrite.delete(id);
     }
-    for (const [key, value] of this.ctx.storage.kv.list({ prefix: PENDING_COMMAND_KEY_PREFIX })) {
-      const parsed = pendingSessionSchema.safeParse(value);
-      if (parsed.success && parsed.data.sessionId === sessionId) this.ctx.storage.kv.delete(key);
+    let pendingCommandRemaining = false;
+    let pendingCommandCursor: string | undefined;
+    while (true) {
+      const page = [
+        ...this.ctx.storage.kv.list<unknown>({
+          prefix: PENDING_COMMAND_KEY_PREFIX,
+          limit: PENDING_COMMAND_PAGE_SIZE,
+          ...(pendingCommandCursor === undefined ? {} : { startAfter: pendingCommandCursor }),
+        }),
+      ];
+      for (const [key, value] of page) {
+        const parsed = pendingSessionSchema.safeParse(value);
+        if (parsed.success && parsed.data.sessionId === sessionId) {
+          this.ctx.storage.kv.delete(key);
+          this.forgetDurablePendingCommand(key.slice(PENDING_COMMAND_KEY_PREFIX.length));
+        } else {
+          pendingCommandRemaining = true;
+        }
+      }
+      if (page.length < PENDING_COMMAND_PAGE_SIZE) break;
+      const lastKey = page.at(-1)?.[0];
+      if (lastKey === undefined) break;
+      pendingCommandCursor = lastKey;
     }
     for (const [id, sessions] of this.connectionSessions) {
-      this.connectionSessions.set(
+      this.setConnectionSessions(
         id,
         sessions.filter(session => session.id !== sessionId)
       );
     }
     for (const socket of this.ctx.getWebSockets()) {
-      const parsed = cleanupAttachmentSchema.safeParse(socket.deserializeAttachment());
-      if (!parsed.success) continue;
-      const attachment = parsed.data;
+      const attachment = this.readAttachment(socket);
+      if (!attachment) continue;
       if (attachment.role === 'cli') {
-        socket.serializeAttachment({
-          ...attachment,
-          sessions: attachment.sessions.filter(session => session.id !== sessionId),
-        });
+        socket.serializeAttachment(
+          toWireAttachment({
+            ...attachment,
+            sessions: attachment.sessions.filter(session => session.id !== sessionId),
+          })
+        );
         this.sendToCli(socket, { type: 'unsubscribe', sessionId });
       } else {
         socket.serializeAttachment({
@@ -2907,12 +3951,11 @@ export class UserConnectionDO extends DurableObject<Env> {
     const heldAttentionResets = [
       ...this.ctx.storage.kv.list({ prefix: ATTENTION_RESET_KEY_PREFIX }),
     ];
-    const pending = [...this.ctx.storage.kv.list({ prefix: PENDING_COMMAND_KEY_PREFIX })];
     if (
       this.lastHeartbeatAt.size === 0 &&
       this.readyPushFireAt.size === 0 &&
       heldAttentionResets.length === 0 &&
-      pending.length === 0
+      !pendingCommandRemaining
     ) {
       await this.ctx.storage.deleteAlarm();
     } else {
@@ -2946,12 +3989,9 @@ export class UserConnectionDO extends DurableObject<Env> {
       const data = parsed.data;
       const sessionId = 'session' in data ? data.session.sessionId : data.sessionId;
       const owner = this.sessionOwners.get(sessionId);
-      const socket = this.ctx.getWebSockets('cli').find(ws => {
-        if (ws.readyState !== WebSocket.OPEN) return false;
-        const attachment = ws.deserializeAttachment() as WSAttachment | null;
-        return attachment?.role === 'cli' && attachment.connectionId === owner;
-      });
-      const attachment = socket?.deserializeAttachment() as WSAttachment | null | undefined;
+      const socket = owner === undefined ? undefined : this.findCliByConnectionId(owner);
+      const attachment =
+        socket?.readyState === WebSocket.OPEN ? this.readAttachment(socket) : undefined;
       if (socket && attachment?.role === 'cli') {
         const previousRootStatuses = new Map(
           this.aggregateSessions().map(session => [session.id, session.status])
@@ -2970,7 +4010,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           };
         });
         this.persistCliAttachment(socket, { ...attachment, sessions }, false);
-        this.connectionSessions.set(attachment.connectionId, sessions);
+        this.setConnectionSessions(attachment.connectionId, sessions);
 
         const currentRoots = this.aggregateSessions();
         const effectiveRootStatus = currentRoots.find(session => session.id === sessionId)?.status;
@@ -3006,14 +4046,134 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
 
-    let delivered = 0;
-    const messages = [msg, ...rootStatusEvents].map(message => JSON.stringify(message));
+    // An organization's live state follows the authority of the read it
+    // replaces; a subscription-only viewer socket cannot make that read.
+    const liveStateOrganizationId =
+      parsed.type === 'cloud.wakeup.updated' ||
+      parsed.type === 'cloud.background.activity.changed' ||
+      parsed.type === 'cloud.sandbox.status'
+        ? parsed.data.organizationId
+        : null;
+    const baseAccept =
+      liveStateOrganizationId === null
+        ? undefined
+        : (attachment: WebAttachment) => attachment.replaced !== 'subscription';
+    const organizationId =
+      liveStateOrganizationId ??
+      ('session' in parsed.data
+        ? parsed.data.session.organizationId
+        : parsed.type === 'session.deleted'
+          ? parsed.data.organizationId
+          : parsed.type === 'workspace.updated'
+            ? (parsed.data.organizationId ?? null)
+            : null);
+    if (organizationId !== null) {
+      const hasEligibleWebSocket = this.activeWebSockets().some(ws => {
+        if (baseAccept === undefined) return true;
+        const attachment = this.readAttachment(ws);
+        return attachment?.role === 'web' && baseAccept(attachment);
+      });
+      if (!hasEligibleWebSocket) return { delivered: 0 };
+      if (!UUID_RE.test(organizationId)) return { delivered: 0 };
+      const kiloUserId = this.ctx.id.name;
+      if (!kiloUserId) return { delivered: 0 };
+      const allowed = await hasEffectiveOrganizationAccess(
+        getWorkerDb(this.env.HYPERDRIVE.connectionString),
+        { kiloUserId, organizationId }
+      );
+      if (!allowed) return { delivered: 0 };
+
+      const accept = await this.organizationBroadcastAccept(kiloUserId, organizationId, baseAccept);
+      return this.broadcastWebMessages([msg, ...rootStatusEvents], accept);
+    }
+    return this.broadcastWebMessages([msg, ...rootStatusEvents], baseAccept);
+  }
+
+  async notifyWorkspaceUpdates(
+    worktreeIds: readonly string[],
+    organizationId?: string | null
+  ): Promise<{ delivered: number }> {
+    const ids = WorkspaceUpdateIdsSchema.parse(worktreeIds);
+    if (ids.length === 0) return { delivered: 0 };
+    this.ensureState();
+    const messages: WebInboundMessage[] = ids.map(worktreeId => ({
+      type: 'system',
+      event: 'workspace.updated',
+      data: { worktreeId },
+    }));
+    if (organizationId === null || organizationId === undefined) {
+      return this.broadcastWebMessages(messages);
+    }
+    if (!UUID_RE.test(organizationId)) return { delivered: 0 };
+    const kiloUserId = this.ctx.id.name;
+    if (!kiloUserId) return { delivered: 0 };
+    const accept = await this.organizationBroadcastAccept(kiloUserId, organizationId);
+    return this.broadcastWebMessages(messages, accept);
+  }
+
+  /**
+   * Re-scan the live sockets after the membership await: a viewer that connected during the
+   * lookup must still be evaluated against its own legacy SSO proof, and an unadmitted proof
+   * is excluded by the broadcast predicate.
+   */
+  private async organizationBroadcastAccept(
+    kiloUserId: string,
+    organizationId: string,
+    baseAccept?: (attachment: WebAttachment) => boolean
+  ): Promise<(attachment: WebAttachment) => boolean> {
+    const proofs = new Map<string, WebAttachmentSsoProof>();
     for (const ws of this.activeWebSockets()) {
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'web') continue;
+      if (baseAccept !== undefined && !baseAccept(attachment)) continue;
+      const proof = webAttachmentSsoProof(attachment);
+      if (proof !== null) proofs.set(webAttachmentSsoProofKey(proof), proof);
+    }
+    const admittedProofs = new Set<string>();
+    for (const [key, proof] of proofs) {
+      const outcome = await checkLegacyOrganizationSso({
+        connectionString: this.env.HYPERDRIVE?.connectionString,
+        kiloUserId,
+        organizationId,
+        ...(proof.interactiveGrant
+          ? {
+              interactiveGrant: true,
+              ssoAuthenticated: proof.ssoAuthenticated,
+              ...(proof.grantSsoOrganizationId !== undefined && {
+                grantSsoOrganizationId: proof.grantSsoOrganizationId,
+              }),
+            }
+          : {
+              legacyInteractive: true,
+              legacySsoOrganizationId: proof.legacySsoOrganizationId,
+            }),
+      });
+      if (outcome === 'admitted') admittedProofs.add(key);
+    }
+    return attachment => {
+      if (baseAccept !== undefined && !baseAccept(attachment)) return false;
+      const proof = webAttachmentSsoProof(attachment);
+      if (proof === null) return true;
+      return admittedProofs.has(webAttachmentSsoProofKey(proof));
+    };
+  }
+
+  private broadcastWebMessages(
+    events: readonly WebInboundMessage[],
+    accept?: (attachment: WebAttachment) => boolean
+  ): { delivered: number } {
+    let delivered = 0;
+    const messages = events.map(message => JSON.stringify(message));
+    for (const ws of this.activeWebSockets()) {
+      if (accept !== undefined) {
+        const attachment = this.readAttachment(ws);
+        if (attachment?.role !== 'web' || !accept(attachment)) continue;
+      }
       try {
         for (const json of messages) ws.send(json);
         delivered++;
       } catch (err) {
-        console.warn('notifySessionEvent: skipping failed web socket:', err);
+        console.warn('broadcastWebMessages: skipping failed web socket:', err);
       }
     }
     return { delivered };
@@ -3052,7 +4212,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       } satisfies RenameEntry);
       const ws = this.findCliForSession(sessionId);
       if (!ws) return { delivered: false };
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
         return { delivered: false };
       }
@@ -3103,7 +4263,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       } satisfies RenameEntry);
       const ws = this.findCliForSession(sessionId);
       if (!ws) return { delivered: false };
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) {
         return { delivered: false };
       }
@@ -3145,7 +4305,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (row === undefined || row.title !== title) return false;
       const ws = this.findCliForSession(sessionId);
       if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
       return await this.trySendToCli(ws, {
         type: 'system',
@@ -3189,7 +4349,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (!(await this.isCurrentPersonalRename(tx, kiloUserId, sessionId, title))) return false;
       const ws = this.findCliForSession(sessionId);
       if (ws !== expectedSocket || this.isSessionDeleted(sessionId)) return false;
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (attachment?.role !== 'cli' || attachment.kiloUserId !== kiloUserId) return false;
       return await this.trySendToCli(ws, {
         type: 'system',
@@ -3236,8 +4396,8 @@ export class UserConnectionDO extends DurableObject<Env> {
   // Helpers
   private isLiveGrantSocket(ws: WebSocket, grant: CliRelayGrant): boolean {
     if (ws.readyState !== WebSocket.OPEN) return false;
-    if (Date.now() < grant.expiresAt) return true;
-    ws.close(4001, 'renew relay token');
+    if (Date.now() < grant.expiresAt * 1000) return true;
+    this.closeSocket(ws, 4001, 'renew relay token');
     return false;
   }
 
@@ -3250,7 +4410,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     );
     if (!this.isLiveGrantSocket(ws, grant)) return false;
     if (!result.ok) {
-      ws.close(result.status === 401 ? 4401 : 1013, 'relay authorization failed');
+      this.closeSocket(ws, result.status === 401 ? 4401 : 1013, 'relay authorization failed');
       return false;
     }
     return true;
@@ -3258,16 +4418,62 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private async readPersonalRelaySessions(attachment: CliAttachment, ids: string[]) {
     if (!attachment.kiloUserId) return undefined;
-    try {
-      return await readPersonalRelayLineage(
-        getWorkerDb(this.env.HYPERDRIVE.connectionString),
-        attachment.kiloUserId,
-        ids
-      );
-    } catch (error) {
-      console.warn('Relay lineage lookup failed', { errorClass: errorClass(error) });
-      return undefined;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await readPersonalRelayLineage(
+          getWorkerDb(this.env.HYPERDRIVE.connectionString),
+          attachment.kiloUserId,
+          ids
+        );
+      } catch (error) {
+        if (attempt < PERSONAL_LINEAGE_READ_ATTEMPTS && isRetryableTransportFailure(error)) {
+          console.warn({
+            event: 'db_operation_retry',
+            attempt,
+            ...dbFailureFields('relay_lineage_read', error),
+          });
+          continue;
+        }
+        console.warn('Relay lineage lookup failed', {
+          attempt,
+          ...dbFailureFields('relay_lineage_read', error),
+        });
+        return undefined;
+      }
     }
+  }
+
+  /**
+   * Observed relay lineage bursts opened 50-154 fresh worker connections
+   * together and logged connection_timeout at one 15 s deadline. The runtime
+   * allows six simultaneous outgoing connections per invocation, so a burst may
+   * queue behind that limit; whether this caused the waits is unproven
+   * (localized Hyperdrive contention is also possible).
+   *
+   * Outbound CLI notice fanout shares the read already in flight for the same
+   * user and session; the entry is dropped as soon as the read settles, so no
+   * positive authorization TTL is added. Inbound event frames keep independent
+   * reads: releasing a whole waiting batch at once would trip the relay batch
+   * bound and resync viewers.
+   */
+  private readPersonalRelayLineageForSession(
+    attachment: CliAttachment,
+    sessionId: string
+  ): Promise<ReadonlyMap<string, PersonalLineage> | undefined> {
+    const kiloUserId = attachment.kiloUserId;
+    if (!kiloUserId) return Promise.resolve(undefined);
+    const key = `${kiloUserId}\u0000${sessionId}`;
+    const existing = this.personalLineageReadsInFlight.get(key);
+    if (existing) return existing;
+    const read = this.readPersonalRelaySessions(attachment, [sessionId]);
+    this.personalLineageReadsInFlight.set(key, read);
+    const clear = () => {
+      if (this.personalLineageReadsInFlight.get(key) === read) {
+        this.personalLineageReadsInFlight.delete(key);
+      }
+    };
+    void read.then(clear, clear);
+    return read;
   }
 
   private ownsRelaySession(connectionId: string, sessionId: string): boolean {
@@ -3291,8 +4497,10 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private commandGrantBinding(ws: WebSocket) {
-    const attachment = ws.deserializeAttachment() as CliAttachment | null;
-    return attachment?.grant ? { targetGrantSid: attachment.grant.sid } : {};
+    const attachment = this.readAttachment(ws);
+    return attachment?.role === 'cli' && attachment.grant
+      ? { targetGrantSid: attachment.grant.sid }
+      : {};
   }
 
   private async canRelayCliResponse(
@@ -3326,7 +4534,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (!(await this.authorizeCliSocket(ws, attachment))) return false;
     const lineage =
       attachment.grant?.personal && sessionId !== undefined
-        ? (await this.readPersonalRelaySessions(attachment, [sessionId]))?.get(sessionId)
+        ? (await this.readPersonalRelayLineageForSession(attachment, sessionId))?.get(sessionId)
         : undefined;
     if (attachment.grant?.personal && sessionId !== undefined && !lineage) return false;
     if (!this.isCurrentCliSocket(ws, attachment, sessionId, lineage?.root)) return false;
@@ -3338,6 +4546,16 @@ export class UserConnectionDO extends DurableObject<Env> {
       )
         return false;
     }
+    // The personal relay's lineage read repeats once on a transport fault, and a
+    // viewer can leave and another can subscribe while that read waits. A
+    // subscription notice that no longer matches the current viewers is dropped:
+    // a late unsubscribe would stop events for a viewer that subscribed during
+    // the wait. Non-personal grants keep the notice, because the repeat does not
+    // apply to their path.
+    if (attachment.grant?.personal) {
+      if (msg.type === 'subscribe' && !this.webSubscriptions.has(msg.sessionId)) return false;
+      if (msg.type === 'unsubscribe' && this.webSubscriptions.has(msg.sessionId)) return false;
+    }
     return this.writeCliFrame(ws, msg);
   }
 
@@ -3347,11 +4565,13 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private trySendToCli(ws: WebSocket, msg: CLIInboundMessage): boolean | Promise<boolean> {
-    const attachment = ws.deserializeAttachment() as CliAttachment | null;
-    if (attachment?.grant && msg.type !== 'heartbeat_ack') {
-      return this.deliverToAuthorizedCli(ws, attachment, msg);
+    const attachment = this.readAttachment(ws);
+    if (attachment?.role === 'cli' && attachment.grant) {
+      if (msg.type !== 'heartbeat_ack') {
+        return this.deliverToAuthorizedCli(ws, attachment, msg);
+      }
+      if (!this.isLiveGrantSocket(ws, attachment.grant)) return false;
     }
-    if (attachment?.grant && !this.isLiveGrantSocket(ws, attachment.grant)) return false;
     return this.writeCliFrame(ws, msg);
   }
 
@@ -3366,7 +4586,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private sendToWeb(ws: WebSocket, msg: WebInboundMessage): void {
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(ws);
     if (attachment?.role === 'web' && !this.canSendToWeb(attachment)) return;
     try {
       ws.send(JSON.stringify(msg));
@@ -3398,7 +4618,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private waitForTrimmedOwner(sessionId: string, connectionId?: string): Promise<boolean> {
     if (this.sessionOwners.has(sessionId)) return Promise.resolve(true);
     const trimmed = this.ctx.getWebSockets('cli').some(ws => {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       return (
         attachment?.role === 'cli' &&
         attachment.sessionsTrimmed !== undefined &&
@@ -3460,7 +4680,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     const keepMarker = (marker ?? 0) > 0 && (fitted.droppedSessions > 0 || !complete);
     const value: CliAttachment = keepMarker ? { ...rest, sessionsTrimmed: marker } : rest;
     try {
-      ws.serializeAttachment(value);
+      ws.serializeAttachment(toWireAttachment(value));
       return;
     } catch (error) {
       if (!isAttachmentCapacityError(error)) {
@@ -3477,11 +4697,13 @@ export class UserConnectionDO extends DurableObject<Env> {
     // alone is small next to the frame limit, so this nearly always fits.
     const { sessions: _sessions, ...metadata } = value;
     try {
-      ws.serializeAttachment({
-        ...metadata,
-        sessions: [],
-        sessionsTrimmed: attachment.sessions.length,
-      });
+      ws.serializeAttachment(
+        toWireAttachment({
+          ...metadata,
+          sessions: [],
+          sessionsTrimmed: attachment.sessions.length,
+        })
+      );
       console.error(
         'CLI socket attachment exceeded the frame after trimming; dropped every session',
         {
@@ -3515,46 +4737,51 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   /** Close a stale CLI socket that has the same connectionId (from a previous connection). Returns true if one was found. */
   private closeStaleSocket(connectionId: string): boolean {
+    let found = false;
     for (const ws of this.ctx.getWebSockets('cli')) {
-      const att = ws.deserializeAttachment() as WSAttachment | null;
-      if (att?.role === 'cli' && att.connectionId === connectionId) {
-        console.log('Closing stale CLI socket for reconnect', { connectionId });
-        this.ctx.waitUntil(
-          this.failPendingCommandsForSocket(ws, false).catch((error: unknown) => {
-            console.error('Failed to persist terminal commands for stale socket', {
-              connectionId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          })
-        );
-        // Preserve session ownership — the reconnecting CLI still owns these sessions
-        ws.close(1000, 'replaced by reconnect');
-        return true;
-      }
+      const att = this.readAttachment(ws);
+      if (att?.role !== 'cli' || att.connectionId !== connectionId) continue;
+      // A reconnect can leave more than one socket on the same id: a closing
+      // socket from the previous attempt and a still-open duplicate. Retire all
+      // of them, or the duplicate's next heartbeat can take the id back.
+      found = true;
+      console.log('Closing stale CLI socket for reconnect', { connectionId });
+      this.ctx.waitUntil(
+        this.failPendingCommandsForSocket(ws, false).catch((error: unknown) => {
+          console.error('Failed to persist terminal commands for stale socket', {
+            connectionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })
+      );
+      // Preserve session ownership — the reconnecting CLI still owns these sessions
+      this.retiredSockets.add(ws);
+      this.closeSocket(ws, 1000, 'replaced by reconnect');
     }
-    return false;
+    return found;
   }
 
-  private replaceWebSocket(connectionId: string): void {
+  private replaceWebSocket(connectionId: string, subscriptionOnly: boolean): void {
     for (const ws of this.ctx.getWebSockets('web')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (
         attachment?.role !== 'web' ||
         attachment.connectionId !== connectionId ||
-        attachment.replaced
+        attachment.replaced === true ||
+        (attachment.replaced === 'subscription') !== subscriptionOnly
       ) {
         continue;
       }
 
       ws.serializeAttachment({ ...attachment, replaced: true });
       this.handleWebDisconnect(ws);
-      ws.close(1000, 'replaced by reconnect');
+      this.closeSocket(ws, 1000, 'replaced by reconnect');
     }
   }
 
   private activeWebSockets(): WebSocket[] {
     return this.ctx.getWebSockets('web').filter(ws => {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       return attachment?.role === 'web' && this.canSendToWeb(attachment);
     });
   }
@@ -3566,29 +4793,79 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private findCliByConnectionId(connectionId: string): WebSocket | undefined {
-    for (const ws of this.ctx.getWebSockets('cli')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role === 'cli' && attachment.connectionId === connectionId) {
-        if (attachment.grant && !this.isLiveGrantSocket(ws, attachment.grant)) continue;
-        return ws;
-      }
+    const entry = this.liveCliSockets.get(connectionId);
+    if (!entry) return undefined;
+    if (entry.grant && !this.isLiveGrantSocket(entry.ws, entry.grant)) {
+      this.liveCliSockets.delete(connectionId);
+      return undefined;
     }
-    return undefined;
+    // The runtime socket list stays authoritative: an index entry whose socket
+    // it no longer reports is stale and must not stay routable.
+    if (!this.ctx.getWebSockets('cli').includes(entry.ws)) {
+      this.liveCliSockets.delete(connectionId);
+      return undefined;
+    }
+    return entry.ws;
+  }
+
+  /** Record the socket that currently serves this connection id. */
+  private registerLiveCliSocket(
+    ws: WebSocket,
+    connectionId: string,
+    grant: CliRelayGrant | undefined
+  ): void {
+    this.liveCliSockets.set(connectionId, grant ? { ws, grant } : { ws });
+  }
+
+  /**
+   * A heartbeat proves its socket is live, unless this object already closed
+   * it: a heartbeat that was in flight during a replacement, a timeout or a
+   * revocation must not take the connection id from the live socket.
+   */
+  private restoreLiveCliSocket(
+    ws: WebSocket,
+    connectionId: string,
+    grant: CliRelayGrant | undefined
+  ): void {
+    if (this.retiredSockets.has(ws) || ws.readyState !== WebSocket.OPEN) return;
+    this.registerLiveCliSocket(ws, connectionId, grant);
+  }
+
+  /**
+   * The connection ids that still have a live CLI socket, read from the index.
+   * A grant expiry and a socket the runtime already dropped are pruned here so
+   * the aggregate never serves a connection that no read can route to.
+   */
+  private liveCliConnectionIds(): Set<string> {
+    const sockets = new Set(this.ctx.getWebSockets('cli'));
+    const connectionIds = new Set<string>();
+    for (const [connectionId, entry] of this.liveCliSockets) {
+      if (
+        !sockets.has(entry.ws) ||
+        (entry.grant && !this.isLiveGrantSocket(entry.ws, entry.grant))
+      ) {
+        this.liveCliSockets.delete(connectionId);
+        continue;
+      }
+      connectionIds.add(connectionId);
+    }
+    return connectionIds;
   }
 
   private canSendToWeb(attachment: WebAttachment): boolean {
-    if (attachment.replaced) return false;
+    if (attachment.replaced === true) return false;
     if (!attachment.grant) return true;
     const now = Date.now();
     return now < attachment.grant.expiresAt * 1000 && now < (attachment.grantCheckBy ?? 0);
   }
 
   private closeWebGrant(ws: WebSocket, reason: 'revoked' | 'unavailable'): void {
-    const attachment = ws.deserializeAttachment() as WSAttachment | null;
-    if (attachment?.role !== 'web' || attachment.replaced) return;
+    const attachment = this.readAttachment(ws);
+    if (attachment?.role !== 'web' || attachment.replaced === true) return;
     ws.serializeAttachment({ ...attachment, replaced: true });
     this.handleWebDisconnect(ws);
-    ws.close(
+    this.closeSocket(
+      ws,
       reason === 'unavailable' ? 1013 : 1008,
       reason === 'unavailable' ? 'Sign-in unavailable' : 'Sign-in ended'
     );
@@ -3596,13 +4873,14 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private currentWebGrant(ws: WebSocket, expected: LiveGrant): WebAttachment | null {
     if (ws.readyState !== WebSocket.OPEN) return null;
-    const current = ws.deserializeAttachment() as WSAttachment | null;
+    const current = this.readAttachment(ws);
     if (
       current?.role !== 'web' ||
-      current.replaced ||
+      current.replaced === true ||
       current.kiloUserId !== expected.sub ||
       current.grant?.sub !== expected.sub ||
       current.grant.sid !== expected.sid ||
+      current.grant.kid !== expected.kid ||
       current.grant.issuedAt !== expected.issuedAt ||
       current.grant.expiresAt !== expected.expiresAt
     )
@@ -3619,15 +4897,45 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private async recheckWebGrants(now: number): Promise<void> {
-    const due: Promise<void>[] = [];
+    const due: Array<{ ws: WebSocket; checked: Promise<void> }> = [];
     for (const ws of this.ctx.getWebSockets('web')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       if (now >= this.webGrantRefreshAt(attachment) || now >= attachment.grant.expiresAt * 1000) {
-        due.push(this.recheckWebGrant(ws, attachment.grant));
+        due.push({ ws, checked: this.recheckWebGrant(ws, attachment.grant) });
       }
     }
-    await Promise.all(due);
+    // One failed UTS or feed check must leave the other viewers' checks running, and its viewer
+    // must back off so the next alarm is not immediate.
+    const results = await Promise.allSettled(due.map(entry => entry.checked));
+    for (const [index, result] of results.entries()) {
+      if (result.status !== 'rejected') continue;
+      console.error('Web grant recheck failed', { errorClass: errorClass(result.reason) });
+      const entry = due[index];
+      if (entry === undefined) continue;
+      try {
+        this.deferWebGrantRetry(entry.ws, now);
+      } catch (error) {
+        // Without a persisted retry the socket would re-arm an immediate alarm forever, so end
+        // it; the next viewer in this loop still records its own backoff.
+        console.error('Failed to defer web grant retry', { errorClass: errorClass(error) });
+        this.untrackSocket(entry.ws);
+        closeWebSocketQuietly(entry.ws, 1011, 'Grant state unavailable');
+      }
+    }
+  }
+
+  /** Holds a viewer whose check threw for the retry window, capped by its freshness deadline. */
+  private deferWebGrantRetry(ws: WebSocket, now: number): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const attachment = this.readAttachment(ws);
+    if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) return;
+    const deadline = attachment.grantCheckBy;
+    if (deadline === undefined || deadline <= now) return;
+    const retryAt = Math.min(deadline, now + UserConnectionDO.WEB_GRANT_RETRY_MS);
+    if ((attachment.grantRetryAt ?? 0) >= retryAt) return;
+    ws.serializeAttachment({ ...attachment, grantRetryAt: retryAt });
   }
 
   private async recheckWebGrant(ws: WebSocket, grant: LiveGrant): Promise<void> {
@@ -3644,10 +4952,9 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
     const backingOff = now < (current.grantRetryAt ?? 0);
     const requireFresh = now >= this.webGrantRefreshAt(current);
-    const { sub, sid, issuedAt } = grant;
     const result = await checkUtsSession(
       this.env,
-      { sub, sid, issuedAt },
+      grant,
       promise => this.ctx.waitUntil(promise),
       backingOff ? 'held-only' : requireFresh ? 'refresh' : undefined
     );
@@ -3692,7 +4999,7 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   private findWebByConnectionId(connectionId: string): WebSocket | undefined {
     for (const ws of this.ctx.getWebSockets('web')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
+      const attachment = this.readAttachment(ws);
       if (
         attachment?.role === 'web' &&
         attachment.connectionId === connectionId &&
@@ -3725,14 +5032,14 @@ export class UserConnectionDO extends DurableObject<Env> {
         ? undefined
         : isOwnerFenced
           ? SESSION_OWNER_CHANGED_ERROR
-          : 'CLI disconnected';
+          : CLI_DISCONNECTED_ERROR;
       const durableError = liveError;
 
       // Step 26: pair the in-memory delete with a durable done transition.
       // Persist the terminal outcome BEFORE sending the live response.
       // If storage.put fails, no live send occurs. A waitUntil retry keeps
       // the terminal outcome fenced while the loop continues.
-      const webAtt = entry.ws.deserializeAttachment() as WSAttachment | null;
+      const webAtt = this.readAttachment(entry.ws);
       if (entry.sessionId && this.isSessionDeleted(entry.sessionId)) continue;
       const durableEntry: PendingCommandEntry = {
         sessionId: entry.sessionId,
@@ -3751,11 +5058,13 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
       try {
         await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, durableEntry);
+        this.trackDurablePendingCommand(id, durableEntry.expiresAt);
       } catch (error) {
         this.ctx.waitUntil(
           this.ctx.storage
             .put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, durableEntry)
             .then(() => {
+              this.trackDurablePendingCommand(id, durableEntry.expiresAt);
               if (!initialWritePending) {
                 this.completedCorrelationIds.delete(id);
               }
@@ -3774,6 +5083,9 @@ export class UserConnectionDO extends DurableObject<Env> {
               }
             })
             .catch(retryError => {
+              if (!initialWritePending) {
+                this.completedCorrelationIds.delete(id);
+              }
               console.error('Failed to retry durable CLI-disconnect terminal outcome', {
                 correlationId: id,
                 error: retryError instanceof Error ? retryError.message : String(retryError),
@@ -3801,12 +5113,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       );
     }
 
-    const attachment = targetWs.deserializeAttachment() as WSAttachment | null;
+    const attachment = this.readAttachment(targetWs);
     if (cliGone && attachment?.role === 'cli') {
       this.ctx.waitUntil(
         this.finishDurablePendingCommands(
           entry => entry.targetConnectionId === attachment.connectionId,
-          'CLI disconnected',
+          CLI_DISCONNECTED_ERROR,
           handledIds
         )
       );
@@ -3836,7 +5148,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       // Persist the terminal outcome BEFORE sending the live response.
       // If storage.put fails, no live send occurs. A waitUntil retry keeps
       // the terminal outcome fenced while the loop continues.
-      const webAtt = entry.ws.deserializeAttachment() as WSAttachment | null;
+      const webAtt = this.readAttachment(entry.ws);
       if (entry.sessionId && this.isSessionDeleted(entry.sessionId)) continue;
       const durableEntry: PendingCommandEntry = {
         sessionId: entry.sessionId,
@@ -3855,11 +5167,13 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
       try {
         await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, durableEntry);
+        this.trackDurablePendingCommand(id, durableEntry.expiresAt);
       } catch (error) {
         this.ctx.waitUntil(
           this.ctx.storage
             .put(`${PENDING_COMMAND_KEY_PREFIX}${id}`, durableEntry)
             .then(() => {
+              this.trackDurablePendingCommand(id, durableEntry.expiresAt);
               if (!initialWritePending) {
                 this.completedCorrelationIds.delete(id);
               }
@@ -3878,6 +5192,9 @@ export class UserConnectionDO extends DurableObject<Env> {
               }
             })
             .catch(retryError => {
+              if (!initialWritePending) {
+                this.completedCorrelationIds.delete(id);
+              }
               console.error('Failed to retry durable owner-change terminal outcome', {
                 correlationId: id,
                 error: retryError instanceof Error ? retryError.message : String(retryError),
@@ -3998,20 +5315,120 @@ export class UserConnectionDO extends DurableObject<Env> {
 
   // Durable pending command storage (D8)
 
+  /**
+   * Read one bounded page of the durable pending-command prefix. The entries
+   * can hold large results, so no caller may list the whole prefix in one
+   * call. Keys come back sorted, and `startAfter` advances past the page.
+   */
+  private listPendingCommandPage<T>(cursor?: string): Promise<Map<string, T>> {
+    return this.ctx.storage.list<T>({
+      prefix: PENDING_COMMAND_KEY_PREFIX,
+      limit: PENDING_COMMAND_PAGE_SIZE,
+      ...(cursor === undefined ? {} : { startAfter: cursor }),
+    });
+  }
+
+  /**
+   * Remember a durable entry's cleanup deadline and arm the alarm when the
+   * deadline was not already in the mirror (a reply after a cold wake).
+   */
+  private trackDurablePendingCommand(correlationId: string, expiresAt: number): void {
+    const tracked = this.durablePendingCommandExpiresAt.has(correlationId);
+    this.durablePendingCommandExpiresAt.set(correlationId, expiresAt);
+    if (!tracked) this.scheduleNextAlarm(Date.now());
+  }
+
+  private forgetDurablePendingCommand(correlationId: string): void {
+    this.durablePendingCommandExpiresAt.delete(correlationId);
+    this.durablePendingCommandRetryAt.delete(correlationId);
+    this.pendingCommandTimeoutDelivered.delete(correlationId);
+    this.completedCorrelationIds.delete(correlationId);
+  }
+
+  private markDurablePendingCommandRetry(correlationId: string): void {
+    this.durablePendingCommandRetryAt.set(
+      correlationId,
+      Date.now() + PENDING_COMMAND_RETRY_BACKOFF_MS
+    );
+  }
+
+  /** Earliest wake this object needs for durable pending-command cleanup. */
+  private nextDurablePendingAlarmAt(now: number): number | undefined {
+    let next = this.durablePendingCommandSweepMore ? now : undefined;
+    for (const [correlationId, expiresAt] of this.durablePendingCommandExpiresAt) {
+      let armedAt: number;
+      if (expiresAt > now) {
+        armedAt = expiresAt;
+      } else {
+        const retryAt = this.durablePendingCommandRetryAt.get(correlationId);
+        armedAt = retryAt !== undefined && retryAt > now ? retryAt : now;
+      }
+      if (next === undefined || armedAt < next) next = armedAt;
+    }
+    return next;
+  }
+
+  /**
+   * Drop mirror and delivery bookkeeping for ids that a full scan of the
+   * durable prefix did not see. Re-read those keys in page-sized batches so a
+   * concurrent write the scan passed over is kept rather than pruned.
+   */
+  private async reconcileDurablePendingCommandState(seen: ReadonlySet<string>): Promise<void> {
+    const unseen = new Set<string>();
+    for (const correlationId of this.durablePendingCommandExpiresAt.keys()) {
+      if (!seen.has(correlationId)) unseen.add(correlationId);
+    }
+    for (const correlationId of this.pendingCommandTimeoutDelivered) {
+      if (!seen.has(correlationId)) unseen.add(correlationId);
+    }
+    if (unseen.size === 0) return;
+    const ids = [...unseen];
+    for (let start = 0; start < ids.length; start += PENDING_COMMAND_PAGE_SIZE) {
+      const chunk = ids.slice(start, start + PENDING_COMMAND_PAGE_SIZE);
+      const keys = chunk.map(id => `${PENDING_COMMAND_KEY_PREFIX}${id}`);
+      const stored = await this.ctx.storage.get<PendingCommandEntry>(keys);
+      for (const correlationId of chunk) {
+        const entry = stored.get(`${PENDING_COMMAND_KEY_PREFIX}${correlationId}`);
+        if (!entry) {
+          this.forgetDurablePendingCommand(correlationId);
+        } else if (
+          this.durablePendingCommandExpiresAt.has(correlationId) &&
+          typeof entry.expiresAt === 'number'
+        ) {
+          this.durablePendingCommandExpiresAt.set(correlationId, entry.expiresAt);
+        }
+      }
+    }
+  }
+
   private async getDurablePendingCommand(
     correlationId: string
   ): Promise<PendingCommandEntry | undefined> {
     const entry = await this.ctx.storage.get<PendingCommandEntry>(
       `${PENDING_COMMAND_KEY_PREFIX}${correlationId}`
     );
-    return entry?.sessionId && this.isSessionDeleted(entry.sessionId) ? undefined : entry;
+    if (!entry) return undefined;
+    if (entry.sessionId && this.isSessionDeleted(entry.sessionId)) return undefined;
+    if (typeof entry.expiresAt === 'number') {
+      this.trackDurablePendingCommand(correlationId, entry.expiresAt);
+    }
+    return entry;
   }
 
-  private async countDurablePendingCommands(): Promise<number> {
-    const entries = await this.ctx.storage.list({
-      prefix: PENDING_COMMAND_KEY_PREFIX,
-    });
-    return entries.size;
+  private async countDurablePendingCommands(limit: number): Promise<number> {
+    let count = 0;
+    let cursor: string | undefined;
+    while (count < limit) {
+      const page = await this.listPendingCommandPage<unknown>(cursor);
+      if (page.size === 0) break;
+      count += page.size;
+      if (page.size < PENDING_COMMAND_PAGE_SIZE) break;
+      let lastKey: string | undefined;
+      for (const key of page.keys()) lastKey = key;
+      if (lastKey === undefined) break;
+      cursor = lastKey;
+    }
+    return count;
   }
 
   private async updateDurablePendingCommandOriginalId(
@@ -4022,6 +5439,9 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (!entry) return;
     entry.originalId = newOriginalId;
     await this.ctx.storage.put(`${PENDING_COMMAND_KEY_PREFIX}${correlationId}`, entry);
+    if (typeof entry.expiresAt === 'number') {
+      this.trackDurablePendingCommand(correlationId, entry.expiresAt);
+    }
   }
 
   private async finishDurablePendingCommands(
@@ -4029,90 +5449,103 @@ export class UserConnectionDO extends DurableObject<Env> {
     error: unknown,
     skipIds?: ReadonlySet<string>
   ): Promise<void> {
-    const entries = await this.ctx.storage.list<PendingCommandEntry>({
-      prefix: PENDING_COMMAND_KEY_PREFIX,
-    });
-    await Promise.all(
-      [...entries].flatMap(([key, entry]) => {
-        if (
-          entry.state !== 'pending' ||
-          !matches(entry) ||
-          (entry.sessionId && this.isSessionDeleted(entry.sessionId))
-        )
-          return [];
-        const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
-        // Skip entries already delivered live by the in-memory sweep.
-        // Prevents a duplicate delivery when the in-memory storage.put and
-        // finishDurablePendingCommands race within separate waitUntil tasks.
-        if (skipIds?.has(correlationId)) return [];
-        // Claim the correlation BEFORE the durable put so a concurrent
-        // sweep with a stale list snapshot cannot pass through its
-        // awaited put and send after we already delivered.
-        if (this.completedCorrelationIds.has(correlationId)) return [];
-        this.completedCorrelationIds.add(correlationId);
-        // After the durable write succeeds, deliver to a reattached web
-        // socket (D8 case 3). The in-memory sweep already delivered to the
-        // original socket; this path covers a socket that reconnected after
-        // the original disconnected (different webConnectionId path).
-        const webWs = this.findWebByConnectionId(entry.webConnectionId);
-        const putPromise = this.ctx.storage
-          .put(key, {
-            ...entry,
-            state: 'done' as const,
-            error,
-          })
-          .then(() => {
-            if (webWs) {
-              this.sendToWeb(webWs, {
-                type: 'response',
-                id: entry.originalId,
-                error,
+    const seenIds = new Set<string>();
+    let cursor: string | undefined;
+    while (true) {
+      const entries = await this.listPendingCommandPage<PendingCommandEntry>(cursor);
+      if (entries.size === 0) break;
+      for (const key of entries.keys()) {
+        seenIds.add(key.slice(PENDING_COMMAND_KEY_PREFIX.length));
+      }
+      await Promise.all(
+        [...entries].flatMap(([key, entry]) => {
+          const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
+          if (typeof entry.expiresAt === 'number' && correlationId) {
+            this.durablePendingCommandExpiresAt.set(correlationId, entry.expiresAt);
+          }
+          if (
+            entry.state !== 'pending' ||
+            !matches(entry) ||
+            (entry.sessionId && this.isSessionDeleted(entry.sessionId))
+          )
+            return [];
+          // Skip entries already delivered live by the in-memory sweep.
+          // Prevents a duplicate delivery when the in-memory storage.put and
+          // finishDurablePendingCommands race within separate waitUntil tasks.
+          if (skipIds?.has(correlationId)) return [];
+          // Claim the correlation BEFORE the durable put so a concurrent
+          // sweep with a stale list snapshot cannot pass through its
+          // awaited put and send after we already delivered.
+          if (this.completedCorrelationIds.has(correlationId)) return [];
+          this.completedCorrelationIds.add(correlationId);
+          // After the durable write succeeds, deliver to a reattached web
+          // socket (D8 case 3). The in-memory sweep already delivered to the
+          // original socket; this path covers a socket that reconnected after
+          // the original disconnected (different webConnectionId path).
+          const webWs = this.findWebByConnectionId(entry.webConnectionId);
+          const putPromise = this.ctx.storage
+            .put(key, {
+              ...entry,
+              state: 'done' as const,
+              error,
+            })
+            .then(() => {
+              if (webWs) {
+                this.sendToWeb(webWs, {
+                  type: 'response',
+                  id: entry.originalId,
+                  error,
+                });
+              }
+            })
+            .catch((_error: unknown) => {
+              // On storage failure: release the claim so a retry or another
+              // concurrent path can deliver.  Log but do not rethrow —
+              // Promise.all already rejects on unhandled rejections; the
+              // caller's waitUntil catch logs upstream.
+              this.completedCorrelationIds.delete(correlationId);
+              console.error('Failed to persist finishDurablePendingCommands terminal outcome', {
+                correlationId,
+                error: _error instanceof Error ? _error.message : String(_error),
               });
-            }
-          })
-          .catch((_error: unknown) => {
-            // On storage failure: release the claim so a retry or another
-            // concurrent path can deliver.  Log but do not rethrow —
-            // Promise.all already rejects on unhandled rejections; the
-            // caller's waitUntil catch logs upstream.
-            this.completedCorrelationIds.delete(correlationId);
-            console.error('Failed to persist finishDurablePendingCommands terminal outcome', {
-              correlationId,
-              error: _error instanceof Error ? _error.message : String(_error),
             });
-          });
-        return [putPromise];
-      })
-    );
+          return [putPromise];
+        })
+      );
+      if (entries.size < PENDING_COMMAND_PAGE_SIZE) break;
+      let lastKey: string | undefined;
+      for (const key of entries.keys()) lastKey = key;
+      if (lastKey === undefined) break;
+      cursor = lastKey;
+    }
+    await this.reconcileDurablePendingCommandState(seenIds);
   }
 
   private scheduleDurablePendingAlarm(): void {
-    this.ctx.waitUntil(
-      (async () => {
-        const entries = await this.ctx.storage.list<PendingCommandEntry>({
-          prefix: PENDING_COMMAND_KEY_PREFIX,
-        });
-        const now = Date.now();
-        let expiresAt: number | undefined;
-        for (const entry of entries.values()) {
-          if (entry.expiresAt <= now) continue;
-          if (expiresAt === undefined || entry.expiresAt < expiresAt) {
-            expiresAt = entry.expiresAt;
-          }
-        }
-        if (expiresAt === undefined) return;
-        const currentAlarm = await this.ctx.storage.getAlarm();
-        if (currentAlarm === null || expiresAt < currentAlarm) {
-          await this.ctx.storage.setAlarm(expiresAt);
-        }
-      })()
-    );
+    this.ctx.waitUntil(this.scheduleDurablePendingAlarmNow());
+  }
+
+  /** The awaited form of `scheduleDurablePendingAlarm`, so the alarm handler sees a failed write. */
+  private async scheduleDurablePendingAlarmNow(): Promise<void> {
+    const expiresAt = this.nextDurablePendingAlarmAt(Date.now());
+    if (expiresAt === undefined) return;
+    const currentAlarm = await this.ctx.storage.getAlarm();
+    if (currentAlarm === null || expiresAt < currentAlarm) {
+      await this.ctx.storage.setAlarm(expiresAt);
+    }
   }
 
   private expirePendingCommands(now: number): void {
-    // Track correlationIds already delivered in-memory so the durable
-    // sweep does not double-deliver to the same web socket.
-    const deliveredInMemory = new Set<string>();
+    this.expireInMemoryPendingCommands(now);
+    this.ctx.waitUntil(this.sweepDurablePendingCommands(now));
+  }
+
+  private async expirePendingCommandsForAlarm(now: number): Promise<void> {
+    this.expireInMemoryPendingCommands(now);
+    await this.sweepDurablePendingCommands(now, ALARM_PENDING_COMMAND_PAGE_LIMIT);
+  }
+
+  private expireInMemoryPendingCommands(now: number): void {
     for (const [id, entry] of this.pendingCommands) {
       if (entry.expiresAt > now) continue;
       this.pendingCommands.delete(id);
@@ -4120,51 +5553,83 @@ export class UserConnectionDO extends DurableObject<Env> {
       // (from failPendingCommandsForSocket/failPendingCommandsForOwnerChange)
       // does not double-deliver the same terminal response.  But if a
       // concurrent path already reserved it, skip — that path owns delivery.
-      if (this.completedCorrelationIds.has(id)) {
-        deliveredInMemory.add(id);
-        continue;
-      }
-      deliveredInMemory.add(id);
+      if (this.completedCorrelationIds.has(id)) continue;
       this.completedCorrelationIds.add(id);
+      this.pendingCommandTimeoutDelivered.add(id);
       this.sendToWeb(entry.ws, {
         type: 'response',
         id: entry.originalId,
         error: COMMAND_EXPIRED_ERROR,
       });
     }
+  }
 
-    // Step 26: sweep durable entries. Pending entries past their TTL are
-    // marked done with COMMAND_EXPIRED_ERROR; already-done entries are
-    // cleaned up via deletion.
-    this.ctx.waitUntil(
-      (async () => {
-        const entries = await this.ctx.storage.list<PendingCommandEntry>({
-          prefix: PENDING_COMMAND_KEY_PREFIX,
-        });
+  // Step 26: sweep durable entries one bounded page at a time. Pending entries
+  // past their TTL are marked done with COMMAND_EXPIRED_ERROR; already-done
+  // entries are cleaned up via deletion. A budgeted alarm sweep reads at most
+  // `pageBudget` pages and resumes from the saved cursor on the next tick.
+  private async sweepDurablePendingCommands(now: number, pageBudget?: number): Promise<void> {
+    const budgeted = pageBudget !== undefined;
+    let cursor = budgeted ? this.durablePendingCommandSweepCursor : undefined;
+    let seenIds = new Set<string>();
+    if (budgeted) {
+      this.durablePendingCommandSweepMore = false;
+      if (!this.durablePendingCommandSweepSeen) {
+        this.durablePendingCommandSweepSeen = new Set();
+      }
+      seenIds = this.durablePendingCommandSweepSeen;
+    }
+    let pagesRead = 0;
+    let more = false;
+    try {
+      while (true) {
+        const entries = await this.listPendingCommandPage<PendingCommandEntry>(cursor);
+        if (entries.size === 0) break;
+        pagesRead++;
         for (const [key, durable] of entries) {
+          const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
+          if (correlationId) seenIds.add(correlationId);
           if (!durable || typeof durable.expiresAt !== 'number') continue;
+          if (correlationId) {
+            this.durablePendingCommandExpiresAt.set(correlationId, durable.expiresAt);
+          }
           if (durable.sessionId && this.isSessionDeleted(durable.sessionId)) {
             this.ctx.storage.kv.delete(key);
+            if (correlationId) this.forgetDurablePendingCommand(correlationId);
             continue;
           }
-          if (durable.expiresAt > now) continue;
+          if (durable.expiresAt > now) {
+            if (correlationId) this.durablePendingCommandRetryAt.delete(correlationId);
+            continue;
+          }
 
           if (durable.state === 'pending') {
-            const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
-            // Entries already delivered in the in-memory sweep above still need
-            // the durable 'done' mark, but should not claim or send again.
-            if (deliveredInMemory.has(correlationId)) {
-              await this.ctx.storage.put(key, {
-                ...durable,
-                state: 'done',
-                error: COMMAND_EXPIRED_ERROR,
-              });
+            // Entries already delivered in-memory or on an earlier tick still
+            // need the durable 'done' mark, but must not send the timeout twice.
+            if (this.pendingCommandTimeoutDelivered.has(correlationId)) {
+              try {
+                await this.ctx.storage.put(key, {
+                  ...durable,
+                  state: 'done',
+                  error: COMMAND_EXPIRED_ERROR,
+                });
+                this.durablePendingCommandRetryAt.delete(correlationId);
+              } catch (error: unknown) {
+                this.markDurablePendingCommandRetry(correlationId);
+                console.error('Failed to persist expirePendingCommands terminal outcome', {
+                  event: 'durable_pending_command_timeout_write_failed',
+                  errorClass: errorClass(error),
+                });
+              }
               continue;
             }
             // Claim the correlation BEFORE the durable put so a concurrent
             // sweep with a stale list snapshot cannot pass through its
             // awaited put and send after we already delivered.
-            if (this.completedCorrelationIds.has(correlationId)) continue;
+            if (this.completedCorrelationIds.has(correlationId)) {
+              this.markDurablePendingCommandRetry(correlationId);
+              continue;
+            }
             this.completedCorrelationIds.add(correlationId);
 
             try {
@@ -4173,11 +5638,14 @@ export class UserConnectionDO extends DurableObject<Env> {
                 state: 'done',
                 error: COMMAND_EXPIRED_ERROR,
               });
+              this.durablePendingCommandRetryAt.delete(correlationId);
             } catch (error: unknown) {
               // On storage failure: release the claim so a retry or another
               // concurrent path can deliver.
               this.completedCorrelationIds.delete(correlationId);
+              this.markDurablePendingCommandRetry(correlationId);
               console.error('Failed to persist expirePendingCommands terminal outcome', {
+                event: 'durable_pending_command_timeout_write_failed',
                 errorClass: errorClass(error),
               });
               continue;
@@ -4197,82 +5665,164 @@ export class UserConnectionDO extends DurableObject<Env> {
             // Already done and past TTL: clean up. Release the completion
             // marker so cross-sweep dedupe state does not accumulate through
             // repeated TTL cleanup.
-            const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
             await this.ctx.storage.delete(key);
-            this.completedCorrelationIds.delete(correlationId);
+            if (correlationId) this.forgetDurablePendingCommand(correlationId);
           }
         }
-      })().catch((error: unknown) => {
-        console.error('Failed to sweep durable pending commands', {
-          errorClass: errorClass(error),
-        });
-      })
-    );
+        if (entries.size < PENDING_COMMAND_PAGE_SIZE) break;
+        let lastKey: string | undefined;
+        for (const key of entries.keys()) lastKey = key;
+        if (lastKey === undefined) break;
+        cursor = lastKey;
+        if (budgeted && pagesRead >= pageBudget) {
+          more = true;
+          break;
+        }
+      }
+      if (budgeted) {
+        if (more) {
+          this.durablePendingCommandSweepCursor = cursor;
+          this.durablePendingCommandSweepMore = true;
+        } else {
+          this.durablePendingCommandSweepCursor = undefined;
+          this.durablePendingCommandSweepMore = false;
+          this.durablePendingCommandSweepSeen = undefined;
+          await this.reconcileDurablePendingCommandState(seenIds);
+        }
+      } else {
+        await this.reconcileDurablePendingCommandState(seenIds);
+      }
+    } catch (error: unknown) {
+      if (budgeted) {
+        this.durablePendingCommandSweepCursor = undefined;
+        this.durablePendingCommandSweepMore = false;
+        this.durablePendingCommandSweepSeen = undefined;
+      }
+      for (const [correlationId, expiresAt] of this.durablePendingCommandExpiresAt) {
+        if (expiresAt <= now) this.markDurablePendingCommandRetry(correlationId);
+      }
+      console.error('Failed to sweep durable pending commands', {
+        errorClass: errorClass(error),
+      });
+    }
   }
 
   private scheduleNextAlarm(now: number): void {
-    // Post-eviction one-shot: rebuild readyPushFireAt from KV when the mirror
-    // is empty and we have not yet successfully refreshed this wake.
-    if (this.readyPushFireAt.size === 0 && !this.readyPushRebuilt) {
-      this.ctx.waitUntil(
-        (async () => {
-          try {
-            const pending = await this.ctx.storage.list<ReadyPushEntry>({
-              prefix: READY_PUSH_KEY_PREFIX,
-            });
-            for (const [key, entry] of pending) {
-              if (!entry || typeof entry.fireAt !== 'number') continue;
-              const sessionId = key.slice(READY_PUSH_KEY_PREFIX.length);
-              if (sessionId) this.readyPushFireAt.set(sessionId, entry.fireAt);
-            }
-            this.readyPushRebuilt = true;
-            this.scheduleNextAlarm(Date.now());
-          } catch (error: unknown) {
-            // Leave readyPushRebuilt false so the next schedule retries.
-            console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
-          }
-        })()
-      );
+    this.ctx.waitUntil(this.scheduleNextAlarmNow(now));
+  }
+
+  /**
+   * One-shot rebuild of the queue scheduling mirrors after an eviction. The
+   * durable entries stay the source of truth; the mirrors are what the alarm
+   * selects from, so a fresh object restores them before it fires or schedules.
+   * The entries are merged, not replaced: a push written while the read was in
+   * flight is already in KV and stays. Each mirror is attempted even when the
+   * other read fails, since the queues are independent; the first failure is
+   * returned so a caller can surface it after arming from what it already knows.
+   * A failed read leaves its gate false so the next schedule retries. Pending
+   * command entries carry large results, so their mirror rebuild reads bounded
+   * pages instead of one whole-prefix list.
+   */
+  private async rebuildQueueMirrors(): Promise<unknown> {
+    let failure: unknown;
+    if (!this.readyPushRebuilt) {
+      try {
+        const pending = await this.ctx.storage.list<ReadyPushEntry>({
+          prefix: READY_PUSH_KEY_PREFIX,
+        });
+        for (const [key, entry] of pending) {
+          if (!entry || typeof entry.fireAt !== 'number') continue;
+          const sessionId = key.slice(READY_PUSH_KEY_PREFIX.length);
+          if (sessionId) this.readyPushFireAt.set(sessionId, entry.fireAt);
+        }
+        this.readyPushRebuilt = true;
+      } catch (error: unknown) {
+        console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
+        failure = error;
+      }
     }
 
-    // Same one-shot for the held attention resets: the mirror is empty after
-    // eviction, so the durable entries need re-listing before this wake can arm
-    // the alarm that fires them.
-    if (this.pendingAttentionResetAt.size === 0 && !this.attentionResetsRebuilt) {
-      this.ctx.waitUntil(
-        (async () => {
-          try {
-            const pending = await this.ctx.storage.list<PendingAttentionResetEntry>({
-              prefix: ATTENTION_RESET_KEY_PREFIX,
-            });
-            for (const [key, entry] of pending) {
-              if (!entry || typeof entry.dueAt !== 'number') continue;
-              const sessionId = key.slice(ATTENTION_RESET_KEY_PREFIX.length);
-              if (sessionId) this.pendingAttentionResetAt.set(sessionId, entry.dueAt);
+    if (!this.attentionResetsRebuilt) {
+      try {
+        const pending = await this.ctx.storage.list<PendingAttentionResetEntry>({
+          prefix: ATTENTION_RESET_KEY_PREFIX,
+        });
+        for (const [key, entry] of pending) {
+          if (!entry || typeof entry.dueAt !== 'number') continue;
+          const sessionId = key.slice(ATTENTION_RESET_KEY_PREFIX.length);
+          if (sessionId) this.pendingAttentionResetAt.set(sessionId, entry.dueAt);
+        }
+        this.attentionResetsRebuilt = true;
+      } catch (error: unknown) {
+        console.error('Failed to rebuild held attention reset mirror', {
+          errorClass: errorClass(error),
+        });
+        if (failure === undefined) failure = error;
+      }
+    }
+
+    if (!this.durablePendingCommandsRebuilt) {
+      try {
+        const seenIds = new Set<string>();
+        let cursor: string | undefined;
+        while (true) {
+          const entries = await this.listPendingCommandPage<PendingCommandEntry>(cursor);
+          if (entries.size === 0) break;
+          for (const [key, entry] of entries) {
+            const correlationId = key.slice(PENDING_COMMAND_KEY_PREFIX.length);
+            if (correlationId) seenIds.add(correlationId);
+            if (!entry || typeof entry.expiresAt !== 'number') continue;
+            if (correlationId) {
+              this.durablePendingCommandExpiresAt.set(correlationId, entry.expiresAt);
             }
-            this.attentionResetsRebuilt = true;
-            this.scheduleNextAlarm(Date.now());
-          } catch (error: unknown) {
-            // Leave attentionResetsRebuilt false so the next schedule retries.
-            console.error('Failed to rebuild held attention reset mirror', {
-              errorClass: errorClass(error),
-            });
           }
-        })()
-      );
+          if (entries.size < PENDING_COMMAND_PAGE_SIZE) break;
+          let lastKey: string | undefined;
+          for (const key of entries.keys()) lastKey = key;
+          if (lastKey === undefined) break;
+          cursor = lastKey;
+        }
+        await this.reconcileDurablePendingCommandState(seenIds);
+        this.durablePendingCommandsRebuilt = true;
+      } catch (error: unknown) {
+        console.error('Failed to rebuild durable pending command mirror', {
+          event: 'durable_pending_command_mirror_rebuild_failed',
+          errorClass: errorClass(error),
+        });
+        if (failure === undefined) failure = error;
+      }
+    }
+    return failure;
+  }
+
+  /** The awaited form of `scheduleNextAlarm`, so the alarm handler sees a failed read or write. */
+  private async scheduleNextAlarmNow(now: number): Promise<void> {
+    // The alarm phases select their batches from these mirrors, so a cold object
+    // restores them before it computes the next wake. Skip the await on a warm
+    // object, where the mirrors are already complete.
+    let rebuildFailure: unknown;
+    if (
+      !this.readyPushRebuilt ||
+      !this.attentionResetsRebuilt ||
+      !this.durablePendingCommandsRebuilt
+    ) {
+      rebuildFailure = await this.rebuildQueueMirrors();
     }
 
     let nextAlarmAt: number | undefined;
     for (const ws of this.ctx.getWebSockets('uts-cli')) {
-      const attachment = ws.deserializeAttachment() as CliAttachment;
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'cli') continue;
       if (attachment.grant && this.isLiveGrantSocket(ws, attachment.grant)) {
-        const expiresAt = attachment.grant.expiresAt;
+        const expiresAt = attachment.grant.expiresAt * 1000;
         if (nextAlarmAt === undefined || expiresAt < nextAlarmAt) nextAlarmAt = expiresAt;
       }
     }
     for (const ws of this.ctx.getWebSockets('web')) {
-      const attachment = ws.deserializeAttachment() as WSAttachment | null;
-      if (attachment?.role !== 'web' || attachment.replaced || !attachment.grant) continue;
+      // A socket awaiting its close handshake must not keep re-arming the alarm.
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const attachment = this.readAttachment(ws);
+      if (attachment?.role !== 'web' || attachment.replaced === true || !attachment.grant) continue;
       const checkAt = Math.max(
         1,
         Math.min(attachment.grant.expiresAt * 1000, this.webGrantRefreshAt(attachment))
@@ -4291,6 +5841,16 @@ export class UserConnectionDO extends DurableObject<Env> {
       if (entry.expiresAt > now && (nextAlarmAt === undefined || entry.expiresAt < nextAlarmAt)) {
         nextAlarmAt = entry.expiresAt;
       }
+    }
+
+    // Durable cleanup deadlines include completed entries. A sweep that failed
+    // or skipped an overdue entry backs off instead of re-arming at `now`.
+    const durablePendingAlarmAt = this.nextDurablePendingAlarmAt(now);
+    if (
+      durablePendingAlarmAt !== undefined &&
+      (nextAlarmAt === undefined || durablePendingAlarmAt < nextAlarmAt)
+    ) {
+      nextAlarmAt = durablePendingAlarmAt;
     }
 
     for (const dueAt of this.pendingAttentionResetAt.values()) {
@@ -4315,8 +5875,40 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     if (nextAlarmAt !== undefined) {
-      void this.ctx.storage.setAlarm(nextAlarmAt);
+      await this.ctx.storage.setAlarm(nextAlarmAt);
     }
+
+    // Arm first, then surface a failed rebuild: an already-mirrored due entry
+    // must not lose its wake because an unrelated prefix read failed.
+    if (rebuildFailure !== undefined) throw rebuildFailure;
+  }
+
+  /**
+   * Every root row the aggregate emits, as `[session id, effective status]`:
+   * the row's own status, or the needs-input status one of its child rows
+   * hoists onto it. One entry per advertised session row, not one per session
+   * id: a CLI can advertise the same session more than once, and the diff must
+   * see each row the way the aggregate emits it.
+   *
+   * A heartbeat needs this list before and after it applies its rows, and only
+   * its own rows can change in between. The list walks the in-memory session
+   * lists only, so the diff does not pay `aggregateSessions`'s cost twice: no
+   * socket scan, no attachment clone and no row copy.
+   */
+  private effectiveRootStatuses(): Array<[string, string]> {
+    const hoisted = new Map<string, string>();
+    for (const sessions of this.connectionSessions.values()) {
+      for (const [root, status] of hoistedChildAttention(sessions)) hoisted.set(root, status);
+    }
+    const statuses: Array<[string, string]> = [];
+    for (const [connectionId, sessions] of this.connectionSessions) {
+      for (const session of sessions) {
+        if (session.parentSessionId) continue;
+        if (this.sessionOwners.get(session.id) !== connectionId) continue;
+        statuses.push([session.id, hoisted.get(session.id) ?? session.status]);
+      }
+    }
+    return statuses;
   }
 
   private aggregateSessions(): Array<
@@ -4326,14 +5918,10 @@ export class UserConnectionDO extends DurableObject<Env> {
       capabilities?: ConnectionCapabilities;
     }
   > {
-    // Build set of connectionIds that still have a live CLI WebSocket.
-    // This guards against stale entries that persist if a close event is delayed.
-    const liveConnectionIds = new Set<string>();
-    for (const ws of this.ctx.getWebSockets('cli')) {
-      const att = ws.deserializeAttachment() as WSAttachment | null;
-      if (att?.role === 'cli' && (!att.grant || this.isLiveGrantSocket(ws, att.grant)))
-        liveConnectionIds.add(att.connectionId);
-    }
+    // Connection ids that still have a live CLI WebSocket. The index is
+    // maintained on attach, replacement, close, heartbeat timeout and device
+    // close, so this read never deserializes a CLI attachment.
+    const liveConnectionIds = this.liveCliConnectionIds();
 
     const result: Array<
       HeartbeatSession & {
@@ -4381,6 +5969,5 @@ export class UserConnectionDO extends DurableObject<Env> {
 }
 
 export function getUserConnectionDO(env: Env, params: { kiloUserId: string }) {
-  const id = env.USER_CONNECTION_DO.idFromName(params.kiloUserId);
-  return env.USER_CONNECTION_DO.get(id);
+  return env.USER_CONNECTION_DO.getByName(params.kiloUserId);
 }

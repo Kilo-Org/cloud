@@ -10,16 +10,15 @@ export type PasskeyVerificationState =
    */
   | {
       phase: 'choose';
-      operation: PasskeyManagementOperation;
       notice: string | null;
       passkeyOffered: boolean;
     }
   /** The code request is in flight. */
-  | { phase: 'sending-code'; operation: PasskeyManagementOperation }
+  | { phase: 'sending-code' }
   /** The platform's passkey sheet is up. */
-  | { phase: 'asserting'; operation: PasskeyManagementOperation }
+  | { phase: 'asserting' }
   /** The SSO approval request is being bound to this session. */
-  | { phase: 'sso-starting'; operation: PasskeyManagementOperation }
+  | { phase: 'sso-starting' }
   /**
    * The person approves in the OS browser with their SSO session. `error` is a
    * catalog key when the request expired, was cancelled or could not be
@@ -27,23 +26,20 @@ export type PasskeyVerificationState =
    */
   | {
       phase: 'sso-approval';
-      operation: PasskeyManagementOperation;
       approvalUrl: string;
       error: string | null;
       waiting: boolean;
     }
   /** The proof is accepted and the authorization is being minted. */
-  | { phase: 'authorizing'; operation: PasskeyManagementOperation }
+  | { phase: 'authorizing' }
   | {
       phase: 'enter-code';
-      operation: PasskeyManagementOperation;
       email: string;
-      challengeId: string;
       error: string | null;
       retrying: boolean;
     }
   /** Nothing this person can do from this app fixes the refusal. */
-  | { phase: 'blocked'; operation: PasskeyManagementOperation; message: string };
+  | { phase: 'blocked'; message: string };
 
 /** The panel's state and the actions each phase offers. */
 export type PasskeyVerification = {

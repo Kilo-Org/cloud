@@ -1,5 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
 import {
+  KILO_PASS_LIVE_SUBSCRIPTION_STATUSES,
+  KILO_PASS_ORG_LIVE_AGREEMENT_STATES,
+} from '@kilocode/app-shared/commerce';
+import {
+  LIVE_ORG_KILO_PASS_STATES,
+  LIVE_PERSONAL_KILO_PASS_STATUSES,
   auditKiloPassClassifications,
   classifyOrganizationKiloPassSubscription,
   classifyPersonalKiloPassSubscription,
@@ -255,6 +261,26 @@ describe('organization Kilo Pass classification', () => {
 
     expect(result.classifiable).toBe(false);
     expect(result.issues.map(issue => issue.code)).toEqual(['ambiguous_kilo_pass_items']);
+  });
+});
+
+describe('live audit filters', () => {
+  it('aliases the canonical commerce live status and agreement state sets', () => {
+    expect(LIVE_PERSONAL_KILO_PASS_STATUSES).toBe(KILO_PASS_LIVE_SUBSCRIPTION_STATUSES);
+    expect(LIVE_ORG_KILO_PASS_STATES).toBe(KILO_PASS_ORG_LIVE_AGREEMENT_STATES);
+    expect([...LIVE_PERSONAL_KILO_PASS_STATUSES]).toEqual([
+      'active',
+      'past_due',
+      'incomplete',
+      'trialing',
+      'paused',
+    ]);
+    expect(LIVE_PERSONAL_KILO_PASS_STATUSES).not.toContain('unpaid');
+    expect(LIVE_PERSONAL_KILO_PASS_STATUSES).not.toContain('canceled');
+    expect(LIVE_PERSONAL_KILO_PASS_STATUSES).not.toContain('incomplete_expired');
+    expect([...LIVE_ORG_KILO_PASS_STATES]).toEqual(['active', 'cancel_at_period_end']);
+    expect(LIVE_ORG_KILO_PASS_STATES).not.toContain('pending_payment');
+    expect(LIVE_ORG_KILO_PASS_STATES).not.toContain('ended');
   });
 });
 

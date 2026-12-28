@@ -313,12 +313,16 @@ describe('usePreviewUrlTemplate', () => {
 
     const observed = options();
     const retryable = { data: { code: 'SERVICE_UNAVAILABLE' } };
+    const shapedRetryable = { shape: { data: { code: 'SERVICE_UNAVAILABLE' } } };
     expect(observed.staleTime).toBe(Infinity);
-    expect(observed.retry?.(0, retryable)).toBe(true);
-    expect(observed.retry?.(1, retryable)).toBe(true);
-    expect(observed.retry?.(2, retryable)).toBe(false);
+    for (const error of [retryable, shapedRetryable]) {
+      expect(observed.retry?.(0, error)).toBe(true);
+      expect(observed.retry?.(1, error)).toBe(true);
+      expect(observed.retry?.(2, error)).toBe(false);
+    }
     for (const code of ['UNAUTHORIZED', 'FORBIDDEN']) {
       expect(observed.retry?.(0, { data: { code } })).toBe(false);
+      expect(observed.retry?.(0, { shape: { data: { code } } })).toBe(false);
     }
     expect(observed.retry?.(0, new Error('network down'))).toBe(false);
 
@@ -328,7 +332,9 @@ describe('usePreviewUrlTemplate', () => {
       observed.refetchOnReconnect?.({ state: { error } }) ?? false;
     for (const read of [focus, reconnect]) {
       expect(read(retryable)).toBe(true);
+      expect(read(shapedRetryable)).toBe(true);
       expect(read({ data: { code: 'FORBIDDEN' } })).toBe(false);
+      expect(read({ shape: { data: { code: 'FORBIDDEN' } } })).toBe(false);
       expect(read(undefined)).toBe(false);
     }
   });

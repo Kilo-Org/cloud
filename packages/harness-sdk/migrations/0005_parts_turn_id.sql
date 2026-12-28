@@ -1,0 +1,1 @@
+CREATE INDEX `parts_turn_id` ON `parts` (`turn_id`);

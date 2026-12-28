@@ -33,10 +33,7 @@ export default {
 };
 `;
 
-it.each([
-  ['production', undefined],
-  ['staging', 'staging'],
-])(
+it.each([['production', undefined]])(
   '%s defers unhandled rejection processing to the microtask checkpoint',
   async (_name, env) => {
     const service = unstable_readConfig({

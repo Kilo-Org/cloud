@@ -1,4 +1,4 @@
-import { extractLegalMainHtml, loadLegalMainHtml } from '@/app/legal-page-source';
+import { createLegalPageSource } from '@/app/legal-page-source';
 
 export const TERMS_SOURCE_URL = 'https://kilo.ai/terms';
 
@@ -10,23 +10,21 @@ export const TERMS_FALLBACK_HTML = `
 <p>For terms questions, contact <a href="mailto:${TERMS_CONTACT_EMAIL}">${TERMS_CONTACT_EMAIL}</a>.</p>
 `.trim();
 
+const termsSource = createLegalPageSource({
+  sourceUrl: TERMS_SOURCE_URL,
+  missingMessage: 'Could not find terms content.',
+  fallbackHtml: TERMS_FALLBACK_HTML,
+});
+
 export function extractTermsMainHtml(html: string): string {
-  return extractLegalMainHtml({
-    html,
-    sourceUrl: TERMS_SOURCE_URL,
-    missingMessage: 'Could not find terms content.',
-  });
+  return termsSource.extractMainHtml(html);
 }
 
 /** The live terms, sanitized. Throws when the source cannot be read. */
 export async function loadTermsMainHtml(): Promise<string> {
-  return loadLegalMainHtml({ sourceUrl: TERMS_SOURCE_URL, extract: extractTermsMainHtml });
+  return termsSource.loadMainHtml();
 }
 
 export async function fetchTermsMainHtml(): Promise<string> {
-  try {
-    return await loadTermsMainHtml();
-  } catch {
-    return TERMS_FALLBACK_HTML;
-  }
+  return termsSource.fetchMainHtml();
 }

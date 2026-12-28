@@ -1,23 +1,12 @@
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { NextResponse } from 'next/server';
-import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
-import { toClientUser, type ClientUser } from '@/lib/user/client-user';
+import { resolveApiUser, type ApiUser } from '@/lib/user/api-user';
 
-export async function GET(): Promise<
-  NextResponse<
-    { error: string } | ClientUser | { id: string; cloudAgentAuthority: CloudAgentAuthority }
-  >
-> {
-  const { user, authFailedResponse, cloudAgentAuthority } = await getUserFromAuth({
-    adminOnly: false,
-    requestPathname: '/api/user',
-  });
+export async function GET(): Promise<NextResponse<{ error: string } | ApiUser>> {
+  const resolution = await resolveApiUser();
 
-  if (authFailedResponse) {
-    return authFailedResponse;
+  if (resolution.authFailedResponse) {
+    return resolution.authFailedResponse;
   }
 
-  return NextResponse.json(
-    cloudAgentAuthority ? { id: user.id, cloudAgentAuthority } : toClientUser(user)
-  );
+  return NextResponse.json(resolution.user);
 }

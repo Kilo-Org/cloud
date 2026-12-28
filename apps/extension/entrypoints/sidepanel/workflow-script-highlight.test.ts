@@ -69,4 +69,25 @@ describe('workflow script line highlighting', () => {
       { text: "'oops", token: 'string' },
     ]);
   });
+
+  it('ends line comments and unterminated strings at every ECMA-262 line terminator', () => {
+    for (const terminator of ['\n', '\r', '\u2028', '\u2029']) {
+      expect(highlightScriptLine(`// note${terminator}alert(1)`)).toStrictEqual([
+        { text: '// note', token: 'comment' },
+        { text: `${terminator}alert(`, token: 'plain' },
+        { text: '1', token: 'number' },
+        { text: ')', token: 'plain' },
+      ]);
+      expect(highlightScriptLine(`const s = 'oops${terminator}const x = 1;`)).toStrictEqual([
+        { text: 'const', token: 'keyword' },
+        { text: ' s = ', token: 'plain' },
+        { text: "'oops", token: 'string' },
+        { text: terminator, token: 'plain' },
+        { text: 'const', token: 'keyword' },
+        { text: ' x = ', token: 'plain' },
+        { text: '1', token: 'number' },
+        { text: ';', token: 'plain' },
+      ]);
+    }
+  });
 });

@@ -3,6 +3,12 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
+import {
+  exportLocalTargetVars,
+  loadManifest,
+  readWranglerVars,
+  type LocalEnvEntry,
+} from '../../../packages/env-config/src/index';
 import { localWorkers } from '../auth/worker';
 import { detectLanIp } from '../lan-ip';
 import { services } from '../services';
@@ -141,18 +147,6 @@ function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function readWranglerConfig(repoRoot: string, workerDir: string): JsonObject | undefined {
-  const wranglerPath = path.join(repoRoot, workerDir, 'wrangler.jsonc');
-  if (!fs.existsSync(wranglerPath)) return undefined;
-
-  try {
-    const config = parseJsonc(fs.readFileSync(wranglerPath, 'utf-8'));
-    return isJsonObject(config) ? config : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function getWranglerEnvConfig(
   config: JsonObject,
   envName: string | undefined
@@ -162,6 +156,33 @@ function getWranglerEnvConfig(
   if (!isJsonObject(envSection)) return undefined;
   const envConfig = envSection[envName];
   return isJsonObject(envConfig) ? envConfig : undefined;
+}
+
+function toEnvSyncAnnotation(entry: LocalEnvEntry): Annotation {
+  const derivation = entry.localDerivation;
+  if (!derivation) return { type: 'passthrough' };
+  switch (derivation.kind) {
+    case 'url':
+    case 'lan-url':
+      return {
+        type: 'url',
+        services: [{ name: derivation.service }],
+      };
+    case 'override':
+      return { type: 'override' };
+  }
+}
+
+function loadManifestLocalEntries(repoRoot: string, targetId: string): ExampleEntry[] {
+  const manifestDir = path.join(repoRoot, 'config/env');
+  if (!fs.existsSync(manifestDir)) return [];
+  const manifest = loadManifest(manifestDir);
+  if (!manifest.targets.has(targetId)) return [];
+  return exportLocalTargetVars(manifest, targetId).map(entry => ({
+    key: entry.key,
+    defaultValue: entry.value,
+    annotation: toEnvSyncAnnotation(entry),
+  }));
 }
 
 function hasOwnKey(obj: JsonObject, key: string): boolean {
@@ -175,22 +196,17 @@ function getWranglerSection(config: JsonObject, envName: string | undefined, key
 }
 
 function extractWranglerVars(repoRoot: string, workerDir: string): Map<string, string> {
-  const config = readWranglerConfig(repoRoot, workerDir);
-  if (!config) return new Map();
+  const wranglerPath = path.join(repoRoot, workerDir, 'wrangler.jsonc');
+  if (!fs.existsSync(wranglerPath)) return new Map();
 
-  const envName = detectWranglerEnv(repoRoot, workerDir);
-  const varsSection = getWranglerSection(config, envName, 'vars');
-  if (!isJsonObject(varsSection)) return new Map();
-
-  const vars = new Map<string, string>();
-  for (const [key, value] of Object.entries(varsSection)) {
-    if (typeof value === 'string') {
-      vars.set(key, value);
-    } else if (typeof value === 'number' || typeof value === 'boolean') {
-      vars.set(key, String(value));
-    }
+  try {
+    const envName = detectWranglerEnv(repoRoot, workerDir);
+    return readWranglerVars(fs.readFileSync(wranglerPath, 'utf-8'), envName, {
+      fallbackToTopLevel: true,
+    });
+  } catch {
+    return new Map();
   }
-  return vars;
 }
 
 /**
@@ -374,6 +390,7 @@ function listLocalStoreSecrets(repoRoot: string, workerDir: string, storeId: str
   const result = spawnSync('pnpm', ['wrangler', 'secrets-store', 'secret', 'list', storeId], {
     cwd: path.join(repoRoot, workerDir),
     encoding: 'utf-8',
+    env: process.env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   return result.status === 0 ? result.stdout : '';
@@ -391,6 +408,7 @@ async function listLocalStoreSecretsAsync(
       {
         cwd: path.join(repoRoot, workerDir),
         encoding: 'utf-8',
+        env: process.env,
       }
     );
     return stdout;
@@ -554,9 +572,10 @@ function computePlan(
 
   const lanIp = detectLanIp();
   const envLocal = parseEnvFile(fs.readFileSync(envLocalPath, 'utf-8'));
-  const allWorkerDirs = findDevVarsExamples(repoRoot).filter(
-    dir => !Object.hasOwn(localWorkers, path.basename(dir))
-  );
+  const allWorkerDirs = findDevVarsExamples(repoRoot).filter(dir => {
+    const local = localWorkers[path.basename(dir)];
+    return local === undefined || local.useDevVars === true;
+  });
 
   // Build dir→useLanIp lookup
   const dirUsesLanIp = new Map<string, boolean>();
@@ -731,11 +750,20 @@ function computePlan(
     !serviceFilter || serviceFilter.has('nextjs') || serviceFilter.has('ai-gateway');
 
   const envDevLocalExamplePath = path.join(repoRoot, 'apps/web/.env.development.local.example');
-  if (processEnvDevLocal && fs.existsSync(envDevLocalExamplePath)) {
+  const manifestWebEntries = processEnvDevLocal
+    ? loadManifestLocalEntries(repoRoot, 'local:web')
+    : [];
+  if (
+    processEnvDevLocal &&
+    (manifestWebEntries.length > 0 || fs.existsSync(envDevLocalExamplePath))
+  ) {
     const envDevLocalPath = path.join(repoRoot, 'apps/web/.env.development.local');
     const envDevLocal = readEnvFile(envDevLocalPath);
-    const exampleContent = fs.readFileSync(envDevLocalExamplePath, 'utf-8');
-    const entries = parseExampleFile(exampleContent);
+    const exampleEntries = fs.existsSync(envDevLocalExamplePath)
+      ? parseExampleFile(fs.readFileSync(envDevLocalExamplePath, 'utf-8'))
+      : [];
+    const seenKeys = new Set(manifestWebEntries.map(e => e.key));
+    const entries = [...manifestWebEntries, ...exampleEntries.filter(e => !seenKeys.has(e.key))];
 
     for (const entry of entries) {
       const envLocalSourceKey = getEnvLocalSourceKey(entry.key, entry.annotation);

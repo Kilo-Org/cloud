@@ -1,14 +1,7 @@
-export { UtsAuditRelayDO } from './dos/UtsAuditRelayDO';
-export { UtsKeySetDO } from './dos/UtsKeySetDO';
-export { UtsLoginRotationDO } from './dos/UtsLoginRotationDO';
-export { UtsManagerAuthDO } from './dos/UtsManagerAuthDO';
-export { UtsSignerDO } from './dos/UtsSignerDO';
-export { FeedReads } from './feed/reads';
+export * from './shared-exports';
+// Static export names keep the Workers tooling's entrypoint scan aware of these RPC classes.
+export { FeedReads, SignerKeys, WidgetGrantReads, TicketRedeemer } from './shared-exports';
 export { UtsFeedDO } from './feed/UtsFeedDO';
-export { PatLookup } from './pat/entrypoint';
-export { SignerKeys } from './signer-keys';
-export { SubjectRevocation } from './subjects/entrypoint';
-export { TicketRedeemer } from './tickets/redeemer';
 
 import type { Env } from './env';
 import { scheduled } from './scheduled';

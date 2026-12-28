@@ -1,4 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   kiloSdkSessionInfoSchema,
   messageIdSchema,
@@ -22,7 +21,7 @@ import {
   type StageCloneVerificationResult,
 } from '../dos/SessionIngestDO';
 import { chainCloneRowDigest, cloneSourceDigestLine, utf8ByteLength } from '../util/clone-window';
-import { parsePartItemIdentity } from '../util/compaction';
+import { parseMessageItemIdentity, parsePartItemIdentity } from '../util/compaction';
 import { isItemWithinMessageCut } from '../util/message-cut';
 
 const CLONE_BATCH_MAX_ROWS = 100;
@@ -127,10 +126,8 @@ function parseItemJson(value: string): unknown {
 }
 
 function parseMessageItemId(itemId: string): string | null {
-  const prefix = 'message/';
-  if (!itemId.startsWith(prefix)) return null;
-  const id = itemId.slice(prefix.length);
-  return messageIdSchema.safeParse(id).success ? id : null;
+  const id = parseMessageItemIdentity(itemId);
+  return id !== null && messageIdSchema.safeParse(id).success ? id : null;
 }
 
 function parsePartItemId(itemId: string): { messageId: string; partId: string } | null {
@@ -342,11 +339,7 @@ async function exportSourceWindow(
   sourceStub: () => SessionIngestDOStub,
   cursor: IngestOrderCursor | null
 ): Promise<ExportCloneBatchResult> {
-  return withDORetry<SessionIngestDOStub, ExportCloneBatchResult>(
-    sourceStub,
-    stub => stub.exportCloneBatch(cursor, CLONE_BATCH_MAX_ROWS),
-    'SessionIngestDO.exportCloneBatch'
-  );
+  return sourceStub().exportCloneBatch(cursor, CLONE_BATCH_MAX_ROWS);
 }
 
 type VerifyOutcome = 'verified' | 'in_progress' | 'changed' | 'setup_failed';
@@ -408,11 +401,7 @@ async function resetDestinationStage(
   kiloUserId: string,
   sessionId: string
 ): Promise<void> {
-  await withDORetry<SessionIngestDOStub, void>(
-    destinationStub,
-    stub => stub.resetCloneStage(kiloUserId, sessionId),
-    'SessionIngestDO.resetCloneStage'
-  );
+  await destinationStub().resetCloneStage(kiloUserId, sessionId);
 }
 
 /**
@@ -484,21 +473,14 @@ export async function cloneSessionIntoDestination(
   };
 
   if (upToMessageId !== undefined) {
-    const hasCutMessage = await withDORetry<SessionIngestDOStub, boolean>(
-      sourceStub,
-      stub => stub.hasMessageItem(upToMessageId),
-      'SessionIngestDO.hasMessageItem'
-    );
+    const hasCutMessage: boolean = await sourceStub().hasMessageItem(upToMessageId);
     if (!hasCutMessage) {
       return { status: 'rejected', code: 'clone_cut_not_found' };
     }
   }
 
-  const inspected = await withDORetry<SessionIngestDOStub, InspectCloneStageResult>(
-    destinationStub,
-    stub => stub.inspectCloneStage(stageIdentity),
-    'SessionIngestDO.inspectCloneStage'
-  );
+  const inspected: InspectCloneStageResult =
+    await destinationStub().inspectCloneStage(stageIdentity);
 
   if (inspected.status === 'complete') {
     // A finalized stage recorded the item count and digest it verified against
@@ -564,11 +546,7 @@ export async function cloneSessionIntoDestination(
           writtenDestinationR2Keys,
           chain,
           (key, body) =>
-            withDORetry(
-              destinationStub,
-              stub => stub.stageCloneR2Object(kiloUserId, destinationSessionId, key, body),
-              'SessionIngestDO.stageCloneR2Object'
-            )
+            destinationStub().stageCloneR2Object(kiloUserId, destinationSessionId, key, body)
         );
       } catch (error) {
         if (error instanceof CloneRejectionError) return reject(error.code);
@@ -582,10 +560,9 @@ export async function cloneSessionIntoDestination(
         // budget. The row id is not part of a source row, so re-export the
         // consumed prefix (bounded by one window) for the resume cursor.
         budget.rowsRead += batch.consumedSourceRows;
-        const prefix = await withDORetry<SessionIngestDOStub, ExportCloneBatchResult>(
-          sourceStub,
-          stub => stub.exportCloneBatch(cursor, batch.consumedSourceRows),
-          'SessionIngestDO.exportCloneBatch'
+        const prefix: ExportCloneBatchResult = await sourceStub().exportCloneBatch(
+          cursor,
+          batch.consumedSourceRows
         );
         nextCursor = prefix.nextCursor;
         done = false;
@@ -594,24 +571,19 @@ export async function cloneSessionIntoDestination(
       copiedItemCount += batch.rows.length;
       chain = batch.chain;
 
-      const staged = await withDORetry<SessionIngestDOStub, StageCloneBatchResult>(
-        destinationStub,
-        stub =>
-          stub.stageCloneBatch(kiloUserId, {
-            ...stageIdentity,
-            rows: batch.rows.map(row => ({
-              itemId: row.itemId,
-              itemType: row.itemType,
-              itemData: row.itemData,
-              itemDataR2Key: row.itemDataR2Key,
-              ingestedAt: row.ingestedAt,
-            })),
-            nextCursor,
-            rollingDigest: chain,
-            copiedItemCount,
-          }),
-        'SessionIngestDO.stageCloneBatch'
-      );
+      const staged: StageCloneBatchResult = await destinationStub().stageCloneBatch(kiloUserId, {
+        ...stageIdentity,
+        rows: batch.rows.map(row => ({
+          itemId: row.itemId,
+          itemType: row.itemType,
+          itemData: row.itemData,
+          itemDataR2Key: row.itemDataR2Key,
+          ingestedAt: row.ingestedAt,
+        })),
+        nextCursor,
+        rollingDigest: chain,
+        copiedItemCount,
+      });
 
       if (staged.status === 'mismatch') {
         return reject('clone_setup_failed');
@@ -638,11 +610,7 @@ export async function cloneSessionIntoDestination(
     progress: verification,
     budget,
     persist: progress =>
-      withDORetry<SessionIngestDOStub, StageCloneVerificationResult>(
-        destinationStub,
-        stub => stub.stageCloneVerification(kiloUserId, { ...stageIdentity, ...progress }),
-        'SessionIngestDO.stageCloneVerification'
-      ),
+      destinationStub().stageCloneVerification(kiloUserId, { ...stageIdentity, ...progress }),
   });
   if (verified === 'changed') return reject('source_digest_changed');
   if (verified === 'setup_failed') return reject('clone_setup_failed');
@@ -650,40 +618,33 @@ export async function cloneSessionIntoDestination(
 
   if (copiedItemCount === 0) {
     const sessionInfo = synthesizeEmptySessionInfo(destinationSessionId, destinationTitle);
-    const stagedEmpty = await withDORetry<SessionIngestDOStub, StageCloneBatchResult>(
-      destinationStub,
-      stub =>
-        stub.stageCloneBatch(kiloUserId, {
-          ...stageIdentity,
-          rows: [
-            {
-              itemId: 'session',
-              itemType: 'session',
-              itemData: JSON.stringify(sessionInfo),
-              itemDataR2Key: null,
-              ingestedAt: null,
-            },
-          ],
-          nextCursor: null,
-          rollingDigest: chain,
-          copiedItemCount: 0,
-        }),
-      'SessionIngestDO.stageCloneBatch'
-    );
+    const stagedEmpty: StageCloneBatchResult = await destinationStub().stageCloneBatch(kiloUserId, {
+      ...stageIdentity,
+      rows: [
+        {
+          itemId: 'session',
+          itemType: 'session',
+          itemData: JSON.stringify(sessionInfo),
+          itemDataR2Key: null,
+          ingestedAt: null,
+        },
+      ],
+      nextCursor: null,
+      rollingDigest: chain,
+      copiedItemCount: 0,
+    });
     if (stagedEmpty.status === 'mismatch') {
       return reject('clone_setup_failed');
     }
   }
 
-  const finalized = await withDORetry<SessionIngestDOStub, FinalizeCloneStageResult>(
-    destinationStub,
-    stub =>
-      stub.finalizeCloneStage(kiloUserId, {
-        ...stageIdentity,
-        finalDigest: chain,
-        finalItemCount: copiedItemCount,
-      }),
-    'SessionIngestDO.finalizeCloneStage'
+  const finalized: FinalizeCloneStageResult = await destinationStub().finalizeCloneStage(
+    kiloUserId,
+    {
+      ...stageIdentity,
+      finalDigest: chain,
+      finalItemCount: copiedItemCount,
+    }
   );
 
   if (finalized.status === 'mismatch' || finalized.status === 'empty') {

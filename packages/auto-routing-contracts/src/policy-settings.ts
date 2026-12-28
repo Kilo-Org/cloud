@@ -137,6 +137,18 @@ export const POLICY_SETTING_VALUE_DEFAULTS = {
   switchHorizonTurns: null,
 } as const satisfies Partial<Record<AutoPolicySettingKey, PolicySettingValue>>;
 
+/**
+ * Fixed per-router shrinkage strength (`k`) for pooling each pair's route
+ * accuracy toward its all-route accuracy before ranking, like
+ * `deciderRepetitions`. Kept outside `POLICY_SETTING_KEYS` so
+ * `PolicySettingsStateSchema` stays wire-compatible across worker-before-web
+ * deploys.
+ */
+export const ACCURACY_SHRINK_K_DEFAULTS: Readonly<Record<AutoRouter, number>> = {
+  efficient: 15,
+  frontier: 30,
+};
+
 const VALUE = POLICY_SETTING_VALUE_SCHEMAS;
 
 function isAutoSetting(key: PolicySettingKey): key is AutoPolicySettingKey {
@@ -234,6 +246,7 @@ export type PolicySettingDefaults = {
 
 /** Every effective policy value in its concrete type, auto and fixed. */
 export type PolicySettingValues = PolicySettingDefaults & {
+  accuracyShrinkK: number;
   frontierMinAccuracyDelta: number;
   switchCostFactor: number;
   bestAccuracySwitchThreshold: number;
@@ -306,7 +319,8 @@ export function resolveEffectivePolicy(config: PolicySettingSource): PolicySetti
     classifierRepetitions: value('classifierRepetitions'),
     deciderRepetitions: value('deciderRepetitions'),
     classifierMaxP95LatencyMs: value('classifierMaxP95LatencyMs'),
-  } satisfies Record<PolicySettingKey, PolicySettingValue>;
+    accuracyShrinkK: ACCURACY_SHRINK_K_DEFAULTS[config.router],
+  } satisfies PolicySettingValues;
 }
 
 /**

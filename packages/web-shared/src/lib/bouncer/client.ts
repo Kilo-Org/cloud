@@ -4,22 +4,31 @@ import { createHash } from 'crypto';
 
 import * as z from 'zod';
 
+import { UTS_SIGNUP_JA4_DIGEST_RE } from '@kilocode/uts-contracts';
+
 import {
   BOUNCER_ADMISSION_WAIT,
   BOUNCER_AFTER_RESPONSE_WAIT,
   BOUNCER_NO_WAIT,
   BOUNCER_SIGNUP_WAIT,
   bouncerAuthHeaders,
-  bouncerRefusalBlamesToken,
-  bouncerSendsLegacyKey,
   bouncerTokenRefused,
+  primeBouncerAuth,
+  BOUNCER_STS_ORIGIN,
   type BouncerAuthHeaders,
   type BouncerTokenRefusal,
   type BouncerTokenWait,
 } from '@kilocode/web-shared/lib/bouncer/sts-auth';
+import {
+  STORE_EVENT_TYPES,
+  type ChargeEventType,
+  type StoreEnvironment,
+  type StoreEventType,
+  type StoreProvider,
+  type StoreReason,
+} from '@kilocode/web-shared/lib/bouncer/credit-event-contract';
 import type { BouncerScope } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { BOUNCER_URL } from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 
 /**
@@ -40,12 +49,11 @@ import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-
  * Signup admission returns null on an unavailable or invalid verdict. The caller rejects signup
  * with a retryable error before creating a Stripe customer or account.
  *
- * Every call sends `x-internal-api-key`, except with `BOUNCER_CLIENT_AUTH=sts`; an app that
- * installed `BouncerAuth` (`sts-auth.ts`) also names itself in `x-kilo-caller` and, with `dual` or
- * `sts`, sends the route's STS token as `Authorization: Bearer` when available. In `sts` a
- * missing token fails locally; in `dual` the legacy key alone carries the call. A call that carried a
- * token is sent once more, at once and within its deadline, when Bouncer could not check that token
- * in time (`isStsUnavailable`).
+ * Every call authenticates with the route's STS token alone, as `Authorization: Bearer`, from the
+ * `BouncerAuth` the app installed (`sts-auth.ts`), which also names the app in `x-kilo-caller`; no
+ * call sends `x-internal-api-key`. A missing token fails locally, without sending. A call that
+ * carried a token is sent once more, at once and within its deadline, when Bouncer could not check
+ * that token in time (`isStsUnavailable`).
  */
 
 /** Bouncer keeps ids to 128 characters. */
@@ -99,11 +107,7 @@ type CreditSubject = {
   ja4?: string | null;
 };
 
-/** The store that sent a money event. */
-export type StoreProvider = 'apple' | 'google';
-
-/** The reason a store refunded, as the caller classified it from the store payload. */
-export type StoreReason = 'requested' | 'issue' | 'other';
+export type { StoreEnvironment, StoreProvider, StoreReason };
 
 /**
  * An App Store or Google Play money event. The caller verifies the store payload and resolves the
@@ -128,46 +132,55 @@ type StoreSubject = {
   /** Apple `transactionId`, or the Google order id. */
   referenceId: string;
   /** Report production events only; bouncer logs this field. */
-  environment?: 'production' | 'sandbox';
+  environment?: StoreEnvironment;
 };
 
-export type StoreEventKind =
-  | { type: 'store.purchase'; amountCents?: number }
-  | { type: 'store.refund'; reason: StoreReason }
+type StoreEventByType = {
+  'store.purchase': { amountCents?: number };
+  'store.refund': { reason: StoreReason };
   /** Apple `CONSUMPTION_REQUEST`: the customer asked for a refund; the outcome is still open. */
-  | { type: 'store.refund_requested' }
+  'store.refund_requested': Record<never, never>;
   /** Apple `REFUND_DECLINED`: the store declined the refund request. */
-  | { type: 'store.refund_declined' }
-  | { type: 'store.refund_reversed' }
-  | { type: 'store.revoked' };
+  'store.refund_declined': Record<never, never>;
+  'store.refund_reversed': Record<never, never>;
+  'store.revoked': Record<never, never>;
+};
+
+export type StoreEventKind = {
+  [K in StoreEventType]: { type: K } & StoreEventByType[K];
+}[StoreEventType];
 
 export type StoreCreditEvent = StoreSubject & StoreEventKind;
 
-export type CreditEvent =
-  | (CreditSubject &
-      (
-        | {
-            type: 'charge.attempted';
-            flow: CreditFlow;
-            amountCents: number;
-            accountCreatedAt: Date | string;
-            /** The payer's `microdollars_used` at charge time. */
-            accountUsedMicrodollars?: number | null;
-            ipCountry?: string | null;
-            cardCountry?: string | null;
-          }
-        | { type: 'charge.succeeded'; amountCents: number }
-        | { type: 'charge.failed' }
-        | { type: 'charge.disputed' | 'charge.dispute_won'; disputeId: string }
-        | { type: 'charge.early_fraud_warning' }
-      ))
-  | StoreCreditEvent;
+type ChargeEventByType = {
+  'charge.attempted': {
+    flow: CreditFlow;
+    amountCents: number;
+    accountCreatedAt: Date | string;
+    /** The payer's `microdollars_used` at charge time. */
+    accountUsedMicrodollars?: number | null;
+    ipCountry?: string | null;
+    cardCountry?: string | null;
+  };
+  'charge.succeeded': { amountCents: number };
+  'charge.failed': Record<never, never>;
+  'charge.disputed': { disputeId: string };
+  'charge.dispute_won': { disputeId: string };
+  'charge.early_fraud_warning': Record<never, never>;
+};
+
+type ChargeEventKind = {
+  [K in ChargeEventType]: { type: K } & ChargeEventByType[K];
+}[ChargeEventType];
+
+export type CreditEvent = (CreditSubject & ChargeEventKind) | StoreCreditEvent;
 
 /** The inference API family a usage event came from. */
 export type ApiKind =
   | 'chat_completions'
   | 'responses'
   | 'messages'
+  | 'generate_content'
   | 'fim_completions'
   | 'edit_completions'
   | 'embeddings'
@@ -258,13 +271,16 @@ const bouncerFlagSchema = z.object({
  * Bouncer's decide verdict. `enforced: true` is the only answer that rejects a request; `code` says
  * how. `flags` are internal: log them server-side and never return them to a client. `spendWatch`
  * asks the gateway to send this request's usage event through the durable usage-event outbox.
+ *
+ * As on a charge verdict, `enforced` decides alone and is the only required field, so a code or a
+ * flag shape from a newer bouncer never turns an enforced verdict into a fail-open.
  */
 const decideResponseSchema = z.object({
   enforced: z.boolean(),
-  code: z.enum(['rate_limited', 'spend_limited', 'restricted']).optional(),
-  retryAfterMs: z.number().nonnegative().optional(),
-  spendWatch: z.boolean(),
-  flags: z.array(bouncerFlagSchema),
+  code: z.enum(['rate_limited', 'spend_limited', 'restricted']).optional().catch(undefined),
+  retryAfterMs: z.number().nonnegative().optional().catch(undefined),
+  spendWatch: z.boolean().catch(false),
+  flags: z.array(bouncerFlagSchema).catch([]),
 });
 
 export type DecideResponse = z.infer<typeof decideResponseSchema>;
@@ -301,6 +317,12 @@ export type ChargeDecideRequest = {
   ja4?: string | null;
   stage: 'checkout' | 'failure';
   flow?: CreditFlow;
+  /**
+   * Whether the payer is an established paying organization. Bouncer uses it to tell an
+   * organization sharing its family's card apart from unrelated card sharing; omit it for a
+   * personal payer or an unknown answer.
+   */
+  trustedOrganization?: boolean;
 };
 
 /** Bouncer's shape for a signup method (a Cloud `AuthProviderId`) and a step-up method. */
@@ -429,17 +451,14 @@ function microdollars(value: number | null | undefined): number | undefined {
 }
 
 /**
- * Bouncer's accepted client-fingerprint digest: a bounded, opaque token. The Vercel
- * `x-vercel-ja4-digest` header may carry a standard JA4 string or a hash, so this only bounds
- * the shape (`^[a-z0-9_]{1,128}$`) instead of decoding TLS fields. Trim and lowercase, then keep
- * the value only while it matches; an over-long or otherwise invalid value is dropped whole —
- * never truncated or substringed, so an identity is never silently rewritten.
+ * Bouncer's accepted client-fingerprint digest: a bounded opaque token matching the canonical UTS
+ * sign-up JA4 contract. Trim and lowercase, then keep the value only while it matches; an
+ * over-long or otherwise invalid value is dropped whole — never truncated or substringed, so an
+ * identity is never silently rewritten.
  */
-const JA4_DIGEST = /^[a-z0-9_]{1,128}$/;
-
 export function normalizeJa4(value: string | null | undefined): string | undefined {
   const normalized = value?.trim().toLowerCase();
-  return normalized && JA4_DIGEST.test(normalized) ? normalized : undefined;
+  return normalized && UTS_SIGNUP_JA4_DIGEST_RE.test(normalized) ? normalized : undefined;
 }
 
 /**
@@ -493,7 +512,7 @@ export function bouncerEnabledForDeployment(
 
 type PostResult =
   | { ok: true; status: number; response: Response }
-  /** The endpoint or the key is absent, or the endpoint is not one this client sends to. */
+  /** The endpoint is absent, or not one this client sends to. */
   | { ok: false; kind: 'unconfigured' }
   | { ok: false; kind: 'token_unavailable'; status: null; error: 'sts_token_unavailable' }
   | { ok: false; kind: 'failed'; status: number | null; error: string };
@@ -507,21 +526,18 @@ type PostResult =
  *
  * The request URL comes from the shared endpoint helper, so it derives from the value the transport
  * rule accepted instead of from concatenation. A configured endpoint that carries a trailing
- * separator therefore still reaches the worker's own path, and a value outside the rule, or a
- * missing key outside `sts`, is `unconfigured` and sends nothing. The STS headers are read within
+ * separator therefore still reaches the worker's own path, and a value outside the rule is
+ * `unconfigured` and sends nothing. The STS headers are read within
  * the call's own deadline: one signal bounds the token wait (the call's `BouncerTokenWait`,
- * `sts-auth.ts`; outbox deliveries never wait) and the request, so the call never takes longer
- * than `timeoutMs`. A token goes only to `BOUNCER_STS_ORIGIN`. In `sts`, a missing token fails
- * locally without sending. The body is serialized once, before the first await: every send carries
- * the same bytes, so a caller cannot change a resend or its dedup id. A call that
- * carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is sent once
- * more with the same headers and body, within the same deadline, when enough of it is left
- * (`retryStsUnavailable`). A 401 or 403 to a call that carried a token is reported with its
- * reason. In `dual`, when Bouncer blamed the token (401 `invalid_token`, 403
- * `insufficient_scope`), the auth also holds that scope's token back for a while, and an
- * admission call sends itself once more without the token, within the same deadline; a 401
- * naming no token error is the legacy key's failure and gets neither. `sts` does neither. That
- * retry and the hold-back go away with the legacy key (main design 9.5).
+ * `sts-auth.ts`; usage-event outbox deliveries never wait, while the credit-event cron drain uses
+ * `BOUNCER_CREDIT_EVENT_OUTBOX_WAIT`, a 250 ms wait bounded by its pass budget) and the request, so
+ * the call never takes longer than `timeoutMs`. A token goes only to `BOUNCER_STS_ORIGIN`. In
+ * `sts`, a missing token fails locally without sending. The body is serialized once, before the
+ * first await: every send carries the same bytes, so a caller cannot change a resend or its dedup
+ * id. A call that carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is
+ * sent once more with the same headers and body, within the same deadline, when enough of it is
+ * left (`retryStsUnavailable`). A 401 or 403 to a call that carried a token is reported with its
+ * reason and never resent: without the token a call is a certain refusal.
  */
 async function postWithResult(
   path: BouncerApiPath,
@@ -541,17 +557,6 @@ async function postWithResult(
     // A body that cannot be serialized (a bigint, a cycle) is a failed call, never a rejection.
     return failedWithoutResponse(error);
   }
-  // `sts` sends no legacy key, so the secret is neither read nor required there.
-  let internalApiSecret: string | null = null;
-  const legacyKey = bouncerSendsLegacyKey();
-  if (legacyKey) {
-    try {
-      internalApiSecret = await readInternalApiSecret();
-    } catch (error) {
-      return failedWithoutResponse(error);
-    }
-    if (!internalApiSecret) return { ok: false, kind: 'unconfigured' };
-  }
   const timeout = AbortSignal.timeout(timeoutMs);
   // Monotonic, so a wall-clock step cannot move the resend budget or `elapsed_ms`.
   const startedAt = performance.now();
@@ -564,49 +569,32 @@ async function postWithResult(
     signal: deadline,
   }).catch((): BouncerAuthHeaders => ({}));
   const carriedToken = auth.authorization !== undefined;
-  if (!legacyKey && !carriedToken) {
+  if (!carriedToken) {
     return { ok: false, kind: 'token_unavailable', status: null, error: 'sts_token_unavailable' };
   }
-  const send = async (headers: BouncerAuthHeaders) =>
+  const send = async () =>
     await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        ...headers,
-        'content-type': 'application/json',
-        ...(internalApiSecret === null ? {} : { 'x-internal-api-key': internalApiSecret }),
-      },
+      headers: { ...auth, 'content-type': 'application/json' },
       body: payload,
       signal: deadline,
       cache: 'no-store',
-      // The request carries the internal key and an STS token: a redirect is never followed, and a
-      // 3xx is a failed call.
+      // The request carries an STS token: a redirect is never followed, and a 3xx is a failed call.
       redirect: 'manual',
     });
   try {
-    let response = await send(auth);
+    let response = await send();
     if (carriedToken && (await isStsUnavailable(response))) {
       const elapsedMs = performance.now() - startedAt;
       response = await retryStsUnavailable(path, {
         refused: response,
         elapsedMs: Math.round(elapsedMs),
         remainingMs: timeoutMs - elapsedMs,
-        send: async () => await send(auth),
+        send,
       });
     }
     const refusal = carriedToken ? tokenRefusal(response) : null;
-    if (refusal !== null) {
-      bouncerTokenRefused(scope, refusal);
-      // `dual` only, an admission call only, and only when Bouncer blamed the token: the legacy
-      // key still carries a call there. A plain 401 is the legacy key's own failure, which a resend
-      // with the same key cannot fix; without the key (`sts`) a call without the token is a certain
-      // refusal.
-      if (legacyKey && wait.admission && bouncerRefusalBlamesToken(refusal.reason)) {
-        await response.body?.cancel();
-        response = await send(
-          Object.fromEntries(Object.entries(auth).filter(([name]) => name !== 'authorization'))
-        );
-      }
-    }
+    if (refusal !== null) bouncerTokenRefused(scope, refusal);
     if (!response.ok) {
       if (response.status >= 300 && response.status < 400) await response.body?.cancel();
       return {
@@ -713,11 +701,11 @@ function tokenRefusal(response: Response): BouncerTokenRefusal | null {
   const { status } = response;
   if (status !== 401 && status !== 403) return null;
   const error = /\berror="([a-z_]+)"/.exec(response.headers.get('www-authenticate') ?? '')?.[1];
-  if (status === 401) return { status, reason: error === 'invalid_token' ? error : 'legacy_key' };
+  if (status === 401) return { status, reason: error === 'invalid_token' ? error : 'http_401' };
   return { status, reason: error === 'insufficient_scope' ? error : 'http_403' };
 }
 
-/** A request that got no answer: a transport error, a timeout, or a secret that could not be read. */
+/** A request that got no answer: a transport error or a timeout. */
 function failedWithoutResponse(error: unknown): PostResult {
   return { ok: false, kind: 'failed', status: null, error: errorName(error) };
 }
@@ -770,6 +758,19 @@ async function post(
 const CREDIT_EVENT_PATH = '/api/v2/credit-event';
 const USAGE_EVENT_PATH = '/api/v1/usage-event';
 const DECIDE_PATH = '/api/v1/decide';
+let checkedBouncerUrl: typeof BOUNCER_URL | undefined;
+let productionOrigin = false;
+
+export function primeBouncerDecide(): void {
+  if (process.env.VERCEL_ENV !== 'production' || !bouncerEnabledForDeployment()) return;
+  if (checkedBouncerUrl !== BOUNCER_URL) {
+    checkedBouncerUrl = BOUNCER_URL;
+    productionOrigin =
+      parseInternalServiceEndpoint(BOUNCER_URL, DECIDE_PATH)?.origin === BOUNCER_STS_ORIGIN;
+  }
+  if (productionOrigin) primeBouncerAuth('bouncer:decide');
+}
+
 const CHARGE_DECIDE_PATH = '/api/v1/charge-decide';
 const SIGNUP_DECIDE_PATH = '/api/v1/signup-decide';
 const RELEASE_PATH = '/api/v1/release';
@@ -785,9 +786,12 @@ type BouncerApiPath =
 /**
  * The STS scope Bouncer requires on each route (`ROUTE_SCOPES` in bouncer's `src/api-auth.ts`),
  * and how long a call on it waits for a token it does not hold (`BouncerTokenWait`): the admission
- * calls wait; release waits in `sts` only, after the response; the credit and usage event routes
- * belong to the outbox drainers, whose refused rows are retried, so they never wait (the inline
- * best-effort usage event passes its own wait, `reportUsageEvent`).
+ * calls wait; release waits after the response; the credit and usage event routes default to no
+ * wait for callers whose refused rows are retried by an outbox. The inline usage event and the
+ * immediate declined-charge credit delivery pass their own wait, and the credit-event cron drain
+ * deliberately passes `BOUNCER_CREDIT_EVENT_OUTBOX_WAIT` (after priming `bouncer:usage.write`) so
+ * a declined charge is not left for the next minute; its 45 s budget, 100-row limit, and payer
+ * lanes bound the pass's waiting.
  */
 const BOUNCER_ROUTES: Readonly<
   Record<BouncerApiPath, { scope: BouncerScope; wait: BouncerTokenWait }>
@@ -800,17 +804,10 @@ const BOUNCER_ROUTES: Readonly<
   [RELEASE_PATH]: { scope: 'bouncer:decide', wait: BOUNCER_AFTER_RESPONSE_WAIT },
 };
 
-const STORE_EVENT_TYPES: Record<StoreCreditEvent['type'], true> = {
-  'store.purchase': true,
-  'store.refund': true,
-  'store.refund_requested': true,
-  'store.refund_declined': true,
-  'store.refund_reversed': true,
-  'store.revoked': true,
-};
+const STORE_EVENT_TYPE_SET: ReadonlySet<string> = new Set(STORE_EVENT_TYPES);
 
 function isStoreCreditEvent(event: CreditEvent): event is StoreCreditEvent {
-  return event.type in STORE_EVENT_TYPES;
+  return STORE_EVENT_TYPE_SET.has(event.type);
 }
 
 /**
@@ -901,9 +898,10 @@ export async function deliverCreditEvent(
  */
 export async function deliverCreditEventWireBody(
   body: Record<string, unknown>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  wait?: BouncerTokenWait
 ): Promise<BouncerDeliveryResult> {
-  return deliverWireBody(CREDIT_EVENT_PATH, body, CREDIT_TIMEOUT_MS, signal);
+  return deliverWireBody(CREDIT_EVENT_PATH, body, CREDIT_TIMEOUT_MS, signal, wait);
 }
 
 /**
@@ -921,9 +919,10 @@ async function deliverWireBody(
   path: BouncerApiPath,
   body: Record<string, unknown>,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  wait?: BouncerTokenWait
 ): Promise<BouncerDeliveryResult> {
-  const result = await postWithResult(path, body, timeoutMs, signal);
+  const result = await postWithResult(path, body, timeoutMs, signal, wait);
   if (result.ok) {
     // Drain the tiny acknowledgement body so the connection is reusable. The 2xx status is
     // authoritative for delivery; a read error is ignored and never causes a redelivery.
@@ -966,7 +965,7 @@ export function usageEventWireBody(event: UsageEvent): Record<string, unknown> {
 /**
  * Reports one inference request after its upstream response. Resolves on any failure. Nothing
  * retries it durably (it has no outbox; only the one immediate resend after Bouncer's pre-handler
- * STS refusal applies), so in `sts` it waits up to 250 ms for its token.
+ * STS refusal applies), so it waits up to 250 ms for its token.
  */
 export async function reportUsageEvent(event: UsageEvent): Promise<void> {
   await post(
@@ -996,8 +995,7 @@ export async function releaseDecideLease(request: {
 
 /**
  * Asks bouncer for a verdict. Resolves to `null` on a timeout, transport error, non-2xx, or a body
- * that is not a `DecideResponse` (for example a pre-enforcement bouncer), so the gateway then sends
- * the request. Never rejects.
+ * without a boolean `enforced`, so the gateway then sends the request. Never rejects.
  */
 export async function decide(
   request: DecideRequest,
@@ -1055,6 +1053,7 @@ export async function chargeDecide(
     ja4: normalizeJa4(request.ja4),
     stage: request.stage,
     flow: request.flow,
+    trustedOrganization: request.trustedOrganization,
   });
   const response = await post(CHARGE_DECIDE_PATH, body, timeoutMs, signal);
   if (response === null) return null;

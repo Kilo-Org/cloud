@@ -9,6 +9,13 @@ import {
   scanUnits,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text', () => {
+  const actual = jest.requireActual(
+    '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text'
+  );
+  return { ...actual, renderSegment: jest.fn(actual.renderSegment) };
+});
+
 function segment(header: string, body: string | null): RequestSegment {
   return { header, body };
 }
@@ -51,6 +58,26 @@ describe('scanUnits', () => {
     const header = '[user]\n';
     const segments = [segment('user', 'a'.repeat(ENKRYPT_MAX_SCAN_CHARACTERS - header.length))];
     expect(scanUnits(segments)).toEqual([{ text: renderSegment(segments[0]!), segment: 0 }]);
+  });
+
+  it('renders a whole segment once and a split segment never', () => {
+    const render = jest.mocked(renderSegment);
+
+    render.mockClear();
+    scanUnits([segment('user', 'hello')]);
+    expect(render).toHaveBeenCalledTimes(1);
+
+    render.mockClear();
+    scanUnits([segment('user image', null)]);
+    expect(render).toHaveBeenCalledTimes(1);
+
+    render.mockClear();
+    scanUnits([segment('tool result', numbered('w', 250_000))]);
+    expect(render).not.toHaveBeenCalled();
+
+    render.mockClear();
+    scanUnits([segment('h'.repeat(MAX_SPLIT_HEADER_CHARACTERS + 1), 'a'.repeat(95_000))]);
+    expect(render).toHaveBeenCalledTimes(1);
   });
 
   describe('a segment longer than one scan', () => {

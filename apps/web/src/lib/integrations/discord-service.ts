@@ -1,4 +1,5 @@
 import 'server-only';
+import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import { captureException } from '@sentry/nextjs';
 import { z } from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -9,6 +10,11 @@ import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
+import {
+  getOwnershipConditions,
+  isOwnedBy,
+  isOwnedByAnotherOwner,
+} from '@/lib/integrations/core/owner';
 import {
   INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS,
   withInstallationServerLock,
@@ -69,20 +75,24 @@ export class DiscordGuildRebindNotAllowedError extends Error {
 /** How long a single bot-removal request may take before it counts as failed. */
 const DISCORD_BOT_REMOVAL_TIMEOUT_MS = 10_000;
 
+/** How long a Discord REST API request may take before it fails. */
+export const DISCORD_API_TIMEOUT_MS = 10_000;
+
 /**
  * Budget for the release's removal request, the external call in its locked
- * section. The section runs at most two lookups at
- * `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS` each, so its worst case is
- * `2 statements x 1s + 2s removal = 4s < 5s wait`.
+ * section. The section runs one recorded-guild lookup at
+ * `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS`, so its worst case is
+ * `1 statement x 1s + 2s removal = 3s < 5s wait`.
  */
 export const DISCORD_RELEASE_REMOVAL_TIMEOUT_MS = 2_000;
 
 /**
- * Budget for the disconnect's removal request, the external call in its locked
- * section. That section runs at most three statements (row read, ownership
- * check, delete) at `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS` each, so its
- * worst case is `3 statements x 1s + 1.5s removal = 4.5s < 5s wait`. Another
- * statement in the section needs this budget re-checked against the lock wait.
+ * Budget for the disconnect's removal request, the external call made after the
+ * validating lock section has committed. That section runs at most two
+ * statements (row read, ownership check) and the finalizing section runs at
+ * most two (row read, delete), each at
+ * `INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS`, so each locked section stays
+ * below the 5s wait.
  */
 export const DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS = 1_500;
 
@@ -151,18 +161,6 @@ const DiscordOAuth2ResponseSchema = z.looseObject({
     .optional(),
 });
 
-function getOwnershipConditions(owner: Owner) {
-  return owner.type === 'user'
-    ? [
-        eq(platform_integrations.owned_by_user_id, owner.id),
-        isNull(platform_integrations.owned_by_organization_id),
-      ]
-    : [
-        eq(platform_integrations.owned_by_organization_id, owner.id),
-        isNull(platform_integrations.owned_by_user_id),
-      ];
-}
-
 /**
  * Get Discord OAuth URL for initiating the OAuth flow
  */
@@ -196,6 +194,7 @@ export async function exchangeDiscordCode(code: string): Promise<DiscordOAuth2Re
 
   const response = await fetch('https://discord.com/api/v10/oauth2/token', {
     method: 'POST',
+    signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
@@ -261,6 +260,17 @@ export async function getInstallation(
 }
 
 /**
+ * Read the guild ID recorded by a Discord integration. `platform_installation_id`
+ * is the canonical column; rows written before it was populated carry the guild
+ * ID only in `platform_account_id`, so they remain readable until re-authorized.
+ */
+export function getDiscordGuildId(
+  integration: Pick<PlatformIntegration, 'platform_installation_id' | 'platform_account_id'>
+): string | null {
+  return integration.platform_installation_id ?? integration.platform_account_id ?? null;
+}
+
+/**
  * A row can record its server in `platform_account_id` while
  * `platform_installation_id` is empty. The lifecycle still supports that row
  * shape, so the lookups below cover it wherever a server is resolved.
@@ -312,6 +322,28 @@ export async function getInstallationByGuildId(
 }
 
 /**
+ * Whether any connection row records `guildId`. A release leaves a server that
+ * a connection recorded after the move alone, so the removal never takes the
+ * bot out of a server the connection state still points at.
+ */
+async function hasDiscordGuildRecord(
+  guildId: string,
+  database: typeof db | DrizzleTransaction = db
+): Promise<boolean> {
+  const [record] = await database
+    .select({ id: platform_integrations.id })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.DISCORD),
+        recordsDiscordGuildCondition(guildId)
+      )
+    )
+    .limit(1);
+  return record !== undefined;
+}
+
+/**
  * Find a Discord installation that already records `guildId` for a different
  * Kilo owner. Callers use this before persisting a connection so each server
  * stays bound to one owner and the write is refused without touching either row.
@@ -358,23 +390,6 @@ export async function getConflictingDiscordInstallation(
     .limit(1);
 
   return conflicting ?? null;
-}
-
-function isOwnedBy(integration: PlatformIntegration, owner: Owner): boolean {
-  return owner.type === 'user'
-    ? integration.owned_by_user_id === owner.id && integration.owned_by_organization_id === null
-    : integration.owned_by_organization_id === owner.id && integration.owned_by_user_id === null;
-}
-
-/**
- * The complement of `isOwnedBy` as a filter. `NOT` over the nullable owner columns
- * would drop rows, so each owner is compared with `IS NOT DISTINCT FROM` and the
- * other owner column with `IS NULL`.
- */
-function isOwnedByAnotherOwner(owner: Owner) {
-  return owner.type === 'user'
-    ? sql`NOT (${platform_integrations.owned_by_user_id} IS NOT DISTINCT FROM ${owner.id} AND ${platform_integrations.owned_by_organization_id} IS NULL)`
-    : sql`NOT (${platform_integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${owner.id} AND ${platform_integrations.owned_by_user_id} IS NULL)`;
 }
 
 /**
@@ -439,7 +454,7 @@ export async function upsertDiscordInstallation(
   const existing = await getInstallation(owner, database);
 
   // Rows created before 80a295f26 recorded the server only in `platform_account_id`.
-  const boundGuildId = existing?.platform_installation_id ?? existing?.platform_account_id ?? null;
+  const boundGuildId = existing ? getDiscordGuildId(existing) : null;
 
   if (
     existing &&
@@ -469,7 +484,7 @@ export async function upsertDiscordInstallation(
       .update(platform_integrations)
       .set({
         platform_installation_id: guildId,
-        platform_account_id: guildId,
+        platform_account_id: null,
         platform_account_login: guildName,
         scopes,
         integration_status: INTEGRATION_STATUS.ACTIVE,
@@ -514,7 +529,7 @@ export async function upsertDiscordInstallation(
       platform: PLATFORM.DISCORD,
       integration_type: 'oauth',
       platform_installation_id: guildId,
-      platform_account_id: guildId,
+      platform_account_id: null,
       platform_account_login: guildName,
       scopes,
       integration_status: INTEGRATION_STATUS.ACTIVE,
@@ -536,8 +551,8 @@ export async function upsertDiscordInstallation(
  * not act on that guild, so it is reported as `unavailable` for the support step,
  * because repeating the same request cannot change it.
  *
- * `timeoutMs` bounds the request. A caller inside the installation lock passes a
- * value below that lock's wait; without one the full default applies.
+ * `timeoutMs` bounds the request. Callers pass the removal budget for their
+ * flow; without one the full default applies.
  */
 export async function removeBotFromGuild(
   guildId: string | null,
@@ -740,6 +755,10 @@ export async function discardDiscordGuildRows(
           )
         )
         .returning({ id: platform_integrations.id });
+      await retireInstallationBotGrants(
+        tx,
+        deleted.map(({ id }) => id)
+      );
 
       return deleted.length;
     },
@@ -755,14 +774,18 @@ export async function discardDiscordGuildRows(
  * committed: it never throws, because a release that does not settle is reported
  * to operators rather than reported as a failed connection.
  *
- * The previous server is released only while it is still unclaimed. A server
- * that another owner has since recorded belongs to that connection, so it is
- * left alone. The lookup and the removal hold the per-server lock the connect
- * write takes, so the two steps are one decision. That lock takes no owner key,
- * so a release in flight never delays another connection of the same owner.
+ * The previous server is released only while no connection records it. Because
+ * the move already updated the releasing owner's row away from this server, no
+ * row marks it while the removal is in flight; the lookup and the Discord
+ * removal therefore run together under the per-server lock the connect write
+ * takes. A concurrent connect either wins the lock first (so the lookup sees
+ * the row and skips removal) or waits until the removal finishes (so its
+ * post-write presence probe sees the bot absent and discards the row). That
+ * lock takes no owner key, so a release in flight never delays another
+ * connection of the same owner.
  */
 export async function releasePreviousDiscordGuild(
-  owner: Owner,
+  _owner: Owner,
   previousGuildId: string
 ): Promise<void> {
   try {
@@ -770,12 +793,7 @@ export async function releasePreviousDiscordGuild(
       PLATFORM.DISCORD,
       previousGuildId,
       async tx => {
-        const recordedByAnotherOwner = await getConflictingDiscordInstallation(
-          owner,
-          previousGuildId,
-          tx
-        );
-        if (recordedByAnotherOwner) {
+        if (await hasDiscordGuildRecord(previousGuildId, tx)) {
           return null;
         }
 
@@ -810,34 +828,42 @@ type DiscordDisconnectOutcome =
   | { kind: 'missing' }
   | { kind: 'moved'; guildId: string | null }
   | { kind: 'shared' }
+  | { kind: 'changed' }
   | { kind: 'removal'; removal: DiscordBotRemoval };
 
 /** How many times a disconnect may follow the row to the server it now records. */
 const DISCORD_DISCONNECT_ATTEMPTS = 2;
 
+/** The row a disconnect checked before calling Discord, to re-verify before deleting. */
+type DiscordInstallationSnapshot = Pick<PlatformIntegration, 'id' | 'updated_at'>;
+
+type DiscordDisconnectCheck =
+  | { kind: 'missing' }
+  | { kind: 'moved'; guildId: string | null }
+  | { kind: 'shared' }
+  | { kind: 'ready'; snapshot: DiscordInstallationSnapshot };
+
 /**
- * The disconnect's serialized section. It holds the locks the connect path takes
- * for this owner and server, reads the row, requires the server to be
- * exclusively this connection's, removes the bot, and deletes the rows this
- * owner records that server in, only for a server it just removed. It runs at
- * most three statements (row read, ownership check, delete), which is what
- * `DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS` budgets for.
+ * Validate the disconnect inside the locks the connect path takes: read the
+ * row, follow a moved row, and require the server to be exclusively this
+ * connection's. It runs no external calls, so its statements stay within the
+ * server lock statement budget.
  */
-async function runLockedDiscordDisconnect(
+async function inspectLockedDiscordDisconnect(
   owner: Owner,
   guildId: string
-): Promise<DiscordDisconnectOutcome> {
+): Promise<DiscordDisconnectCheck> {
   return withWorkspaceInstallationLock(
     PLATFORM.DISCORD,
     owner,
     guildId,
-    async (tx): Promise<DiscordDisconnectOutcome> => {
+    async (tx): Promise<DiscordDisconnectCheck> => {
       const current = await getInstallation(owner, tx);
       if (!current) {
         return { kind: 'missing' };
       }
 
-      const currentGuildId = current.platform_installation_id ?? current.platform_account_id;
+      const currentGuildId = getDiscordGuildId(current);
       if (currentGuildId !== guildId) {
         return { kind: 'moved', guildId: currentGuildId };
       }
@@ -859,16 +885,47 @@ async function runLockedDiscordDisconnect(
         return { kind: 'shared' };
       }
 
-      const removal = await removeBotFromGuild(guildId, DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS);
-      if (removal.status === 'unavailable' || removal.status === 'temporary_failure') {
-        return { kind: 'removal', removal };
+      return {
+        kind: 'ready',
+        snapshot: { id: current.id, updated_at: current.updated_at },
+      };
+    },
+    { statementTimeoutMs: INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS }
+  );
+}
+
+/**
+ * Delete the connection rows for `guildId` after Discord confirmed the bot
+ * left, inside a fresh lock section that re-verifies the row was not moved or
+ * re-authorized while the external call ran.
+ */
+async function finalizeLockedDiscordDisconnect(
+  owner: Owner,
+  guildId: string,
+  snapshot: DiscordInstallationSnapshot
+): Promise<'missing' | 'changed' | 'removed'> {
+  return withWorkspaceInstallationLock(
+    PLATFORM.DISCORD,
+    owner,
+    guildId,
+    async tx => {
+      const current = await getInstallation(owner, tx);
+      if (!current) {
+        return 'missing';
       }
 
-      // The row was re-read and the server was checked above, so the delete
-      // names the owner and the server: a row that moved matches nothing here.
-      // Naming the owner and the server covers every row that records the
-      // server, whichever identifier column carries it.
-      await tx
+      const currentGuildId = getDiscordGuildId(current);
+      if (
+        currentGuildId !== guildId ||
+        current.id !== snapshot.id ||
+        current.updated_at !== snapshot.updated_at
+      ) {
+        return 'changed';
+      }
+
+      // Every row of this owner that records the server goes with it, whichever
+      // identifier column carries the server.
+      const removed = await tx
         .delete(platform_integrations)
         .where(
           and(
@@ -876,12 +933,48 @@ async function runLockedDiscordDisconnect(
             recordsDiscordGuildCondition(guildId),
             ...getOwnershipConditions(owner)
           )
-        );
+        )
+        .returning({ id: platform_integrations.id });
+      await retireInstallationBotGrants(
+        tx,
+        removed.map(({ id }) => id)
+      );
 
-      return { kind: 'removal', removal };
+      return 'removed';
     },
     { statementTimeoutMs: INSTALLATION_SERVER_LOCK_STATEMENT_TIMEOUT_MS }
   );
+}
+
+/**
+ * Disconnect one server. The ownership and exclusivity checks run in a short
+ * DB-only locked section, the Discord HTTP call runs after that lock is
+ * released, and a second short locked section re-verifies the row before
+ * deleting it.
+ */
+async function runLockedDiscordDisconnect(
+  owner: Owner,
+  guildId: string
+): Promise<DiscordDisconnectOutcome> {
+  const checked = await inspectLockedDiscordDisconnect(owner, guildId);
+  if (checked.kind !== 'ready') {
+    return checked;
+  }
+
+  const removal = await removeBotFromGuild(guildId, DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS);
+  if (removal.status === 'unavailable' || removal.status === 'temporary_failure') {
+    return { kind: 'removal', removal };
+  }
+
+  const finalized = await finalizeLockedDiscordDisconnect(owner, guildId, checked.snapshot);
+  if (finalized === 'missing') {
+    return { kind: 'missing' };
+  }
+  if (finalized === 'changed') {
+    return { kind: 'changed' };
+  }
+
+  return { kind: 'removal', removal };
 }
 
 /**
@@ -893,21 +986,21 @@ async function runLockedDiscordDisconnect(
  * removal does not settle, the association is kept and the caller reports the
  * failure, so the owner can repeat the same action.
  *
- * The disconnect reads and decides in one serialized section. It takes the owner
- * and server locks the connect path takes, so a connect that moves this owner's
- * connection to another server cannot interleave with it. Inside the locks it
- * reads the row, requires the server to be exclusively this connection's, and
- * removes the bot; its delete then names the owner and the server it removed, so
- * it removes the rows of that server. Every delete this call makes names a
- * server it checked in the same locked section.
+ * The disconnect takes the owner and server locks the connect path takes in a
+ * short DB-only section: it reads the row and requires the server to be
+ * exclusively this connection's. It then releases the locks and asks Discord to
+ * remove the bot, so external latency holds no transaction or advisory lock.
+ * Once Discord confirms removal, a second short locked section re-verifies the
+ * row was not moved or re-authorized before deleting the rows of this server.
  *
  * A row that records a different server when the lock is held is followed to
  * that server, at most `DISCORD_DISCONNECT_ATTEMPTS` times, so the call acts on
  * the server the row records while the lock is held and never deletes a row it
  * did not check. The server the row left is released by the connect that moved
- * it, not by this call. A row that is still moving after the last attempt was
- * not disconnected, and repeating the disconnect is the safe action, so the
- * caller gets the retryable message rather than a success it cannot back.
+ * it, not by this call. A row that is still moving after the last attempt, or
+ * that changed while Discord removed the bot, was not disconnected against the
+ * current row, and repeating the disconnect is the safe action, so the caller
+ * gets the retryable message rather than a success it cannot back.
  */
 export async function uninstallApp(owner: Owner) {
   const integration = await getInstallation(owner);
@@ -921,7 +1014,7 @@ export async function uninstallApp(owner: Owner) {
 
   // A suspended association still holds a live membership in the server, so its
   // disconnect revokes that membership like any other.
-  const initialGuildId = integration.platform_installation_id ?? integration.platform_account_id;
+  const initialGuildId = getDiscordGuildId(integration);
   if (!initialGuildId) {
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
@@ -957,6 +1050,17 @@ export async function uninstallApp(owner: Owner) {
       }
       targetGuildId = outcome.guildId;
       continue;
+    }
+
+    if (outcome.kind === 'changed') {
+      // A connect moved or re-authorized the row while Discord was removing the
+      // bot, so its delete would remove a connection this section did not
+      // validate. The removal did not settle against the current row, so the
+      // caller may retry.
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
+      });
     }
 
     if (outcome.kind === 'missing') {
@@ -1023,7 +1127,16 @@ export async function removeDbRowOnly(owner: Owner) {
     });
   }
 
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  await db.transaction(async tx => {
+    const removed = await tx
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id))
+      .returning({ id: platform_integrations.id });
+    await retireInstallationBotGrants(
+      tx,
+      removed.map(({ id }) => id)
+    );
+  });
 
   return { success: true };
 }
@@ -1046,7 +1159,7 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     return { success: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
-  const guildId = integration.platform_account_id;
+  const guildId = getDiscordGuildId(integration);
   if (!guildId) {
     return { success: false, error: 'No guild ID found for this installation' };
   }
@@ -1064,6 +1177,7 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
       headers: {
         Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
       },
+      signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -1089,9 +1203,14 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
  * For organization-owned integrations, a stored model is resolved through the
  * organization's current policy at read time, so a policy change applies to the
  * next message; a user-owned integration keeps its stored model.
+ * Callers that already loaded the installation can pass it to avoid re-querying.
  */
-export async function getModel(owner: Owner): Promise<string | null> {
-  const integration = await getInstallation(owner);
+export async function getModel(
+  owner: Owner,
+  existingInstallation?: PlatformIntegration | null
+): Promise<string | null> {
+  const integration =
+    existingInstallation === undefined ? await getInstallation(owner) : existingInstallation;
   if (!integration) {
     return null;
   }
@@ -1192,6 +1311,7 @@ export async function postDiscordMessage(
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -1250,6 +1370,7 @@ export async function addDiscordReaction(
       {
         method: 'PUT',
         headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
+        signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
       }
     );
 
@@ -1299,6 +1420,7 @@ export async function removeDiscordReaction(
       {
         method: 'DELETE',
         headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
+        signal: AbortSignal.timeout(DISCORD_API_TIMEOUT_MS),
       }
     );
 

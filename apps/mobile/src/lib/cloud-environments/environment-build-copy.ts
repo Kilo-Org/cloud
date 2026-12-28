@@ -1,7 +1,15 @@
-// The vocabulary of an environment snapshot build, for the new-session picker
-// and its detail sheet. Ported from the web's `environment-build-display.ts`:
-// the same states map to the same meaning, and a reason the table below does
-// not cover reads as the web's own generic failure sentence.
+// The localized vocabulary of an environment snapshot build, for the
+// new-session picker and its detail sheet. Stage, failure and action decisions
+// come from the shared runtime-neutral descriptor; these tables only map its
+// exhaustive codes to localized copy.
+import {
+  classifyEnvironmentBuildAction,
+  classifyEnvironmentBuildFailure,
+  classifyEnvironmentBuildStage,
+  type EnvironmentBuildFailureCode,
+  type EnvironmentBuildStageCode,
+  isEnvironmentBuildActive,
+} from '@kilocode/cloud-agent-sdk/environment-build-status';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type TFunction } from 'i18next';
 
@@ -9,60 +17,33 @@ export type EnvironmentBuildStatusRow =
   inferRouterOutputs<MobileRouter>['cloudEnvironments']['buildStatus'];
 export type EnvironmentBuildSummaryRow = NonNullable<EnvironmentBuildStatusRow['latestBuild']>;
 
-const ACTIVE_STATES = {
-  queued: true,
-  preparing: true,
-  capturing: true,
-  publishing: true,
-  stopping: true,
-  succeeded: false,
-  failed: false,
-  canceled: false,
-  obsolete: false,
-} satisfies Record<EnvironmentBuildSummaryRow['state'], boolean>;
-
 export function isBuildActive(
   summary: EnvironmentBuildSummaryRow | null | undefined
 ): summary is EnvironmentBuildSummaryRow {
-  return summary !== null && summary !== undefined && ACTIVE_STATES[summary.state];
+  return summary !== null && summary !== undefined && isEnvironmentBuildActive(summary.state);
 }
 
-/** The one line that names what a build is doing now, or how it ended. */
-const SIMPLE_STAGE_KEYS = {
+const STAGE_KEYS = {
   queued: 'common.queued',
+  preparing_clone: 'agentChat.environment.buildCloning',
+  preparing_setup: 'agentChat.environment.buildSetup',
+  preparing_cleanup: 'agentChat.environment.buildCleanup',
+  preparing_other: 'agentChat.environment.buildPreparing',
   capturing: 'agentChat.environment.buildCapturing',
   publishing: 'agentChat.environment.buildPublishing',
+  stopping_succeeded: 'agentChat.environment.buildFinishing',
+  stopping_canceled: 'common.cancelled',
+  stopping_cleanup_failing: 'agentChat.environment.buildStoppingRetrying',
+  stopping: 'agentChat.environment.buildStopping',
   succeeded: 'agentChat.environment.buildSucceeded',
   failed: 'common.failed',
   canceled: 'common.cancelled',
   obsolete: 'agentChat.environment.buildSuperseded',
-} satisfies Record<Exclude<EnvironmentBuildSummaryRow['state'], 'preparing' | 'stopping'>, string>;
+} satisfies Record<EnvironmentBuildStageCode, string>;
 
+/** The one line that names what a build is doing now, or how it ended. */
 export function buildStageLabel(summary: EnvironmentBuildSummaryRow, t: TFunction): string {
-  if (summary.state === 'preparing') {
-    if (summary.step === 'clone') {
-      return t('agentChat.environment.buildCloning');
-    }
-    if (summary.step === 'setup') {
-      return t('agentChat.environment.buildSetup');
-    }
-    if (summary.step === 'cleanup') {
-      return t('agentChat.environment.buildCleanup');
-    }
-    return t('agentChat.environment.buildPreparing');
-  }
-  if (summary.state === 'stopping') {
-    if (summary.outcome === 'succeeded') {
-      return t('agentChat.environment.buildFinishing');
-    }
-    if (summary.outcome === 'canceled') {
-      return t('common.cancelled');
-    }
-    return summary.cleanup === 'failing'
-      ? t('agentChat.environment.buildStoppingRetrying')
-      : t('agentChat.environment.buildStopping');
-  }
-  return t(SIMPLE_STAGE_KEYS[summary.state]);
+  return t(STAGE_KEYS[classifyEnvironmentBuildStage(summary)]);
 }
 
 const FAILURE_KEYS = {
@@ -75,26 +56,35 @@ const FAILURE_KEYS = {
   deadline: 'agentChat.environment.failureDeadline',
   builder_lost: 'agentChat.environment.failureBuilderLost',
   builder_start_failed: 'agentChat.environment.failureBuilderStart',
+  input_unavailable: 'agentChat.environment.failureGeneric',
   repository_unauthorized: 'agentChat.environment.failureUnauthorized',
   actor_unauthorized: 'agentChat.environment.failureActorUnauthorized',
+  account_blocked: 'agentChat.environment.failureGeneric',
   billing_blocked: 'agentChat.environment.failureBilling',
   billing_unavailable: 'agentChat.environment.failureBillingUnavailable',
+  container_limit_reached: 'agentChat.preparation.errorContainerLimitReached',
   configuration_changed: 'agentChat.environment.failureConfiguration',
-} satisfies Record<string, string>;
+  runtime_changed: 'agentChat.environment.failureRuntime',
+  snapshots_disabled: 'agentChat.environment.buildsUnavailable',
+  environment_deleted: 'agentChat.environment.failureGeneric',
+  canceled: 'common.cancelled',
+  not_found: 'agentChat.environment.failureGeneric',
+  unsupported_provider: 'agentChat.environment.buildsUnavailable',
+  unsupported: 'agentChat.environment.buildsUnavailable',
+  sandbox_v1_not_enabled: 'agentChat.environment.buildsUnavailable',
+  byoc_not_enrolled: 'agentChat.environment.buildsUnavailable',
+  byoc_or_paid_compute_required: 'agentChat.environment.buildsUnavailable',
+  provider_retired: 'agentChat.environment.buildsUnavailable',
+  organization_access_revoked: 'agentChat.environment.failureActorUnauthorized',
+  network_secrets_require_cloudflare: 'agentChat.environment.failureGeneric',
+  network_secret_configuration_invalid: 'agentChat.environment.failureGeneric',
+  runtime: 'agentChat.environment.failureRuntime',
+  unknown: 'agentChat.environment.failureGeneric',
+} satisfies Record<EnvironmentBuildFailureCode, string>;
 
 export function buildFailureText(reason: string | null, t: TFunction): string | null {
-  if (reason === null) {
-    return null;
-  }
-  if (reason.startsWith('runtime_')) {
-    return t('agentChat.environment.failureRuntime');
-  }
-  // The worker's reasons are an open set, so an unknown one keeps web's own
-  // generic sentence rather than leaking a code onto the screen.
-  const key = Object.hasOwn(FAILURE_KEYS, reason)
-    ? FAILURE_KEYS[reason as keyof typeof FAILURE_KEYS]
-    : 'agentChat.environment.failureGeneric';
-  return t(key);
+  const code = classifyEnvironmentBuildFailure(reason);
+  return code === null ? null : t(FAILURE_KEYS[code]);
 }
 
 /**
@@ -153,20 +143,21 @@ export function environmentBuildAction(
   options: { canManage: boolean },
   t: TFunction
 ): EnvironmentBuildAction {
-  if (!options.canManage) {
+  const action = classifyEnvironmentBuildAction(status, options);
+  if (action.kind === 'not_manager') {
     return { kind: 'none', message: t('agentChat.environment.onlyManagersCanBuild') };
   }
-  if (status === undefined) {
+  if (action.kind === 'loading') {
     return { kind: 'none', message: t('common.loading') };
   }
-  if (!status.supported) {
+  if (action.kind === 'unsupported') {
     return { kind: 'none', message: t('agentChat.environment.buildsUnavailable') };
   }
-  const active = status.activeBuild;
-  if (active !== null) {
-    return active.state === 'stopping'
-      ? { kind: 'none', message: t('agentChat.environment.waitForBuilder') }
-      : { kind: 'cancel', buildId: active.buildId };
+  if (action.kind === 'stopping') {
+    return { kind: 'none', message: t('agentChat.environment.waitForBuilder') };
   }
-  return { kind: status.published === null ? 'build' : 'refresh' };
+  if (action.kind === 'cancel') {
+    return { kind: 'cancel', buildId: action.buildId };
+  }
+  return { kind: action.kind };
 }

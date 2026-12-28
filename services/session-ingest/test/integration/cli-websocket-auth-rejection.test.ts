@@ -16,6 +16,7 @@ const CLI_URL = 'http://local/api/user/cli';
 // a local port nothing listens on, so a token that reaches the lookup meets a
 // database outage. The fixture stands in for the Worker's full binding set.
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: testSts({ NEXTAUTH_SECRET: TEST_JWT_SECRET }),
   HYPERDRIVE: { connectionString: 'postgres://postgres:postgres@127.0.0.1:1/postgres' },
 } as unknown as Env;
@@ -99,7 +100,6 @@ describe('CLI websocket authentication rejection', () => {
         }),
         {
           ...env,
-          USER_BEARER_ACCEPT: 'legacy-and-uts',
           WORKER_ENV: environment,
           UTS_FEED: fixture.feed,
         }
@@ -123,7 +123,6 @@ describe('CLI websocket authentication rejection', () => {
         new Request(`${CLI_URL}?token=${token}`, { headers: { Upgrade: 'websocket' } }),
         {
           ...env,
-          USER_BEARER_ACCEPT: 'legacy-and-uts',
           WORKER_ENV: 'development',
           UTS_FEED: fixture.feed,
         }
@@ -146,7 +145,7 @@ describe('CLI websocket authentication rejection', () => {
       new Request(CLI_URL, {
         headers: { Authorization: `Bearer ${token}`, Upgrade: 'websocket' },
       }),
-      { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts', WORKER_ENV: 'development' }
+      { ...env, WORKER_ENV: 'development' }
     );
 
     expect(response.status).toBe(500);

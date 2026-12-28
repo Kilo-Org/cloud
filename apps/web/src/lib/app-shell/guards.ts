@@ -1,12 +1,9 @@
 import 'server-only';
-import { TRPCError } from '@trpc/server';
-import { and, eq, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import type { Organization, User } from '@kilocode/db/schema';
-import { organizations } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 
 /** One query-string value, matching how the device-auth page reads params. */
 export function readSearchParam(
@@ -34,16 +31,9 @@ export async function loadAppShellOrganization(
 ): Promise<AppShellOrganization | null> {
   if (!z.uuid().safeParse(organizationId).success) return null;
 
-  const organization = await db.query.organizations.findFirst({
-    where: and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)),
-  });
-  if (!organization) return null;
+  const rows = await loadEffectiveMembershipRowsWithOrganization(user.id, organizationId);
+  const role = effectiveMembershipRole(rows);
+  if (rows.length === 0 || role === null) return null;
 
-  try {
-    const role = await ensureMemberOrganizationAccess(user, organizationId);
-    return { organization, role };
-  } catch (error) {
-    if (error instanceof TRPCError && error.code === 'UNAUTHORIZED') return null;
-    throw error;
-  }
+  return { organization: rows[0].organization, role };
 }

@@ -1,3 +1,5 @@
+import * as z from 'zod';
+
 export type Logger = (message: string, ...args: unknown[]) => void;
 
 export type ChunkWithMetadata = {
@@ -37,15 +39,19 @@ export type SearchParams = {
   excludeFiles: string[];
 };
 
-export type SearchResult = {
-  id: string;
-  filePath: string;
-  startLine: number;
-  endLine: number;
-  score: number;
-  gitBranch: string;
-  fromPreferredBranch: boolean;
-};
+export const CodebaseIndexingSearchResultSchema = z.object({
+  id: z.string(),
+  filePath: z.string(),
+  startLine: z.number().min(1),
+  endLine: z.number().min(1),
+  score: z.number(),
+  gitBranch: z.string(),
+  fromPreferredBranch: z.boolean(),
+});
+
+export const CodebaseIndexingSearchResponseSchema = z.array(CodebaseIndexingSearchResultSchema);
+
+export type SearchResult = z.infer<typeof CodebaseIndexingSearchResultSchema>;
 
 export type GetManifestParams = {
   organizationId: string;
@@ -53,14 +59,16 @@ export type GetManifestParams = {
   gitBranch: string;
 };
 
-export type ManifestResult = {
-  organizationId: string;
-  projectId: string;
-  gitBranch: string;
-  files: Record<string, string>; // Map of fileHash to filePath
-  totalFiles: number;
-  lastUpdated: string;
-  totalLines: number;
-  totalAILines: number;
-  percentageOfAILines: number;
-};
+export const CodebaseIndexingManifestResponseSchema = z.object({
+  organizationId: z.uuid(),
+  projectId: z.string(),
+  gitBranch: z.string(),
+  files: z.record(z.string(), z.string()), // Map of fileHash to filePath
+  totalFiles: z.number(),
+  lastUpdated: z.string(),
+  totalLines: z.number(),
+  totalAILines: z.number(),
+  percentageOfAILines: z.number(),
+});
+
+export type ManifestResult = z.infer<typeof CodebaseIndexingManifestResponseSchema>;

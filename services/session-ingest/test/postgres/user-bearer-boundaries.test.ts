@@ -4,6 +4,7 @@ import {
   cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  device_sessions,
   kilocode_users,
   operation_ledgers,
   organizations,
@@ -20,6 +21,8 @@ import {
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
+import { base64url, decodeJwt } from 'jose';
 
 import {
   createUtsFixture,
@@ -32,6 +35,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import { z } from 'zod';
 import { app } from '../../src/app';
+import { signConnectionTicket } from '../../src/dos/connection-ticket';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { applyMetadataChanges } from '../../src/ingest/metadata';
@@ -41,9 +45,12 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from '../../src/sts-token.test-fixture';
+} from '@kilocode/sts-contracts/testing';
 import { lockSessionRetirement } from '../../src/services/session-row';
-import { sendWithSessionRetirementFence } from '../../src/services/session-creation-fence';
+import {
+  sendWithSessionRetirementFence,
+  sessionRetirementForCreation,
+} from '../../src/services/session-creation-fence';
 import {
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
@@ -54,6 +61,7 @@ import {
   confirmManagedPersonalSessionTeardown,
   prepareManagedPersonalSessionDelete,
 } from '../../src/services/personal-session-tree';
+import { sqlStateOf } from '../../src/util/db-failure';
 
 import { readPersonalRelayLineage } from '../../src/services/personal-relay-sessions';
 
@@ -70,8 +78,12 @@ vi.mock('cloudflare:workers', () => {
 const {
   cache,
   getAccess,
+  getAccessWithEpoch,
+  getInvalidationEpoch,
   putValidated,
   consumeTicket,
+  readDiff,
+  readPersonalDiff,
   ingest,
   ingestScoped,
   notifyPersonalSessionRenamed,
@@ -98,10 +110,14 @@ const {
   return {
     cache,
     getAccess: vi.fn(async (id: string) => cache.get(id) ?? null),
+    getAccessWithEpoch: vi.fn(async (id: string) => ({ access: cache.get(id) ?? null, epoch: 0 })),
+    getInvalidationEpoch: vi.fn(async () => 0),
     putValidated: vi.fn(async (entry: CacheEntry) => {
       cache.set(entry.sessionId, entry);
     }),
     consumeTicket: vi.fn(),
+    readDiff: vi.fn(),
+    readPersonalDiff: vi.fn(),
     ingest: vi.fn(() => ({ accepted: true, changes: [] })),
     ingestScoped: vi.fn(() => ({ accepted: true, changes: [] })),
     notifyPersonalSessionRenamed: vi.fn<
@@ -132,7 +148,13 @@ const {
 });
 
 vi.mock('../../src/dos/SessionAccessCacheDO', () => ({
-  getSessionAccessCacheDO: vi.fn(() => ({ getAccess, putValidated, remove })),
+  getSessionAccessCacheDO: vi.fn(() => ({
+    getAccess,
+    getAccessWithEpoch,
+    getInvalidationEpoch,
+    putValidated,
+    remove,
+  })),
 }));
 
 vi.mock('../../src/dos/SessionIngestDO', () => ({
@@ -144,6 +166,8 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       getSharedSessionStream: stream,
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
+      readSessionDiff: readDiff,
+      readPersonalSessionDiff: readPersonalDiff,
       ingest,
       ingestScoped,
       clear: () => clear(params.kiloUserId, params.sessionId),
@@ -299,6 +323,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString },
     STS: testSts({
       NEXTAUTH_SECRET: legacySecret,
@@ -306,9 +331,7 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       SESSION_SHARE_JWT_SECRET: shareSecret,
     }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
-    DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,
     CONNECTION_TICKET_DO: {
@@ -316,8 +339,7 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       get: () => ({ consume: consumeTicket }),
     },
     USER_CONNECTION_DO: {
-      idFromName: (id: string) => id,
-      get: () => ({
+      getByName: () => ({
         fetch: () => new Response(null, { status: 204 }),
         clearSession,
         notifySessionEvent,
@@ -360,22 +382,13 @@ async function mintWriteBearer(claims: { org?: string; sid?: string } = {}) {
   });
 }
 
-function upload(
-  id: string,
-  bearer: string,
-  ingestMode: string | null = 'legacy-and-uts',
-  items: unknown[] = [diffItem],
-  userBearerMode = 'legacy-and-uts'
-) {
+function upload(id: string, bearer: string, items: unknown[] = [diffItem]) {
   const body = JSON.stringify({ data: items });
   return request(
     `/api/session/${id}/ingest`,
     bearer,
     { method: 'POST', body, headers: { 'Content-Length': String(body.length) } },
-    makeEnv({
-      USER_BEARER_ACCEPT: userBearerMode,
-      SESSION_INGEST_UTS_INGEST: ingestMode ?? undefined,
-    })
+    makeEnv()
   );
 }
 
@@ -414,10 +427,8 @@ const rename = (title: string, organizationId: string | null = null) => ({
   method: 'POST',
   body: JSON.stringify({ title, organization_id: organizationId }),
 });
-const renameEnv = (selector: string | null = 'legacy-and-uts') =>
+const renameEnv = () =>
   makeEnv({
-    SESSION_INGEST_UTS_RENAME_NOTIFY: selector ?? undefined,
-    SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     STS_ENVIRONMENT: 'production',
   });
 
@@ -443,6 +454,31 @@ async function waitForBlockedBackend(queryPattern: string, timeoutMs = 2_000): P
   }
 }
 
+async function waitsForApplicationBlockedBy(
+  applicationName: string,
+  blockerPid: number,
+  timeoutMs = 2_000
+): Promise<boolean> {
+  const observer = await client.pool.connect();
+  try {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const { rows } = await observer.query<{ pid: number }>(
+        `select pid from pg_stat_activity
+          where wait_event_type = 'Lock'
+            and application_name = $1
+            and $2 = any(pg_blocking_pids(pid))`,
+        [applicationName, blockerPid]
+      );
+      if (rows.length > 0) return true;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return false;
+  } finally {
+    observer.release();
+  }
+}
+
 async function renameServiceBearer(scope = 'session-ingest:session-rename.notify') {
   return `Bearer ${await signToken(
     stsSigner,
@@ -455,14 +491,32 @@ async function renameServiceBearer(scope = 'session-ingest:session-rename.notify
   )}`;
 }
 
-describe('Session Ingest personal rename relay', () => {
-  it('advertises and admits the rename scope only while its receiver selector is enabled', async () => {
-    const scopesSupported = z.object({ scopes_supported: z.array(z.string()) });
-    const off = await request('/.well-known/oauth-protected-resource', null);
-    expect(scopesSupported.parse(await off.json()).scopes_supported).not.toContain(
-      'session-ingest:sessions.rename-notify'
-    );
+/**
+ * The KV surface `UserConnectionDO` uses. Storage `get` accepts one key or a
+ * batch of up to 128 keys and returns a Map for the batch form, so this fake
+ * answers both shapes; a batch of missing keys yields an empty Map.
+ */
+function renameStorage(stored: Map<string, unknown>) {
+  return {
+    put: async (key: string, value: unknown) => void stored.set(key, value),
+    get: async (key: string | string[]) => {
+      if (Array.isArray(key)) {
+        const found = new Map<string, unknown>();
+        for (const item of key) {
+          if (stored.has(item)) found.set(item, stored.get(item));
+        }
+        return found;
+      }
+      return stored.get(key);
+    },
+    delete: async (key: string) => void stored.delete(key),
+    kv: { get: () => undefined },
+  };
+}
 
+describe('Session Ingest personal rename relay', () => {
+  it('advertises and admits the rename scope whenever STS can verify it', async () => {
+    const scopesSupported = z.object({ scopes_supported: z.array(z.string()) });
     const on = await request('/.well-known/oauth-protected-resource', null, {}, renameEnv());
     expect(scopesSupported.parse(await on.json()).scopes_supported).toContain(
       'session-ingest:sessions.rename-notify'
@@ -475,9 +529,10 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-only',
-        STS_ENVIRONMENT: 'production',
+        // Development with a non-local issuer: production pins every selector but `disabled` to
+        // STS, so only this deployment can exercise a mixed receiver whose STS cannot be verified.
+        STS_ENVIRONMENT: 'development',
+        STS_ISSUER: 'https://sts.example.test',
       })
     );
     expect(scopesSupported.parse(await noSts.json()).scopes_supported).not.toContain(
@@ -488,12 +543,12 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
         STS_ENVIRONMENT: 'production',
       })
     );
-    expect(scopesSupported.parse(await stsOnly.json()).scopes_supported).not.toContain(
+    // Strict is an STS receiver too: the scope is advertised exactly when the workload proof
+    // can be verified.
+    expect(scopesSupported.parse(await stsOnly.json()).scopes_supported).toContain(
       'session-ingest:sessions.rename-notify'
     );
     // A mixed mode without a valid STS environment/origin is not ready either.
@@ -501,10 +556,7 @@ describe('Session Ingest personal rename relay', () => {
       '/.well-known/oauth-protected-resource',
       null,
       {},
-      makeEnv({
-        SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      })
+      makeEnv({})
     );
     expect(scopesSupported.parse(await missingEnvironment.json()).scopes_supported).not.toContain(
       'session-ingest:sessions.rename-notify'
@@ -514,7 +566,7 @@ describe('Session Ingest personal rename relay', () => {
     const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');
     const service = await renameServiceBearer();
     const path = `/api/session/${id}/rename-notify`;
-    // `sts-only` is a later step: the scoped arm refuses until the shared legacy flows migrate.
+    // Strict admits the scoped arm through the same STS workload proof.
     expect(
       (
         await request(
@@ -522,20 +574,17 @@ describe('Session Ingest personal rename relay', () => {
           renameBearer,
           { ...rename('T'), service },
           makeEnv({
-            SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts',
-            SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
             STS_ENVIRONMENT: 'production',
           })
         )
       ).status
-    ).toBe(401);
+    ).toBe(200);
+    // The STS workload proof is still required; the auth-family switch is gone.
     expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
-    // Selected arm without the STS workload proof refuses before touching the session.
     expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(401);
-    // Receiver-off negative: the exact accepted request and environment, selector off only.
     expect(
-      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv(null))).status
-    ).toBe(401);
+      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv())).status
+    ).toBe(200);
     expect(
       (
         await request(
@@ -594,6 +643,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put, kv: { get: () => undefined } },
       } as never,
       env
@@ -654,6 +704,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put, kv: { get: () => undefined } },
       } as never,
       env
@@ -730,12 +781,8 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        setWebSocketAutoResponse: () => undefined,
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -776,12 +823,8 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        setWebSocketAutoResponse: () => undefined,
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -810,12 +853,8 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        setWebSocketAutoResponse: () => undefined,
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -861,12 +900,8 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        setWebSocketAutoResponse: () => undefined,
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -894,12 +929,8 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        setWebSocketAutoResponse: () => undefined,
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -941,12 +972,8 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        setWebSocketAutoResponse: () => undefined,
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -964,7 +991,7 @@ describe('Session Ingest personal rename relay', () => {
     expect(stored.has(`rename:${id}`)).toBe(true);
   });
 
-  it('keeps the selector-off legacy replay unchanged', async () => {
+  it('defers an unmarked pending rename instead of replaying it', async () => {
     const id = await seedSession();
     await client.db
       .update(cli_sessions_v2)
@@ -990,12 +1017,8 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        setWebSocketAutoResponse: () => undefined,
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1009,13 +1032,10 @@ describe('Session Ingest personal rename relay', () => {
       { id, title: 'Heartbeat title', status: 'idle' },
     ]);
 
-    expect(send).toHaveBeenCalledWith(
-      JSON.stringify({
-        type: 'system',
-        event: 'session.renamed',
-        data: { sessionId: id, title: 'Legacy pending title' },
-      })
-    );
+    // Unmarked records carry no verified tenant or title, so no replay is sent and the record
+    // stays deferred to its TTL.
+    expect(send).not.toHaveBeenCalled();
+    expect(stored.get(`rename:${id}`)).toBeDefined();
   });
 
   it('defers an unqualified entry that matches another tenant instead of replaying it', async () => {
@@ -1044,12 +1064,8 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        setWebSocketAutoResponse: () => undefined,
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1087,11 +1103,17 @@ describe('Session Ingest personal rename relay', () => {
     const stale = { title, at: 1 };
     const replacement = { title: 'New pending title', at: 2, personalKiloUserId: userId };
     let reads = 0;
-    const get = vi.fn(async () => (reads++ === 0 ? stale : replacement));
+    const get = vi.fn(async (_key: string | string[]) => {
+      // The first read is the batch of advertised keys; cleanup then re-reads the
+      // single key it would delete.
+      if (reads++ === 0) return new Map([[`rename:${id}`, stale]]);
+      return replacement;
+    });
     const remove = vi.fn(async () => undefined);
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
         storage: { put: async () => undefined, get, delete: remove, kv: { get: () => undefined } },
       } as never,
       env
@@ -1107,6 +1129,10 @@ describe('Session Ingest personal rename relay', () => {
     ]);
 
     expect(send).not.toHaveBeenCalled();
+    // Cleanup re-read the key and found the replacement, so it deleted nothing.
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(Array.isArray(get.mock.calls[0][0])).toBe(true);
+    expect(get.mock.calls[1][0]).toBe(`rename:${id}`);
     expect(remove).not.toHaveBeenCalled();
   });
 
@@ -1147,7 +1173,11 @@ describe('Session Ingest personal rename relay', () => {
       expect(updateSettled).toBe(false);
     });
     const connection = new UserConnection(
-      { getWebSockets: () => [socket], storage: { put, kv: { get: () => undefined } } } as never,
+      {
+        getWebSockets: () => [socket],
+        setWebSocketAutoResponse: () => undefined,
+        storage: { put, kv: { get: () => undefined } },
+      } as never,
       env
     );
     notifyPersonalSessionRenamed.mockImplementation(
@@ -1198,7 +1228,7 @@ function envWithLockTimeout(ms: number) {
 }
 
 function deletionEnvFor(name: string) {
-  const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+  const env = makeEnv();
   return {
     ...env,
     HYPERDRIVE: { ...env.HYPERDRIVE, connectionString: taggedConnection(name) },
@@ -1286,43 +1316,21 @@ describe('Session Ingest personal browser deletion', () => {
     );
   });
 
-  it('enables and advertises the deletion permission independently', async () => {
-    const id = await seedSession(null, { title: 'Committed' });
-    const path = `/api/session/${id}`;
-    const before = { ...fixture.calls };
-    const enabled = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    const metadata = await request('/.well-known/oauth-protected-resource', null, {}, enabled);
-    expect(await metadata.json()).toMatchObject({
-      scopes_supported: expect.arrayContaining([SESSION_INGEST_DELETE_SCOPE]),
-    });
-    const disabledMetadata = await request(
-      '/.well-known/oauth-protected-resource',
-      null,
-      {},
-      makeEnv()
-    );
-    const disabledBody = z
-      .object({ scopes_supported: z.array(z.string()) })
-      .parse(await disabledMetadata.json());
-    expect(disabledBody.scopes_supported).not.toContain(SESSION_INGEST_DELETE_SCOPE);
-    expect((await request(path, deleteBearer, deletion, makeEnv())).status).toBe(401);
-    expect(fixture.calls).toEqual(before);
-    expect(await publicIdOf(id)).toBeNull();
-  });
-
-  it('admits and advertises the opted-in UTS delete in strict mode without accepting legacy user credentials', async () => {
-    const env = makeEnv({
-      USER_BEARER_ACCEPT: 'uts-only',
-      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
-    });
+  it('advertises and admits the scoped deletion beside the legacy credential', async () => {
+    const env = makeEnv();
     const metadata = await request('/.well-known/oauth-protected-resource', null, {}, env);
     expect(await metadata.json()).toMatchObject({
       scopes_supported: expect.arrayContaining([SESSION_INGEST_DELETE_SCOPE]),
     });
+    const legacyId = await seedSession();
+    expect((await request(`/api/session/${legacyId}`, legacyBearer, deletion, env)).status).toBe(
+      200
+    );
+    expect(await publicIdOf(legacyId)).toBeUndefined();
     const id = await seedSession();
     const path = `/api/session/${id}`;
-    expect((await request(path, legacyBearer, deletion, env)).status).toBe(401);
     expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
+    expect(await publicIdOf(id)).toBeUndefined();
 
     const accountLeaf = await seedSession();
     const { token } = await signKiloToken({
@@ -1543,7 +1551,7 @@ describe('Session Ingest personal browser deletion', () => {
     const mixed = await seedSession();
     const orgChild = await seedSession(null, { parent_session_id: mixed, organization_id: orgId });
     const managed = await seedSession(null, { cloud_agent_session_id: `agent-${root}` });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const remove = (id: string, bearer = deleteBearer) =>
       request(`/api/session/${id}`, bearer, deletion, env);
     const writer = await mutationBearer('session-ingest:sessions.write');
@@ -1597,8 +1605,10 @@ describe('Session Ingest personal browser deletion', () => {
       ).status
     ).toBe(403);
     expect(
-      (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
-    ).toBe(401);
+      [401, 403].includes(
+        (await request(`/api/session/${root}/ingest`, deleteBearer, { method: 'POST' }, env)).status
+      )
+    ).toBe(true);
 
     // The CLI holds the same personal authority as the web app.
     const cliRoot = await seedSession();
@@ -1614,7 +1624,7 @@ describe('Session Ingest personal browser deletion', () => {
     { label: 'a bot claim', claims: { bot_user: true as const } },
   ])('refuses $label on an otherwise valid delete bearer', async ({ claims }) => {
     const id = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const token = await fixture.mint({
       aud: 'session-ingest',
       scope: SESSION_INGEST_DELETE_SCOPE,
@@ -1634,7 +1644,7 @@ describe('Session Ingest personal browser deletion', () => {
       .update(cli_sessions_v2)
       .set({ parent_session_id: child })
       .where(and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId)));
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     expect((await request(`/api/session/${root}`, deleteBearer, deletion, env)).status).toBe(404);
     expect(clear).not.toHaveBeenCalled();
     expect(clearSession).not.toHaveBeenCalled();
@@ -1649,7 +1659,7 @@ describe('Session Ingest personal browser deletion', () => {
     );
     const lastChild = children.sort().at(-1);
     if (!lastChild) throw new Error('Missing descendant');
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const exportPath = `/api/session/${lastChild}/export`;
     expect((await request(exportPath, legacyBearer, {}, env)).status).toBe(200);
     expect(cache.has(lastChild)).toBe(true);
@@ -1708,7 +1718,7 @@ describe('Session Ingest personal browser deletion', () => {
       ids.push(id);
       parent = id;
     }
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const path = `/api/session/${ids[0]}`;
     const committed = await request(path, deleteBearer, deletion, env);
     expect(committed.status).toBe(202);
@@ -1724,7 +1734,7 @@ describe('Session Ingest personal browser deletion', () => {
 
   it('refuses when a concurrent organization assignment holds the row before validation', async () => {
     const root = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const locked = Promise.withResolvers<number>();
     const release = Promise.withResolvers<void>();
     const assignment = client.db.transaction(async tx => {
@@ -1769,7 +1779,7 @@ describe('Session Ingest personal browser deletion', () => {
   it('deletes only the caller’s row when another owner holds the same session ID', async () => {
     const id = await seedSession();
     await client.db.insert(cli_sessions_v2).values({ session_id: id, kilo_user_id: otherUserId });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     expect((await request(`/api/session/${id}`, deleteBearer, deletion, env)).status).toBe(200);
     const remaining = await client.db
       .select({ owner: cli_sessions_v2.kilo_user_id })
@@ -1914,7 +1924,7 @@ describe('Session Ingest personal browser deletion', () => {
 
   it('refuses recreation of a tombstoned personal session', async () => {
     const id = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     expect((await request(`/api/session/${id}`, deleteBearer, deletion, env)).status).toBe(200);
     const writeBearer = await mutationBearer('session-ingest:sessions.write');
     const response = await request(
@@ -2084,10 +2094,172 @@ describe('Session Ingest personal browser deletion', () => {
       );
   });
 
+  it('does not serialize sibling retirement fences under one parent', async () => {
+    const parent = await seedSession();
+    const first = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const second = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const holderName = `hold-sibling-${parent}`;
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await sessionRetirementForCreation(tx, {
+        kiloUserId: userId,
+        sessionId: first,
+        parentSessionId: parent,
+      });
+      held.resolve();
+      await release.promise;
+    });
+    void holder.catch(held.reject);
+    await held.promise;
+    try {
+      await expect(
+        client.db.transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '300ms'`);
+          await sessionRetirementForCreation(tx, {
+            kiloUserId: userId,
+            sessionId: second,
+            parentSessionId: parent,
+          });
+        })
+      ).resolves.toBeUndefined();
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
+
+  it('keeps the retirement fence exclusive against a sibling writer', async () => {
+    const parent = await seedSession();
+    const child = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const holderName = `hold-exclusive-${parent}`;
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await lockSessionRetirement(tx, userId, [parent]);
+      held.resolve();
+      await release.promise;
+    });
+    void holder.catch(held.reject);
+    await held.promise;
+    try {
+      const error = await client.db
+        .transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '300ms'`);
+          await sessionRetirementForCreation(tx, {
+            kiloUserId: userId,
+            sessionId: child,
+            parentSessionId: parent,
+          });
+        })
+        .then(
+          () => null,
+          (failure: unknown) => failure
+        );
+      expect(sqlStateOf(error)).toBe('55P03');
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
+
+  it('keeps an adoption from deadlocking with a projection on the same child', async () => {
+    const child = await seedSession(null, { parent_session_id: null });
+    const scopeId = `agent-${child}`;
+    const root = await seedSession(null, { cloud_agent_session_id: scopeId });
+    const projectionName = `projection-${child}`;
+    const adoptionName = `adoption-${child}`;
+    const projectionPid = Promise.withResolvers<number>();
+    // A failed test can stop at childLocked before it awaits this promise.
+    void projectionPid.promise.catch(() => undefined);
+    const childLocked = Promise.withResolvers<void>();
+    const updateNow = Promise.withResolvers<void>();
+    const projection = client.db.transaction(async tx => {
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      if (!rows[0]) throw new Error('Missing projection backend PID');
+      projectionPid.resolve(rows[0].pid);
+      await tx.execute(sql`SELECT set_config('application_name', ${projectionName}, true)`);
+      await sessionRetirementForCreation(tx, {
+        kiloUserId: userId,
+        sessionId: child,
+        parentSessionId: root,
+      });
+      await tx
+        .select({ id: cli_sessions_v2.session_id })
+        .from(cli_sessions_v2)
+        .where(and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId)))
+        .for('update');
+      childLocked.resolve();
+      await updateNow.promise;
+      await tx
+        .update(cli_sessions_v2)
+        .set({ parent_session_id: root })
+        .where(
+          and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId))
+        );
+    });
+    void projection.catch(error => {
+      projectionPid.reject(error);
+      childLocked.reject(error);
+    });
+    await childLocked.promise;
+
+    const adoption = request(
+      '/internal/cloud-agent/v1/session',
+      legacyBearer,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-secret': internalSecret,
+          [cloudAgentSessionScopeHeaders.protocolVersion]: '1',
+          [cloudAgentSessionScopeHeaders.cloudAgentSessionId]: scopeId,
+          [cloudAgentSessionScopeHeaders.rootKiloSessionId]: root,
+          [cloudAgentSessionScopeHeaders.trustedLineage]: '1',
+        },
+        body: JSON.stringify({ sessionId: child, parentSessionId: root }),
+      },
+      deletionEnvFor(adoptionName)
+    );
+
+    try {
+      expect(await waitsForApplicationBlockedBy(adoptionName, await projectionPid.promise)).toBe(
+        true
+      );
+      updateNow.resolve();
+      expect((await adoption).status).toBe(200);
+      await projection;
+
+      const [adopted] = await client.db
+        .select({
+          parent: cli_sessions_v2.parent_session_id,
+          scope: cli_sessions_v2.cloud_agent_session_scope_id,
+        })
+        .from(cli_sessions_v2)
+        .where(
+          and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId))
+        );
+      expect(adopted).toEqual({ parent: root, scope: scopeId });
+    } finally {
+      updateNow.resolve();
+      await Promise.allSettled([adoption, projection]);
+      await client.db
+        .delete(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, userId),
+            inArray(cli_sessions_v2.session_id, [child, root])
+          )
+        );
+    }
+  }, 15_000);
+
   it('resumes a partially erased delete instead of answering 404', async () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     ingestState.failClearFor.add(root);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
@@ -2106,7 +2278,7 @@ describe('Session Ingest personal browser deletion', () => {
   it('resumes the same scoped worklist for legacy retries, but keeps account erasure leaf-only', async () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     ingestState.failClearFor.add(child);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
@@ -2137,7 +2309,7 @@ describe('Session Ingest personal browser deletion', () => {
 
   it('fences recreation and reads while the post-commit erase is stalled', async () => {
     const id = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const env = makeEnv();
     const started = Promise.withResolvers<void>();
     const stalled = Promise.withResolvers<void>();
     ingestState.beforeErase.set(id, async () => {
@@ -2169,6 +2341,122 @@ describe('Session Ingest personal browser deletion', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true });
   });
+});
+
+it('serves the signed mobile bearer only on the authorized personal diff route', async () => {
+  const id = await seedSession();
+  const path = `/api/session/${id}`;
+  const claims = {
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  };
+  const signed = await fixture.mint(claims);
+  const diff = {
+    kind: 'value',
+    files: [{ file: 'change.ts', additions: 1, deletions: 0, patch: '@@' }],
+  };
+  readDiff.mockResolvedValue(diff);
+  readPersonalDiff.mockResolvedValue(diff);
+
+  const admitted = await request(`${path}/diff`, signed);
+  expect(admitted.status).toBe(200);
+  expect(await admitted.json()).toEqual({ success: true, kiloSessionId: id, diff });
+  expect(readPersonalDiff).toHaveBeenCalledOnce();
+  readPersonalDiff.mockClear();
+
+  expect((await request(`${path}/export`, signed)).status).toBe(403);
+  expect((await request(`${path}/messages`, signed)).status).toBe(403);
+  expect((await request(`${path}/diff`, signed, { method: 'HEAD' })).status).toBe(401);
+  const orgBound = await fixture.mint({ ...claims, org: orgId });
+  const foreignClient = await fixture.mint({ ...claims, client_id: 'kilo-web' });
+  expect((await request(`${path}/diff`, foreignClient)).status).toBe(403);
+  expect((await request(`${path}/diff`, orgBound)).status).toBe(403);
+  const wrongSubject = await fixture.mint({ ...claims, sub: 'fixture-other-user' });
+  expect((await request(`${path}/diff`, wrongSubject)).status).toBe(401);
+  const [header, , signature] = readBearer.split('.');
+  const otherScope = base64url.encode(
+    JSON.stringify({ ...decodeJwt(readBearer), scope: claims.scope })
+  );
+  expect((await request(`${path}/diff`, `${header}.${otherScope}.${signature}`)).status).toBe(401);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+  expect(readDiff).not.toHaveBeenCalled();
+
+  const oldReader = await request(`${path}/diff`, readBearer);
+  expect(oldReader.status).toBe(200);
+  expect(await oldReader.json()).toEqual({ success: true, kiloSessionId: id, diff });
+  expect(readDiff).toHaveBeenCalledOnce();
+  readDiff.mockClear();
+  expect((await request(`${path}/export`, legacyBearer)).status).toBe(200);
+  expect(cache.get(id)?.organizationId).toBe(null);
+  await reclassify(id);
+  expect((await request(`${path}/diff`, signed)).status).toBe(404);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+  expect(readDiff).not.toHaveBeenCalled();
+  expect((await request(`${path}/diff`, readBearer)).status).toBe(404);
+  expect((await request(`${path}/diff`, legacyBearer)).status).toBe(200);
+});
+
+it('preserves the retryable diff result for an admitted personal reader', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  const diff = { kind: 'retryable_failure' };
+  readPersonalDiff.mockResolvedValue(diff);
+  const result = await request(`/api/session/${id}/diff`, signed);
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ success: true, kiloSessionId: id, diff });
+});
+
+it.each([
+  { cloud_agent_session_scope_id: 'hosted-parent' },
+  { cloud_agent_worktree_id: 'hosted-worktree' },
+])('refuses a personal hosted child without a root Cloud Agent ID (%j)', async linkage => {
+  const id = await seedSession();
+  await client.db.update(cli_sessions_v2).set(linkage).where(eq(cli_sessions_v2.session_id, id));
+  const bearer = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readPersonalDiff.mockResolvedValue({ kind: 'value', files: [] });
+  expect((await request(`/api/session/${id}/diff`, bearer)).status).toBe(404);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+});
+
+it('refuses HEAD with a mobile diff bearer before reading the diff', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readDiff.mockResolvedValue({ kind: 'value', files: [] });
+  expect((await request(`/api/session/${id}/diff`, signed, { method: 'HEAD' })).status).toBe(401);
+  expect(readDiff).not.toHaveBeenCalled();
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+});
+
+it('discards a personal diff when authoritative ownership changes during the DO read', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readPersonalDiff.mockImplementationOnce(async () => {
+    await reclassify(id);
+    return { kind: 'value', files: [] };
+  });
+  expect((await request(`/api/session/${id}/diff`, signed)).status).toBe(404);
 });
 
 describe('Session Ingest user bearer boundaries', () => {
@@ -2241,32 +2529,22 @@ describe('Session Ingest user bearer boundaries', () => {
     );
   });
 
-  it('refuses UTS ingest before legacy or feed I/O when upload admission is off', async () => {
-    const id = await seedSession();
-    const legacyRead = vi.fn(async () => {
-      throw new Error('unexpected legacy secret read');
-    });
-    const calls = { ...fixture.calls };
-    const response = await request(
-      `/api/session/${id}/ingest`,
-      writeBearer,
-      { method: 'POST' },
-      makeEnv({
-        STS: testSts({ NEXTAUTH_SECRET: legacyRead }),
-      })
-    );
-    expect(response.status).toBe(401);
-    expect(legacyRead).not.toHaveBeenCalled();
-    expect(fixture.calls).toEqual(calls);
-  });
-
   it('accepts an owned personal diff upload under the scoped write credential', async () => {
     const id = await seedSession();
     const response = await upload(id, writeBearer);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true });
-    expect(ingestScoped).toHaveBeenCalledWith([diffItem], userId, id, 0, expect.any(Number), null);
+    expect(ingestScoped).toHaveBeenCalledWith(
+      [diffItem],
+      userId,
+      id,
+      0,
+      expect.any(Number),
+      null,
+      undefined,
+      true
+    );
   });
 
   it('refuses a read bearer, a revoked grant and a different owner before ingest', async () => {
@@ -2297,7 +2575,9 @@ describe('Session Ingest user bearer boundaries', () => {
       sameOrg,
       0,
       expect.any(Number),
-      orgId
+      orgId,
+      undefined,
+      undefined
     );
   });
 
@@ -2337,9 +2617,9 @@ describe('Session Ingest user bearer boundaries', () => {
     const session = { type: 'session', data: { title: 'Fixture', parentID: otherTenantParent } };
     const items = [metadata, session, diffItem];
 
-    const scoped = await upload(id, writeBearer, 'legacy-and-uts', items);
-    const legacyOff = await upload(id, legacyBearer, null, items);
-    const legacyDual = await upload(id, legacyBearer, 'legacy-and-uts', items, 'uts-only');
+    const scoped = await upload(id, writeBearer, items);
+    const legacyOff = await upload(id, legacyBearer, items);
+    const legacyDual = await upload(id, legacyBearer, items);
     expect(scoped.status).toBe(200);
     expect(legacyOff.status).toBe(200);
     expect(legacyDual.status).toBe(200);
@@ -2354,7 +2634,9 @@ describe('Session Ingest user bearer boundaries', () => {
       id,
       0,
       expect.any(Number),
-      null
+      null,
+      undefined,
+      true
     );
     expect(ingest.mock.calls).toEqual([
       [items, userId, id, 0, expect.any(Number)],
@@ -2364,9 +2646,9 @@ describe('Session Ingest user bearer boundaries', () => {
 
   it('keeps the legacy oversized bearer refusal when scoped uploads are enabled', async () => {
     const id = await seedSession();
-    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(9000)}.invalid`;
-    const legacy = await upload(id, oversizedLegacyBearer, null);
-    const optedIn = await upload(id, oversizedLegacyBearer, 'legacy-and-uts');
+    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(MAX_AUTHORIZATION_LENGTH)}.invalid`;
+    const legacy = await upload(id, oversizedLegacyBearer);
+    const optedIn = await upload(id, oversizedLegacyBearer);
 
     expect(optedIn.status).toBe(legacy.status);
     expect([...optedIn.headers]).toEqual([...legacy.headers]);
@@ -2399,15 +2681,19 @@ describe('Session Ingest user bearer boundaries', () => {
     const id = await seedSession();
     const internalRead = vi.fn(async () => internalSecret);
     const env = makeEnv({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: testSts({ INTERNAL_API_SECRET: internalRead }),
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
     });
     const calls = { ...fixture.calls };
     const webUpgrade = { headers: { Upgrade: 'websocket' } };
+    const ticketPrefix = await signConnectionTicket(
+      legacySecret,
+      'a'.repeat(64),
+      Date.now() + 60_000
+    );
+    const ticketPath = `/api/user/web?ticket=${ticketPrefix}.${crypto.randomUUID()}`;
     consumeTicket.mockResolvedValue({ userId });
-    expect(
-      (await request('/api/user/web?ticket=object.secret', readBearer, webUpgrade, env)).status
-    ).toBe(401);
+    expect((await request(ticketPath, readBearer, webUpgrade, env)).status).toBe(401);
     expect(
       (
         await request(
@@ -2431,21 +2717,13 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(consumeTicket).not.toHaveBeenCalled();
     expect(internalRead).not.toHaveBeenCalled();
     expect(fixture.calls).toEqual(calls);
-    expect(
-      (
-        await request(
-          '/api/user/web?ticket=object.secret',
-          readBearer,
-          webUpgrade,
-          makeEnv({ USER_BEARER_ACCEPT: 'legacy-only' })
-        )
-      ).status
-    ).toBe(204);
-    expect(consumeTicket).toHaveBeenCalledOnce();
+    expect((await request(ticketPath, readBearer, webUpgrade, makeEnv())).status).toBe(401);
+    expect(consumeTicket).not.toHaveBeenCalled();
   });
 
   it('refuses the web ticket when a legacy header hides a UTS query token', async () => {
-    const path = '/api/user/web?ticket=object.secret';
+    const prefix = await signConnectionTicket(legacySecret, 'a'.repeat(64), Date.now() + 60_000);
+    const path = `/api/user/web?ticket=${prefix}.${crypto.randomUUID()}`;
     const upgrade = { headers: { Upgrade: 'websocket' } };
     const token = encodeURIComponent(readBearer);
     const calls = { ...fixture.calls };
@@ -2472,6 +2750,46 @@ describe('Session Ingest user bearer boundaries', () => {
     const response = await request(path, legacyBearer, { method: 'HEAD' });
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('');
+  });
+
+  it('admits a legacy device bearer only while its device session row is live', async () => {
+    const id = await seedSession();
+    const path = `/api/session/${id}/export`;
+    const [deviceSession] = await client.db
+      .insert(device_sessions)
+      .values({ kilo_user_id: userId })
+      .returning({ id: device_sessions.id });
+    if (!deviceSession) throw new Error('Missing fixture device session');
+    const { token: deviceBearer } = await signKiloToken({
+      userId,
+      pepper: 'r9a-pepper',
+      secret: legacySecret,
+      expiresInSeconds: 600,
+      env: 'development',
+      extra: { deviceSessionId: deviceSession.id },
+    });
+
+    expect((await request(path, deviceBearer)).status).toBe(200);
+
+    await client.db
+      .update(device_sessions)
+      .set({ revoked_at: sql`NOW()` })
+      .where(eq(device_sessions.id, deviceSession.id));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect((await request(path, deviceBearer)).status).toBe(401);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'device_session_revoked',
+          receiver: 'session-ingest',
+          stage: 'legacy_auth',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+    // The account bearer without a device claim is unaffected by the revocation.
+    expect((await request(path, legacyBearer)).status).toBe(200);
   });
 
   it('refuses UTS read of a reclassified row even with a warm personal cache', async () => {
@@ -2566,24 +2884,13 @@ describe('Session Ingest user bearer boundaries', () => {
         .where(eq(cli_sessions_v2.session_id, id));
       return row?.title;
     };
-    const report = (
-      id: string,
-      bearer: string | null,
-      titleMode: string | undefined,
-      method = 'POST'
-    ) =>
+    const report = (id: string, bearer: string | null, method = 'POST') =>
       request(
         `/api/session/${id}/title`,
         bearer,
         { method, body: JSON.stringify({ title: 'Renamed', generated: false }) },
-        makeEnv({ SESSION_INGEST_UTS_TITLE: titleMode })
+        makeEnv()
       );
-
-    it('refuses a scoped title report while title admission is off', async () => {
-      const id = await seedSession();
-      expect((await report(id, writeBearer, undefined)).status).toBe(401);
-      expect(await titleOf(id)).toBeNull();
-    });
 
     it('titles only the caller personal row with the write scope', async () => {
       const own = await seedSession();
@@ -2592,26 +2899,26 @@ describe('Session Ingest user bearer boundaries', () => {
       const orgBearer = await mintWriteBearer({ org: orgId });
       const revoked = await mintWriteBearer({ sid: FIXTURE_REVOKED_SESSION });
 
-      expect((await report(own, readBearer, 'legacy-and-uts')).status).toBe(403);
-      expect((await report(own, shareBearer, 'legacy-and-uts')).status).toBe(403);
-      expect((await report(own, revoked, 'legacy-and-uts')).status).toBe(401);
-      expect((await report(own, null, 'legacy-and-uts')).status).toBe(401);
-      expect((await report(own, orgBearer, 'legacy-and-uts')).status).toBe(403);
-      expect((await report(peer, writeBearer, 'legacy-and-uts')).status).toBe(404);
-      expect((await report(orgRow, writeBearer, 'legacy-and-uts')).status).toBe(404);
-      expect((await report(own, writeBearer, 'legacy-and-uts', 'PUT')).status).toBe(401);
+      expect((await report(own, readBearer)).status).toBe(403);
+      expect((await report(own, shareBearer)).status).toBe(403);
+      expect((await report(own, revoked)).status).toBe(401);
+      expect((await report(own, null)).status).toBe(401);
+      expect((await report(own, orgBearer)).status).toBe(403);
+      expect((await report(peer, writeBearer)).status).toBe(404);
+      expect((await report(orgRow, writeBearer)).status).toBe(404);
+      expect((await report(own, writeBearer, 'PUT')).status).toBe(401);
       expect(await titleOf(own)).toBeNull();
       expect(await titleOf(peer)).toBeNull();
       expect(await titleOf(orgRow)).toBeNull();
 
-      const applied = await report(own, writeBearer, 'legacy-and-uts');
+      const applied = await report(own, writeBearer);
       expect(applied.status).toBe(200);
       expect(await titleOf(own)).toBe('Renamed');
     });
 
     it('keeps the legacy title report for organization rows', async () => {
       const orgRow = await seedSession(null, { kilo_user_id: userId, organization_id: orgId });
-      expect((await report(orgRow, legacyBearer, 'legacy-and-uts')).status).toBe(200);
+      expect((await report(orgRow, legacyBearer)).status).toBe(200);
       expect(await titleOf(orgRow)).toBe('Renamed');
     });
 

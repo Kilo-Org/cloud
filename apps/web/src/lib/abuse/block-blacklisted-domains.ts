@@ -1,11 +1,27 @@
+import {
+  BULK_DEVICE_CLOSE_BUDGET_MS,
+  accumulateUnconfirmedDeviceClosures,
+  emptyUnconfirmedDeviceClosures,
+  type UnconfirmedDeviceClosures,
+} from '@/lib/auth/device-session-realtime';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
-import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
-import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers, unblockedUserCondition } from '@/lib/user/block';
+import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { emailHostSql, hasLocalPartSql } from '@/lib/abuse/blacklist-domain-stats';
+import {
+  ACCOUNT_BLOCK_BATCH_SIZE,
+  blockUsersAndCloseSockets,
+  unblockedUserCondition,
+} from '@/lib/user/block';
 
-/** A distinct email domain whose users match the blacklist, with its count. */
-export type BlacklistedEmailDomain = {
-  email_domain: string;
+/**
+ * A distinct email host whose users match the blacklist, with its count.
+ * `email_domain` is the stored registrable domain of those users, null for
+ * rows written before the column existed.
+ */
+export type BlacklistedEmailHost = {
+  email_host: string;
+  email_domain: string | null;
   count: number;
 };
 
@@ -27,36 +43,60 @@ export function emailDomainMatchesBlacklist(
 }
 
 /**
- * Blockable, unblocked users grouped by email domain, limited to domains that
- * match the blacklist.
+ * Blockable, unblocked users grouped by email host, limited to hosts that match
+ * the blacklist.
+ *
+ * The match reads the full host of the account email, as sign-in does. The
+ * stored `email_domain` holds only the registrable domain, so an entry below it
+ * (`mail.example.com`) never matches that column, and it is null on old rows.
  *
  * Matching every blacklist entry against every user is not viable: an imported
- * blocklist makes `email_domain LIKE ANY (patterns)` exceed the statement
- * timeout. The users table holds far fewer distinct email domains than rows, so
- * one grouped scan plus an in-process label match returns quickly and hands the
- * callers a small domain list for the indexed `email_domain` lookups that follow.
+ * blocklist makes `LIKE ANY (patterns)` exceed the statement timeout. The users
+ * table holds far fewer distinct email hosts than rows, so one grouped scan plus
+ * an in-process label match returns quickly.
  */
-export async function findBlacklistedEmailDomains(
-  domains: string[]
-): Promise<BlacklistedEmailDomain[]> {
+export async function findBlacklistedEmailHosts(
+  domains: string[],
+  fromDb: Pick<typeof db, 'select'> = db
+): Promise<BlacklistedEmailHost[]> {
   const blacklist = new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean));
   if (blacklist.size === 0) return [];
 
-  const rows = await db
+  const rows = await fromDb
     .select({
+      email_host: emailHostSql,
       email_domain: kilocode_users.email_domain,
       count: sql<number>`count(*)`.mapWith(Number),
     })
     .from(kilocode_users)
-    .where(
-      and(unblockedUserCondition, blockableUserCondition(), isNotNull(kilocode_users.email_domain))
-    )
-    .groupBy(kilocode_users.email_domain);
+    .where(and(unblockedUserCondition, blockableUserCondition(), hasLocalPartSql))
+    .groupBy(emailHostSql, kilocode_users.email_domain);
 
-  return rows.flatMap(row =>
-    row.email_domain !== null && emailDomainMatchesBlacklist(row.email_domain, blacklist)
-      ? [{ email_domain: row.email_domain, count: row.count }]
-      : []
+  return rows.filter(row => emailDomainMatchesBlacklist(row.email_host, blacklist));
+}
+
+/**
+ * Selects the users on the matched hosts. The `email_domain` predicate lets
+ * each batch use that column's index; the host predicate decides the match.
+ * Lists are bound as one array parameter each: a blocklist that matches most
+ * hosts would otherwise approach PostgreSQL's bind-parameter limit.
+ */
+export function blacklistedHostCondition(
+  matches: readonly BlacklistedEmailHost[]
+): SQL | undefined {
+  const hosts = [...new Set(matches.map(match => match.email_host))];
+  const storedDomains = [
+    ...new Set(matches.flatMap(match => (match.email_domain === null ? [] : [match.email_domain]))),
+  ];
+  return and(
+    or(
+      sql`${kilocode_users.email_domain} = ANY(${sql.param(storedDomains)}::text[])`,
+      matches.some(match => match.email_domain === null)
+        ? isNull(kilocode_users.email_domain)
+        : undefined
+    ),
+    sql`${emailHostSql} = ANY(${sql.param(hosts)}::text[])`,
+    hasLocalPartSql
   );
 }
 
@@ -72,31 +112,33 @@ export function blockableUserCondition(): SQL {
 export type BlockBlacklistedDomainsBackfillResponse = {
   processed: number;
   remaining: boolean;
+  unconfirmedClosures: UnconfirmedDeviceClosures;
 };
 
 const BATCHES_PER_REQUEST = 50;
+const BACKFILL_WORK_BUDGET_MS = 120_000;
+const DB_AND_AUDIT_RESERVE_MS = 30_000;
 const BLOCKED_REASON = 'domainblocked';
 
 export async function backfillBlockBlacklistedDomainsBatch(params: {
   /** Null records a scheduled system block. */
   actorId: string | null;
   domains: string[];
+  deadlineAt?: number;
   /** Receives the ids each committed batch blocked. */
   onBlocked?: (userIds: string[]) => Promise<void>;
 }): Promise<BlockBlacklistedDomainsBackfillResponse> {
+  const unconfirmedClosures = emptyUnconfirmedDeviceClosures();
+  const deadlineAt = Math.min(params.deadlineAt ?? Infinity, Date.now() + BACKFILL_WORK_BUDGET_MS);
   if (params.domains.length === 0) {
-    return { processed: 0, remaining: false };
+    return { processed: 0, remaining: false, unconfirmedClosures };
   }
 
-  const matchingDomains = (await findBlacklistedEmailDomains(params.domains)).map(
-    row => row.email_domain
-  );
-  if (matchingDomains.length === 0) {
-    return { processed: 0, remaining: false };
+  const matchingHosts = await findBlacklistedEmailHosts(params.domains);
+  if (matchingHosts.length === 0) {
+    return { processed: 0, remaining: false, unconfirmedClosures };
   }
-  // Bind the whole list as one array parameter: a blocklist that matches most
-  // stored domains would otherwise approach PostgreSQL's bind-parameter limit.
-  const condition = sql`${kilocode_users.email_domain} = ANY(${sql.param(matchingDomains)}::text[])`;
+  const condition = blacklistedHostCondition(matchingHosts);
   let totalProcessed = 0;
   // Track whether we ever hit a short select, which is the only reliable
   // signal that the result set is exhausted. Basing `remaining` on
@@ -105,6 +147,7 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
   let reachedEnd = false;
 
   for (let i = 0; i < BATCHES_PER_REQUEST; i++) {
+    if (Date.now() + DB_AND_AUDIT_RESERVE_MS + BULK_DEVICE_CLOSE_BUDGET_MS > deadlineAt) break;
     const rows = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
@@ -116,11 +159,17 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
       break;
     }
 
-    const updatedIds = await blockUsers({
-      where: sql`${kilocode_users.id} = ANY(${sql.param(rows.map(row => row.id))}::text[]) AND ${blockableUserCondition()}`,
-      reason: BLOCKED_REASON,
-      blockedByKiloUserId: params.actorId,
-    });
+    if (Date.now() + DB_AND_AUDIT_RESERVE_MS + BULK_DEVICE_CLOSE_BUDGET_MS > deadlineAt) break;
+    const batch = await blockUsersAndCloseSockets(
+      {
+        where: sql`${kilocode_users.id} = ANY(${sql.param(rows.map(row => row.id))}::text[]) AND ${blockableUserCondition()}`,
+        reason: BLOCKED_REASON,
+        blockedByKiloUserId: params.actorId,
+      },
+      deadlineAt
+    );
+    const updatedIds = batch.blockedIds;
+    accumulateUnconfirmedDeviceClosures(unconfirmedClosures, batch.unconfirmedClosures);
 
     totalProcessed += updatedIds.length;
     await params.onBlocked?.(updatedIds);
@@ -131,5 +180,5 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
     }
   }
 
-  return { processed: totalProcessed, remaining: !reachedEnd };
+  return { processed: totalProcessed, remaining: !reachedEnd, unconfirmedClosures };
 }

@@ -5,6 +5,12 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertOAuthOrganizationSso,
+  buildInteractiveOrganizationSsoContext,
+  OrganizationSsoRequiredError,
+  signedOrganizationScopeMismatchResponse,
+} from '@/lib/integrations/oauth/common';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
 import {
   clearKiloClawGoogleOAuthConnection,
@@ -42,12 +48,17 @@ export async function POST(request: NextRequest) {
     }
 
     // Disconnect revokes stored OAuth credentials, so authenticated owners can perform it after billing access expires.
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+    });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL), 303);
     }
+    const { user } = auth;
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(auth, organizationIdParam);
+    if (scopeMismatch) return scopeMismatch;
     if (organizationIdParam) {
       const parsedOrgId = OrganizationIdSchema.safeParse(organizationIdParam);
       if (!parsedOrgId.success) {
@@ -58,6 +69,20 @@ export async function POST(request: NextRequest) {
       }
       organizationId = parsedOrgId.data;
       await ensureMemberOrganizationAccess(user, organizationId);
+      try {
+        await assertOAuthOrganizationSso(
+          buildInteractiveOrganizationSsoContext(auth),
+          organizationId
+        );
+      } catch (error) {
+        if (error instanceof OrganizationSsoRequiredError) {
+          return NextResponse.redirect(
+            new URL(buildDisconnectPath(organizationId, 'error=unauthorized'), APP_URL),
+            303
+          );
+        }
+        throw error;
+      }
     }
 
     const instance = organizationId
@@ -85,8 +110,6 @@ export async function POST(request: NextRequest) {
       console.log('[google-disconnect] removing connection', {
         instanceId: instance.id,
         userId: user.id,
-        accountEmail: existingConnection.account_email,
-        accountSubject: existingConnection.account_subject,
         organizationId: organizationId ?? null,
       });
     }

@@ -1,4 +1,34 @@
-import { instanceUrlChanged, normalizeInstanceUrl } from './gitlab-service';
+import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type * as GitLabService from './gitlab-service';
+
+const mockWhere = jest.fn((..._args: unknown[]) => ({
+  limit: jest.fn(async () => []),
+}));
+const mockSelect = jest.fn((..._args: unknown[]) => ({
+  from: () => ({ where: mockWhere }),
+}));
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: { select: (...args: unknown[]) => mockSelect(...args) },
+}));
+
+let normalizeInstanceUrl: typeof GitLabService.normalizeInstanceUrl;
+let listGitLabRepositories: typeof GitLabService.listGitLabRepositories;
+let listGitLabBranches: typeof GitLabService.listGitLabBranches;
+let disconnectGitLabIntegration: typeof GitLabService.disconnectGitLabIntegration;
+let regenerateWebhookSecret: typeof GitLabService.regenerateWebhookSecret;
+
+beforeAll(async () => {
+  ({
+    normalizeInstanceUrl,
+    listGitLabRepositories,
+    listGitLabBranches,
+    disconnectGitLabIntegration,
+    regenerateWebhookSecret,
+  } = await import('./gitlab-service'));
+});
 
 describe('normalizeInstanceUrl', () => {
   it('treats undefined as gitlab.com', () => {
@@ -58,16 +88,84 @@ describe('normalizeInstanceUrl', () => {
       normalizeInstanceUrl('https://selfhosted.test:3123')
     );
   });
+});
 
-  it('treats a legacy http URL as changed when reconnecting with https', () => {
-    expect(instanceUrlChanged('http://selfhosted.test:3123', 'https://selfhosted.test:3123')).toBe(
-      true
-    );
+describe('owned GitLab integration lookups', () => {
+  const dialect = new PgDialect();
+  const userId = 'user-owner';
+  const organizationId = 'organization-owner';
+  const integrationId = 'integration-1';
+
+  beforeEach(() => {
+    jest.clearAllMocks();
   });
 
-  it('still rejects a new http URL when checking for an instance change', () => {
-    expect(() =>
-      instanceUrlChanged('https://selfhosted.test:3123', 'http://selfhosted.test:3123')
-    ).toThrow('must use https');
+  function lastWhereQuery() {
+    const predicate = mockWhere.mock.calls.at(-1)?.[0] as SQL;
+    return dialect.sqlToQuery(predicate);
+  }
+
+  it('scopes repository listing to the owner, platform, and integration id', async () => {
+    await expect(
+      listGitLabRepositories({ type: 'user', id: userId }, integrationId, { userId })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'GitLab integration not found',
+    });
+
+    const rendered = lastWhereQuery();
+    expect(rendered.sql).toContain('"owned_by_user_id" =');
+    expect(rendered.sql).not.toContain('"owned_by_organization_id"');
+    expect(rendered.sql).toContain('"platform" =');
+    expect(rendered.sql).toContain('"id" =');
+    expect(rendered.sql).not.toContain('"integration_status"');
+    expect(rendered.params).toEqual(expect.arrayContaining([userId, 'gitlab', integrationId]));
+  });
+
+  it('scopes branch listing to the owner, platform, and integration id', async () => {
+    await expect(
+      listGitLabBranches({ type: 'user', id: userId }, integrationId, { userId }, 'group/project')
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'GitLab integration not found',
+    });
+
+    const rendered = lastWhereQuery();
+    expect(rendered.sql).toContain('"owned_by_user_id" =');
+    expect(rendered.sql).toContain('"platform" =');
+    expect(rendered.sql).toContain('"id" =');
+    expect(rendered.sql).not.toContain('"integration_status"');
+    expect(rendered.params).toEqual(expect.arrayContaining([userId, 'gitlab', integrationId]));
+  });
+
+  it('scopes disconnect to the organization owner, platform, and active status', async () => {
+    await expect(
+      disconnectGitLabIntegration({ type: 'org', id: organizationId }, userId)
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'GitLab integration not found',
+    });
+
+    const rendered = lastWhereQuery();
+    expect(rendered.sql).toContain('"owned_by_organization_id" =');
+    expect(rendered.sql).not.toContain('"owned_by_user_id"');
+    expect(rendered.sql).toContain('"platform" =');
+    expect(rendered.sql).toContain('"integration_status" =');
+    expect(rendered.sql).not.toContain('"id" =');
+    expect(rendered.params).toEqual(expect.arrayContaining([organizationId, 'gitlab', 'active']));
+  });
+
+  it('scopes webhook secret regeneration to the owner, platform, and active status', async () => {
+    await expect(regenerateWebhookSecret({ type: 'user', id: userId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'GitLab integration not found',
+    });
+
+    const rendered = lastWhereQuery();
+    expect(rendered.sql).toContain('"owned_by_user_id" =');
+    expect(rendered.sql).toContain('"platform" =');
+    expect(rendered.sql).toContain('"integration_status" =');
+    expect(rendered.sql).not.toContain('"id" =');
+    expect(rendered.params).toEqual(expect.arrayContaining([userId, 'gitlab', 'active']));
   });
 });

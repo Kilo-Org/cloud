@@ -10,6 +10,7 @@ import {
   CUSTOM_ROUTER_POOL_PINS_PATH,
   CustomRouterPoolPinsRequestSchema,
   CustomRouterPoolPinsResponseSchema,
+  isCustomRouterPoolPinsSkippedReasonAdoption,
   type CustomRouterPoolPinsRequest,
   type CustomRouterPoolPinsResponse,
 } from '@kilocode/auto-routing-contracts';
@@ -22,9 +23,15 @@ import {
   readPaidBenchmarkRequest,
   type PaidBenchmarkQuoteRow,
   type PaidBenchmarkRequestRow,
+  type PaidBillingOutboxRow,
 } from './paid-case-store';
 import { exactPairKey } from './db';
 import type { BenchmarkProfileRowStatus } from './db-schema';
+import {
+  isFinalizingProfileRow,
+  readyProfileSql,
+  resolveLiveBenchmarkRunIds,
+} from './profile-readiness';
 import { variantFromStorage } from './reasoning-effort';
 import {
   PaidBenchmarkPlanSchema,
@@ -33,18 +40,27 @@ import {
 } from './paid-benchmark-plan';
 import {
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
 const DELIVERY_TIMEOUT_MS = 10_000;
 
-export type PaidBillingEnv = WebInternalAuthEnv & {
-  BENCH_DB: D1Database;
-  KILO_WEB_API_BASE_URL: string;
-  INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
-};
+/**
+ * Independent requests drain concurrently so one slow cross-service delivery cannot stall the
+ * rest, while staying within the Worker's simultaneous outbound connection budget.
+ */
+const OUTBOX_DRAIN_CONCURRENCY = 5;
+
+export type PaidBillingEnv = Omit<WebInternalAuthEnv, 'STS'> &
+  StsBrokerEnv & {
+    STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
+    BENCH_DB: D1Database;
+    KILO_WEB_API_BASE_URL: string;
+    STS_ENVIRONMENT?: string;
+  };
 
 async function deliverPaidPoolPins(
   env: PaidBillingEnv,
@@ -52,19 +68,27 @@ async function deliverPaidPoolPins(
   fetchImpl: typeof fetch = fetch,
   ctx?: SecretsExecutionContext
 ): Promise<{ ok: true; response: CustomRouterPoolPinsResponse } | { ok: false; error: string }> {
-  // The internal secret unless `WEB_INTERNAL_AUTH=sts`, then a `web:auto-routing.pool-pins.write`
-  // STS token. Without one the intent stays pending for a later drain.
-  const credential = await webInternalCredential(env, STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE, {
-    header: 'x-internal-api-key',
-    secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
-  });
+  const url = new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL).href;
+  // Production and the local stack send a `web:auto-routing.pool-pins.write` STS token; any other
+  // development deployment sends the internal secret. Without one the intent stays pending.
+  const credential = await webInternalCredential(
+    webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
+    STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
+    {
+      header: 'x-internal-api-key',
+      secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
+    },
+    url,
+    { brokerProof: () => stsBrokerProof(env) }
+  );
   if (credential.kind === 'unavailable') {
     return { ok: false, error: `pool pins credential ${credential.reason}` };
   }
   let response: Response;
   try {
-    response = await fetchImpl(new URL(CUSTOM_ROUTER_POOL_PINS_PATH, env.KILO_WEB_API_BASE_URL), {
+    response = await fetchImpl(url, {
       method: 'POST',
+      redirect: 'manual',
       headers: { 'content-type': 'application/json', [credential.header]: credential.value },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
@@ -178,7 +202,13 @@ export async function publishPaidPoolPins(
   );
   // Neither shape can know whether the plan was pin-only, so neither reports a withdrawn claim.
   if (!quote) return { outcome: 'abandoned', reason: 'quote_missing', applied: 0, pinOnly: false };
-  const plan = PaidBenchmarkPlanSchema.safeParse(JSON.parse(quote.plan));
+  let parsedPlan: unknown;
+  try {
+    parsedPlan = JSON.parse(quote.plan);
+  } catch {
+    return { outcome: 'abandoned', reason: 'plan_invalid', applied: 0, pinOnly: false };
+  }
+  const plan = PaidBenchmarkPlanSchema.safeParse(parsedPlan);
   if (!plan.success)
     return { outcome: 'abandoned', reason: 'plan_invalid', applied: 0, pinOnly: false };
   // A pin-only plan measures nothing, so completing it claims the pool now serves the confirmed
@@ -187,11 +217,19 @@ export async function publishPaidPoolPins(
   const pinOnly = isPinOnlyPlan(plan.data);
   // A plan with no alias moves nothing, so this intent has no effect to lose.
   if (plan.data.aliases.length === 0) return { outcome: 'nothing' };
+  // Probe only the plan's deduplicated alias targets. Each target stops at its first completed
+  // row through the covering pair index, instead of scanning and deduplicating every completed
+  // case row in a wide request.
+  const targetModels = [...new Set(plan.data.aliases.map(alias => alias.target))];
   const usable = await env.BENCH_DB.prepare(
-    `SELECT DISTINCT model FROM paid_benchmark_request_cases
-    WHERE request_id = ? AND status IN ('done', 'reused')`
+    `SELECT target.value AS model FROM json_each(?) AS target
+    WHERE EXISTS (
+      SELECT 1 FROM paid_benchmark_request_cases AS request_case
+      WHERE request_case.request_id = ? AND request_case.model = target.value
+        AND request_case.status IN ('done', 'reused')
+    )`
   )
-    .bind(request.id)
+    .bind(JSON.stringify(targetModels), request.id)
     .all<{ model: string }>();
   const usableModels = new Set(usable.results.map(row => row.model));
   const aliases = plan.data.aliases.filter(alias => usableModels.has(alias.target));
@@ -218,11 +256,13 @@ export async function publishPaidPoolPins(
   // instead of a full-table expression scan.
   const statusByKey = new Map<
     string,
-    { status: BenchmarkProfileRowStatus; runId: string | null }
+    { status: BenchmarkProfileRowStatus; runId: string | null; serving: boolean }
   >();
   if (models.length > 0) {
     const rows = await env.BENCH_DB.prepare(
-      `SELECT model, variant, status, run_id FROM benchmark_profiles
+      `SELECT model, variant, status, run_id,
+        (${readyProfileSql('benchmark_profiles')}) AS serving
+      FROM benchmark_profiles
       WHERE router = ? AND engine_identity = ? AND repetitions = ?
         AND model IN (SELECT value FROM json_each(?))`
     )
@@ -237,44 +277,34 @@ export async function publishPaidPoolPins(
         variant: string;
         status: BenchmarkProfileRowStatus;
         run_id: string | null;
+        serving: number;
       }>();
     for (const row of rows.results)
       statusByKey.set(exactPairKey(row.model, variantFromStorage(row.variant)), {
         status: row.status,
         runId: row.run_id,
+        serving: Number(row.serving) === 1,
       });
   }
   // The registry row's own `status`/`run_id` cannot prove a run is still alive: a run that
   // died leaves its rows `running` (the orphan sweep only fails them after its own age guard),
   // and `run_id` may name a run that is already terminal. Waiting on that would hold this
-  // request's only effect pending forever, so liveness is read from `benchmark_runs` itself:
-  // a `running` profile counts as finalizing only while its exact run is still `running`.
-  const liveRunIds = new Set<string>();
-  const runIds = [
-    ...new Set(
-      [...statusByKey.values()].flatMap(row =>
-        row.status === 'running' && row.runId != null && row.runId !== '' ? [row.runId] : []
-      )
-    ),
-  ];
-  for (let offset = 0; offset < runIds.length; offset += 50) {
-    const live = await env.BENCH_DB.prepare(
-      `SELECT id FROM benchmark_runs WHERE status = 'running'
-        AND id IN (SELECT value FROM json_each(?))`
-    )
-      .bind(JSON.stringify(runIds.slice(offset, offset + 50)))
-      .all<{ id: string }>();
-    for (const row of live.results) liveRunIds.add(row.id);
-  }
+  // request's only effect pending forever, so liveness is resolved against `benchmark_runs`:
+  // a `running` profile counts as finalizing only while its exact run is still live.
+  const liveRunIds = await resolveLiveBenchmarkRunIds(
+    env.BENCH_DB,
+    [...statusByKey.values()].flatMap(row => (row.status === 'running' ? [row.runId] : []))
+  );
   const statusOf = (pair: { model: string; variant: string | null }) =>
     statusByKey.get(exactPairKey(pair.model, pair.variant));
-  const isReady = (pair: { model: string; variant: string | null }) => {
-    const row = statusOf(pair);
-    return row?.status === 'ready' && row.runId != null && row.runId !== '';
-  };
+  const isReady = (pair: { model: string; variant: string | null }) =>
+    statusOf(pair)?.serving === true;
   const isFinalizing = (pair: { model: string; variant: string | null }) => {
     const row = statusOf(pair);
-    return row?.status === 'running' && row.runId != null && liveRunIds.has(row.runId);
+    return (
+      row !== undefined &&
+      isFinalizingProfileRow({ status: row.status, run_id: row.runId }, liveRunIds)
+    );
   };
   // Three states per confirmed alias. `ready` pins now. `finalizing` is a row a live run owns,
   // so it must resolve and the next drain sees which way. `withdrawn` cannot become pinnable
@@ -319,7 +349,7 @@ export async function publishPaidPoolPins(
   // `unchanged` (already pinned by this request) and `superseded` (a newer confirmation won)
   // are adoptions, not refusals. Anything else means this confirmed alias will never pin.
   const refused = delivery.response.skipped.find(
-    skipped => skipped.reason !== 'unchanged' && skipped.reason !== 'superseded'
+    skipped => !isCustomRouterPoolPinsSkippedReasonAdoption(skipped.reason)
   );
   if (refused !== undefined)
     return { outcome: 'abandoned', reason: `pin_not_adopted:${refused.reason}`, applied, pinOnly };
@@ -360,13 +390,10 @@ export async function publishPaidPoolPins(
  * estimate is an explicit owner action — so `abandoned` is terminal.
  *
  * A pin-only request's completion claims the pool now serves the confirmed target, so that
- * claim is withdrawn in the *same* batch. Two separate writes would leave a terminal
- * `abandoned` intent beside a `completed` request if the process died between them, and no
- * later drain could repair it: the intent is already terminal, so the false success would
- * stand forever. The request statement runs first and is guarded on the intent still being
- * pending for that exact request, so it can only fire for the delivery that is closing it;
- * the outbox statement then fires unconditionally on the same pending row. Either both commit
- * or neither does, and a crash before the batch leaves the intent pending for the next drain.
+ * claim is withdrawn in the *same* batch. The request statement runs first, guarded on the
+ * intent still pending for that exact request, and the outbox statement only updates a
+ * still-pending row — neither can rewrite a concurrently closed delivery. Either both commit
+ * or neither does; a crash before the batch leaves the intent pending for the next drain.
  */
 async function closeAbandonedOutboxIntent(
   db: D1Database,
@@ -421,15 +448,23 @@ export async function drainPaidBillingOutbox(
   const db = env.BENCH_DB;
   const fetchImpl = options.fetchImpl ?? fetch;
   const rows = await claimPaidBillingOutbox(db, { limit: options.limit ?? 25, now: options.now });
-  const requests = new Map<string, PaidBenchmarkRequestRow | null>();
   const summary: PaidBillingDrain = { delivered: 0, retried: 0, abandoned: 0, pinned: 0 };
+
+  // Rows sharing a request stay in claimed order so a later effect never overtakes an earlier
+  // one; rows for different requests are independent and drain concurrently.
+  const groups = new Map<string, PaidBillingOutboxRow[]>();
   for (const row of rows) {
     if (options.requestId !== undefined && row.request_id !== options.requestId) continue;
-    let request = requests.get(row.request_id);
-    if (request === undefined) {
-      request = await readPaidBenchmarkRequest(db, row.request_id);
-      requests.set(row.request_id, request);
-    }
+    const group = groups.get(row.request_id);
+    if (group) group.push(row);
+    else groups.set(row.request_id, [row]);
+  }
+  const requestGroups = [...groups.values()];
+
+  const processRow = async (
+    row: PaidBillingOutboxRow,
+    request: PaidBenchmarkRequestRow | null
+  ): Promise<void> => {
     if (!request) {
       // No request means no confirmation to replay and no alias list to rebuild: the intent
       // can never be adopted, so it closes here instead of retrying forever.
@@ -441,13 +476,13 @@ export async function drainPaidBillingOutbox(
         now: options.now,
       });
       summary.abandoned += 1;
-      continue;
+      return;
     }
     const publication = await publishPaidPoolPins(env, request, fetchImpl, options.ctx);
     if (publication.outcome === 'nothing') {
       await markPaidBillingOutboxDelivered(db, { ids: [row.id], now: options.now });
       summary.delivered += 1;
-      continue;
+      return;
     }
     if (publication.applied > 0) summary.pinned += 1;
     switch (publication.outcome) {
@@ -496,6 +531,38 @@ export async function drainPaidBillingOutbox(
         break;
       }
     }
-  }
+  };
+
+  const processRequestGroup = async (group: PaidBillingOutboxRow[]): Promise<void> => {
+    const first = group[0];
+    if (!first) return;
+    const request = await readPaidBenchmarkRequest(db, first.request_id);
+    for (const row of group) await processRow(row, request);
+  };
+
+  let next = 0;
+  let failed = false;
+  let firstError: unknown;
+  const workerCount = Math.min(OUTBOX_DRAIN_CONCURRENCY, requestGroups.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      // Stop claiming new groups after a failure, but let every in-flight group settle before
+      // surfacing the error so no work is left running detached from the drain.
+      while (!failed && next < requestGroups.length) {
+        const group = requestGroups[next++];
+        if (!group) continue;
+        try {
+          await processRequestGroup(group);
+        } catch (error) {
+          if (!failed) {
+            failed = true;
+            firstError = error;
+          }
+          return;
+        }
+      }
+    })
+  );
+  if (failed) throw firstError;
   return summary;
 }

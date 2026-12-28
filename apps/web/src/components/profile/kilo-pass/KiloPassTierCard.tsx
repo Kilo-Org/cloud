@@ -13,11 +13,12 @@ import {
   formatPercent,
   getBaseCreditsLabel,
   getMonthlyBonusPreview,
-  getTierName,
   getYearlyMonthlyBonusLabel,
 } from './utils';
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 import { CreditExpiryNotice } from '@/components/payment/CreditExpiryNotice';
 
 export function KiloPassTierCard(props: {
@@ -72,10 +73,10 @@ export function KiloPassTierCard(props: {
 
       <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="text-sm font-semibold">{getTierName(tier)}</div>
+          <div className="text-sm font-semibold">{getKiloPassTierDisplayName(tier)}</div>
         </div>
         <div className="text-muted-foreground mt-0.5 text-xs">
-          {cadence === KiloPassCadence.Monthly ? 'Monthly' : 'Yearly'}
+          {formatKiloPassCadenceLabel(cadence)}
         </div>
       </div>
 

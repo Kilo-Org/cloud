@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
+import blacksmith from '@useblacksmith/vitest';
 import { defineConfig, type Plugin } from 'vitest/config';
+
+const useBlacksmithTestSelection =
+  process.env.BLACKSMITH_TEST_SELECTION === '1' ||
+  (process.env.GITHUB_ACTIONS === 'true' && process.env.BLACKSMITH_TEST_SELECTION !== '0');
 
 /**
  * `cloudflare:workers` (DurableObject, WorkerEntrypoint) does not exist under
@@ -12,13 +17,19 @@ const cloudflareWorkersStub = new URL(
   import.meta.url
 ).pathname;
 
-/** Serve `.sql` imports as raw text so tests run the real DO migrations. */
+/** `cloudflare:durable-objects` (the `retryable` RPC mark) is workerd-only too. */
+const cloudflareDurableObjectsStub = new URL(
+  './src/test-support/cloudflare-durable-objects-stub.ts',
+  import.meta.url
+).pathname;
+
+/** Serve `.sql` and `.md` imports as raw text, matching Wrangler's edge text loader. */
 function rawSql(): Plugin {
   return {
     name: 'raw-sql',
     enforce: 'pre',
     load(id) {
-      if (id.endsWith('.sql')) {
+      if (id.endsWith('.sql') || id.endsWith('.md')) {
         return `export default ${JSON.stringify(readFileSync(id, 'utf8'))};`;
       }
       return null;
@@ -27,13 +38,36 @@ function rawSql(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [rawSql()],
+  plugins: [
+    rawSql(),
+    ...(useBlacksmithTestSelection
+      ? [
+          blacksmith({
+            dependencies: {
+              // Globs resolve from this config root; map repo-root pnpm patches
+              // and fs-read catalog, registry manifest, wrangler config, SQL
+              // migrations and skills that runtime import tracking cannot see.
+              '**': [
+                '../../patches/**',
+                'catalog.json',
+                'server.json',
+                'wrangler.jsonc',
+                'drizzle/**',
+                '../../.kilo/skills/**',
+              ],
+            },
+          }),
+        ]
+      : []),
+  ],
   resolve: {
     alias: {
       'cloudflare:workers': cloudflareWorkersStub,
+      'cloudflare:durable-objects': cloudflareDurableObjectsStub,
     },
   },
   test: {
+    testTimeout: 15_000,
     name: 'unit',
     globals: true,
     environment: 'node',

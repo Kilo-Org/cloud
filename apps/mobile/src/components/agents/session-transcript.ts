@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Condensing, cache boundaries, and carried-key identity share one transcript builder. */
 import { isNoOpCompletedPreparationAttempt } from '@kilocode/cloud-agent-sdk/preparation-attempts';
 import {
   type MessageDeliveryState,
@@ -9,7 +10,14 @@ import {
 
 import { isSameLocalDay, isValidTranscriptTime } from './message-time-label';
 import { messageRendersContent, partRendersContent } from './message-visibility';
-import { memoizedMessageItem, memoizedPreparationItem } from './session-transcript-memo';
+import {
+  memoizedMessageFragment,
+  memoizedMessageItem,
+  memoizedPreparationItem,
+  memoizedToolRunItem,
+  memoizedToolRunItemWithId,
+  memoizedVisibleParts,
+} from './session-transcript-memo';
 import {
   type SessionTranscriptItem,
   type SessionTranscriptTimeMarker,
@@ -65,20 +73,30 @@ export function getSessionTranscriptItemKey(item: SessionTranscriptItem): string
  */
 export function collectTranscriptItemKeysByPart(
   items: readonly SessionTranscriptItem[]
-): Map<string, string> {
-  const keysByPart = new Map<string, string>();
-  for (const item of items) {
-    if (item.type !== 'preparation') {
-      const key = getSessionTranscriptItemKey(item);
-      const parts =
-        item.type === 'tool-run'
-          ? item.parts
-          : (item.parts ?? item.message.parts).filter(part => partRendersContent(part));
-      for (const part of parts) {
-        keysByPart.set(part.id, key);
-      }
+): TranscriptItemKeysByPart {
+  const cached = collectedPartKeysByOutput.get(items);
+  if (cached !== undefined) {
+    condensedOutputDescriptors.delete(items);
+    return cached;
+  }
+  const descriptor = condensedOutputDescriptors.get(items);
+  if (descriptor?.prefixSource !== undefined && descriptor.prefixCount > 0) {
+    const prefixMap = collectedPartKeysByOutput.get(descriptor.prefixSource);
+    if (prefixMap !== undefined) {
+      const keysByPart = collectFromCondensedPrefix({
+        items,
+        prefixSource: descriptor.prefixSource,
+        prefixCount: descriptor.prefixCount,
+        prefixMap,
+      });
+      collectedPartKeysByOutput.set(items, keysByPart);
+      condensedOutputDescriptors.delete(items);
+      return keysByPart;
     }
   }
+  const keysByPart = collectAllPartKeys(items, descriptor !== undefined);
+  collectedPartKeysByOutput.set(items, keysByPart);
+  condensedOutputDescriptors.delete(items);
   return keysByPart;
 }
 
@@ -238,6 +256,455 @@ export function mergeSessionTranscript(
   return items;
 }
 
+type CondenseCheckpoint = {
+  /** Number of input items consumed at a state boundary independent of the suffix. */
+  inputCount: number;
+  /** Number of condensed output items emitted by those input items. */
+  outputCount: number;
+};
+
+type CondenseCacheEntry = {
+  inputItems: readonly SessionTranscriptItem[];
+  baseOutput: readonly SessionTranscriptItem[];
+  checkpoints: readonly CondenseCheckpoint[];
+  /** The array returned to the caller last time, for carried-map provenance. */
+  lastOutput: SessionTranscriptItem[] | undefined;
+  /** Whether lastOutput matches baseOutput across the cached prefix. */
+  lastOutputMatchesBase: boolean;
+  expiresAt: number;
+};
+
+const CONDENSE_CACHE_MAX_ENTRIES = 8;
+/** TTL for a cached prefix; streaming deltas arrive well inside this window. */
+export const CONDENSE_TRANSCRIPT_CACHE_TTL_MS = 30_000;
+
+const condenseCache = new Map<number, CondenseCacheEntry>();
+let nextCondenseCacheId = 1;
+const transcriptKeysMapSource = new WeakMap<
+  TranscriptItemKeysByPart,
+  readonly SessionTranscriptItem[]
+>();
+const collectedPartKeysByOutput = new WeakMap<
+  readonly SessionTranscriptItem[],
+  TranscriptItemKeysByPart
+>();
+type CondensedOutputDescriptor = {
+  prefixSource: readonly SessionTranscriptItem[] | undefined;
+  prefixCount: number;
+};
+const condensedOutputDescriptors = new WeakMap<
+  readonly SessionTranscriptItem[],
+  CondensedOutputDescriptor
+>();
+const itemVisiblePartIdsMemo = new WeakMap<SessionTranscriptItem, readonly string[]>();
+const PART_KEYS_OVERLAY_MAX_DEPTH = 8;
+
+class PartKeysOverlayMap implements ReadonlyMap<string, string> {
+  readonly depth: number;
+  readonly size: number;
+  private readonly base: TranscriptItemKeysByPart;
+  private readonly overrides: ReadonlyMap<string, string | undefined>;
+
+  constructor({
+    base,
+    overrides,
+    size,
+    depth,
+  }: {
+    base: TranscriptItemKeysByPart;
+    overrides: ReadonlyMap<string, string | undefined>;
+    size: number;
+    depth: number;
+  }) {
+    this.base = base;
+    this.overrides = overrides;
+    this.size = size;
+    this.depth = depth;
+  }
+
+  get(key: string): string | undefined {
+    if (this.overrides.has(key)) {
+      return this.overrides.get(key);
+    }
+    return this.base.get(key);
+  }
+
+  has(key: string): boolean {
+    if (this.overrides.has(key)) {
+      return this.overrides.get(key) !== undefined;
+    }
+    return this.base.has(key);
+  }
+
+  forEach(
+    callbackfn: (value: string, key: string, map: ReadonlyMap<string, string>) => void,
+    thisArg?: unknown
+  ): void {
+    for (const [key, value] of this.iterEntries()) {
+      callbackfn.call(thisArg, value, key, this);
+    }
+  }
+
+  /** Replays the overlay chain in iteration order onto a mutable map. */
+  applyEntriesTo(target: Map<string, string>): void {
+    if (this.base instanceof PartKeysOverlayMap) {
+      this.base.applyEntriesTo(target);
+    } else {
+      for (const [key, value] of this.base) {
+        target.set(key, value);
+      }
+    }
+    for (const [key, value] of this.overrides) {
+      if (value === undefined) {
+        target.delete(key);
+      } else {
+        target.set(key, value);
+      }
+    }
+  }
+
+  private *iterBaseEntries(): Generator<[string, string]> {
+    yield* this.base instanceof PartKeysOverlayMap ? this.base.iterEntries() : this.base;
+  }
+
+  private *iterEntries(): Generator<[string, string]> {
+    for (const [key, value] of this.iterBaseEntries()) {
+      if (!this.overrides.has(key)) {
+        yield [key, value];
+      } else {
+        const overridden = this.overrides.get(key);
+        if (overridden !== undefined) {
+          yield [key, overridden];
+        }
+      }
+    }
+    for (const [key, value] of this.overrides) {
+      if (value !== undefined && !this.base.has(key)) {
+        yield [key, value];
+      }
+    }
+  }
+
+  private *iterKeys(): Generator<string> {
+    for (const [key] of this.iterEntries()) {
+      yield key;
+    }
+  }
+
+  private *iterValues(): Generator<string> {
+    for (const [, value] of this.iterEntries()) {
+      yield value;
+    }
+  }
+
+  entries(): MapIterator<[string, string]> {
+    return this.iterEntries();
+  }
+
+  keys(): MapIterator<string> {
+    return this.iterKeys();
+  }
+
+  values(): MapIterator<string> {
+    return this.iterValues();
+  }
+
+  [Symbol.iterator](): MapIterator<[string, string]> {
+    return this.entries();
+  }
+}
+
+function renderedPartsForItem(
+  item: SessionTranscriptItem,
+  trustCondensedSplitParts: boolean
+): readonly Part[] {
+  if (item.type === 'preparation') {
+    return [];
+  }
+  if (item.type === 'tool-run') {
+    return item.parts;
+  }
+  if (trustCondensedSplitParts && item.parts !== undefined) {
+    return item.parts;
+  }
+  return memoizedVisibleParts(item.parts ?? item.message.parts);
+}
+
+function collectAllPartKeys(
+  items: readonly SessionTranscriptItem[],
+  trustCondensedSplitParts: boolean
+): TranscriptItemKeysByPart {
+  const keysByPart = new Map<string, string>();
+  for (const item of items) {
+    if (item.type !== 'preparation') {
+      const key = getSessionTranscriptItemKey(item);
+      const partIds: string[] = [];
+      for (const part of renderedPartsForItem(item, trustCondensedSplitParts)) {
+        partIds.push(part.id);
+        keysByPart.set(part.id, key);
+      }
+      itemVisiblePartIdsMemo.set(item, partIds);
+    }
+  }
+  transcriptKeysMapSource.set(keysByPart, items);
+  return keysByPart;
+}
+
+function partIdsForCondensedItem(item: SessionTranscriptItem): readonly string[] {
+  const cached = itemVisiblePartIdsMemo.get(item);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const partIds = renderedPartsForItem(item, true).map(part => part.id);
+  itemVisiblePartIdsMemo.set(item, partIds);
+  return partIds;
+}
+
+function collectFromCondensedPrefix({
+  items,
+  prefixSource,
+  prefixCount,
+  prefixMap,
+}: {
+  items: readonly SessionTranscriptItem[];
+  prefixSource: readonly SessionTranscriptItem[];
+  prefixCount: number;
+  prefixMap: TranscriptItemKeysByPart;
+}): TranscriptItemKeysByPart {
+  const overrides = new Map<string, string | undefined>();
+  for (let index = prefixCount; index < prefixSource.length; index += 1) {
+    const oldItem = prefixSource[index];
+    if (oldItem !== undefined && oldItem.type !== 'preparation') {
+      for (const partId of partIdsForCondensedItem(oldItem)) {
+        overrides.set(partId, undefined);
+      }
+    }
+  }
+  for (let index = prefixCount; index < items.length; index += 1) {
+    const item = items[index];
+    if (item !== undefined && item.type !== 'preparation') {
+      const key = getSessionTranscriptItemKey(item);
+      const partIds: string[] = [];
+      for (const part of renderedPartsForItem(item, true)) {
+        partIds.push(part.id);
+        overrides.set(part.id, key);
+      }
+      itemVisiblePartIdsMemo.set(item, partIds);
+    }
+  }
+  let size = prefixMap.size;
+  for (const [partId, key] of overrides) {
+    const had = prefixMap.has(partId);
+    if (key === undefined) {
+      if (had) {
+        size -= 1;
+      }
+    } else if (!had) {
+      size += 1;
+    }
+  }
+  const baseDepth = prefixMap instanceof PartKeysOverlayMap ? prefixMap.depth : 0;
+  const keysByPart =
+    baseDepth >= PART_KEYS_OVERLAY_MAX_DEPTH
+      ? flattenPartKeys(prefixMap, overrides)
+      : new PartKeysOverlayMap({
+          base: prefixMap,
+          overrides,
+          size,
+          depth: baseDepth + 1,
+        });
+  transcriptKeysMapSource.set(keysByPart, items);
+  return keysByPart;
+}
+
+function flattenPartKeys(
+  prefixMap: TranscriptItemKeysByPart,
+  overrides: ReadonlyMap<string, string | undefined>
+): TranscriptItemKeysByPart {
+  const flat = new Map<string, string>();
+  if (prefixMap instanceof PartKeysOverlayMap) {
+    prefixMap.applyEntriesTo(flat);
+  } else {
+    for (const [partId, key] of prefixMap) {
+      flat.set(partId, key);
+    }
+  }
+  for (const [partId, key] of overrides) {
+    if (key === undefined) {
+      flat.delete(partId);
+    } else {
+      flat.set(partId, key);
+    }
+  }
+  return flat;
+}
+
+/** Drop every cached transcript prefix. */
+export function clearCondenseTranscriptCache(): void {
+  condenseCache.clear();
+}
+
+function applyCarriedRunIds({
+  baseCondensed,
+  carriedKeysByPart,
+  prefixOutput,
+  prefixCount,
+}: {
+  baseCondensed: readonly SessionTranscriptItem[];
+  carriedKeysByPart: TranscriptItemKeysByPart;
+  prefixOutput: readonly SessionTranscriptItem[] | undefined;
+  prefixCount: number;
+}) {
+  const result = [...baseCondensed];
+  let firstChangedIndex = Number.POSITIVE_INFINITY;
+  const markChanged = (index: number) => {
+    if (index < firstChangedIndex) {
+      firstChangedIndex = index;
+    }
+  };
+  if (prefixOutput !== undefined) {
+    for (let index = 0; index < prefixCount; index += 1) {
+      const adopted = prefixOutput[index];
+      if (adopted !== undefined && adopted !== result[index]) {
+        result[index] = adopted;
+        markChanged(index);
+      }
+    }
+  }
+  // Reserve every current row's key before reusing old ones. A run can carry a
+  // later message's id (or another run's fallback key) after a prepend, then
+  // split away from that row on the next build.
+  const reservedKeys = new Set(baseCondensed.map(item => getSessionTranscriptItemKey(item)));
+  const emittedKeys = new Set<string>();
+  if (prefixOutput !== undefined) {
+    for (let index = 0; index < prefixCount; index += 1) {
+      const item = prefixOutput[index];
+      if (item?.type === 'tool-run') {
+        emittedKeys.add(item.id);
+      }
+    }
+  }
+  for (let index = prefixCount; index < result.length; index += 1) {
+    const item = result[index];
+    if (item?.type === 'tool-run') {
+      const carriedKey = item.parts
+        .map(part => carriedKeysByPart.get(part.id))
+        .find(
+          key =>
+            key !== undefined &&
+            !emittedKeys.has(key) &&
+            (!reservedKeys.has(key) || key === item.id)
+        );
+      const id = carriedKey ?? item.id;
+      emittedKeys.add(id);
+      if (id !== item.id) {
+        result[index] = memoizedToolRunItemWithId(item, id);
+        markChanged(index);
+      }
+    }
+  }
+  return { result, firstChangedIndex };
+}
+
+function commonPrefixLength(
+  left: readonly SessionTranscriptItem[],
+  right: readonly SessionTranscriptItem[],
+  limit: number
+): number {
+  let common = 0;
+  while (common < limit && left[common] === right[common]) {
+    common += 1;
+  }
+  return common;
+}
+
+function findReusableCheckpoint(
+  checkpoints: readonly CondenseCheckpoint[],
+  common: number
+): CondenseCheckpoint | undefined {
+  for (let index = checkpoints.length - 1; index >= 0; index -= 1) {
+    const checkpoint = checkpoints[index];
+    if (checkpoint !== undefined && checkpoint.inputCount <= common) {
+      return checkpoint;
+    }
+  }
+  return undefined;
+}
+
+type CondenseCacheMatch = {
+  matchedId: number | undefined;
+  matched: CondenseCacheEntry | undefined;
+  reuseInputCount: number;
+  reuseOutputCount: number;
+};
+
+function findCondenseCacheMatch(items: readonly SessionTranscriptItem[]): CondenseCacheMatch {
+  let matchedId: number | undefined = undefined;
+  let matched: CondenseCacheEntry | undefined = undefined;
+  let reuseInputCount = 0;
+  let reuseOutputCount = 0;
+  for (const [id, entry] of condenseCache) {
+    const maxInput = entry.checkpoints.at(-1)?.inputCount ?? 0;
+    if (maxInput > 0) {
+      const limit = Math.min(items.length, maxInput);
+      const common = commonPrefixLength(items, entry.inputItems, limit);
+      const checkpoint = findReusableCheckpoint(entry.checkpoints, common);
+      if (checkpoint !== undefined && checkpoint.inputCount > reuseInputCount) {
+        matchedId = id;
+        matched = entry;
+        reuseInputCount = checkpoint.inputCount;
+        reuseOutputCount = checkpoint.outputCount;
+      }
+    }
+  }
+  return { matchedId, matched, reuseInputCount, reuseOutputCount };
+}
+
+function prefixOutputForCarriedKeys({
+  baseCondensed,
+  carriedKeysByPart,
+  matched,
+  reuseOutputCount,
+}: {
+  baseCondensed: readonly SessionTranscriptItem[];
+  carriedKeysByPart: TranscriptItemKeysByPart;
+  matched: CondenseCacheEntry | undefined;
+  reuseOutputCount: number;
+}): readonly SessionTranscriptItem[] | undefined {
+  const priorOutput = matched?.lastOutput;
+  if (
+    matched === undefined ||
+    reuseOutputCount === 0 ||
+    priorOutput === undefined ||
+    transcriptKeysMapSource.get(carriedKeysByPart) !== priorOutput
+  ) {
+    return undefined;
+  }
+  const suffixKeys = new Set<string>();
+  for (let index = reuseOutputCount; index < baseCondensed.length; index += 1) {
+    const suffixItem = baseCondensed[index];
+    if (suffixItem !== undefined) {
+      suffixKeys.add(getSessionTranscriptItemKey(suffixItem));
+    }
+  }
+  for (let index = 0; index < reuseOutputCount; index += 1) {
+    const baseItem = baseCondensed[index];
+    const priorItem = priorOutput[index];
+    if (baseItem === undefined || priorItem === undefined || baseItem.type !== priorItem.type) {
+      return undefined;
+    }
+    if (
+      baseItem.type === 'tool-run' &&
+      priorItem.type === 'tool-run' &&
+      priorItem.id !== baseItem.id &&
+      suffixKeys.has(priorItem.id)
+    ) {
+      return undefined;
+    }
+  }
+  return priorOutput;
+}
+
 /**
  * Merges consecutive condensable tool parts across the ordered visible part
  * stream into one `tool-run` item. Walking parts rather than whole messages means
@@ -271,7 +738,32 @@ export function condenseTranscriptToolRuns(
   items: readonly SessionTranscriptItem[],
   carriedKeysByPart?: TranscriptItemKeysByPart
 ): SessionTranscriptItem[] {
-  const condensed: SessionTranscriptItem[] = [];
+  const now = Date.now();
+  for (const [id, entry] of condenseCache) {
+    if (now >= entry.expiresAt) {
+      condenseCache.delete(id);
+    }
+  }
+
+  // Find the longest cached prefix matching this input by item identity. Cached
+  // entries are keyed by a state boundary where no run or fragment is open, so
+  // the suffix can be condensed independently and concatenated.
+  const { matchedId, matched, reuseInputCount, reuseOutputCount } = findCondenseCacheMatch(items);
+  if (matchedId !== undefined) {
+    condenseCache.delete(matchedId);
+  }
+
+  const condensed: SessionTranscriptItem[] =
+    matched === undefined ? [] : matched.baseOutput.slice(0, reuseOutputCount);
+  const checkpoints: CondenseCheckpoint[] =
+    matched === undefined
+      ? []
+      : matched.checkpoints.filter(checkpoint => checkpoint.inputCount <= reuseInputCount);
+
+  const sourceItemsByMessage = new WeakMap<
+    StoredMessage,
+    Extract<SessionTranscriptItem, { type: 'message' }>
+  >();
 
   const emit = (item: SessionTranscriptItem) => {
     condensed.push(item);
@@ -311,18 +803,15 @@ export function condenseTranscriptToolRuns(
     if (parts.length === 0) {
       return;
     }
-    // A fragment holding every visible part is the unchanged message: emit it
-    // without `parts` so its item key and render path stay identical.
-    if (parts.length === visibleCount) {
-      emit({ type: 'message', message, ...(marker ? { timeMarker: marker } : {}) });
-    } else {
-      emit({
-        type: 'message',
+    emit(
+      memoizedMessageFragment({
         message,
         parts,
-        ...(marker ? { timeMarker: marker } : {}),
-      });
-    }
+        visibleCount,
+        marker,
+        sourceItem: sourceItemsByMessage.get(message),
+      })
+    );
   };
 
   const appendPlain = (message: StoredMessage, part: Part, visibleCount: number) => {
@@ -349,13 +838,13 @@ export function condenseTranscriptToolRuns(
     if (run.length >= 2) {
       flushFragment();
       const first = run[0];
-      emit({
-        type: 'tool-run',
-        id: `tool-run:${first?.part.id ?? ''}`,
-        messageId: first?.message.info.id ?? '',
-        parts: run.map(entry => entry.part),
-        ...(runMarker ? { timeMarker: runMarker } : {}),
-      });
+      emit(
+        memoizedToolRunItem(
+          first?.message.info.id ?? '',
+          run.map(entry => entry.part),
+          runMarker
+        )
+      );
     } else {
       const only = run[0];
       if (only) {
@@ -376,8 +865,9 @@ export function condenseTranscriptToolRuns(
 
   const appendVisibleParts = (item: Extract<SessionTranscriptItem, { type: 'message' }>) => {
     const { message } = item;
+    sourceItemsByMessage.set(message, item);
     pendingMarker = item.timeMarker;
-    const visible = message.parts.filter(part => partRendersContent(part));
+    const visible = memoizedVisibleParts(message.parts);
     if (visible.length === 0) {
       const marker = pendingMarker;
       pendingMarker = undefined;
@@ -402,52 +892,99 @@ export function condenseTranscriptToolRuns(
     }
   };
 
-  for (const item of items) {
-    if (
-      item.type === 'message' &&
-      item.message.info.role === 'assistant' &&
-      !item.message.info.error
-    ) {
-      // A marker opens a burst, so it ends the previous run before its own
-      // message can join one — the split the standalone marker item forced.
-      if (item.timeMarker) {
+  const isAtBoundary = () => run.length === 0 && fragment === null;
+
+  for (let index = reuseInputCount; index < items.length; index += 1) {
+    const item = items[index];
+    if (item !== undefined) {
+      if (
+        item.type === 'message' &&
+        item.message.info.role === 'assistant' &&
+        !item.message.info.error
+      ) {
+        // A marker opens a burst, so it ends the previous run before its own
+        // message can join one — the split the standalone marker item forced.
+        if (item.timeMarker) {
+          flushRun();
+          flushFragment();
+        }
+        appendVisibleParts(item);
+        // With no open run a plain stretch belongs only to its own message, so
+        // flushing it now yields the same output and makes this a safe boundary
+        // the next streaming delta can reuse.
+        if (run.length === 0 && !isAtBoundary()) {
+          flushFragment();
+        }
+      } else {
         flushRun();
         flushFragment();
+        emit(item);
       }
-      appendVisibleParts(item);
-    } else {
-      flushRun();
-      flushFragment();
-      emit(item);
+      if (isAtBoundary()) {
+        checkpoints.push({ inputCount: index + 1, outputCount: condensed.length });
+      }
     }
   }
   flushRun();
   flushFragment();
-  if (!carriedKeysByPart) {
-    return condensed;
+  const baseCondensed = condensed;
+  let result = baseCondensed;
+  let firstChangedIndex = Number.POSITIVE_INFINITY;
+  let prefixOutput: readonly SessionTranscriptItem[] | undefined = undefined;
+
+  if (carriedKeysByPart) {
+    prefixOutput = prefixOutputForCarriedKeys({
+      baseCondensed,
+      carriedKeysByPart,
+      matched,
+      reuseOutputCount,
+    });
+    const applied = applyCarriedRunIds({
+      baseCondensed,
+      carriedKeysByPart,
+      prefixOutput,
+      prefixCount: prefixOutput === undefined ? 0 : reuseOutputCount,
+    });
+    result = applied.result;
+    firstChangedIndex = applied.firstChangedIndex;
   }
 
-  // Reserve every current row's key before reusing old ones. A run can carry a
-  // later message's id (or another run's fallback key) after a prepend, then
-  // split away from that row on the next build.
-  const reservedKeys = new Set(condensed.map(item => getSessionTranscriptItemKey(item)));
-  const emittedKeys = new Set<string>();
-  for (const [index, item] of condensed.entries()) {
-    if (item.type === 'tool-run') {
-      const carriedKey = item.parts
-        .map(part => carriedKeysByPart.get(part.id))
-        .find(
-          key =>
-            key !== undefined &&
-            !emittedKeys.has(key) &&
-            (!reservedKeys.has(key) || key === item.id)
-        );
-      const id = carriedKey ?? item.id;
-      emittedKeys.add(id);
-      if (id !== item.id) {
-        condensed[index] = { ...item, id };
+  let prefixSource: readonly SessionTranscriptItem[] | undefined = undefined;
+  if (reuseOutputCount > 0) {
+    if (carriedKeysByPart) {
+      if (prefixOutput !== undefined) {
+        prefixSource = prefixOutput;
       }
+    } else if (matched?.lastOutputMatchesBase) {
+      prefixSource = matched.lastOutput;
     }
   }
-  return condensed;
+  condensedOutputDescriptors.set(result, {
+    prefixSource,
+    prefixCount: prefixSource === undefined ? 0 : reuseOutputCount,
+  });
+
+  const lastCheckpoint = checkpoints.at(-1);
+  if (lastCheckpoint !== undefined && lastCheckpoint.inputCount > 0) {
+    const outputCount = lastCheckpoint.outputCount;
+    const entry: CondenseCacheEntry = {
+      inputItems: items.slice(0, lastCheckpoint.inputCount),
+      baseOutput: baseCondensed.slice(0, outputCount),
+      checkpoints,
+      lastOutput: result,
+      lastOutputMatchesBase: firstChangedIndex >= outputCount,
+      expiresAt: now + CONDENSE_TRANSCRIPT_CACHE_TTL_MS,
+    };
+    const id = nextCondenseCacheId;
+    nextCondenseCacheId += 1;
+    condenseCache.set(id, entry);
+    while (condenseCache.size > CONDENSE_CACHE_MAX_ENTRIES) {
+      const oldest = condenseCache.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      condenseCache.delete(oldest);
+    }
+  }
+  return result;
 }

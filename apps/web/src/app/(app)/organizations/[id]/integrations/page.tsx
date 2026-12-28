@@ -1,11 +1,12 @@
 import { Suspense } from 'react';
 import { IntegrationsPageClient } from './IntegrationsPageClient';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
+import { PrefetchedIntegrations } from '@/components/integrations/PrefetchedIntegrations';
 import { SetPageTitle } from '@/components/SetPageTitle';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 
 export default async function IntegrationsPage({ params }: { params: Promise<{ id: string }> }) {
-  await getUserFromAuthOrRedirect('/users/sign_in');
+  const { auth } = await getServerComponentUserOrRedirect('/users/sign_in');
 
   return (
     <OrganizationByPageLayout
@@ -17,8 +18,10 @@ export default async function IntegrationsPage({ params }: { params: Promise<{ i
             Connect and manage platform integrations for {organization.name}
           </p>
 
-          <Suspense fallback={<div>Loading...</div>}>
-            <IntegrationsPageClient organizationId={organization.id} />
+          <Suspense>
+            <PrefetchedIntegrations organizationId={organization.id} resolvedAuth={auth}>
+              <IntegrationsPageClient organizationId={organization.id} />
+            </PrefetchedIntegrations>
           </Suspense>
         </>
       )}

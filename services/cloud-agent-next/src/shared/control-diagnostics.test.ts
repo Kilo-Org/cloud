@@ -1,16 +1,141 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   controlLogBatchSchema,
+  controlLogIdentitySchema,
   controlUploadFailureStartsEpisode,
   createControlDiagnosticProjector,
   createControlDiagnosticRecord,
   diagnosticDetail,
   isAgentBoardStartupDiagnostic,
   isProjectableControlDiagnostic,
+  isQuietDrainInventoryDiagnostic,
+  isTerminalControlDiagnostic,
   nativeConnectionPhases,
+  quietDrainInventoryStatuses,
+  terminalExecutionPhases,
+  workloadFailures,
+  workloadLimitSources,
+  workloadPhases,
 } from './control-diagnostics.js';
 
 describe('control diagnostic schema compatibility', () => {
+  it('accepts every canonical workload phase and failure and rejects unknown values', () => {
+    for (const workloadPhase of workloadPhases) {
+      expect(
+        createControlDiagnosticRecord('control.workload', { phase: 'started', workloadPhase }, 1)
+      ).toBeDefined();
+    }
+    for (const workloadFailure of workloadFailures) {
+      expect(
+        createControlDiagnosticRecord(
+          'control.workload',
+          { phase: 'failed', workloadPhase: 'failed', workloadFailure },
+          1
+        )
+      ).toBeDefined();
+    }
+    expect(
+      createControlDiagnosticRecord(
+        'control.workload',
+        { phase: 'started', workloadPhase: 'unknown' },
+        1
+      )
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord(
+        'control.workload',
+        { phase: 'failed', workloadPhase: 'failed', workloadFailure: 'unknown' },
+        1
+      )
+    ).toBeUndefined();
+  });
+
+  it('accepts every canonical workload limit source and rejects unknown values', () => {
+    for (const workloadLimitSource of workloadLimitSources) {
+      expect(
+        createControlDiagnosticRecord(
+          'control.workload',
+          { phase: 'started', workloadPhase: 'applied', workloadLimitSource },
+          1
+        )
+      ).toBeDefined();
+    }
+    expect(
+      createControlDiagnosticRecord(
+        'control.workload',
+        { phase: 'started', workloadPhase: 'applied', workloadLimitSource: 'unknown' },
+        1
+      )
+    ).toBeUndefined();
+  });
+
+  it('retains every shared workload statistics field through strict filtering', () => {
+    const stats = {
+      oomKills: 1,
+      oomGroupKills: 0,
+      toolOomKills: 1,
+      serverOomKills: 0,
+      currentBytes: 11,
+      peakBytes: 12,
+      anonBytes: 13,
+      fileBytes: 14,
+      shmemBytes: 15,
+      pressureSomeTotal: 16,
+      pressureFullTotal: 17,
+      pressureAvailable: true,
+      memoryMaxEvents: 18,
+      memoryOomEvents: 19,
+      cpuUsageUsec: 20,
+      cpuThrottledUsec: 21,
+      cpuThrottleCount: 22,
+      ioReadBytes: 23,
+      ioWriteBytes: 24,
+      toolCurrentBytes: 25,
+      toolPeakBytes: 26,
+      toolAnonBytes: 27,
+      toolFileBytes: 28,
+      toolShmemBytes: 29,
+      toolCpuUsageUsec: 30,
+      toolIoReadBytes: 31,
+      toolIoWriteBytes: 32,
+      serverCurrentBytes: 33,
+      serverPeakBytes: 34,
+      serverAnonBytes: 35,
+      serverFileBytes: 36,
+      serverShmemBytes: 37,
+      serverCpuUsageUsec: 38,
+    };
+    const record = createControlDiagnosticRecord(
+      'control.workload',
+      { phase: 'started', workloadPhase: 'stats', ...stats },
+      1
+    );
+    expect(record?.fields).toEqual({ phase: 'started', workloadPhase: 'stats', ...stats });
+  });
+
+  it('classifies and projects every terminal execution phase, including deadline_expired', () => {
+    const lines: string[] = [];
+    const projector = createControlDiagnosticProjector({
+      enabled: true,
+      write: line => lines.push(line),
+    });
+    for (const phase of terminalExecutionPhases) {
+      const record = createControlDiagnosticRecord('session.execution', { phase }, 1);
+      expect(record).toBeDefined();
+      expect(isTerminalControlDiagnostic(record!)).toBe(true);
+      expect(isProjectableControlDiagnostic('session.execution', { phase })).toBe(true);
+      projector('session.execution', { phase });
+    }
+    expect(lines).toHaveLength(terminalExecutionPhases.length);
+    expect(lines.some(line => line.includes('"phase":"deadline_expired"'))).toBe(true);
+    for (const phase of ['abort_started', 'prompt_started']) {
+      const record = createControlDiagnosticRecord('session.execution', { phase }, 1);
+      expect(record).toBeDefined();
+      expect(isTerminalControlDiagnostic(record!)).toBe(false);
+      expect(isProjectableControlDiagnostic('session.execution', { phase })).toBe(false);
+    }
+  });
+
   it('accepts only the closed board outcomes and does not change native stderr projection', () => {
     const outcomes = [
       ['initial_discriminator_aborted', 'failed'],
@@ -47,6 +172,24 @@ describe('control diagnostic schema compatibility', () => {
     const projector = createControlDiagnosticProjector({ enabled: true, write });
     for (const entry of batch.records) projector(entry.event, entry.fields);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it('accepts only fixed terminal failure fields and valid HTTP status values', () => {
+    const fields = { terminalFailureCode: 'snapshot_failed', statusCode: 503 };
+    expect(createControlDiagnosticRecord('control.terminal', fields, 20)).toEqual({
+      timestamp: 20,
+      event: 'control.terminal',
+      fields,
+    });
+    expect(
+      createControlDiagnosticRecord('control.terminal', { ...fields, sessionId: 'session-1' }, 20)
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord('control.terminal', { ...fields, statusCode: 600 }, 20)
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord('control.terminal', { terminalFailureCode: 'arbitrary' }, 20)
+    ).toBeUndefined();
   });
 
   it('retains no-progress tool and workload counters without accepting tool content', () => {
@@ -332,6 +475,110 @@ describe('control diagnostic schema compatibility', () => {
     ).toMatchObject({ phase: 'session_outcome', outcomeReason: 'no_progress' });
   });
 
+  it('accepts the quiet-drain inventory record and selects only that record', () => {
+    const bounded = {
+      phase: 'background_inventory',
+      sessionId: 'workspace_1',
+      kiloSessionId: 'ses_1',
+      messageId: 'message_fixture_1',
+      attemptId: '11111111-1111-4111-8111-111111111111',
+      observation: 'best_effort',
+      runningJobs: 2,
+      shellJobs: 1,
+      subagentJobs: 1,
+      sessionsInTree: 2,
+      waits: 1,
+      atLimit: true,
+    } as const;
+    const records = quietDrainInventoryStatuses.map(status =>
+      createControlDiagnosticRecord('session.execution', { status, ...bounded }, 20)
+    );
+    expect(
+      records.every(record => record !== undefined && isQuietDrainInventoryDiagnostic(record))
+    ).toBe(true);
+    expect(
+      records.every(
+        record =>
+          controlLogBatchSchema.safeParse({
+            version: 1,
+            sequence: 0,
+            droppedRecords: 0,
+            records: [record],
+          }).success
+      )
+    ).toBe(true);
+
+    const outcome = createControlDiagnosticRecord(
+      'session.execution',
+      { phase: 'session_outcome', status: 'completed' },
+      20
+    );
+    expect(outcome).toBeDefined();
+    expect(isQuietDrainInventoryDiagnostic(outcome!)).toBe(false);
+    const otherEvent = createControlDiagnosticRecord(
+      'control.request',
+      { phase: 'status', status: 'ok' },
+      20
+    );
+    expect(otherEvent).toBeDefined();
+    expect(isQuietDrainInventoryDiagnostic(otherEvent!)).toBe(false);
+
+    expect(
+      createControlDiagnosticRecord(
+        'session.execution',
+        { ...bounded, status: 'ok', runningJobs: -1 },
+        20
+      )
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord(
+        'session.execution',
+        { ...bounded, status: 'ok', attemptId: '' },
+        20
+      )
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord(
+        'session.execution',
+        { ...bounded, status: 'ok', attemptId: 'private attempt text' },
+        20
+      )
+    ).toBeUndefined();
+
+    const filtered = createControlDiagnosticRecord(
+      'session.execution',
+      { ...bounded, status: 'ok', prompt: 'private prompt', command: 'private command' },
+      20
+    );
+    expect(filtered?.fields).not.toHaveProperty('prompt');
+    expect(filtered?.fields).not.toHaveProperty('command');
+    expect(
+      controlLogBatchSchema.safeParse({
+        version: 1,
+        sequence: 0,
+        droppedRecords: 0,
+        records: [
+          {
+            timestamp: 20,
+            event: 'session.execution',
+            fields: { phase: 'background_inventory', status: 'ok', command: 'private command' },
+          },
+        ],
+      }).success
+    ).toBe(false);
+  });
+
+  it('validates control log identities through the canonical sandbox id rule', () => {
+    const identity = {
+      allocationId: 'allocation_test',
+      wrapperInstanceId: '0fce125c-54a3-4143-b503-b7775c4d2135',
+    };
+    for (const sandboxId of ['sandbox_test', 'sandbox-test:1.2', 'sbx.test'])
+      expect(controlLogIdentitySchema.safeParse({ ...identity, sandboxId }).success).toBe(true);
+    for (const sandboxId of ['.', '..', 'a b', ''])
+      expect(controlLogIdentitySchema.safeParse({ ...identity, sandboxId }).success).toBe(false);
+  });
+
   it('drops free-text prompts and unknown secret fields from a diagnostic record', () => {
     const prompt = 'Summarize the private customer contract';
     const record = createControlDiagnosticRecord(
@@ -434,6 +681,19 @@ describe('native diagnostic projector', () => {
     projector('wrapper.lifecycle', { phase: 'failed', retirementCause: 'unhandled_rejection' });
     projector('control.socket', { phase: 'connect_attempt', ok: false });
     expect(lines).toHaveLength(5);
+  });
+
+  it('projects the catalog recovery restart reason', () => {
+    const { lines, projector } = collect();
+    projector('wrapper.lifecycle', { phase: 'kilo_restarting', kiloRestartReason: 'catalog' });
+    projector('wrapper.lifecycle', { phase: 'kilo_restarted', kiloRestartReason: 'catalog' });
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({
+      fields: { phase: 'kilo_restarting', kiloRestartReason: 'catalog' },
+    });
+    expect(JSON.parse(lines[1] ?? '{}')).toMatchObject({
+      fields: { phase: 'kilo_restarted', kiloRestartReason: 'catalog' },
+    });
   });
 
   it('projects the normal transitions and the periodic status line and drops detail and reason', () => {

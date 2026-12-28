@@ -1,24 +1,28 @@
 import { Hono } from 'hono';
-import type { Context } from 'hono';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HonoContext } from '../../hono-context.js';
 import type { Env } from '../../types.js';
+import { createTrpcContext } from '../../trpc-context.js';
 
-const { sessionAccess, validateKiloTokenMock, pageStub, logger } = vi.hoisted(() => ({
-  sessionAccess: vi.fn(),
-  validateKiloTokenMock: vi.fn(),
-  pageStub: vi.fn(),
-  logger: {
-    setTags: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    withFields: vi.fn(),
-  },
-}));
+const { sessionAccess, validateKiloTokenMock, pageStub, logger, admitsOrganizationCredential } =
+  vi.hoisted(() => ({
+    sessionAccess: vi.fn(),
+    validateKiloTokenMock: vi.fn(),
+    pageStub: vi.fn(),
+    admitsOrganizationCredential: vi.fn(),
+    logger: {
+      setTags: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      withFields: vi.fn(),
+    },
+  }));
 logger.withFields.mockReturnValue(logger);
 
 vi.mock('../../session-access.js', () => ({
@@ -31,6 +35,10 @@ vi.mock('../../validate-kilo-token.js', () => ({
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({
   findKiloUserPepper: vi.fn(async () => ({ pepper: null, blocked: false })),
 }));
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: admitsOrganizationCredential,
+}));
 vi.mock('../../logger.js', () => ({
   logger,
   withLogTags: async (_tags: unknown, fn: () => Promise<unknown>) => fn(),
@@ -42,7 +50,6 @@ vi.mock('../../logger.js', () => ({
 
 const { authMiddleware } = await import('../../middleware/auth.js');
 const { appRouter } = await import('../../router.js');
-const { requestContext } = await import('../../request-context.js');
 
 const fixture = createUtsFixture();
 const subject = 'history-owner';
@@ -86,25 +93,7 @@ async function app() {
     trpcServer({
       router: appRouter,
       endpoint: '/trpc',
-      createContext: (_opts: unknown, c: Context<HonoContext>) => ({
-        env: c.env,
-        executionCtx: requestContext(c),
-        codeReviewBindingAction: c.get('codeReviewBindingAction'),
-        userId: c.get('userId'),
-        authToken: c.get('authToken'),
-        legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
-        cloudAgentAuthority: c.get('cloudAgentAuthority'),
-        utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
-        utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
-        utsWriteBearer: c.get('utsWriteBearer'),
-        utsAdmittedModelId: c.get('utsAdmittedModelId'),
-        utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
-        utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
-        utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
-        botId: c.get('botId'),
-        validatedSessionAccess: c.get('validatedSessionAccess'),
-        request: c.req.raw,
-      }),
+      createContext: createTrpcContext,
     })
   );
   return server;
@@ -113,10 +102,8 @@ async function app() {
 async function env(overrides: Partial<Env> = {}) {
   const feed = (await fixture).feed;
   return {
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     ENVIRONMENT: 'development',
     UTS_FEED: feed,
-    UTS_SESSION_HISTORY_HYDRATE_ACCEPT: 'true',
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => name),
@@ -129,6 +116,7 @@ async function env(overrides: Partial<Env> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   logger.withFields.mockReturnValue(logger);
+  admitsOrganizationCredential.mockReset().mockResolvedValue(true);
   validateKiloTokenMock.mockResolvedValue({ success: false, error: 'Invalid token' });
   sessions.clear();
   sessions.set(sessionId, {
@@ -210,18 +198,6 @@ describe('scoped personal history hydration over the real Worker HTTP route', ()
     expect(validateKiloTokenMock).not.toHaveBeenCalled();
   });
 
-  it('refuses the scoped bearer before the handler when the Worker flag is off', async () => {
-    const res = await (
-      await app()
-    ).fetch(
-      request(await mintScoped(), { sessionId }),
-      await env({ UTS_SESSION_HISTORY_HYDRATE_ACCEPT: undefined })
-    );
-    expect(res.status).toBe(401);
-    expect(sessionAccess).not.toHaveBeenCalled();
-    expect(pageStub).not.toHaveBeenCalled();
-  });
-
   it.each(['cloud-agent-next:sessions.read', 'cloud-agent-next:message-result.read'])(
     'does not admit %s on this procedure',
     async scope => {
@@ -242,6 +218,244 @@ describe('scoped personal history hydration over the real Worker HTTP route', ()
       await env()
     );
     expect(res.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+});
+
+describe('scoped organization history hydration over the real Worker HTTP route', () => {
+  const organization = '11111111-1111-4111-8111-111111111111';
+  const otherOrganization = '22222222-2222-4222-8222-222222222222';
+
+  async function mintOrg(org: string | null = organization) {
+    return (await fixture).mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:org-session-history.hydrate',
+      sub: subject,
+      client_id: 'kilo-web',
+      ...(org === null ? {} : { org }),
+    });
+  }
+
+  function storeOrganizationSession(org: string | null = organization, owner = subject) {
+    sessions.set(sessionId, {
+      kiloUserId: owner,
+      kiloSessionId: rootKiloSessionId,
+      organizationId: org,
+    });
+  }
+
+  it('reads an organization-owned session when credential and request organizations agree', async () => {
+    storeOrganizationSession();
+    const requestOrg = organization.toUpperCase();
+    const res = await (
+      await app()
+    ).fetch(
+      request(
+        await mintOrg(),
+        { sessionId, organizationId: requestOrg },
+        { 'x-kilocode-organizationid': requestOrg }
+      ),
+      await env()
+    );
+    expect(res.status).toBe(200);
+    expect(sessionAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: subject,
+        cloudAgentSessionId: sessionId,
+        expectedOrganizationId: organization,
+      })
+    );
+    expect(pageStub).toHaveBeenCalledTimes(1);
+    expect(pageStub).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedRootKiloSessionId: rootKiloSessionId })
+    );
+    expect(validateKiloTokenMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization session unless the request names the credential organization', async () => {
+    storeOrganizationSession();
+    const token = await mintOrg();
+    const missing = await (await app()).fetch(request(token, { sessionId }), await env());
+    expect(missing.status).toBe(403);
+    const mismatchedInput = await (
+      await app()
+    ).fetch(request(token, { sessionId, organizationId: otherOrganization }), await env());
+    expect(mismatchedInput.status).toBe(403);
+    const mismatchedHeader = await (
+      await app()
+    ).fetch(
+      request(
+        token,
+        { sessionId, organizationId: organization },
+        { 'x-kilocode-organizationid': otherOrganization }
+      ),
+      await env()
+    );
+    expect(mismatchedHeader.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it('derives the tenant from stored session ownership', async () => {
+    storeOrganizationSession(otherOrganization);
+    const foreignOrgSession = await (
+      await app()
+    ).fetch(request(await mintOrg(), { sessionId, organizationId: organization }), await env());
+    expect(foreignOrgSession.status).toBe(403);
+    sessions.set(sessionId, {
+      kiloUserId: otherSubject,
+      kiloSessionId: rootKiloSessionId,
+      organizationId: organization,
+    });
+    const foreignOwner = await (
+      await app()
+    ).fetch(request(await mintOrg(), { sessionId, organizationId: organization }), await env());
+    expect(foreignOwner.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it('refuses a personal session on the organization route', async () => {
+    sessions.set(sessionId, {
+      kiloUserId: subject,
+      kiloSessionId: rootKiloSessionId,
+      organizationId: null,
+    });
+    const res = await (
+      await app()
+    ).fetch(request(await mintOrg(), { sessionId, organizationId: organization }), await env());
+    expect(res.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it('refuses a member without live organization access', async () => {
+    storeOrganizationSession();
+    sessionAccess.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' })
+    );
+    const res = await (
+      await app()
+    ).fetch(request(await mintOrg(), { sessionId, organizationId: organization }), await env());
+    expect(res.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization that its live SSO policy does not admit', async () => {
+    storeOrganizationSession();
+    admitsOrganizationCredential.mockResolvedValueOnce(false);
+    const res = await (
+      await app()
+    ).fetch(request(await mintOrg(), { sessionId, organizationId: organization }), await env());
+    expect(res.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['organization credential on the personal route', () => mintOrg()],
+    ['organization credential without its organization', () => mintOrg(null)],
+  ])('refuses %s', async (_name, token) => {
+    storeOrganizationSession();
+    const res = await (await app()).fetch(request(await token(), { sessionId }), await env());
+    expect(res.status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an input naming an organization', { sessionId, organizationId: organization }, {}],
+    [
+      'only a request organization header',
+      { sessionId },
+      { 'x-kilocode-organizationid': organization },
+    ],
+  ])(
+    'refuses a personal credential with %s on the organization route',
+    async (_name, input, headers) => {
+      storeOrganizationSession();
+      const res = await (
+        await app()
+      ).fetch(request(await mintScoped(), input, headers), await env());
+      expect(res.status).toBe(403);
+      expect(pageStub).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('mobile tool detail hydration', () => {
+  const org = '11111111-1111-4111-8111-111111111111';
+  const foreign = '22222222-2222-4222-8222-222222222222';
+  const detail = { sessionId, messageId: 'msg_1', partId: 'prt_1', callId: 'call_1' };
+  const path = 'getSessionToolPartDetail';
+
+  async function read(organizationId?: string, input: object = {}, scope?: string) {
+    const bearer = await (
+      await fixture
+    ).mint({
+      aud: 'kilo-api',
+      client_id: 'kilo-mobile',
+      sub: subject,
+      org: organizationId,
+      scope:
+        scope ??
+        (organizationId
+          ? KILO_API_UTS_SCOPES.cloudAgentOrgSessionHistoryHydrate
+          : KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate),
+    });
+    return (await app()).fetch(request(bearer, { ...detail, ...input }, {}, path), await env());
+  }
+
+  it.each([undefined, org])(
+    'returns the stored part for its owner in tenant %s',
+    async organizationId => {
+      sessions.set(sessionId, {
+        kiloUserId: subject,
+        kiloSessionId: rootKiloSessionId,
+        organizationId: organizationId ?? null,
+      });
+      const data = {
+        kind: 'found',
+        source: { version: 'v1' },
+        revision: 1,
+        part: { output: 'complete' },
+      };
+      pageStub.mockResolvedValueOnce(data);
+      const response = await read(organizationId, { organizationId });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ result: { data } });
+      expect(pageStub).toHaveBeenCalledWith({
+        expectedRootKiloSessionId: rootKiloSessionId,
+        messageId: detail.messageId,
+        partId: detail.partId,
+        callId: detail.callId,
+        kiloSessionId: undefined,
+      });
+      expect(validateKiloTokenMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['another owner', undefined, { sessionId: otherSessionId }, null],
+    ['an organization session with a personal token', undefined, {}, org],
+    ['an organization input with a personal token', undefined, { organizationId: org }, org],
+    ['a personal descendant', undefined, { kiloSessionId: 'ses_32345678901234567890123456' }, null],
+    ['missing organization input', org, {}, org],
+    ['mismatched organization input', org, { organizationId: foreign }, org],
+    ['a different stored tenant', org, { organizationId: org }, foreign],
+    ['a personal session with an organization token', org, { organizationId: org }, null],
+  ] as const)('rejects %s before reading the part', async (_label, tokenOrg, input, storedOrg) => {
+    sessions.set(sessionId, {
+      kiloUserId: subject,
+      kiloSessionId: rootKiloSessionId,
+      organizationId: storedOrg,
+    });
+    expect((await read(tokenOrg, input)).status).toBe(403);
+    expect(pageStub).not.toHaveBeenCalled();
+  });
+
+  it('refuses anonymous and passive reads before looking up the session', async () => {
+    const anonymous = new Request(`https://worker.test/trpc/${path}`);
+    expect((await (await app()).fetch(anonymous, await env())).status).toBe(401);
+    expect((await read(undefined, {}, KILO_API_UTS_SCOPES.cloudAgentSessionsRead)).status).toBe(
+      403
+    );
+    expect(sessionAccess).not.toHaveBeenCalled();
     expect(pageStub).not.toHaveBeenCalled();
   });
 });

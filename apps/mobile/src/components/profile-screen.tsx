@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- The profile screen composes Credits, Agents, Reviews, Organization, Linked accounts, App, Restore Purchases, and Actions; each section is a small rendered surface that mirrors the shared ConfigureRow/Text-header pattern. Splitting would re-encode the same hooks. */
+import { canManageOrganization, type OrganizationRole } from '@kilocode/app-shared/organizations';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useQuery } from '@tanstack/react-query';
 import * as Application from 'expo-application';
@@ -10,6 +11,7 @@ import {
   Building2,
   GitMerge,
   GitPullRequest,
+  HelpCircle,
   KeyRound,
   LineChart,
   Lock,
@@ -62,6 +64,7 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { providerLabel } from '@/lib/auth/provider-label';
 import { SESSION_SYNC_URL } from '@/lib/config';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
+import { CONSENT_ROUTE_HREF, TOUR_ROUTE_HREF } from '@/lib/gate-routes';
 import { useAfterIdle } from '@/lib/hooks/use-after-idle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
@@ -165,6 +168,7 @@ const PROFILE_SETTING_SECTIONS = {
       agentBriefing: defineSetting('profile.agentBriefing', 'agentBriefing.title'),
       tutorial: defineSetting('profile.tutorial', 'tour.tutorialLabel'),
       changelog: defineSetting('profile.changelog', 'profile.changelog'),
+      support: defineSetting('profile.support', 'support.title'),
     },
   },
   integrations: {
@@ -208,24 +212,24 @@ const PROFILE_SETTINGS = {
 };
 
 /** The organization row's label and destination depend on the active scope. */
-function organizationSetting(organizationId: string | null, role: string | undefined) {
+function organizationSetting(organizationId: string | null, role: OrganizationRole | undefined) {
   if (organizationId == null) {
     return PROFILE_SETTINGS.selectOrganization;
   }
-  return role === 'member'
-    ? PROFILE_SETTINGS.viewOrganization
-    : PROFILE_SETTINGS.manageOrganization;
+  return canManageOrganization(role)
+    ? PROFILE_SETTINGS.manageOrganization
+    : PROFILE_SETTINGS.viewOrganization;
 }
 
 export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetProps = {}) {
-  const { signOut, token, utsUserId } = useAuth();
+  const { signOut, hasSession } = useAuth();
   const router = useRouter();
   const trpc = useTRPC();
   const deleteScrollRef = useRef<ScrollViewInstance>(null);
   const [deleteKeyboardOcclusion, setDeleteKeyboardOcclusion] = useState(0);
   const [deleteScrollFrameHeight, setDeleteScrollFrameHeight] = useState(0);
   const { organizationId, isLoaded: organizationContextLoaded } = useOrganization();
-  const isAuthenticated = token != null || utsUserId != null;
+  const isAuthenticated = hasSession;
   const afterIdle = useAfterIdle();
   // Both destructive confirms on this screen go through the app's dialog: it
   // carries the destructive (red) affordance on iOS and Android alike, because
@@ -238,7 +242,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
     refetch: refetchProviders,
   } = useQuery({
     ...trpc.user.getAuthProviders.queryOptions(),
-    enabled: token != null && afterIdle,
+    enabled: isAuthenticated && afterIdle,
     // A paused read leaves the Linked accounts row with neither content nor an
     // error surface.
     ...SETTLE_WHILE_OFFLINE,
@@ -486,7 +490,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
   };
 
   const showPrivacyChoices = () => {
-    router.push('/(app)/consent?mode=review' as Href);
+    router.push(`${CONSENT_ROUTE_HREF}?mode=review` as Href);
   };
 
   // One answer per render: the section exists only where it has content, rows
@@ -705,7 +709,7 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     title={t(PROFILE_SETTINGS.tutorial.label)}
                     hue="sage"
                     onPress={() => {
-                      router.push('/(app)/tour' as Href);
+                      router.push(TOUR_ROUTE_HREF as Href);
                     }}
                   />
                 </SettingsTarget>
@@ -716,6 +720,16 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     hue="sage"
                     onPress={() => {
                       router.push('/(app)/changelog' as Href);
+                    }}
+                  />
+                </SettingsTarget>
+                <SettingsTarget item={PROFILE_SETTINGS.support}>
+                  <ConfigureRow
+                    icon={HelpCircle}
+                    title={t(PROFILE_SETTINGS.support.label)}
+                    hue="sage"
+                    onPress={() => {
+                      router.push('/(app)/(tabs)/(3_profile)/support' as Href);
                     }}
                   />
                 </SettingsTarget>

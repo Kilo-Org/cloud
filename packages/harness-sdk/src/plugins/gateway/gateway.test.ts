@@ -163,6 +163,57 @@ it('reports the status when the gateway rejects the call', async () => {
   expect(result).toMatchObject({ failure: { reason: 'status', status: 402 } });
 });
 
+it('keeps the name of a refusal and nothing else of its body', async () => {
+  const body = JSON.stringify({ error_type: 'usage_limit_exceeded', echoed: 'SYN_ECHO' });
+  const named = await call({ replies: [{ ok: false, status: 402, body }] });
+  expect(named.result).toMatchObject({
+    failure: { cause: JSON.stringify({ error_type: 'usage_limit_exceeded' }) },
+  });
+
+  const bodies = ['refused SYN_ECHO', JSON.stringify({ error_type: 'SYN_ECHO' })];
+  const unnamed = await Promise.all(
+    bodies.map(text => call({ replies: [{ ok: false, status: 400, body: text }] }))
+  );
+  for (const { result } of unnamed) {
+    expect(result).toMatchObject({
+      failure: { status: 400, cause: 'The gateway answered with status 400' },
+    });
+  }
+});
+
+it('sends no ambient credentials and stops reading a refusal that never ends', async () => {
+  const seen = { chunks: 0, closed: false, credentials: '' };
+  const endless = async function* endless(): AsyncIterable<string> {
+    try {
+      for (;;) {
+        seen.chunks += 1;
+        yield 'x'.repeat(1024);
+      }
+    } finally {
+      seen.closed = true;
+    }
+  };
+  const fetch: FetchLike = (_url, request) => {
+    seen.credentials = request.credentials ?? 'missing';
+    return Promise.resolve({
+      ok: false,
+      status: 400,
+      text: () => Promise.reject(new Error('the whole body was read')),
+      stream: endless,
+    });
+  };
+  const result = await ModelClient.pipe(
+    Effect.map(client => client.stream(sampleRequest())),
+    Stream.unwrap,
+    Stream.runCollect,
+    Effect.result,
+    Effect.provide(testGateway({ fetch, retries: 0 })),
+    Effect.runPromise
+  );
+  expect(result).toMatchObject({ failure: { reason: 'status', status: 400 } });
+  expect(seen).toEqual({ chunks: 8, closed: true, credentials: 'omit' });
+});
+
 it('tries again after a rate limit and then succeeds', async () => {
   const limited: Reply = { ok: false, status: 429, body: 'slow down' };
   const { calls, result } = await call({ replies: [limited, limited, reply] });

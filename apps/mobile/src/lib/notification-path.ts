@@ -1,5 +1,6 @@
 import { type PushData } from '@kilocode/notifications/schemas';
 
+import { AGENTS_SESSIONS_PATH } from './agents-sessions-route';
 import { providerPrRoutePath } from './pr-review/provider-pr-ref';
 import { parseProviderPrUrl } from './pr-review/provider-pr-url';
 import { getSecurityAgentPath } from './security-agent';
@@ -91,7 +92,7 @@ export function notificationPathForData(data: PushData): string | null {
       // Neither glanceable payload opens a session chat by itself: the
       // aggregate carrier lands on the agents tab, and the session notification
       // the second one draws carries its own session deep link.
-      return '/(app)/(tabs)/(2_agents)';
+      return AGENTS_SESSIONS_PATH;
     }
     default: {
       // Exhaustiveness: new PushData variants must be handled above.

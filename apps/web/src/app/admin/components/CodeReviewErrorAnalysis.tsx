@@ -22,42 +22,67 @@ import {
 import { formatDate } from '@/lib/admin-utils';
 import { CopyButton } from '@/components/shared/CopyButton';
 import { useCodeReviewErrorSessions, type FilterParams } from '@/app/admin/api/code-reviews/hooks';
-
-type CategoryData = {
-  category: string;
-  count: number;
-  firstOccurrence: string;
-  lastOccurrence: string;
-};
-
-type DetailData = {
-  errorType: string;
-  category: string;
-  count: number;
-  firstOccurrence: string;
-  lastOccurrence: string;
-};
-
-type ErrorAnalysisData = {
-  categories: CategoryData[];
-  details: DetailData[];
-};
+import {
+  isAllAttemptsMode,
+  type CodeReviewErrorAnalysisData,
+  type CodeReviewErrorCategory,
+  type CodeReviewErrorDetailData,
+} from '@/app/admin/api/code-reviews/contracts';
 
 type Props = {
-  data: ErrorAnalysisData;
+  data: CodeReviewErrorAnalysisData;
   filterParams: FilterParams;
 };
 
-const CATEGORY_COLORS: Record<string, string> = {
+const CATEGORY_COLORS: Record<CodeReviewErrorCategory, string> = {
   'Action Required': 'bg-yellow-500',
+  Billing: 'bg-fuchsia-500',
+  'Account Blocked': 'bg-red-700',
+  'Compute Account Limit Reached': 'bg-orange-700',
+  'Model Not Found': 'bg-slate-500',
+  'Model Catalog Unavailable': 'bg-slate-600',
+  'Model Variant Unsupported': 'bg-slate-700',
+  'Organization Unavailable': 'bg-red-600',
+  'Sandbox Capacity': 'bg-orange-500',
+  'Sandbox Connection': 'bg-amber-600',
+  'Container Shutdown': 'bg-stone-600',
+  'Abandoned (reaped)': 'bg-stone-500',
   'Rate Limited': 'bg-amber-500',
+  'Rate Limited (customer key)': 'bg-amber-600',
+  'Rate Limited (Kilo key)': 'bg-amber-700',
+  'ChatGPT Usage Limit (customer plan)': 'bg-yellow-600',
+  'Account Quota Reached': 'bg-orange-600',
+  'Assistant Unavailable': 'bg-rose-500',
+  'Assistant Provider Disconnect': 'bg-rose-600',
+  'Assistant Gateway Unavailable': 'bg-rose-700',
+  'Assistant Timeout': 'bg-orange-400',
+  'Assistant Unauthorized': 'bg-red-500',
+  'Assistant Invalid Request': 'bg-pink-500',
+  'Request Rejected (customer provider)': 'bg-pink-600',
+  'Assistant Context Limit': 'bg-purple-500',
+  'Assistant Output Limit': 'bg-purple-600',
+  'Assistant Content Filter': 'bg-purple-700',
+  'Assistant Structured Output': 'bg-indigo-600',
+  'Assistant Error': 'bg-red-400',
+  'Assistant No Reply': 'bg-gray-500',
+  'Agent Wrapper Failure': 'bg-cyan-600',
+  'Runtime Startup Failure': 'bg-cyan-700',
+  'Delivery Failure': 'bg-blue-600',
+  'Workspace Setup Failure': 'bg-blue-700',
+  'Repository Clone Failure': 'bg-sky-600',
+  'Repository Auth Failure': 'bg-sky-700',
+  'Repository Checkout Failure': 'bg-blue-500',
+  'Session Import Failure': 'bg-teal-600',
+  'Setup Command Failure': 'bg-teal-700',
   Timeout: 'bg-orange-500',
+  'Upstream Server Error': 'bg-rose-600',
   'Context Window Exceeded': 'bg-purple-500',
   'Auth / Permission Error': 'bg-red-500',
   'Not Found': 'bg-slate-500',
-  'Upstream Server Error': 'bg-rose-600',
   'Network Error': 'bg-sky-500',
   'Parse Error': 'bg-indigo-500',
+  'Sandbox Error': 'bg-amber-500',
+  Interrupted: 'bg-yellow-700',
   'Unknown Error': 'bg-gray-400',
   Other: 'bg-gray-500',
 };
@@ -67,7 +92,7 @@ function ErrorSessionsModal({
   filterParams,
   onClose,
 }: {
-  error: DetailData;
+  error: CodeReviewErrorDetailData;
   filterParams: FilterParams;
   onClose: () => void;
 }) {
@@ -85,7 +110,7 @@ function ErrorSessionsModal({
       <DialogContent className="max-w-4xl">
         <DialogHeader>
           <DialogTitle>
-            {filterParams.retryAccountingMode === 'all_attempts'
+            {isAllAttemptsMode(filterParams.retryAccountingMode)
               ? 'Recent Failed Attempts'
               : 'Recent Sessions'}{' '}
             — {error.category}
@@ -111,7 +136,7 @@ function ErrorSessionsModal({
               <TableHeader>
                 <TableRow>
                   <TableHead>Session ID</TableHead>
-                  {filterParams.retryAccountingMode === 'all_attempts' && (
+                  {isAllAttemptsMode(filterParams.retryAccountingMode) && (
                     <TableHead>Attempt</TableHead>
                   )}
                   <TableHead>User / Org</TableHead>
@@ -133,7 +158,7 @@ function ErrorSessionsModal({
                         );
                       })()}
                     </TableCell>
-                    {filterParams.retryAccountingMode === 'all_attempts' && (
+                    {isAllAttemptsMode(filterParams.retryAccountingMode) && (
                       <TableCell className="text-xs">
                         {session.attemptNumber ? `Attempt ${session.attemptNumber}` : '—'}
                       </TableCell>
@@ -172,7 +197,7 @@ function ErrorSessionsModal({
 }
 
 export function CodeReviewErrorAnalysis({ data, filterParams }: Props) {
-  const [selectedError, setSelectedError] = useState<DetailData | null>(null);
+  const [selectedError, setSelectedError] = useState<CodeReviewErrorDetailData | null>(null);
 
   const totalCategoryErrors = data.categories.reduce((sum, cat) => sum + cat.count, 0);
   // Use category totals (uncapped) as the denominator so percentages are accurate
@@ -203,7 +228,7 @@ export function CodeReviewErrorAnalysis({ data, filterParams }: Props) {
           <CardTitle>Error Analysis</CardTitle>
           <CardDescription>
             {data.categories.length} error categories, {totalCategoryErrors.toLocaleString()} total{' '}
-            {filterParams.retryAccountingMode === 'all_attempts' ? 'attempt failures' : 'failures'}
+            {isAllAttemptsMode(filterParams.retryAccountingMode) ? 'attempt failures' : 'failures'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">

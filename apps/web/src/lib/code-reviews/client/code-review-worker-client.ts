@@ -1,87 +1,71 @@
 import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
-import { CODE_REVIEW_WORKER_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import {
+  CODE_REVIEW_WORKER_ROUTE_PATHS,
+  CodeReviewWorkerActionResponseSchema,
+  CodeReviewWorkerDispatchResponseSchema,
+  CodeReviewWorkerStatusResponseSchema,
+  type CancelReviewTerminalReason,
+  type CodeReviewWorkerActionResponse,
+  type CodeReviewWorkerDispatchResponse,
+  type CodeReviewWorkerStatusResponse,
+} from '@kilocode/app-shared/code-review';
+import {
+  CODE_REVIEW_PRODUCTION_ORIGIN,
+  STS_CODE_REVIEW_CANCEL as cancel,
+  STS_CODE_REVIEW_DISPATCH as dispatch,
+  STS_CODE_REVIEW_RETRY_FRESH as retryFresh,
+  STS_CODE_REVIEW_STATUS_READ as statusRead,
+} from '@kilocode/sts-contracts';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
   type ServiceSenderAuth,
 } from '@kilocode/web-shared/lib/service-sender-auth';
-import * as z from 'zod';
+import type { ZodType } from 'zod';
 
 // One deadline per call, in milliseconds: the credential read (a cold STS mint included) and the
 // request share it.
 const FETCH_TIMEOUT_MS = 10000;
+
+/**
+ * Marks a call that passed its deadline. A timeout is ambiguous: the Worker may
+ * have accepted the request, so the dispatch path probes the review status
+ * before it decides whether the call failed.
+ */
+const CODE_REVIEW_WORKER_TIMEOUT_CODE = 'CODE_REVIEW_WORKER_TIMEOUT';
+
+function workerTimeoutError(): Error {
+  return Object.assign(new Error(`Request timeout after ${FETCH_TIMEOUT_MS}ms`), {
+    code: CODE_REVIEW_WORKER_TIMEOUT_CODE,
+  });
+}
+
+export function isCodeReviewWorkerTimeout(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: unknown }).code === CODE_REVIEW_WORKER_TIMEOUT_CODE
+  );
+}
+
 const CODE_REVIEW_WORKER_URL = process.env.CODE_REVIEW_WORKER_URL;
 
 /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
 const STS_REQUEST: RequestInit = { redirect: 'error' };
 
-/**
- * The STS audience and scopes of the Code Review Worker's routes (E4, p4's scope handoff): one
- * scope per action, granted to the `web` workload only. They join `STS_SCOPE_REGISTRY` in
- * `@kilocode/sts-contracts` with the registry-and-grants change; until then STS refuses them as
- * `unknown_scope`.
- */
-const CODE_REVIEW_AUDIENCE = 'code-review';
-export const CODE_REVIEW_WORKER_SCOPES = {
-  dispatch: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.dispatch' },
-  statusRead: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.status-read' },
-  cancel: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.cancel' },
-  retryFresh: { audience: CODE_REVIEW_AUDIENCE, scope: 'code-review:review.retry-fresh' },
-} as const;
+/** Code Review Worker STS scopes from the canonical `@kilocode/sts-contracts` registry. */
+export const CODE_REVIEW_WORKER_SCOPES = { dispatch, statusRead, cancel, retryFresh } as const;
 
 type CodeReviewWorkerAction = keyof typeof CODE_REVIEW_WORKER_SCOPES;
 
-// Types for API responses
-export type DispatchReviewResponse = {
-  reviewId: string;
-  attemptId?: string;
-  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
-};
+// Re-exported from the shared worker HTTP contract to preserve this module's public API.
+export type DispatchReviewResponse = CodeReviewWorkerDispatchResponse;
+export type CancelReviewResponse = CodeReviewWorkerActionResponse;
+export type RetryReviewFreshResponse = CodeReviewWorkerActionResponse;
+export type ReviewStatusResponse = CodeReviewWorkerStatusResponse;
 
-export type CancelReviewResponse = {
-  success: boolean;
-  reviewId: string;
-};
-
-export type RetryReviewFreshResponse = {
-  success: boolean;
-  reviewId: string;
-};
-
-const DispatchReviewResponseSchema = z.object({
-  reviewId: z.string(),
-  attemptId: z.string().optional(),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
-});
-
-const ReviewActionResponseSchema = z.looseObject({
-  success: z.boolean(),
-  reviewId: z.string(),
-});
-
-const ReviewStatusResponseSchema = z.object({
-  reviewId: z.string(),
-  attemptId: z.string().optional(),
-  status: z.enum(['queued', 'running', 'completed', 'failed', 'cancelled']),
-  sessionId: z.string().optional(),
-  cliSessionId: z.string().optional(),
-  startedAt: z.string().optional(),
-  completedAt: z.string().optional(),
-  model: z.string().optional(),
-  totalTokensIn: z.number().optional(),
-  totalTokensOut: z.number().optional(),
-  totalCost: z.number().optional(),
-  errorMessage: z.string().optional(),
-  terminalReason: z.string().optional(),
-});
-
-export type ReviewStatusResponse = z.infer<typeof ReviewStatusResponseSchema>;
-
-async function parseWorkerResponse<T>(response: Response, schema: z.ZodType<T>): Promise<T> {
+async function parseWorkerResponse<T>(response: Response, schema: ZodType<T>): Promise<T> {
   try {
     return schema.parse(await response.json());
   } catch {
@@ -93,9 +77,9 @@ async function parseWorkerResponse<T>(response: Response, schema: z.ZodType<T>):
  * Code Review Worker API Client
  * Handles all communication with the Cloudflare Worker for code reviews.
  *
- * `CODE_REVIEW_WORKER_SENDER_AUTH` (`service-sender-auth.ts`) picks the credential: `legacy` sends
- * `CODE_REVIEW_WORKER_AUTH_TOKEN` as the bearer, as before (also when unset); explicit `sts`
- * sends only a `code-review` STS service token scoped to the route's action.
+ * The Worker admits only a `code-review` STS service token scoped to the route's action in every
+ * environment, so this client always resolves `sts`: production mints from production STS for its
+ * own origin only, and a local development run from the loopback STS to the loopback Worker.
  */
 class CodeReviewWorkerClient {
   private readonly baseUrl: string;
@@ -106,11 +90,15 @@ class CodeReviewWorkerClient {
       throw new Error('CODE_REVIEW_WORKER_URL not configured');
     }
     this.sender = resolveServiceSenderAuth({
-      auth: CODE_REVIEW_WORKER_SENDER_AUTH,
+      auth: 'sts',
       url: CODE_REVIEW_WORKER_URL,
+      productionOrigin: CODE_REVIEW_PRODUCTION_ORIGIN,
       runtime: process.env,
     });
-    this.baseUrl = CODE_REVIEW_WORKER_URL;
+    this.baseUrl =
+      this.sender.kind === 'sts' && this.sender.environment === 'production'
+        ? CODE_REVIEW_PRODUCTION_ORIGIN
+        : CODE_REVIEW_WORKER_URL;
   }
 
   /**
@@ -123,57 +111,57 @@ class CodeReviewWorkerClient {
   ): Promise<Record<string, string>> {
     const credential = await serviceSenderHeaders({
       sender: this.sender,
-      variable: 'CODE_REVIEW_WORKER_SENDER_AUTH',
+      variable: 'code review worker sender',
       label: 'code review worker client',
       request: CODE_REVIEW_WORKER_SCOPES[action],
-      legacyHeaders: async () => {
-        const token = await readServerSecret('CODE_REVIEW_WORKER_AUTH_TOKEN');
-        if (!token) throw new Error('CODE_REVIEW_WORKER_AUTH_TOKEN not configured');
-        return { Authorization: providerApiKeyHeaderValue(token, 'bearer') };
-      },
+      // Unreachable: the Worker's backend routes admit only STS and have no legacy arm.
+      legacyHeaders: async () => ({}),
     });
     return { ...credential, ...additionalHeaders };
   }
 
   /**
    * One call to the Worker under one `FETCH_TIMEOUT_MS` deadline that starts before the credential
-   * read, so a cold STS mint and the request share it rather than add up. Past the deadline the
-   * call fails with the same timeout error as before and the request, if sent, is aborted. An STS
-   * token is for this origin only, so a redirect is an error rather than a hop that would carry it
-   * elsewhere; the legacy credential keeps the default behaviour.
+   * read, so a cold STS mint, the request and reading its body share it rather than add up. Past
+   * the deadline the call fails with the same timeout error as before, the request is aborted and
+   * an unread body is cancelled. An STS token is for this origin only, so a redirect is an error
+   * rather than a hop that would carry it elsewhere; the legacy credential keeps the default
+   * behaviour.
    */
-  private async fetchWorker(
+  private async fetchWorker<T>(
     url: string,
     action: CodeReviewWorkerAction,
-    init: { method?: 'POST'; body?: string } = {}
-  ): Promise<Response> {
+    init: { method?: 'POST'; body?: string },
+    consume: (response: Response) => Promise<T>
+  ): Promise<T> {
     const controller = new AbortController();
     const deadline = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
-      deadline.reject(new Error(`Request timeout after ${FETCH_TIMEOUT_MS}ms`));
+      deadline.reject(workerTimeoutError());
       controller.abort();
     }, FETCH_TIMEOUT_MS);
     try {
-      const headers = await Promise.race([
-        this.getHeaders(
-          action,
-          init.body === undefined ? undefined : { 'Content-Type': 'application/json' }
-        ),
-        deadline.promise,
-      ]);
+      const headersRead = this.getHeaders(
+        action,
+        init.body === undefined ? undefined : { 'Content-Type': 'application/json' }
+      );
+      // A credential read that rejects after the deadline won must not surface as unhandled.
+      void headersRead.catch(() => undefined);
+      const headers = await Promise.race([headersRead, deadline.promise]);
+      const request = fetch(url, {
+        ...init,
+        headers,
+        signal: controller.signal,
+        ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
+      });
+      // A fetch that rejects after the deadline won must not surface as unhandled.
+      void request.catch(() => undefined);
+      let response: Response;
       try {
-        return await Promise.race([
-          fetch(url, {
-            ...init,
-            headers,
-            signal: controller.signal,
-            ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
-          }),
-          deadline.promise,
-        ]);
+        response = await Promise.race([request, deadline.promise]);
       } catch (error) {
         if (controller.signal.aborted) {
-          throw new Error(`Request timeout after ${FETCH_TIMEOUT_MS}ms`);
+          throw workerTimeoutError();
         }
         const failure = new Error('Code review worker request failed');
         const cause: unknown = error instanceof Error ? error.cause : undefined;
@@ -186,13 +174,27 @@ class CodeReviewWorkerClient {
         }
         throw failure;
       }
+      try {
+        return await Promise.race([consume(response), deadline.promise]);
+      } catch (error) {
+        if (isCodeReviewWorkerTimeout(error)) {
+          // The body this call was reading past the deadline is released rather than left open.
+          void response.body?.cancel().catch(() => undefined);
+        }
+        throw error;
+      }
     } finally {
       clearTimeout(timer);
     }
   }
 
-  private buildReviewUrl(reviewId: string, suffix: string, attemptId?: string): string {
-    const url = new URL(`${this.baseUrl}/reviews/${reviewId}/${suffix}`);
+  private buildReviewUrl(
+    route: Exclude<CodeReviewWorkerAction, 'dispatch'>,
+    reviewId: string,
+    attemptId?: string
+  ): string {
+    const path = CODE_REVIEW_WORKER_ROUTE_PATHS[route].replace(':reviewId', reviewId);
+    const url = new URL(`${this.baseUrl}${path}`);
     if (attemptId) {
       url.searchParams.set('attemptId', attemptId);
     }
@@ -204,17 +206,22 @@ class CodeReviewWorkerClient {
    * Creates a CodeReviewOrchestrator Durable Object and starts the review
    */
   async dispatchReview(payload: CodeReviewPayload): Promise<DispatchReviewResponse> {
-    const response = await this.fetchWorker(`${this.baseUrl}/review`, 'dispatch', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const data = await this.fetchWorker(
+      `${this.baseUrl}${CODE_REVIEW_WORKER_ROUTE_PATHS.dispatch}`,
+      'dispatch',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, CodeReviewWorkerDispatchResponseSchema);
+      }
+    );
 
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    const data = await parseWorkerResponse(response, DispatchReviewResponseSchema);
     if (data.status !== 'queued' && data.status !== 'running') {
       throw new Error('Dispatch returned a terminal status');
     }
@@ -224,24 +231,29 @@ class CodeReviewWorkerClient {
   /**
    * Cancel a running or queued code review
    * Signals the orchestrator to stop processing and marks the review as cancelled
+   *
+   * `terminalReason` is the caller's structured cancellation outcome. The
+   * orchestrator stores it with the cancellation, so a user cancel is not left
+   * without a reason for the health aggregate.
    */
   async cancelReview(
     reviewId: string,
     reason?: string,
-    attemptId?: string
+    attemptId?: string,
+    terminalReason?: CancelReviewTerminalReason
   ): Promise<CancelReviewResponse> {
-    const response = await this.fetchWorker(
-      this.buildReviewUrl(reviewId, 'cancel', attemptId),
+    return await this.fetchWorker(
+      this.buildReviewUrl('cancel', reviewId, attemptId),
       'cancel',
-      { method: 'POST', body: JSON.stringify({ reason, attemptId }) }
+      { method: 'POST', body: JSON.stringify({ reason, attemptId, terminalReason }) },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, CodeReviewWorkerActionResponseSchema);
+      }
     );
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewActionResponseSchema);
   }
 
   async retryReviewFresh(
@@ -251,42 +263,44 @@ class CodeReviewWorkerClient {
       reason: string;
       failedAttemptId?: string;
       retryAttemptId?: string;
+      /** Freshly minted workflow token; the original dispatch token has expired. */
+      authToken: string;
     }
   ): Promise<RetryReviewFreshResponse> {
-    const response = await this.fetchWorker(
-      `${this.baseUrl}/reviews/${reviewId}/retry-fresh`,
+    return await this.fetchWorker(
+      this.buildReviewUrl('retryFresh', reviewId),
       'retryFresh',
-      { method: 'POST', body: JSON.stringify(input) }
+      { method: 'POST', body: JSON.stringify(input) },
+      async response => {
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Worker returned ${response.status}`);
+        }
+        return parseWorkerResponse(response, CodeReviewWorkerActionResponseSchema);
+      }
     );
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Worker returned ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewActionResponseSchema);
   }
 
   async getReviewStatus(
     reviewId: string,
     attemptId?: string
   ): Promise<ReviewStatusResponse | null> {
-    const response = await this.fetchWorker(
-      this.buildReviewUrl(reviewId, 'status', attemptId),
-      'statusRead'
+    return await this.fetchWorker(
+      this.buildReviewUrl('statusRead', reviewId, attemptId),
+      'statusRead',
+      {},
+      async response => {
+        if (response.status === 404) {
+          void response.body?.cancel().catch(() => {});
+          return null;
+        }
+        if (!response.ok) {
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`Failed to fetch review status: ${response.status}`);
+        }
+        return parseWorkerResponse(response, CodeReviewWorkerStatusResponseSchema);
+      }
     );
-
-    if (response.status === 404) {
-      void response.body?.cancel().catch(() => {});
-      return null;
-    }
-
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      throw new Error(`Failed to fetch review status: ${response.status}`);
-    }
-
-    return parseWorkerResponse(response, ReviewStatusResponseSchema);
   }
 }
 

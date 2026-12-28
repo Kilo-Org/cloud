@@ -1,3 +1,10 @@
+import {
+  classifyGitHubAccessDenialPhrase,
+  classifyGitHubRateLimitPhrase,
+  type GitHubAccessDenialPhraseSignal,
+  type GitHubRateLimitPhraseSignal,
+} from '@kilocode/worker-utils';
+
 export const GITHUB_RATE_LIMIT_DIAGNOSTIC_MAX_BODY_BYTES = 2 * 1024;
 export const GITHUB_RATE_LIMIT_DIAGNOSTIC_BODY_DEADLINE_MS = 100;
 export const GITHUB_RATE_LIMIT_MAX_RETRY_DELAY_MS = 30_000;
@@ -14,19 +21,15 @@ const HTTP_DATE_RE =
 
 const RETRY_AFTER_DELTA_SECONDS_RE = /^(?:0|[1-9]\d{0,9})$/;
 
-export type GitHubRateLimitBodySignal =
-  | 'primary_limit'
-  | 'secondary_limit'
-  | 'abuse_detection'
-  | 'too_many_requests'
-  | 'unavailable'
-  | 'none';
+export type GitHubRateLimitBodySignal = GitHubRateLimitPhraseSignal;
 
 export type GitHubRateLimitQuotaClass =
   | 'primary_exhausted'
   | 'primary_signal'
   | 'secondary_or_abuse_signal'
   | 'unknown';
+
+export type GitHubAccessDenialSignal = GitHubAccessDenialPhraseSignal;
 
 export type GitHubRateLimitDiagnostic = {
   upstreamStatus: 403 | 429;
@@ -38,11 +41,12 @@ export type GitHubRateLimitDiagnostic = {
   githubRetryAfter?: string;
   quotaClass: GitHubRateLimitQuotaClass;
   bodySignal: GitHubRateLimitBodySignal;
+  accessSignal: GitHubAccessDenialSignal;
 };
 
 type RateLimitHeaderValues = Omit<
   GitHubRateLimitDiagnostic,
-  'upstreamStatus' | 'quotaClass' | 'bodySignal'
+  'upstreamStatus' | 'quotaClass' | 'bodySignal' | 'accessSignal'
 >;
 
 function readHeader(headers: Headers, name: string): string | undefined {
@@ -137,22 +141,12 @@ export function resolveGitHubRateLimitRetryDelayMs(
 
 /** Classifies known provider phrases without retaining or returning the body. */
 export function classifyGitHubRateLimitBody(body: string): GitHubRateLimitBodySignal {
-  const normalized = body.toLowerCase().replace(/\s+/g, ' ');
+  return classifyGitHubRateLimitPhrase(body);
+}
 
-  if (/\bsecondary[ -]?rate[ -]?limit\b/.test(normalized)) return 'secondary_limit';
-  if (/\babuse detection\b|\babuse[- ]?detected\b/.test(normalized)) {
-    return 'abuse_detection';
-  }
-  if (
-    /\b(?:api|primary)[ -]?rate[ -]?limit\b/.test(normalized) ||
-    /\brate[ -]?limit(?: has been| is)? (?:exceeded|reached)\b/.test(normalized) ||
-    /\b(?:exceeded|reached) (?:the )?(?:api|primary|rate[ -]?limit)\b/.test(normalized)
-  ) {
-    return 'primary_limit';
-  }
-  if (/\btoo many requests\b|\b429\b/.test(normalized)) return 'too_many_requests';
-  if (/\bunavailable\b/.test(normalized)) return 'unavailable';
-  return 'none';
+/** Classifies GitHub's bounded permission-refusal phrases without retaining the body. */
+export function classifyGitHubAccessDenialBody(body: string): GitHubAccessDenialSignal {
+  return classifyGitHubAccessDenialPhrase(body);
 }
 
 function quotaClassFor(
@@ -184,7 +178,14 @@ async function readWithDeadline(
   }
 }
 
-async function readBodySignal(response: Response): Promise<GitHubRateLimitBodySignal> {
+type GitHubBodySignals = {
+  rateLimit: GitHubRateLimitBodySignal;
+  access: GitHubAccessDenialSignal;
+};
+
+const NO_BODY_SIGNALS: GitHubBodySignals = { rateLimit: 'none', access: 'none' };
+
+async function readBodySignals(response: Response): Promise<GitHubBodySignals> {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   const chunks: Uint8Array[] = [];
   let bytesRead = 0;
@@ -192,7 +193,7 @@ async function readBodySignal(response: Response): Promise<GitHubRateLimitBodySi
 
   try {
     const clone = response.clone();
-    if (!clone.body) return 'none';
+    if (!clone.body) return NO_BODY_SIGNALS;
     reader = clone.body.getReader();
 
     while (bytesRead < GITHUB_RATE_LIMIT_DIAGNOSTIC_MAX_BODY_BYTES) {
@@ -214,7 +215,7 @@ async function readBodySignal(response: Response): Promise<GitHubRateLimitBodySi
       if (bytesToKeep < result.value.byteLength) break;
     }
   } catch {
-    return 'none';
+    return NO_BODY_SIGNALS;
   } finally {
     if (reader) {
       try {
@@ -226,14 +227,18 @@ async function readBodySignal(response: Response): Promise<GitHubRateLimitBodySi
     }
   }
 
-  if (chunks.length === 0) return 'none';
+  if (chunks.length === 0) return NO_BODY_SIGNALS;
   const bodyBytes = new Uint8Array(bytesRead);
   let offset = 0;
   for (const chunk of chunks) {
     bodyBytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return classifyGitHubRateLimitBody(new TextDecoder().decode(bodyBytes));
+  const body = new TextDecoder().decode(bodyBytes);
+  return {
+    rateLimit: classifyGitHubRateLimitBody(body),
+    access: classifyGitHubAccessDenialBody(body),
+  };
 }
 
 export async function inspectGitHubRateLimitResponse(
@@ -242,9 +247,9 @@ export async function inspectGitHubRateLimitResponse(
   if (response.status !== 403 && response.status !== 429) return undefined;
 
   const headers = readRateLimitHeaders(response.headers);
-  let bodySignal: GitHubRateLimitBodySignal = 'none';
+  let bodySignals: GitHubBodySignals = NO_BODY_SIGNALS;
   try {
-    bodySignal = await readBodySignal(response);
+    bodySignals = await readBodySignals(response);
   } catch {
     // Keep the response boundary best-effort if the runtime rejects inspection.
   }
@@ -252,7 +257,8 @@ export async function inspectGitHubRateLimitResponse(
   return {
     upstreamStatus: response.status,
     ...headers,
-    quotaClass: quotaClassFor(headers.githubRateLimitRemaining, bodySignal),
-    bodySignal,
+    quotaClass: quotaClassFor(headers.githubRateLimitRemaining, bodySignals.rateLimit),
+    bodySignal: bodySignals.rateLimit,
+    accessSignal: bodySignals.access,
   };
 }

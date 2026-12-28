@@ -111,6 +111,53 @@ describe('createConnection', () => {
     expect(webSocketMock).toHaveBeenCalledTimes(1);
   });
 
+  it('backs off and stops when every connection sends an event and then an auth close', async () => {
+    const onRefreshTicket = jest.fn(async () => 'next-ticket');
+    const onReconnectExhaustionChange = jest.fn();
+    const connection = createConnection({
+      websocketUrl: 'ws://localhost:9999/stream',
+      ticket: 'first-ticket',
+      onEvent: jest.fn(),
+      onConnected: jest.fn(),
+      onDisconnected: jest.fn(),
+      onRefreshTicket,
+      onReconnectExhaustionChange,
+    });
+    const cycle = () => {
+      const socket = requireLastSocket(sockets);
+      socket.onmessage?.({
+        data: JSON.stringify({
+          eventId: 1,
+          sessionId: 'agent_1',
+          streamEventType: 'kilocode',
+          timestamp: '2026-01-01T00:00:00Z',
+          data: {},
+        }),
+      } as MessageEvent);
+      emitClose(socket, { code: 1008 });
+    };
+
+    connection.connect();
+    cycle();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(sockets).toHaveLength(2);
+
+    // The second auth close waits for the backoff instead of refreshing at once.
+    cycle();
+    await jest.advanceTimersByTimeAsync(0);
+    expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+
+    for (let index = 0; index < 20; index += 1) {
+      const before = sockets.length;
+      await jest.advanceTimersByTimeAsync(60_000);
+      if (sockets.length === before) break;
+      cycle();
+    }
+    expect(onReconnectExhaustionChange).toHaveBeenLastCalledWith(true);
+    expect(onRefreshTicket.mock.calls.length).toBeLessThanOrEqual(10);
+    connection.destroy();
+  });
+
   it('refreshes an expiring ticket before opening the websocket', async () => {
     const nowSeconds = Math.floor(Date.now() / 1000);
     const onRefreshTicket = jest.fn().mockResolvedValue({
@@ -259,6 +306,40 @@ describe('createConnection', () => {
 
     expect(webSocketMock).toHaveBeenCalledTimes(2);
     expect(sockets[1]?.url).toContain('ticket=new-ticket');
+
+    connection.destroy();
+  });
+
+  it('retries the ticket refresh instead of opening with the ticket it could not replace', async () => {
+    jest.spyOn(Math, 'random').mockReturnValue(0);
+    const onRefreshTicket = jest.fn(() => Promise.resolve('fresh-ticket'));
+    onRefreshTicket.mockRejectedValueOnce(new Error('Unauthorized'));
+
+    const connection = createConnection({
+      websocketUrl: 'ws://localhost:9999/stream',
+      ticket: 'old-ticket',
+      onEvent: jest.fn(),
+      onConnected: jest.fn(),
+      onDisconnected: jest.fn(),
+      onRefreshTicket,
+    });
+
+    connection.connect();
+    expect(webSocketMock).toHaveBeenCalledTimes(1);
+
+    emitClose(requireLastSocket(sockets), { code: 1006, reason: '' });
+    await jest.advanceTimersByTimeAsync(500);
+
+    expect(onRefreshTicket).toHaveBeenCalledTimes(1);
+    // The refused refresh does not reconnect with the ticket it could not replace.
+    expect(webSocketMock).toHaveBeenCalledTimes(1);
+
+    // The retry opens with the ticket a fresh refresh minted.
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(onRefreshTicket).toHaveBeenCalledTimes(2);
+    expect(webSocketMock).toHaveBeenCalledTimes(2);
+    expect(sockets[1]?.url).toContain('ticket=fresh-ticket');
+    expect(sockets[1]?.url).not.toContain('ticket=old-ticket');
 
     connection.destroy();
   });

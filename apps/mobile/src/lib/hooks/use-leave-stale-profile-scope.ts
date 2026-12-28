@@ -1,10 +1,11 @@
 import { useNavigation, useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
 import {
   isProfileScopeStale,
   staleProfileScopeExit,
 } from '@/components/profiles/profile-scope-model';
+import { useOpenedUnderOrganizationId } from '@/lib/hooks/use-opened-under-organization-id';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { useRouteFocused } from '@/lib/navigation/route-focus';
 import { useOrganization } from '@/lib/organization-context';
@@ -43,16 +44,7 @@ export function useLeaveStaleProfileScope(
   const { replace: pushPastStale } = useStackSafeReplace();
   const routeFocused = useRouteFocused();
   const { organizationId, isLoaded } = useOrganization();
-  // The account this screen was opened under. A screen may legitimately carry
-  // an organization that is not the selection — an agent session's own
-  // organization, or the composer's explicit scope — so only a change of
-  // account makes the route stale.
-  const [openedUnder, setOpenedUnder] = useState<string | null | undefined>(undefined);
-  useEffect(() => {
-    if (openedUnder === undefined && isLoaded) {
-      setOpenedUnder(organizationId);
-    }
-  }, [isLoaded, openedUnder, organizationId]);
+  const openedUnder = useOpenedUnderOrganizationId();
   const stale = isProfileScopeStale({
     isLoaded,
     activeOrganizationId: organizationId,

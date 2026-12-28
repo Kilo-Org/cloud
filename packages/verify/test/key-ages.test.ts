@@ -45,6 +45,7 @@ const HOUR_S = 3_600;
 
 let key: Issuer;
 let other: Issuer;
+let feed: Issuer;
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -52,6 +53,7 @@ beforeEach(async () => {
   noJitter();
   key = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
   other = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+  feed = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
 });
 
 afterEach(() => {
@@ -65,7 +67,11 @@ function advance(ms: number): void {
 
 type Cache = { jwks: FakeJwks; keySet: KeySetCache };
 
-function cache(kind: KeySetKind, ages: [number | null, number | null], keys = [key.jwk]): Cache {
+function cache(
+  kind: KeySetKind,
+  ages: [number | null, number | null],
+  keys = [key.jwk, feed.jwk]
+): Cache {
   const jwks = fakeJwks(keys);
   [jwks.age, jwks.oldestAge] = ages;
   return { jwks, keySet: createKeySetCache(jwks.source, kind) };
@@ -100,7 +106,8 @@ describe('a UTS set counts its lifetime and refresh from Age', () => {
   ])('%s', async (_name, after, status, calls) => {
     const c = cache('uts', [100, 100]);
     expect(await lookup(c.keySet)).toBe('key');
-    c.jwks.keys = [];
+    // The issuer answers with another signer's keys: the token's kid is gone from the set.
+    c.jwks.keys = [other.jwk, feed.jwk];
     [c.jwks.age, c.jwks.oldestAge] = [0, 0];
     advance(after);
     expect(await lookup(c.keySet)).toBe(status);
@@ -263,7 +270,7 @@ describe('missing or malformed UTS ages are a failed refresh, never fresh', () =
   it.each(rows)('keeps the last good set and the retry wait on %s', async (_name, age, oldest) => {
     const c = cache('uts', [0, 0]);
     await lookup(c.keySet);
-    c.jwks.keys = [];
+    c.jwks.keys = [other.jwk, feed.jwk];
     [c.jwks.age, c.jwks.oldestAge] = [age, oldest];
     advance(JWKS_TTL_MS);
     expect(await lookup(c.keySet)).toBe('key');
@@ -286,12 +293,12 @@ describe('a late answer does not replace newer keys', () => {
     const { status, settled: late } = await timedOut;
     expect(status).toBe('key');
     c.jwks.gate = null;
-    c.jwks.keys = [other.jwk];
+    c.jwks.keys = [other.jwk, feed.jwk];
     advance(JWKS_RETRY_MS);
     expect(await lookup(c.keySet, other.kid)).toBe('key');
     // A second later the first fetch answers with the old key set, read before the second fetch.
     advance(1_000);
-    c.jwks.keys = [key.jwk];
+    c.jwks.keys = [key.jwk, feed.jwk];
     held.release();
     await late;
     expect(await lookup(c.keySet, other.kid)).toBe('key');
@@ -330,7 +337,7 @@ describe('install (the bootstrap)', () => {
 
   it('does not hold a set already past its 24-hour limit', async () => {
     const c = cache('uts', [0, 0]);
-    const keys = await importKeySet({ keys: [key.jwk] }, 'uts');
+    const keys = await importKeySet({ keys: [key.jwk, feedA.jwk] }, 'uts');
     c.keySet.install(keys, { newest: 0, oldest: 24 * HOUR_S }, Date.now(), Date.now());
     expect(c.keySet.cold()).toBe(true);
   });
@@ -346,7 +353,7 @@ describe('install (the bootstrap)', () => {
     'counts the ages it was answered with: %s',
     async (_name, after, mode, status, calls) => {
       const c = cache('uts', [0, 0]);
-      const keys = await importKeySet({ keys: [key.jwk] }, 'uts');
+      const keys = await importKeySet({ keys: [key.jwk, feedA.jwk] }, 'uts');
       c.keySet.install(keys, { newest: 200, oldest: 3_000 }, Date.now() - 10_000, Date.now());
       c.jwks.mode = mode;
       advance(after);

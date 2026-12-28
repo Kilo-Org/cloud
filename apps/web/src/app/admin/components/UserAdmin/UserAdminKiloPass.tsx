@@ -60,8 +60,10 @@ export function UserAdminKiloPass({ userId }: { userId: string }) {
         if (result.balanceResetAmountUsd != null) {
           parts.push(`Balance reset ($${result.balanceResetAmountUsd.toFixed(2)} zeroed).`);
         }
-        if (!result.alreadyBlocked) {
+        if (result.blockOutcome === 'blocked') {
           parts.push('Account blocked.');
+        } else if (result.blockOutcome === 'superadmin_not_blocked') {
+          parts.push('Account is a superadmin and was not blocked.');
         }
         toast.success(parts.join(' '));
       },
@@ -125,6 +127,9 @@ export function UserAdminKiloPass({ userId }: { userId: string }) {
         ? 'bg-red-900/20 text-red-400'
         : 'bg-yellow-900/20 text-yellow-400';
 
+  // Relies on admin.users.getKiloPassState returning issuances ordered by
+  // issue_month DESC (newest month first) with itemCreatedAt ASC within each
+  // month, both for this Map's insertion order and for the .find() calls below.
   const issuancesByMonth = new Map<string, typeof issuances>();
   for (const row of issuances) {
     const existing = issuancesByMonth.get(row.issueMonth) ?? [];

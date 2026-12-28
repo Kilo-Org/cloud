@@ -4,8 +4,13 @@ import {
   CODE_REVIEW_BENIGN_TERMINAL_REASONS,
   CODE_REVIEW_TERMINAL_REASONS,
 } from '@kilocode/db/schema-types';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  CODE_REVIEW_TERMINAL_STATUSES,
+  isTerminalReviewStatus,
+} from '@kilocode/app-shared/code-review';
+import { readDb, type db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  codeReviewActivityTimestampSql,
   NON_TERMINAL_CODE_REVIEW_STATUSES,
   STALE_QUEUED_CODE_REVIEW_MINUTES,
   staleQueuedCodeReviewCutoffSql,
@@ -26,9 +31,6 @@ const REVIEW_REPORTING_DELAY_ALLOWANCE_MS = 2 * 60_000;
 export type CodeReviewCollectionStatus = 'complete' | 'failed';
 export type ReviewWindow = { start: string; end: string };
 export type ReviewReasonClass = 'benign' | 'system' | 'unknown';
-
-const TERMINAL_REVIEW_STATUSES = ['completed', 'failed', 'cancelled', 'interrupted'] as const;
-type TerminalReviewStatus = (typeof TERMINAL_REVIEW_STATUSES)[number];
 
 const KNOWN_REASON_SET: ReadonlySet<string> = new Set(CODE_REVIEW_TERMINAL_REASONS);
 const BENIGN_REASON_SET: ReadonlySet<string> = new Set(CODE_REVIEW_BENIGN_TERMINAL_REASONS);
@@ -142,7 +144,7 @@ export function reviewOpenCountsQuery(database: Database) {
         number | null
       >`(extract(epoch from (now() - (min(${cloud_agent_code_reviews.created_at}) filter (where ${cloud_agent_code_reviews.status} = 'pending')))) * 1000)::double precision`,
       staleQueuedClaimCount: sql<number>`(count(*) filter (where ${cloud_agent_code_reviews.status} = 'queued' and ${cloud_agent_code_reviews.updated_at} < ${staleQueuedCodeReviewCutoffSql()}))::int`,
-      runningOverNinetyMinutes: sql<number>`(count(*) filter (where ${cloud_agent_code_reviews.status} = 'running' and coalesce(${cloud_agent_code_reviews.started_at}, ${cloud_agent_code_reviews.updated_at}, ${cloud_agent_code_reviews.created_at}) < ${staleRunningCodeReviewCutoffSql()}))::int`,
+      runningOverNinetyMinutes: sql<number>`(count(*) filter (where ${cloud_agent_code_reviews.status} = 'running' and ${codeReviewActivityTimestampSql()} < ${staleRunningCodeReviewCutoffSql()}))::int`,
     })
     .from(cloud_agent_code_reviews)
     .where(inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]));
@@ -165,7 +167,7 @@ export function reviewTerminalMissingOutcomeTimeQuery(database: Database) {
     .from(cloud_agent_code_reviews)
     .where(
       and(
-        inArray(cloud_agent_code_reviews.status, [...TERMINAL_REVIEW_STATUSES]),
+        inArray(cloud_agent_code_reviews.status, [...CODE_REVIEW_TERMINAL_STATUSES]),
         isNull(cloud_agent_code_reviews.completed_at)
       )
     );
@@ -207,10 +209,6 @@ async function selectPublicationCounts(
   };
 }
 
-function isTerminalStatus(status: string): status is TerminalReviewStatus {
-  return (TERMINAL_REVIEW_STATUSES as readonly string[]).includes(status);
-}
-
 export function classifyReviewReason(reason: string): ReviewReasonClass {
   if (BENIGN_REASON_SET.has(reason)) return 'benign';
   if (reason === 'unknown' || reason === 'unrecognized') return 'unknown';
@@ -235,7 +233,7 @@ export function assembleReviewOutcome(rows: StatusReasonRow[]): {
   const reasonTallies = new Map<string, number>();
 
   for (const row of rows) {
-    if (!isTerminalStatus(row.status)) continue;
+    if (!isTerminalReviewStatus(row.status)) continue;
     headline[row.status] += row.rowCount;
     durationCount += Number(row.durationCount);
     durationMs += Number(row.durationMs);
@@ -390,13 +388,15 @@ async function collectReviewPublication(
 
 export async function collectCodeReviewOutcome(
   now = new Date(),
-  database: Database = db
+  database: Database = readDb
 ): Promise<CodeReviewCollectionStatus> {
   const observedAt = now.toISOString();
   const window = reviewWindow(now);
-  const outcomeStatus = await collectReviewOutcome(observedAt, window, database);
-  const startStatus = await collectReviewStart(observedAt, window, database);
-  const publicationStatus = await collectReviewPublication(observedAt, window, database);
+  const [outcomeStatus, startStatus, publicationStatus] = await Promise.all([
+    collectReviewOutcome(observedAt, window, database),
+    collectReviewStart(observedAt, window, database),
+    collectReviewPublication(observedAt, window, database),
+  ]);
   return outcomeStatus === 'complete' &&
     startStatus === 'complete' &&
     publicationStatus === 'complete'
@@ -406,12 +406,14 @@ export async function collectCodeReviewOutcome(
 
 export async function collectCodeReviewOpenStock(
   now = new Date(),
-  database: Database = db
+  database: Database = readDb
 ): Promise<CodeReviewCollectionStatus> {
   const observedAt = now.toISOString();
   try {
-    const counts = await selectOpenCounts(database);
-    const missingCompletedAt = await selectTerminalMissingOutcomeTime(database);
+    const [counts, missingCompletedAt] = await Promise.all([
+      selectOpenCounts(database),
+      selectTerminalMissingOutcomeTime(database),
+    ]);
     console.log(
       JSON.stringify({
         metric: REVIEW_OPEN_METRIC,

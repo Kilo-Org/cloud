@@ -11,8 +11,9 @@ import {
 } from '@kilocode/db/schema';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import {
   TEST_BYOK_DATA_KEY,
   testByokEnvelope,
@@ -39,6 +40,8 @@ import {
   requeueManualCredentialRevocation,
 } from '@/lib/coding-plans/revocation';
 import {
+  gateConcurrentKms,
+  gateDecryptForDataKeyRefusal,
   insertInventoryRow,
   sealedInventoryColumns,
 } from '@/tests/helpers/coding-plan-inventory.helper';
@@ -77,8 +80,14 @@ async function selectInventory(id: string) {
   return row;
 }
 
-function expectClearedCredential(row: { encrypted_api_key_envelope: unknown }) {
+function expectClearedCredential(row: {
+  encrypted_api_key_envelope: unknown;
+  assigned_to_user_id: unknown;
+  assigned_at: unknown;
+}) {
   expect(row.encrypted_api_key_envelope).toBeNull();
+  expect(row.assigned_to_user_id).toBeNull();
+  expect(row.assigned_at).toBeNull();
 }
 
 function expectSealedForRow(row: Awaited<ReturnType<typeof selectInventory>>, plaintext: string) {
@@ -93,12 +102,135 @@ async function insertSubscribableUser() {
   return insertTestUser({ total_microdollars_acquired: COST_MICRODOLLARS, microdollars_used: 0 });
 }
 
+async function insertAssignedSubscription(
+  previousColumns: Pick<typeof coding_plan_key_inventory.$inferInsert, 'encrypted_api_key_envelope'>
+) {
+  const user = await insertTestUser();
+  const previous = await insertInventoryRow({
+    ...previousColumns,
+    status: 'assigned',
+    assigned_to_user_id: user.id,
+  });
+  const [byok] = await db
+    .insert(byok_api_keys)
+    .values({
+      kilo_user_id: user.id,
+      provider_id: BYTEPLUS_PROVIDER_ID,
+      encrypted_api_key_envelope: testByokEnvelope('previous-secret'),
+      management_source: 'coding_plan',
+      created_by: user.id,
+    })
+    .returning();
+  const [subscription] = await db
+    .insert(coding_plan_subscriptions)
+    .values({
+      user_id: user.id,
+      plan_id: BYTEPLUS_PLAN_ID,
+      provider_id: BYTEPLUS_PROVIDER_ID,
+      key_inventory_id: previous.id,
+      installed_byok_key_id: byok.id,
+      status: 'active',
+      cost_microdollars: COST_MICRODOLLARS,
+      billing_period_days: 30,
+      current_period_start: '2026-06-20T12:00:00.000Z',
+      current_period_end: '2026-07-20T12:00:00.000Z',
+      credit_renewal_at: '2026-07-20T12:00:00.000Z',
+    })
+    .returning();
+  return { user, previous, subscription };
+}
+
 async function installedByokPlaintext(userId: string) {
   const [byok] = await db
     .select()
     .from(byok_api_keys)
     .where(eq(byok_api_keys.kilo_user_id, userId));
   return decryptApiKey(byok.encrypted_api_key_envelope!.encrypted_data, TEST_BYOK_DATA_KEY);
+}
+
+type CapturedQuery = { text: string; values: unknown[] };
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  Plans?: PlanNode[];
+};
+
+/** Records every SQL statement sent to a PostgreSQL client, including transaction queries. */
+function captureQueries() {
+  const queries: CapturedQuery[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
+    const [config, values] = args;
+    if (typeof config === 'string') {
+      queries.push({ text: config, values: Array.isArray(values) ? values : [] });
+    } else if (config && typeof config === 'object') {
+      const queryConfig = config as { text?: string; values?: unknown[] };
+      if (typeof queryConfig.text === 'string') {
+        queries.push({
+          text: queryConfig.text,
+          values: Array.isArray(values) ? values : (queryConfig.values ?? []),
+        });
+      }
+    }
+    return original.apply(this, args);
+  };
+  const spy = jest
+    .spyOn(Client.prototype, 'query')
+    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
+function inventoryClaimUpdates(queries: CapturedQuery[]) {
+  return queries.filter(
+    query =>
+      /\bupdate\s+coding_plan_key_inventory\b/i.test(query.text) &&
+      /\breturning\b/i.test(query.text)
+  );
+}
+
+async function explainQueryNodes(query: CapturedQuery) {
+  const result = await pool.query({
+    text: `EXPLAIN (FORMAT JSON) ${query.text}`,
+    values: query.values,
+  });
+  const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const root = (parsed as [{ Plan: PlanNode }])[0].Plan;
+  const nodes: PlanNode[] = [];
+  const visit = (node: PlanNode) => {
+    nodes.push(node);
+    node.Plans?.forEach(visit);
+  };
+  visit(root);
+  return nodes;
+}
+
+async function insertSealedInventoryRows(
+  count: number,
+  prefix: string,
+  plan: { planId: string; providerId: string } = {
+    planId: BYTEPLUS_PLAN_ID,
+    providerId: BYTEPLUS_PROVIDER_ID,
+  }
+) {
+  const rows = Array.from({ length: count }, (_, index) => ({
+    plan_id: plan.planId,
+    provider_id: plan.providerId,
+    upstream_plan_id: `upstream-${prefix}-${index}`,
+    upstream_usage_id: `seat-${prefix}-${index}-${crypto.randomUUID()}`,
+    credential_fingerprint: codingPlanCredentialFingerprint(
+      process.env.BYOK_ENCRYPTION_KEY ?? '',
+      crypto.randomUUID()
+    ),
+    status: 'available' as const,
+    ...sealedInventoryColumns(`${prefix}-secret-${index}`),
+  }));
+  return await db.insert(coding_plan_key_inventory).values(rows).returning();
 }
 
 describe('uploadKeysToInventory', () => {
@@ -269,6 +401,98 @@ describe('claiming an inventory credential', () => {
     expect((await selectInventory(inventory.id)).status).toBe('assigned');
   });
 
+  it('claims the prepared candidate with a primary-key lookup and no sort', async () => {
+    const user = await insertSubscribableUser();
+    await insertSealedInventoryRows(100, 'fast-path');
+    await pool.query('ANALYZE coding_plan_key_inventory');
+
+    const capture = captureQueries();
+    try {
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'fast-path-plan');
+    } finally {
+      capture.restore();
+    }
+
+    const updates = inventoryClaimUpdates(capture.queries);
+    expect(updates).toHaveLength(1);
+    const nodes = await explainQueryNodes(updates[0]!);
+    expect(nodes.some(node => node['Node Type'] === 'Sort')).toBe(false);
+    expect(
+      nodes.some(
+        node =>
+          node['Node Type'] === 'Index Scan' &&
+          node['Relation Name'] === 'coding_plan_key_inventory' &&
+          node['Index Name'] === 'coding_plan_key_inventory_pkey'
+      )
+    ).toBe(true);
+    expect(
+      nodes.some(
+        node =>
+          node['Node Type'] === 'Seq Scan' && node['Relation Name'] === 'coding_plan_key_inventory'
+      )
+    ).toBe(false);
+  });
+
+  it('falls back to an unsorted available-inventory claim when the candidate was claimed', async () => {
+    const user = await insertSubscribableUser();
+    // Keep other plans' stock large relative to this plan's stock so the planner sees the
+    // partial plan index as the cheaper way to reach the next claimable row.
+    await insertSealedInventoryRows(500, 'fallback-other', {
+      planId: MINIMAX_PLAN_ID,
+      providerId: 'minimax',
+    });
+    await insertSealedInventoryRows(2, 'fallback-path');
+    await pool.query('ANALYZE coding_plan_key_inventory');
+    const fakeFetch = global.fetch;
+    let candidateId: string | undefined;
+    global.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (candidateId === undefined && String(input).endsWith('/decrypt')) {
+        candidateId = String((JSON.parse(String(init?.body)) as { key_id: string }).key_id);
+        await db
+          .update(coding_plan_key_inventory)
+          .set({ status: 'assigned' })
+          .where(eq(coding_plan_key_inventory.id, candidateId));
+      }
+      return fakeFetch(input, init);
+    };
+
+    const capture = captureQueries();
+    try {
+      await subscribeToCodingPlan(user.id, BYTEPLUS_PLAN_ID, 'fallback-path-plan');
+    } finally {
+      capture.restore();
+      global.fetch = fakeFetch;
+    }
+
+    const updates = inventoryClaimUpdates(capture.queries);
+    expect(updates).toHaveLength(2);
+    const nodes = await explainQueryNodes(updates[1]!);
+    expect(nodes.some(node => node['Node Type'] === 'Sort')).toBe(false);
+    expect(nodes.some(node => node['Node Type'] === 'Limit')).toBe(true);
+    expect(
+      nodes.some(
+        node =>
+          node['Node Type'] === 'Index Scan' &&
+          node['Relation Name'] === 'coding_plan_key_inventory' &&
+          node['Index Name']?.startsWith('IDX_coding_plan_key_inv_')
+      )
+    ).toBe(true);
+    expect(
+      nodes.some(
+        node =>
+          node['Node Type'] === 'Seq Scan' && node['Relation Name'] === 'coding_plan_key_inventory'
+      )
+    ).toBe(false);
+    const assignedRows = await db
+      .select()
+      .from(coding_plan_key_inventory)
+      .where(eq(coding_plan_key_inventory.assigned_to_user_id, user.id));
+    expect(assignedRows).toHaveLength(1);
+    const claimed = assignedRows[0]!;
+    expect(claimed.id).not.toBe(candidateId);
+    expect(claimed.status).toBe('assigned');
+  });
+
   it('subscribe does not claim a row whose envelope is null', async () => {
     const user = await insertSubscribableUser();
     const inventory = await insertInventoryRow({ encrypted_api_key_envelope: null });
@@ -372,47 +596,6 @@ describe('claiming an inventory credential', () => {
     expect((await selectInventory(refused.id)).status).toBe('available');
   });
 
-  async function insertAssignedSubscription(
-    previousColumns: Pick<
-      typeof coding_plan_key_inventory.$inferInsert,
-      'encrypted_api_key_envelope'
-    >
-  ) {
-    const user = await insertTestUser();
-    const previous = await insertInventoryRow({
-      ...previousColumns,
-      status: 'assigned',
-      assigned_to_user_id: user.id,
-    });
-    const [byok] = await db
-      .insert(byok_api_keys)
-      .values({
-        kilo_user_id: user.id,
-        provider_id: BYTEPLUS_PROVIDER_ID,
-        encrypted_api_key_envelope: testByokEnvelope('previous-secret'),
-        management_source: 'coding_plan',
-        created_by: user.id,
-      })
-      .returning();
-    const [subscription] = await db
-      .insert(coding_plan_subscriptions)
-      .values({
-        user_id: user.id,
-        plan_id: BYTEPLUS_PLAN_ID,
-        provider_id: BYTEPLUS_PROVIDER_ID,
-        key_inventory_id: previous.id,
-        installed_byok_key_id: byok.id,
-        status: 'active',
-        cost_microdollars: COST_MICRODOLLARS,
-        billing_period_days: 30,
-        current_period_start: '2026-06-20T12:00:00.000Z',
-        current_period_end: '2026-07-20T12:00:00.000Z',
-        credit_renewal_at: '2026-07-20T12:00:00.000Z',
-      })
-      .returning();
-    return { user, previous, subscription };
-  }
-
   it('reassign installs the credential from the envelope and clears the previous row', async () => {
     const { user, previous, subscription } = await insertAssignedSubscription(
       sealedInventoryColumns('previous-secret')
@@ -433,6 +616,54 @@ describe('claiming an inventory credential', () => {
     expect(previousAfter.status).toBe('revocation_pending');
     expectClearedCredential(previousAfter);
     expect((await selectInventory(pooled.id)).status).toBe('assigned');
+  });
+
+  it('reassign prepares the pooled credential and creates a data key concurrently', async () => {
+    const { subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    await insertInventoryRow({ ...sealedInventoryColumns('pooled-secret') });
+    const gate = gateConcurrentKms();
+    try {
+      await reassignSubscriptionCredential(subscription.id, ADMIN_USER_ID);
+    } finally {
+      gate.restore();
+    }
+
+    expect(gate.started).toHaveLength(2);
+    expect(gate.started).toEqual(expect.arrayContaining(['/data-key', '/decrypt']));
+  });
+
+  it('reassign fails fast when the data key is refused while a decrypt is in flight', async () => {
+    const { subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    await insertInventoryRow({ ...sealedInventoryColumns('pooled-secret') });
+    const gate = gateDecryptForDataKeyRefusal();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const reassignment = reassignSubscriptionCredential(subscription.id, ADMIN_USER_ID).then(
+        () => 'resolved',
+        (error: unknown) => error
+      );
+      // Arm the deadlock guard only after the refusal, so the preview/preflight queries and
+      // the start of the decrypt are not counted against the error-path budget.
+      await gate.dataKeyRefused;
+      const outcome = await Promise.race([
+        reassignment,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('timed out waiting for the data-key refusal')),
+            1_000
+          );
+        }),
+      ]);
+      expect(String(outcome)).toContain('Unable to create an encryption key');
+    } finally {
+      clearTimeout(timer);
+      gate.release();
+      gate.restore();
+    }
   });
 
   it('reassign does not claim a row whose envelope is null', async () => {
@@ -470,6 +701,79 @@ describe('replacing an inventory credential', () => {
       },
     ]);
   });
+
+  it('replaceInventoryCredential creates inventory and installed-key data keys concurrently', async () => {
+    const { previous, subscription } = await insertAssignedSubscription(
+      sealedInventoryColumns('previous-secret')
+    );
+    const gate = gateConcurrentKms();
+    try {
+      await replaceInventoryCredential(previous.id, 'replacement-secret', ADMIN_USER_ID, {
+        validateCredential: async () => ({ valid: true, upstreamUsageId: 'seat-replacement' }),
+      });
+    } finally {
+      gate.restore();
+    }
+
+    expect(gate.started).toEqual(['/data-key', '/data-key']);
+    expect(kms.requests.filter(request => request.path === '/data-key')).toHaveLength(2);
+    expect(kms.requests.map(request => request.body.key_id)).toEqual(
+      expect.arrayContaining([previous.id, subscription.installed_byok_key_id])
+    );
+  });
+
+  it.each([
+    ['replaceInventoryCredential', 'available'],
+    ['replaceManualCredentialRevocation', 'revocation_pending'],
+  ] as const)(
+    '%s rejects invalid preflight replacements before creating a data key',
+    async (replacement, status) => {
+      const fingerprint = (plaintext: string) =>
+        codingPlanCredentialFingerprint(process.env.BYOK_ENCRYPTION_KEY ?? '', plaintext);
+      const row = await insertInventoryRow({
+        status,
+        credential_fingerprint: fingerprint('current-secret'),
+        ...sealedInventoryColumns('current-secret'),
+      });
+      await insertInventoryRow({
+        status,
+        credential_fingerprint: fingerprint('duplicate-secret'),
+        ...sealedInventoryColumns('duplicate-secret'),
+      });
+      kms.requests.length = 0;
+
+      type Validator = (input: {
+        apiKey: string;
+      }) => Promise<{ valid: boolean; upstreamUsageId?: string } | boolean>;
+      const replace = (apiKey: string, validateCredential: Validator) =>
+        replacement === 'replaceInventoryCredential'
+          ? replaceInventoryCredential(row.id, apiKey, ADMIN_USER_ID, { validateCredential })
+          : replaceManualCredentialRevocation(row.id, apiKey, ADMIN_USER_ID, {
+              validateCredential,
+            });
+
+      const unchanged = jest.fn(async () => ({
+        valid: true,
+        upstreamUsageId: 'seat-preflight',
+      }));
+
+      await expect(replace('current-secret', unchanged)).rejects.toThrow('must be different');
+      await expect(replace('duplicate-secret', unchanged)).rejects.toThrow('already present');
+      await expect(replace('invalid-secret', async () => false)).rejects.toThrow(
+        'failed validation'
+      );
+      await expect(replace('missing-seat-secret', async () => ({ valid: true }))).rejects.toThrow(
+        'failed validation'
+      );
+
+      expect(unchanged).not.toHaveBeenCalled();
+      expect(kms.requests).toHaveLength(0);
+      const after = await selectInventory(row.id);
+      expect(after.status).toBe(status);
+      expect(after.credential_fingerprint).toBe(fingerprint('current-secret'));
+      expectSealedForRow(after, 'current-secret');
+    }
+  );
 
   it.each(['replaceInventoryCredential', 'replaceManualCredentialRevocation'] as const)(
     '%s binds an uppercase inventory id to the lowercase id a later read uses',
@@ -547,9 +851,12 @@ describe('replacing an inventory credential', () => {
 });
 
 describe('clearing an inventory credential', () => {
-  it('markCredentialManuallyRevoked clears the envelope', async () => {
+  it('markCredentialManuallyRevoked clears the envelope and legacy assignment', async () => {
+    const user = await insertTestUser();
     const row = await insertInventoryRow({
       status: 'revocation_pending',
+      assigned_to_user_id: user.id,
+      assigned_at: new Date().toISOString(),
       ...sealedInventoryColumns('revoke-me'),
     });
 
@@ -560,9 +867,12 @@ describe('clearing an inventory credential', () => {
     expectClearedCredential(after);
   });
 
-  it('markCredentialManualRevocationFailed clears the envelope', async () => {
+  it('markCredentialManualRevocationFailed clears the envelope and legacy assignment', async () => {
+    const user = await insertTestUser();
     const row = await insertInventoryRow({
       status: 'revocation_pending',
+      assigned_to_user_id: user.id,
+      assigned_at: new Date().toISOString(),
       ...sealedInventoryColumns('fail-me'),
     });
 
@@ -573,9 +883,12 @@ describe('clearing an inventory credential', () => {
     expectClearedCredential(after);
   });
 
-  it('requeueManualCredentialRevocation clears the envelope', async () => {
+  it('requeueManualCredentialRevocation clears the envelope and legacy assignment', async () => {
+    const user = await insertTestUser();
     const row = await insertInventoryRow({
       status: 'revocation_failed',
+      assigned_to_user_id: user.id,
+      assigned_at: new Date().toISOString(),
       ...sealedInventoryColumns('requeue-me'),
     });
 

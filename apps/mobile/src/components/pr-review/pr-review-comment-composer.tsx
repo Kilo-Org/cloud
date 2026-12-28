@@ -40,12 +40,10 @@ import { buildSuggestionFence } from '@/lib/pr-review/build-suggestion-fence';
 import { getDiffSelection } from '@/lib/pr-review/diff-selection-bridge';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
 import { useCreateReviewCommentMutation } from '@/lib/pr-review/use-pr-review-mutations';
-import {
-  type ProviderPrRef,
-  providerPrRefKey,
-  useProviderPrScopeOrNull,
-} from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef, useProviderPrScopeOrNull } from '@/lib/pr-review/provider-pr-ref';
 
 type CommentComposerMode =
   | { kind: 'create'; headSha: string }
@@ -65,7 +63,7 @@ type PrReviewCommentComposerProps = Readonly<{
   prRef?: ProviderPrRef;
   mode: CommentComposerMode;
   path: string;
-  side: 'LEFT' | 'RIGHT';
+  side: ReviewSide;
   line: number;
   startLine?: number;
   /** Seeded body (edit) / empty (create). Also the dirty-check baseline. */
@@ -114,9 +112,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
   const positionDraftKey = prCommentDraftKey(owner, repo, number, path, side, line, startLine);
   // Provider arms fold the collision-free ref identity into the key (identity
   // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const commentDraftKey = prRef
-    ? `${positionDraftKey}@${providerPrRefKey(prRef)}`
-    : positionDraftKey;
+  const commentDraftKey = providerPrScopedKey(prRef, positionDraftKey);
   const draftUserId = isEdit ? undefined : userId;
   const draft = useFencedDraftLoad({
     userId: draftUserId,
@@ -252,7 +248,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
     }
     setAwaitingGate(true);
     gateAttemptRef.current = attempt;
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ userId });
     // A newer attempt may own the slot by now (the user cancelled this one and
     // started another while this gate was pending): only the owner clears it.
     if (gateAttemptRef.current === attempt) {
@@ -313,6 +309,7 @@ export function PrReviewCommentComposer(props: PrReviewCommentComposerProps) {
       const classified = await classifyPrInlineFailure(error, {
         surface: 'composer',
         platform,
+        userId,
         announce: 'toast',
       });
       if (classified.kind === 'failure') {

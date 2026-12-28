@@ -1,8 +1,7 @@
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   AUTO_ROUTING_BENCHMARK_WORKER_URL,
-  AUTO_ROUTING_DECIDE_SENDER_AUTH,
   AUTO_ROUTING_WORKER_URL,
-  GATEWAY_ROUTING_TABLES_SENDER_AUTH,
 } from '@kilocode/web-shared/lib/config.server';
 import {
   resolveServiceSenderAuth,
@@ -17,36 +16,29 @@ import {
   type AutoRoutingSender,
   type AutoRoutingSenderRoute,
 } from './auto-routing-sender';
+import { AUTO_ROUTING_SENDER_ROUTES, type AutoRoutingReceiver } from './auto-routing-sender-routes';
 
 /**
  * The AI Gateway's auto-routing sender (`auto-routing-sender.ts`), installed by
- * `apps/ai-gateway/src/instrumentation.ts`. Its two switches, set on the `kilocode-ai-gateway`
- * project:
- * - `AUTO_ROUTING_DECIDE_SENDER_AUTH`: `POST /decide` on auto-routing, scope `auto-routing:decide`;
- * - `GATEWAY_ROUTING_TABLES_SENDER_AUTH`: the benchmark routing-table reads, scope
- *   `auto-routing-benchmark:routing-tables.read`.
- * The exact lowercase values:
- * - absent, empty or `legacy`: `Authorization: Bearer <INTERNAL_API_SECRET>`, exactly as before;
- * - `sts`: only an STS service token of the route's scope in `Authorization: Bearer`, minted with
- *   the deployment's Vercel identity, and only to the receiver's own origin; the secret is never
- *   read, and a missing token never falls back to it. Both Workers serve production only, so Vercel
- *   production mints from production STS and a process outside Vercel (local development) from
- *   staging STS against the local Worker on loopback; the staging custom environment and
- *   previews send nothing. STS grants these scopes to the `ai-gateway` workload, so a build without
- *   `KILO_STS_WORKLOAD=ai-gateway` (inlined by `apps/ai-gateway/next.config.mjs`) sends nothing
- *   rather than ask for a token it cannot hold.
- * Any other value sends nothing. Every other route keeps the secret: the gateway has no edge there.
+ * `apps/ai-gateway/src/instrumentation.ts`. Both receivers admit only the scoped STS token in
+ * every environment, so its two edges always send one:
+ * - `POST /decide` on auto-routing, scope `auto-routing:decide`;
+ * - the benchmark routing-table reads, scope `auto-routing-benchmark:routing-tables.read`.
+ * Each token is minted with the deployment's Vercel identity and goes only to the receiver's own
+ * origin; the shared secret is never read, and a missing token never falls back to it. Both
+ * Workers serve production only, so Vercel production mints from production STS and a process
+ * outside Vercel (local development) from `LOCAL_STS_ISSUER`, the issuer the local Worker on
+ * loopback verifies; the staging custom environment and previews send nothing. STS grants these
+ * scopes to the `ai-gateway` workload, so a build without `KILO_STS_WORKLOAD=ai-gateway` (inlined
+ * by `apps/ai-gateway/next.config.mjs`) sends nothing rather than ask for a token it cannot hold.
+ * Every other route keeps the secret: the gateway has no edge there.
  *
- * This module imports no STS code, so a `legacy` deployment never loads the token client or the
- * Vercel OIDC exchange; `auto-routing-sender-sts.ts` holds them and is imported only for an STS send.
- * The switch values, the STS environment and the URL rule are `service-sender-auth.ts`'s.
+ * The STS token client and Vercel OIDC exchange load only for an STS send, via
+ * `auto-routing-sender-sts.ts`. The STS environment and the URL rule are `service-sender-auth.ts`'s.
  */
-type GatewayVariable = 'AUTO_ROUTING_DECIDE_SENDER_AUTH' | 'GATEWAY_ROUTING_TABLES_SENDER_AUTH';
+type GatewayEdgeName = AutoRoutingReceiver;
 
-const GATEWAY_SWITCHES: Partial<Record<AutoRoutingSenderRoute, GatewayVariable>> = {
-  decide: 'AUTO_ROUTING_DECIDE_SENDER_AUTH',
-  benchmarkRoutingTablesRead: 'GATEWAY_ROUTING_TABLES_SENDER_AUTH',
-};
+const GATEWAY_ROUTES = new Set<AutoRoutingSenderRoute>(['decide', 'benchmarkRoutingTablesRead']);
 
 export type GatewaySenderFailure =
   /** The switch value, the deployment or the configured Worker URL refuses `sts`. */
@@ -64,22 +56,33 @@ export type GatewaySenderFailure =
 
 /** One switch, resolved once when the sender is built. */
 type GatewayEdge =
-  | { kind: 'legacy' }
-  | { kind: 'sts'; environment: AutoRoutingReceiverEnvironment }
-  | { kind: 'refused'; reason: GatewaySenderFailure };
+  | {
+      kind: 'sts';
+      /** The receiver origin set: production, or the local Worker on loopback. */
+      environment: AutoRoutingReceiverEnvironment;
+      /** The STS issuer this deployment mints from. */
+      issuer: string;
+    }
+  | { kind: 'unavailable'; reason: GatewaySenderFailure };
 
-function resolveEdge(auth: string | undefined, url: string, runtime: VercelRuntime): GatewayEdge {
-  const sender = resolveServiceSenderAuth({ auth, url, runtime });
-  if (sender.kind !== 'sts') return sender;
+function resolveEdge(url: string, runtime: VercelRuntime): GatewayEdge {
+  const sender = resolveServiceSenderAuth({ auth: 'sts', url, runtime });
+  // `auth: 'sts'` never resolves the legacy credential, so anything else is a refusal.
+  if (sender.kind !== 'sts') {
+    return {
+      kind: 'unavailable',
+      reason: sender.kind === 'refused' ? sender.reason : 'invalid_auth',
+    };
+  }
   // Literal `process.env` access, so Next inlines the value `apps/ai-gateway/next.config.mjs`
   // sets at build time (`web-internal-sts.ts` does the same).
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') {
-    return { kind: 'refused', reason: 'not_ai_gateway' };
+    return { kind: 'unavailable', reason: 'not_ai_gateway' };
   }
-  // Local development reads staging STS, against the local Worker on loopback.
   return {
     kind: 'sts',
-    environment: sender.environment === 'production' ? 'production' : 'staging',
+    environment: sender.environment,
+    issuer: STS_ISSUERS[sender.environment],
   };
 }
 
@@ -87,16 +90,16 @@ function resolveEdge(auth: string | undefined, url: string, runtime: VercelRunti
 const reported = new Set<string>();
 
 function unavailable(
-  variable: GatewayVariable,
+  edge: GatewayEdgeName,
   reason: GatewaySenderFailure,
   detail: { failure?: StsTokenFailure } = {}
 ): AutoRoutingCredential {
-  const key = `${variable} ${reason}`;
+  const key = `${edge} ${reason}`;
   if (!reported.has(key)) {
     reported.add(key);
-    // The switch and the reason; never the token, the secret or an error message.
+    // The receiver and the reason; never the token, the secret or an error message.
     console.warn('[auto-routing-gateway-sender] no credential; request not sent', {
-      variable,
+      edge,
       reason,
       ...detail,
     });
@@ -116,39 +119,29 @@ function unavailable(
 export function createGatewayAutoRoutingSender(
   runtime: VercelRuntime = process.env
 ): AutoRoutingSender {
-  const edges: Record<GatewayVariable, GatewayEdge> = {
-    AUTO_ROUTING_DECIDE_SENDER_AUTH: resolveEdge(
-      AUTO_ROUTING_DECIDE_SENDER_AUTH,
-      AUTO_ROUTING_WORKER_URL,
-      runtime
-    ),
-    GATEWAY_ROUTING_TABLES_SENDER_AUTH: resolveEdge(
-      GATEWAY_ROUTING_TABLES_SENDER_AUTH,
-      AUTO_ROUTING_BENCHMARK_WORKER_URL,
-      runtime
-    ),
+  const edges: Record<GatewayEdgeName, GatewayEdge> = {
+    'auto-routing': resolveEdge(AUTO_ROUTING_WORKER_URL, runtime),
+    'auto-routing-benchmark': resolveEdge(AUTO_ROUTING_BENCHMARK_WORKER_URL, runtime),
   };
   return async (route, { url, signal }) => {
-    const variable = GATEWAY_SWITCHES[route];
-    if (variable === undefined) return { kind: 'legacy' };
-    const edge = edges[variable];
-    if (edge.kind === 'legacy') return edge;
-    if (edge.kind === 'refused') return unavailable(variable, edge.reason);
+    if (!GATEWAY_ROUTES.has(route)) return { kind: 'unavailable', reason: 'misconfigured' };
+    const edgeName = AUTO_ROUTING_SENDER_ROUTES[route].receiver;
+    const edge = edges[edgeName];
+    if (edge.kind === 'unavailable') return unavailable(edgeName, edge.reason);
     if (!isAutoRoutingReceiverOrigin(route, url, edge.environment)) {
-      return unavailable(variable, 'origin_mismatch');
+      return unavailable(edgeName, 'origin_mismatch');
     }
-    // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the STS
-    // contracts or the Vercel OIDC exchange on the decide and routing-table paths.
+    // Load the token client and the Vercel OIDC exchange only when sending.
     const { autoRoutingSenderToken } = await import('./auto-routing-sender-sts');
-    const read = await autoRoutingSenderToken(edge.environment, route, signal);
+    const read = await autoRoutingSenderToken(edge.issuer, route, signal);
     switch (read.kind) {
       case 'token':
         return { kind: 'sts', authorization: `Bearer ${read.token}` };
       case 'deadline':
-        return unavailable(variable, 'token_deadline');
+        return unavailable(edgeName, 'token_deadline');
       case 'failed':
         return unavailable(
-          variable,
+          edgeName,
           read.failure.reason === 'denied' ? 'token_denied' : 'token_unavailable',
           { failure: read.failure }
         );

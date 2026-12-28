@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import type { DeployTokenDeleteCause } from '../audit/events';
 
@@ -14,9 +15,10 @@ export type DeployTokenState = 'pending' | 'active' | 'deleted' | 'failed';
 /**
  * The window check of a handed-over token: `checked` (the scripts and routes changed while it was
  * live were compared with the intended scripts) or `failed` (it gave up after its attempts and
- * wrote `deploy_token.script_check_failed`). Null while the check is owed.
+ * wrote `deploy_token.script_check_failed`). Read-only plans have no window (`not_applicable`).
+ * Null while the check is owed.
  */
-export type DeployTokenWindowCheck = 'checked' | 'failed';
+export type DeployTokenWindowCheck = 'checked' | 'failed' | 'not_applicable';
 
 /**
  * One row per Cloudflare deploy-token creation STS started, never the token value or the minting
@@ -63,6 +65,23 @@ export const deployToken = sqliteTable(
     intendedScripts: text('intended_scripts').notNull(),
     /** The policy's `intendedRoutes` when the token was made (JSON array), for the window check. */
     intendedRoutes: text('intended_routes').notNull(),
+    /**
+     * The minting grant's per-script `intendedRoutesByScript` narrowed to the minted script (JSON
+     * object), for the window check. Null for a grant without them or for a row minted before this
+     * column existed whose legacy KV sidecar held none.
+     */
+    intendedRoutesByScript: text('intended_routes_by_script'),
+    /**
+     * The fingerprint of the minting grant's compiled privilege coverage, so narrowing a
+     * permission set under the same name marks the token owed for deletion. Null for a row minted
+     * before this column existed whose legacy KV sidecar held none.
+     */
+    grantFingerprint: text('grant_fingerprint'),
+    /**
+     * The minting policy's identity digest, so narrowing `policy.identity` revokes the token. Null
+     * for a row minted before this column existed whose legacy KV sidecar held none.
+     */
+    policyIdentityDigest: text('policy_identity_digest'),
     /** The policy's zones when the token was made (JSON array): the routes the token could write. */
     zones: text('zones').notNull(),
     windowCheck: text('window_check').$type<DeployTokenWindowCheck>(),
@@ -71,7 +90,32 @@ export const deployToken = sqliteTable(
     /** A failed window check: the earliest time the alarm may try it again. */
     windowCheckRetryAt: integer('window_check_retry_at'),
   },
-  table => [index('deploy_token_workload_created').on(table.workload, table.createdAt)]
+  table => [
+    index('deploy_token_workload_created').on(table.workload, table.createdAt),
+    index('deploy_token_workload_state_expires').on(table.workload, table.state, table.expiresAt),
+    index('deploy_token_active_expires')
+      .on(table.expiresAt)
+      .where(sql`${table.state} = 'active' AND ${table.deleteCause} IS NULL`),
+    index('deploy_token_pending_expires')
+      .on(table.expiresAt)
+      .where(sql`${table.state} = 'pending'`),
+    index('deploy_token_owed_deletion')
+      .on(table.deleteRetryAt, table.slot)
+      .where(sql`${table.deleteCause} IS NOT NULL`),
+    index('deploy_token_unchecked_window')
+      .on(table.endedAt, table.expiresAt, table.windowCheckRetryAt)
+      .where(sql`${table.state} IN ('active', 'deleted') AND ${table.windowCheck} IS NULL`),
+    index('deploy_token_prunable_end')
+      .on(sql`coalesce(${table.endedAt}, ${table.expiresAt})`)
+      .where(
+        sql`${table.deleteCause} IS NULL AND (${table.state} = 'failed' OR (${table.state} = 'deleted' AND ${table.windowCheck} IS NOT NULL))`
+      ),
+    index('deploy_token_outcome_unknown')
+      .on(table.createdAt)
+      .where(
+        sql`${table.state} = 'failed' AND ${table.tokenId} IS NULL AND ${table.outcomeUnknown} = 1`
+      ),
+  ]
 );
 
 /**

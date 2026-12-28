@@ -3,12 +3,13 @@ import {
   claimBotRequestCloudAgentSessionGroupContinuation,
   getBotRequestCloudAgentSessionGroup,
   getBotRequestCloudAgentSessionGroupReadiness,
+  tryClaimBotRequestCloudAgentSessionGroupContinuation,
 } from '@/lib/bot/cloud-agent-session-groups';
 import {
-  markBotRequestCloudAgentSessionTerminal,
+  markBotRequestCloudAgentSessionTerminalStrict,
   recordBotRequestCloudAgentSession,
-  recordBotRequestCloudAgentSessionResult,
-  recordBotRequestCloudAgentSessionResultError,
+  recordBotRequestCloudAgentSessionResultErrorStrict,
+  recordBotRequestCloudAgentSessionResultStrict,
 } from '@/lib/bot/request-logging';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -94,7 +95,7 @@ describe('bot request Cloud Agent session groups', () => {
       callbackStep: 2,
     });
 
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: firstCloudAgentSessionId,
       status: 'completed',
@@ -116,7 +117,7 @@ describe('bot request Cloud Agent session groups', () => {
       })
     ).resolves.toBe(false);
 
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: secondCloudAgentSessionId,
       status: 'completed',
@@ -136,12 +137,12 @@ describe('bot request Cloud Agent session groups', () => {
       })
     ).resolves.toBe(false);
 
-    await recordBotRequestCloudAgentSessionResult({
+    await recordBotRequestCloudAgentSessionResultStrict({
       botRequestId,
       cloudAgentSessionId: firstCloudAgentSessionId,
       finalMessage: 'first final message',
     });
-    await recordBotRequestCloudAgentSessionResult({
+    await recordBotRequestCloudAgentSessionResultStrict({
       botRequestId,
       cloudAgentSessionId: secondCloudAgentSessionId,
       finalMessage: 'second final message',
@@ -185,13 +186,13 @@ describe('bot request Cloud Agent session groups', () => {
       spawnGroupId,
       cloudAgentSessionId,
     });
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId,
       status: 'completed',
       kiloSessionId: `kilo-result-error-${randomUUID()}`,
     });
-    await recordBotRequestCloudAgentSessionResultError({
+    await recordBotRequestCloudAgentSessionResultErrorStrict({
       botRequestId,
       cloudAgentSessionId,
       errorMessage: 'ingest returned no final assistant text',
@@ -229,19 +230,19 @@ describe('bot request Cloud Agent session groups', () => {
       spawnGroupId,
       cloudAgentSessionId: secondCloudAgentSessionId,
     });
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: firstCloudAgentSessionId,
       status: 'completed',
       kiloSessionId: `kilo-result-error-first-${randomUUID()}`,
     });
-    await markBotRequestCloudAgentSessionTerminal({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: secondCloudAgentSessionId,
       status: 'completed',
       kiloSessionId: `kilo-result-error-second-${randomUUID()}`,
     });
-    await recordBotRequestCloudAgentSessionResultError({
+    await recordBotRequestCloudAgentSessionResultErrorStrict({
       botRequestId,
       cloudAgentSessionId: firstCloudAgentSessionId,
       errorMessage: 'ingest returned no final assistant text',
@@ -260,7 +261,7 @@ describe('bot request Cloud Agent session groups', () => {
       })
     ).resolves.toBe(false);
 
-    await recordBotRequestCloudAgentSessionResult({
+    await recordBotRequestCloudAgentSessionResultStrict({
       botRequestId,
       cloudAgentSessionId: secondCloudAgentSessionId,
       finalMessage: 'second final message',
@@ -278,6 +279,70 @@ describe('bot request Cloud Agent session groups', () => {
         cloudAgentSessionId: firstCloudAgentSessionId,
       })
     ).resolves.toBe(true);
+  });
+
+  it('claims a sibling group at most once through tryClaim with a known spawn group id', async () => {
+    const botRequestId = await createBotRequest();
+    const spawnGroupId = randomUUID();
+    const firstCloudAgentSessionId = `cas-child-try-claim-first-${randomUUID()}`;
+    const secondCloudAgentSessionId = `cas-child-try-claim-second-${randomUUID()}`;
+    createdCloudAgentSessionIds.add(firstCloudAgentSessionId);
+    createdCloudAgentSessionIds.add(secondCloudAgentSessionId);
+
+    await recordBotRequestCloudAgentSession({
+      botRequestId,
+      spawnGroupId,
+      cloudAgentSessionId: firstCloudAgentSessionId,
+    });
+    await recordBotRequestCloudAgentSession({
+      botRequestId,
+      spawnGroupId,
+      cloudAgentSessionId: secondCloudAgentSessionId,
+    });
+
+    await expect(
+      tryClaimBotRequestCloudAgentSessionGroupContinuation({
+        botRequestId,
+        cloudAgentSessionId: firstCloudAgentSessionId,
+        spawnGroupId,
+      })
+    ).resolves.toMatchObject({ status: 'waiting' });
+
+    await markBotRequestCloudAgentSessionTerminalStrict({
+      botRequestId,
+      cloudAgentSessionId: firstCloudAgentSessionId,
+      status: 'completed',
+    });
+    await markBotRequestCloudAgentSessionTerminalStrict({
+      botRequestId,
+      cloudAgentSessionId: secondCloudAgentSessionId,
+      status: 'completed',
+    });
+    await recordBotRequestCloudAgentSessionResultStrict({
+      botRequestId,
+      cloudAgentSessionId: firstCloudAgentSessionId,
+      finalMessage: 'first final message',
+    });
+    await recordBotRequestCloudAgentSessionResultStrict({
+      botRequestId,
+      cloudAgentSessionId: secondCloudAgentSessionId,
+      finalMessage: 'second final message',
+    });
+
+    await expect(
+      tryClaimBotRequestCloudAgentSessionGroupContinuation({
+        botRequestId,
+        cloudAgentSessionId: firstCloudAgentSessionId,
+        spawnGroupId,
+      })
+    ).resolves.toMatchObject({ status: 'claimed' });
+    await expect(
+      tryClaimBotRequestCloudAgentSessionGroupContinuation({
+        botRequestId,
+        cloudAgentSessionId: secondCloudAgentSessionId,
+        spawnGroupId,
+      })
+    ).resolves.toMatchObject({ status: 'already-claimed' });
   });
 
   it('orders child session groups by callback step, creation time, and session id', async () => {

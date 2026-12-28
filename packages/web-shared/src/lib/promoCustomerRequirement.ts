@@ -1,4 +1,4 @@
-import { user_auth_provider } from '@kilocode/db/schema';
+import { user_auth_provider, type User } from '@kilocode/db/schema';
 import type { CustomerInfo } from '@kilocode/web-shared/lib/customerInfo';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { OptionalError } from '@kilocode/web-shared/lib/maybe-result';
@@ -13,14 +13,24 @@ import type { Awaitable } from 'next-auth';
 
 export type CustomerRequirement = (customerInfo: CustomerInfo) => Awaitable<OptionalError<string>>;
 export type SyncCustomerRequirement = (customerInfo: CustomerInfo) => OptionalError<string>;
-export const has_holdOrPayment: SyncCustomerRequirement = customerInfo =>
+export type HoldOrPaymentInfo = {
+  hasPaid: boolean;
+  user: Pick<User, 'has_validation_novel_card_with_hold'>;
+};
+export const has_holdOrPayment = (customerInfo: HoldOrPaymentInfo): OptionalError<string> =>
   verifyOrError(
     customerInfo.user.has_validation_novel_card_with_hold || customerInfo.hasPaid,
     'You must have bought credits at least once to redeem this code.' // removed hold from message, as that isnt an available option to new users
   );
 // Wrapped versions with error messages
 
-export const has_used1usd_andHoldOrPayment: SyncCustomerRequirement = customerInfo =>
+export type Used1UsdAndHoldOrPaymentInfo = {
+  hasPaid: boolean;
+  user: Pick<User, 'has_validation_novel_card_with_hold' | 'microdollars_used'>;
+};
+export const has_used1usd_andHoldOrPayment = (
+  customerInfo: Used1UsdAndHoldOrPaymentInfo
+): OptionalError<string> =>
   whenOkTry(
     verifyOrError(
       customerInfo.user.microdollars_used >= 1000 * 1000,

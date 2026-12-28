@@ -22,15 +22,11 @@ import {
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 describe('clientIpFromHeaders', () => {
-  test('prefers x-vercel-forwarded-for when both headers are present', () => {
-    expect(
-      clientIpFromHeaders(
-        new Headers({
-          'x-forwarded-for': '203.0.113.7, 10.0.0.1',
-          'x-vercel-forwarded-for': '198.51.100.5, 10.0.0.2',
-        })
-      )
-    ).toBe('198.51.100.5');
+  test('off Vercel never records the client-settable x-vercel-forwarded-for', () => {
+    const spoofed = new Headers({ 'x-vercel-forwarded-for': '198.51.100.5, 10.0.0.2' });
+    expect(clientIpFromHeaders(spoofed, {})).toBeNull();
+    spoofed.set('x-forwarded-for', '203.0.113.7, 10.0.0.1');
+    expect(clientIpFromHeaders(spoofed, {})).toBe('203.0.113.7');
   });
 
   test('returns the first hop of x-forwarded-for when it is the only forwarding header', () => {
@@ -45,12 +41,6 @@ describe('clientIpFromHeaders', () => {
     ).toBe('203.0.113.9');
   });
 
-  test('returns the first hop of x-vercel-forwarded-for when x-forwarded-for is absent', () => {
-    expect(clientIpFromHeaders(new Headers({ 'x-vercel-forwarded-for': '198.51.100.5' }))).toBe(
-      '198.51.100.5'
-    );
-  });
-
   test('returns null when no forwarding header is present', () => {
     expect(clientIpFromHeaders(new Headers())).toBeNull();
   });
@@ -59,12 +49,20 @@ describe('clientIpFromHeaders', () => {
     expect(clientIpFromHeaders(new Headers({ 'x-forwarded-for': '' }))).toBeNull();
   });
 
-  test('falls back to x-forwarded-for when x-vercel-forwarded-for is empty', () => {
+  test('on Vercel never records the client-settable x-forwarded-for', () => {
+    const onVercel = { VERCEL: '1' };
+    expect(
+      clientIpFromHeaders(new Headers({ 'x-forwarded-for': '203.0.113.7' }), onVercel)
+    ).toBeNull();
     expect(
       clientIpFromHeaders(
-        new Headers({ 'x-vercel-forwarded-for': '   ', 'x-forwarded-for': '203.0.113.7' })
+        new Headers({
+          'x-vercel-forwarded-for': '198.51.100.5, 10.0.0.2',
+          'x-forwarded-for': '203.0.113.7',
+        }),
+        onVercel
       )
-    ).toBe('203.0.113.7');
+    ).toBe('198.51.100.5');
   });
 });
 

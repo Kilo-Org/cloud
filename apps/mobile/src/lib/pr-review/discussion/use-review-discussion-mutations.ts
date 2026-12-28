@@ -4,9 +4,9 @@
 //
 //   - `replyToComment`        — NOT optimistic (per S7b contract):
 //                                the comment is appended only after the
-//                                server confirms, and the list is
-//                                invalidated on settle so the next
-//                                render includes the new comment.
+//                                server confirms, and page one of the
+//                                list is reconciled on settle so the
+//                                next render includes the new comment.
 //                                The mutation hook toasts `onError` and
 //                                the inline reply input keeps its own
 //                                error state so the user can retry.
@@ -15,7 +15,7 @@
 //                                comment. Same non-optimistic contract
 //                                as replies: the comment is appended
 //                                only after the server confirms, and
-//                                the settle invalidation of
+//                                the settle reconcile of page one of
 //                                `listReviewThreads` (which fetches the
 //                                conversation comments) makes the
 //                                posted comment appear on the next
@@ -28,17 +28,18 @@
 //                                `listReviewThreads`, a provider's
 //                                `listDiscussions`), snapshots the
 //                                previous data in `onMutate`, and rolls
-//                                it back in `onError`. `onSettled`
-//                                invalidates the path so a re-fetch
-//                                reconciles with the server's eventual
-//                                state.
+//                                it back in `onError`. Page one is
+//                                reconciled on settle so a re-fetch
+//                                matches the server's eventual state,
+//                                including after a lost response.
 //
 //   - `addReaction` /
 //     `removeReaction`        — OPTIMISTIC. Same pattern as resolve,
 //                                but the reducer walks into a specific
 //                                comment inside a specific thread to
 //                                flip `count` + `viewerHasReacted`.
-//                                Invalidates on settle. GitHub-only:
+//                                Reconciles page one on settle.
+//                                GitHub-only:
 //                                no provider exposes reactions through
 //                                the seam (the capability flag gates
 //                                the affordance in `CommentRow`).
@@ -60,20 +61,22 @@
 // queryKey surface area narrow.
 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner-native';
 
 import { prIntentFingerprint } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef } from '@kilocode/app-shared/provider-review';
 
 import { i18n } from '@/i18n';
 import { announceForA11y } from '@/lib/a11y/announce';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
-import { chainSave } from '@/lib/hooks/save-chain';
+import { AccountChangedError, chainAccountSave } from '@/lib/hooks/account-save-chain';
 import {
+  type GitHubPrRef,
+  providerPrRefKey,
   type ProviderPrScope,
   providerPrTriple,
   useProviderPrScope,
@@ -89,8 +92,10 @@ import {
   mapPrOperationError,
   prOperationToastMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { withUiDeadline } from '@/lib/ui-deadline';
 
+import { githubReviewThreadsGenerationKey } from './discussion-generation-key';
 import {
   applyReactionToggle,
   applyResolveToggle,
@@ -145,13 +150,34 @@ function useDiscussionScope(ref?: ProviderPrRef): ProviderPrScope {
   return ref ? { ref, organizationId: scope.organizationId } : scope;
 }
 
-// Every discussion mutation snapshots the same procedure-wide
-// `listReviewThreads` cache through its path filter, so one shared generation
-// key guards all rollbacks across resolve/unresolve/reaction writes.
-function useGithubDiscussionKeys() {
+/** A populated GitHub ref — the only shape that can build a scoped query key. */
+function isScopedGithubRef(ref: ProviderPrRef | undefined): ref is GitHubPrRef {
+  return ref?.platform === 'github' && ref.owner !== '' && ref.repo !== '' && ref.number > 0;
+}
+
+// Every discussion mutation on one PR snapshots that PR's threads infinite
+// query, so one shared generation key guards all rollbacks across
+// resolve/unresolve/reaction writes for that PR. Unscoped GitHub callers keep
+// the procedure-wide path filter fallback so they do not miss the cache.
+function useGithubDiscussionKeys(ref?: ProviderPrRef) {
   const trpc = useTRPC();
+  // An explicit ref wins; without one, a live provider scope still names the
+  // PR the surface is showing. The empty fallback means no provider route is
+  // mounted, so unscoped GitHub callers keep the procedure-wide path filter.
+  const liveScope = useProviderPrScope({ owner: '', repo: '', number: 0 });
+  const scopedRef = ref ?? liveScope.ref;
+  if (isScopedGithubRef(scopedRef)) {
+    return {
+      threadsFilter: {
+        queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(
+          providerPrTriple(scopedRef)
+        ),
+      },
+      generationKey: githubReviewThreadsGenerationKey(scopedRef),
+    };
+  }
   return {
-    threadsPath: trpc.githubPrReview.listReviewThreads.pathFilter(),
+    threadsFilter: trpc.githubPrReview.listReviewThreads.pathFilter(),
     generationKey: 'githubPrReview.listReviewThreads',
   };
 }
@@ -159,29 +185,70 @@ function useGithubDiscussionKeys() {
 function useDiscussionKeys(scope: ProviderPrScope) {
   const trpc = useTRPC();
   if (scope.ref.platform === 'github') {
+    if (isScopedGithubRef(scope.ref)) {
+      return {
+        threadsFilter: {
+          queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey(
+            providerPrTriple(scope.ref)
+          ),
+        },
+        generationKey: githubReviewThreadsGenerationKey(scope.ref),
+      };
+    }
     return {
-      threadsPath: trpc.githubPrReview.listReviewThreads.pathFilter(),
+      threadsFilter: trpc.githubPrReview.listReviewThreads.pathFilter(),
       generationKey: 'githubPrReview.listReviewThreads',
     };
   }
   return {
-    threadsPath: trpc.providerReview.listDiscussions.pathFilter(),
-    generationKey: 'providerReview.listDiscussions',
+    threadsFilter: {
+      queryKey: trpc.providerReview.listDiscussions.infiniteQueryKey(providerWriteIdentity(scope)),
+    },
+    generationKey: `providerReview.listDiscussions@${providerPrRefKey(scope.ref)}`,
+  };
+}
+
+/**
+ * The keys a conversation-comment reconcile runs against. Without an explicit
+ * or live ref, the GitHub fallback is the procedure-wide path filter, which is
+ * too broad for `reconcileFirstPage` (it drops unmounted PRs' retained pages).
+ * The comment input already carries the commented PR's identity, so GitHub
+ * scopes to that PR; provider arms carry their identity in the live scope.
+ */
+function discussionKeysForInput(params: {
+  trpc: ReturnType<typeof useTRPC>;
+  scope: ProviderPrScope;
+  keys: ReturnType<typeof useDiscussionKeys>;
+  input: { owner: string; repo: string; number: number };
+}): ReturnType<typeof useDiscussionKeys> {
+  const { trpc, scope, keys, input } = params;
+  if (scope.ref.platform !== 'github' || isScopedGithubRef(scope.ref)) {
+    return keys;
+  }
+  return {
+    threadsFilter: {
+      queryKey: trpc.githubPrReview.listReviewThreads.infiniteQueryKey({
+        owner: input.owner,
+        repo: input.repo,
+        number: input.number,
+      }),
+    },
+    generationKey: keys.generationKey,
   };
 }
 
 // Fire-and-forget ON PURPOSE: v5 dispatches a mutation's terminal state only
-// after `onSettled` resolves, and a blocked/offline network hangs the refetch
-// `invalidateQueries` triggers — an awaited invalidation would pin the
-// composer/reply UI on an endless spinner with no inline error even after the
-// UI deadline settles the write (uxs2 spot check, e6-offline-hang). The
-// invalidation still marks the cache stale and reconciles in the background
-// once the network returns; the posted comment renders on that next fetch.
-function invalidateDiscussionCaches(
+// after `onSuccess` resolves, and a blocked/offline network hangs the refetch
+// the invalidation triggers — an awaited reconcile would pin the composer/reply
+// UI on an endless spinner with no inline error even after the UI deadline
+// settles the write (uxs2 spot check, e6-offline-hang). The reconcile still
+// marks the cache stale and refreshes page one in the background once the
+// network returns; the posted comment renders on that next fetch.
+function reconcileDiscussionCaches(
   queryClient: ReturnType<typeof useQueryClient>,
-  keys: ReturnType<typeof useDiscussionKeys>
+  keys: { threadsFilter: { queryKey: readonly unknown[] } }
 ): void {
-  void queryClient.invalidateQueries(keys.threadsPath);
+  void reconcileFirstPage(queryClient, keys.threadsFilter.queryKey);
 }
 
 // The surfaces that own a discussion composer/reply input.
@@ -289,13 +356,17 @@ export function useReplyToCommentMutation(ref?: ProviderPrRef) {
       }
     },
     onError: (error: { message: string }) => {
-      toast.error(discussionErrorToastMessage(error, 'reply'));
+      announcingToast.error(discussionErrorToastMessage(error, 'reply'));
+      reconcileDiscussionCaches(queryClient, keys);
     },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onSuccess: () => {
+      reconcileDiscussionCaches(queryClient, keys);
     },
   });
 }
+
+/** The reply write surface shared by the discussion thread and its composer. */
+export type ReplyMutation = Pick<ReturnType<typeof useReplyToCommentMutation>, 'mutateAsync'>;
 
 // ── Regular PR conversation (issue) comment (not optimistic) ─────────
 
@@ -316,6 +387,7 @@ const PR_COMMENT_UI_DEADLINE_MS = 15_000;
 
 export function useAddPrCommentMutation(ref?: ProviderPrRef) {
   const queryClient = useQueryClient();
+  const trpc = useTRPC();
   const scope = useDiscussionScope(ref);
   const keys = useDiscussionKeys(scope);
   const { getKey, rotateKey } = useHoistedOperationKey();
@@ -360,15 +432,16 @@ export function useAddPrCommentMutation(ref?: ProviderPrRef) {
         throw mapPrOperationError(error, 'pr-comment');
       }
     },
-    onSuccess: () => {
+    onSuccess: (_data, input: AddPrCommentInput) => {
       // Bare success announcement, mirroring useCreateReviewCommentMutation.
       announceForA11y(i18n.t('prReview.announce.commentPosted'));
+      reconcileDiscussionCaches(queryClient, discussionKeysForInput({ trpc, scope, keys, input }));
     },
-    onError: (error: { message: string }) => {
-      toast.error(discussionErrorToastMessage(error, 'pr-comment'));
-    },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onError: (error: { message: string }, input: AddPrCommentInput) => {
+      announcingToast.error(discussionErrorToastMessage(error, 'pr-comment'));
+      // A UI-deadline/ambiguous failure may have posted the comment; reconcile
+      // the commented PR's page one without awaiting the refetch.
+      reconcileDiscussionCaches(queryClient, discussionKeysForInput({ trpc, scope, keys, input }));
     },
   });
 }
@@ -399,7 +472,7 @@ function useResolveToggleMutation(
     mutationFn: (vars: { threadId: string }) =>
       // The GitHub arm keeps the pre-s6 chainSave key so its serialization is
       // unchanged; provider keys fold the platform to stay disjoint.
-      chainSave(
+      chainAccountSave(
         scope.ref.platform === 'github'
           ? `pr-thread:${vars.threadId}`
           : `pr-thread:${scope.ref.platform}:${vars.threadId}`,
@@ -429,17 +502,17 @@ function useResolveToggleMutation(
         }
       ),
     onMutate: async ({ threadId }) => {
-      await queryClient.cancelQueries(keys.threadsPath);
+      await queryClient.cancelQueries(keys.threadsFilter);
       const generation = nextMutationGeneration(keys.generationKey);
       if (scope.ref.platform === 'github') {
-        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsPath);
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsPath, old =>
+        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
+        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
           applyResolveToggle(old, threadId, resolved)
         );
         return { previous, generation };
       }
-      const previous = queryClient.getQueriesData<ProviderThreadsCache>(keys.threadsPath);
-      queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsPath, old =>
+      const previous = queryClient.getQueriesData<ProviderThreadsCache>(keys.threadsFilter);
+      queryClient.setQueriesData<ProviderThreadsCache>(keys.threadsFilter, old =>
         applyProviderResolveToggle(old, threadId, resolved)
       );
       return { previous, generation };
@@ -450,10 +523,13 @@ function useResolveToggleMutation(
           queryClient.setQueryData(key, data);
         }
       }
-      toast.error(error.message);
+      if (!(error instanceof AccountChangedError)) {
+        announcingToast.error(error.message);
+      }
+      reconcileDiscussionCaches(queryClient, keys);
     },
-    onSettled: () => {
-      invalidateDiscussionCaches(queryClient, keys);
+    onSuccess: () => {
+      reconcileDiscussionCaches(queryClient, keys);
     },
   });
 }
@@ -505,10 +581,10 @@ export function useUnresolveThreadMutation(ref?: ProviderPrRef) {
 // optimistic cache walk also needs the owning `threadId`, which is NOT a DTO
 // field — so the hook is constructed PER THREAD and closes over `threadId`
 // (the caller passes only the DTO fields to `.mutate`).
-export function useAddReactionMutation(threadId: string) {
+export function useAddReactionMutation(threadId: string, ref?: ProviderPrRef) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const keys = useGithubDiscussionKeys();
+  const keys = useGithubDiscussionKeys(ref);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
@@ -516,10 +592,10 @@ export function useAddReactionMutation(threadId: string) {
     trpc.githubPrReview.addReaction.mutationOptions({
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
       onMutate: async ({ commentNodeId, content }) => {
-        await queryClient.cancelQueries(keys.threadsPath);
+        await queryClient.cancelQueries(keys.threadsFilter);
         const generation = nextMutationGeneration(keys.generationKey);
-        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsPath);
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsPath, old =>
+        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
+        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
           applyReactionToggle({
             data: old,
             threadId,
@@ -538,10 +614,11 @@ export function useAddReactionMutation(threadId: string) {
             queryClient.setQueryData<ReviewThreadsInfiniteData>(key, data);
           }
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
+        reconcileDiscussionCaches(queryClient, keys);
       },
-      onSettled: () => {
-        invalidateDiscussionCaches(queryClient, keys);
+      onSuccess: () => {
+        reconcileDiscussionCaches(queryClient, keys);
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network
@@ -551,10 +628,10 @@ export function useAddReactionMutation(threadId: string) {
   );
 }
 
-export function useRemoveReactionMutation(threadId: string) {
+export function useRemoveReactionMutation(threadId: string, ref?: ProviderPrRef) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const keys = useGithubDiscussionKeys();
+  const keys = useGithubDiscussionKeys(ref);
 
   // onError policy: roll back the onMutate snapshot (latest generation only)
   // and toast error.message.
@@ -562,10 +639,10 @@ export function useRemoveReactionMutation(threadId: string) {
     trpc.githubPrReview.removeReaction.mutationOptions({
       // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
       onMutate: async ({ commentNodeId, content }) => {
-        await queryClient.cancelQueries(keys.threadsPath);
+        await queryClient.cancelQueries(keys.threadsFilter);
         const generation = nextMutationGeneration(keys.generationKey);
-        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsPath);
-        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsPath, old =>
+        const previous = queryClient.getQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter);
+        queryClient.setQueriesData<ReviewThreadsInfiniteData>(keys.threadsFilter, old =>
           applyReactionToggle({
             data: old,
             threadId,
@@ -584,10 +661,11 @@ export function useRemoveReactionMutation(threadId: string) {
             queryClient.setQueryData<ReviewThreadsInfiniteData>(key, data);
           }
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
+        reconcileDiscussionCaches(queryClient, keys);
       },
-      onSettled: () => {
-        invalidateDiscussionCaches(queryClient, keys);
+      onSuccess: () => {
+        reconcileDiscussionCaches(queryClient, keys);
       },
       // The reaction DTO carries only {commentNodeId, content}; the owning
       // threadId comes from the hook closure, so scope.id serializes network

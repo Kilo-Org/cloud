@@ -3,6 +3,22 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn(async () => 'cus_hierarchy_fixture'),
 }));
 
+jest.mock('@/lib/workos', () => {
+  const getOrganization = jest.fn(async () => {
+    throw Object.assign(new Error('WorkOS organization not found'), { status: 404 });
+  });
+  return {
+    getWorkOsClient: jest.fn(async () => ({
+      organizations: { getOrganization },
+    })),
+    __getWorkOsOrganization: getOrganization,
+  };
+});
+
+const { __getWorkOsOrganization: mockGetWorkOsOrganization } = jest.requireMock<{
+  __getWorkOsOrganization: jest.Mock;
+}>('@/lib/workos');
+
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { createPendingAgreement } from '@/lib/kilo-pass-org/service';
@@ -15,6 +31,7 @@ import {
   kilo_pass_org_agreements,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   uts_web_authority_outbox,
   organization_audit_logs,
   organizations,
@@ -128,10 +145,11 @@ async function releaseLocks(blocker: Client, commit = true): Promise<void> {
 describe('SSO domain authority writer contract', () => {
   let admin: User;
   const createdOrganizationIds: string[] = [];
+  const createdUserIds: string[] = [];
 
   beforeAll(async () => {
     admin = await insertTestUser({
-      google_user_email: `sso-domain-writer-${suffix}@admin.example.com`,
+      google_user_email: `sso-domain-writer-${suffix}@kilocode.ai`,
       is_admin: true,
     });
   });
@@ -151,40 +169,51 @@ describe('SSO domain authority writer contract', () => {
         .where(eq(admin_action_audit_logs.target_id, organizationId));
       await db.delete(organizations).where(eq(organizations.id, organizationId));
     }
+    if (createdUserIds.length > 0) {
+      await db
+        .delete(organization_memberships)
+        .where(inArray(organization_memberships.kilo_user_id, createdUserIds));
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
+    }
   });
 
   async function seedOrganization(name: string, ssoDomain: string | null) {
-    const organization = await createOrganization(`${name} ${suffix}`, admin.id);
+    const organization = await createOrganization(`${name} ${suffix}`, admin.id, false);
     createdOrganizationIds.push(organization.id);
     if (ssoDomain !== null) {
-      await db
-        .update(organizations)
-        .set({ sso_domain: ssoDomain })
-        .where(eq(organizations.id, organization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization.id,
+        domain: ssoDomain,
+      });
     }
     return organization;
   }
 
-  async function readSsoDomain(organizationId: string): Promise<string | null> {
-    const [row] = await db
-      .select({ ssoDomain: organizations.sso_domain })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId));
-    return row?.ssoDomain ?? null;
+  async function readSsoDomains(organizationId: string): Promise<string[]> {
+    const rows = await db
+      .select({ domain: organization_sso_domains.domain })
+      .from(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, organizationId))
+      .orderBy(organization_sso_domains.domain);
+    return rows.map(row => row.domain);
   }
 
-  test('takes the lock for the domain a reassignment releases, not only the destination', async () => {
+  test('queues a removal behind the domain key it releases', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const releasedDomain = `released-${suffix}.test`;
-    const destinationDomain = `destination-${suffix}.test`;
-    const organization = await seedOrganization('Reassign', releasedDomain);
+    const organization = await seedOrganization('Release', releasedDomain);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'owner',
+    });
 
     const blocker = await holdSsoDomainLocks([releasedDomain]);
     let pending: Promise<unknown> | undefined;
     try {
-      pending = caller.organizations.sso.updateSsoDomain({
+      pending = caller.organizations.sso.removeSsoDomain({
         organizationId: organization.id,
-        ssoDomain: destinationDomain,
+        domain: releasedDomain,
       });
       await waitForSsoDomainLockWaiter();
       await releaseLocks(blocker);
@@ -194,29 +223,34 @@ describe('SSO domain authority writer contract', () => {
       await pending?.catch(() => undefined);
     }
 
-    await expect(readSsoDomain(organization.id)).resolves.toBe(destinationDomain);
+    await expect(readSsoDomains(organization.id)).resolves.toEqual([]);
     await expect(resolveSsoAuthorityForDomain(releasedDomain)).resolves.toEqual({
       status: 'not_required',
       domain: releasedDomain,
     });
-    await expect(resolveSsoAuthorityForDomain(destinationDomain)).resolves.toEqual({
-      status: 'required',
-      domain: destinationDomain,
-      sourceOrganizationId: organization.id,
-    });
   });
 
   test('queues an absent-to-claim write behind the unowned domain key', async () => {
-    const caller = await createSessionCallerForUser(admin.id);
     const domain = `unowned-${suffix}.test`;
+    const claimOwner = await insertTestUser({
+      google_user_email: `sso-domain-claim-${suffix}@${domain}`,
+      is_admin: true,
+    });
+    createdUserIds.push(claimOwner.id);
     const organization = await seedOrganization('Claim', null);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: claimOwner.id,
+      role: 'owner',
+    });
+    const caller = await createSessionCallerForUser(claimOwner.id);
 
     const blocker = await holdSsoDomainLocks([domain]);
     let pending: Promise<unknown> | undefined;
     try {
-      pending = caller.organizations.sso.updateSsoDomain({
+      pending = caller.organizations.sso.addSsoDomain({
         organizationId: organization.id,
-        ssoDomain: domain,
+        domain,
       });
       await waitForSsoDomainLockWaiter();
       await releaseLocks(blocker);
@@ -226,11 +260,48 @@ describe('SSO domain authority writer contract', () => {
       await pending?.catch(() => undefined);
     }
 
-    await expect(readSsoDomain(organization.id)).resolves.toBe(domain);
+    await expect(readSsoDomains(organization.id)).resolves.toEqual([domain]);
     await expect(resolveSsoAuthorityForDomain(domain)).resolves.toEqual({
       status: 'required',
       domain,
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
+    });
+  });
+
+  test('keeps every claimed domain and treats a repeated add as a no-op', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const first = `first-${suffix}.test`;
+    const second = `second-${suffix}.test`;
+    const organization = await seedOrganization('Multiple domains', first);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'owner',
+    });
+
+    await caller.organizations.sso.addSsoDomain({
+      organizationId: organization.id,
+      domain: second,
+    });
+    await caller.organizations.sso.addSsoDomain({
+      organizationId: organization.id,
+      domain: second,
+    });
+
+    await expect(readSsoDomains(organization.id)).resolves.toEqual([first, second].sort());
+    await expect(resolveEffectiveOrganizationSsoPolicy(organization.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: organization.id,
+      source: 'self',
+      sourceOrganizationId: organization.id,
+      domains: [first, second].sort(),
+    });
+    await expect(resolveSsoAuthorityForDomain(second)).resolves.toEqual({
+      status: 'required',
+      domain: second,
+      sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
   });
 
@@ -249,7 +320,7 @@ describe('SSO domain authority writer contract', () => {
       organizationId: child.id,
       source: 'direct_parent',
       sourceOrganizationId: parent.id,
-      domain: parentDomain,
+      domains: [parentDomain],
     });
 
     const blocker = await holdSsoDomainLocks([parentDomain]);
@@ -275,6 +346,7 @@ describe('SSO domain authority writer contract', () => {
       status: 'required',
       domain: parentDomain,
       sourceOrganizationId: parent.id,
+      workosOrganizationId: null,
     });
   });
 
@@ -462,7 +534,7 @@ describe('SSO domain authority writer contract', () => {
     await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toMatchObject({
       status: 'required',
       sourceOrganizationId: root.id,
-      domain,
+      domains: [domain],
     });
   });
 
@@ -492,6 +564,11 @@ describe('SSO domain authority writer contract', () => {
     const domain = `scim-${suffix}.test`;
     const directoryId = `directory_${suffix}`;
     const workOSOrganizationId = `org_${suffix}`;
+    mockGetWorkOsOrganization.mockResolvedValueOnce({
+      id: workOSOrganizationId,
+      externalId: null,
+      domains: [{ domain, state: 'verified', verificationStrategy: 'dns' }],
+    });
 
     const blocker = await holdSsoDomainLocks([domain]);
     let pending: Promise<{ id: string }> | undefined;
@@ -511,88 +588,68 @@ describe('SSO domain authority writer contract', () => {
     }
 
     const [row] = await db
-      .select({ ssoDomain: organizations.sso_domain, directoryId: organizations.directory_id })
+      .select({ directoryId: organizations.directory_id, id: organizations.id })
       .from(organizations)
       .where(eq(organizations.directory_id, directoryId));
-    await expect(row).toEqual({ ssoDomain: domain, directoryId });
+    await expect(row?.directoryId).toBe(directoryId);
+    await expect(readSsoDomains(row!.id)).resolves.toEqual([domain]);
   });
 
-  for (const blockedRoot of ['old', 'new'] as const) {
-    test(`queues a directory group rebind behind the ${blockedRoot} root domain key`, async () => {
-      const oldDirectoryId = `old-directory-${blockedRoot}-${suffix}`;
-      const newDirectoryId = `new-directory-${blockedRoot}-${suffix}`;
-      const groupId = `group-${blockedRoot}-${suffix}`;
-      const oldDomain = `old-root-${blockedRoot}-${suffix}.test`;
-      const newDomain = `new-root-${blockedRoot}-${suffix}.test`;
+  test('refuses a directory group rebind into another directory', async () => {
+    const oldDirectoryId = `old-directory-${suffix}`;
+    const newDirectoryId = `new-directory-${suffix}`;
+    const groupId = `group-${suffix}`;
+    const oldDomain = `old-root-${suffix}.test`;
+    const newDomain = `new-root-${suffix}.test`;
 
-      const oldRoot = await seedOrganization('Old Directory Root', oldDomain);
-      await db
-        .update(organizations)
-        .set({ directory_id: oldDirectoryId })
-        .where(eq(organizations.id, oldRoot.id));
-      const newRoot = await seedOrganization('New Directory Root', newDomain);
-      await db
-        .update(organizations)
-        .set({ directory_id: newDirectoryId })
-        .where(eq(organizations.id, newRoot.id));
+    const oldRoot = await seedOrganization('Old Directory Root', oldDomain);
+    await db
+      .update(organizations)
+      .set({ directory_id: oldDirectoryId })
+      .where(eq(organizations.id, oldRoot.id));
+    const newRoot = await seedOrganization('New Directory Root', newDomain);
+    await db
+      .update(organizations)
+      .set({ directory_id: newDirectoryId })
+      .where(eq(organizations.id, newRoot.id));
 
-      const child = await seedOrganization('Moving Directory Child', null);
-      await db
-        .update(organizations)
-        .set({
-          parent_organization_id: oldRoot.id,
-          directory_id: oldDirectoryId,
-          directory_group_id: groupId,
-          directory_idp_id: `idp-${blockedRoot}-${suffix}`,
-        })
-        .where(eq(organizations.id, child.id));
+    const child = await seedOrganization('Moving Directory Child', null);
+    await db
+      .update(organizations)
+      .set({
+        parent_organization_id: oldRoot.id,
+        directory_id: oldDirectoryId,
+        directory_group_id: groupId,
+        directory_idp_id: `idp-${suffix}`,
+      })
+      .where(eq(organizations.id, child.id));
 
-      await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toEqual({
-        status: 'required',
-        organizationId: child.id,
-        source: 'direct_parent',
-        sourceOrganizationId: oldRoot.id,
-        domain: oldDomain,
-      });
+    // Moving the child would put one tenant's members under the other tenant's
+    // root, so the write is refused rather than reparented.
+    await expect(
+      upsertDirectorySubOrganization(groupId, {
+        directoryId: newDirectoryId,
+        directoryIdpId: `idp-${suffix}`,
+        name: `Renamed Channel ${suffix}`,
+      })
+    ).rejects.toMatchObject({ code: 'sub_organization_bound_to_other_directory' });
 
-      // The child records no domain of its own, so only the roots' keys can
-      // make this write queue. Holding either one distinguishes the inherited
-      // policy this move changes.
-      const blocker = await holdSsoDomainLocks([blockedRoot === 'old' ? oldDomain : newDomain]);
-      let pending: Promise<{ id: string }> | undefined;
-      try {
-        pending = upsertDirectorySubOrganization(groupId, {
-          directoryId: newDirectoryId,
-          directoryIdpId: `idp-${blockedRoot}-${suffix}`,
-          name: `Renamed Channel ${blockedRoot} ${suffix}`,
-        });
-        await waitForSsoDomainLockWaiter();
-        await releaseLocks(blocker);
-        await pending;
-      } finally {
-        await releaseLocks(blocker);
-        await pending?.catch(() => undefined);
-      }
-
-      const [row] = await db
-        .select({
-          parentId: organizations.parent_organization_id,
-          directoryId: organizations.directory_id,
-        })
-        .from(organizations)
-        .where(eq(organizations.id, child.id));
-      await expect(row).toEqual({ parentId: newRoot.id, directoryId: newDirectoryId });
-      // The fresh read after the waits sees the root the update bound, so the
-      // child inherits the new root's policy.
-      await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toEqual({
-        status: 'required',
-        organizationId: child.id,
-        source: 'direct_parent',
-        sourceOrganizationId: newRoot.id,
-        domain: newDomain,
-      });
+    const [row] = await db
+      .select({
+        parentId: organizations.parent_organization_id,
+        directoryId: organizations.directory_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, child.id));
+    await expect(row).toEqual({ parentId: oldRoot.id, directoryId: oldDirectoryId });
+    await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toEqual({
+      status: 'required',
+      organizationId: child.id,
+      source: 'direct_parent',
+      sourceOrganizationId: oldRoot.id,
+      domains: [oldDomain],
     });
-  }
+  });
 
   test.each(['hierarchy', 'row'] as const)(
     'refuses a directory group upsert when deletion wins at the %s lock',
@@ -654,8 +711,12 @@ describe('SSO domain authority writer contract', () => {
       createdOrganizationIds.splice(-2, 2, root.id, group.id);
       await db
         .update(organizations)
-        .set({ directory_id: directoryId, sso_domain: domain })
+        .set({ directory_id: directoryId })
         .where(eq(organizations.id, root.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: root.id,
+        domain,
+      });
       await db
         .update(organizations)
         .set({
@@ -775,12 +836,11 @@ describe('SSO domain authority writer contract', () => {
       signalHeld(rows[0].pid);
       await release;
     });
-    const previous = [process.env.UTS_WEB_AUTHORITY_OUTBOX, process.env.UTS_WEB_AUTHORITY_SCRUB];
+    const previous = process.env.UTS_BROWSER_SESSIONS;
     let first: Promise<unknown> | undefined;
     let second: Promise<unknown> | undefined;
     try {
-      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-      process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+      process.env.UTS_BROWSER_SESSIONS = 'on';
       const pid = await held;
       first = deleteDirectoryOrganization(blockedDirectory);
       void first.catch(() => undefined);
@@ -793,19 +853,23 @@ describe('SSO domain authority writer contract', () => {
       for (let attempt = 0; attempt < 2000 && !finished; attempt++) await db.execute(sql`SELECT 1`);
       expect(finished).toBe(true);
       await expect(second).resolves.toEqual({ id: root.id, deleted: true });
-      const effects = await db
-        .select({ body: uts_web_authority_outbox.body })
-        .from(uts_web_authority_outbox)
-        .where(eq(uts_web_authority_outbox.subject, member.id));
-      expect(effects.map(({ body }) => body.app_organization_id).sort()).toEqual(groups.sort());
+      // The directory retires its groups once, and membership authority is UTS-owned now, so
+      // nothing is enqueued for the removed member.
+      await expect(
+        db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, member.id))
+      ).resolves.toEqual([]);
+      await expect(deleteDirectoryOrganization(directory)).resolves.toEqual({
+        id: '',
+        deleted: false,
+      });
     } finally {
       releaseHeld();
       await Promise.allSettled([holder, first, second]);
-      const [outbox, scrub] = previous;
-      if (outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-      else process.env.UTS_WEB_AUTHORITY_OUTBOX = outbox;
-      if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-      else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
+      if (previous === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = previous;
     }
   });
 
@@ -842,21 +906,26 @@ describe('SSO domain authority writer contract', () => {
     }
   });
 
-  test('a refused reassignment leaves the released domain and audit trail unchanged', async () => {
+  test('a refused add leaves the existing domains and audit trail unchanged', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const retainedDomain = `retained-${suffix}.test`;
     const takenDomain = `taken-${suffix}.test`;
-    const organization = await seedOrganization('Refused Reassign', retainedDomain);
+    const organization = await seedOrganization('Refused Add', retainedDomain);
     const claimant = await seedOrganization('Taken Claimant', takenDomain);
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'owner',
+    });
 
     await expect(
-      caller.organizations.sso.updateSsoDomain({
+      caller.organizations.sso.addSsoDomain({
         organizationId: organization.id,
-        ssoDomain: takenDomain,
+        domain: takenDomain,
       })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
 
-    await expect(readSsoDomain(organization.id)).resolves.toBe(retainedDomain);
+    await expect(readSsoDomains(organization.id)).resolves.toEqual([retainedDomain]);
     await expect(
       db
         .select({ id: organization_audit_logs.id })
@@ -867,11 +936,13 @@ describe('SSO domain authority writer contract', () => {
       status: 'required',
       domain: retainedDomain,
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     await expect(resolveSsoAuthorityForDomain(takenDomain)).resolves.toEqual({
       status: 'required',
       domain: takenDomain,
       sourceOrganizationId: claimant.id,
+      workosOrganizationId: null,
     });
   });
 });

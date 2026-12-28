@@ -11,7 +11,10 @@ import '@/i18n';
 import { LTR_ISOLATE_CLOSE, LTR_ISOLATE_OPEN } from '@/lib/bidi';
 import { SessionDiffFileList } from './session-diff-file-list';
 
-const state = vi.hoisted(() => ({ insets: { left: 0, right: 0 } }));
+const state = vi.hoisted(() => ({
+  insets: { left: 0, right: 0 },
+  expanded: undefined as Record<string, boolean> | undefined,
+}));
 
 vi.mock('react-native', () => ({
   I18nManager: { isRTL: false, doLeftAndRightSwapInRTL: true },
@@ -45,7 +48,12 @@ vi.mock('@/components/pr-review/diff/pr-diff-file-list-render', () => ({
 }));
 // The real `@/lib/screen-insets` helpers run, so the suite asserts the shipped
 // placement rule; only the window's insets are served per test.
-vi.mock('@/lib/pr-review/diff/pr-diff-list-builder', () => ({ buildFileItems: () => [] }));
+vi.mock('@/lib/pr-review/diff/pr-diff-list-builder', () => ({
+  buildFileItems: (options: { expanded: Record<string, boolean> }) => {
+    state.expanded = options.expanded;
+    return [];
+  },
+}));
 vi.mock('@/lib/pr-review/diff/pr-diff-list-items', () => ({ itemTypeFor: () => 'file' }));
 vi.mock('@/lib/pr-review/diff/sticky-file-headers', () => ({ stickyFileHeaderIndices: () => [] }));
 
@@ -58,35 +66,54 @@ afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
   state.insets = { left: 0, right: 0 };
+  state.expanded = undefined;
 });
 
-function mountList(): void {
+type TestFile = {
+  path: string;
+  patch: string | null;
+  additions?: number;
+  deletions?: number;
+};
+
+function makeFile(file: TestFile): Parameters<typeof SessionDiffFileList>[0]['files'][number] {
+  return {
+    path: file.path,
+    previousPath: null,
+    status: 'modified',
+    additions: file.additions ?? 1,
+    deletions: file.deletions ?? 0,
+    patch: file.patch,
+    patchMissing: false,
+  };
+}
+
+const SMALL_FILES: TestFile[] = [
+  {
+    path: 'src/greeting.ts',
+    additions: 2,
+    deletions: 1,
+    patch: '@@ -1 +1 @@\n-export const greeting = "Hi";\n+export const greeting = "Hello";',
+  },
+  {
+    path: 'src/index.ts',
+    patch: '@@ -1 +1 @@\n-export const index = 0;\n+export const index = 1;',
+  },
+];
+
+function mountList(files: TestFile[] = SMALL_FILES): void {
+  state.expanded = undefined;
   act(() => {
     renderer = TestRenderer.create(
       createElement(SessionDiffFileList, {
-        files: [
-          {
-            path: 'src/greeting.ts',
-            previousPath: null,
-            status: 'modified',
-            additions: 2,
-            deletions: 1,
-            patch: '@@ -1 +1 @@\n-export const greeting = "Hi";\n+export const greeting = "Hello";',
-            patchMissing: false,
-          },
-          {
-            path: 'src/index.ts',
-            previousPath: null,
-            status: 'modified',
-            additions: 1,
-            deletions: 0,
-            patch: '@@ -1 +1 @@\n-export const index = 0;\n+export const index = 1;',
-            patchMissing: false,
-          },
-        ],
+        files: files.map(file => makeFile(file)),
       })
     );
   });
+}
+
+function allExpanded(files: TestFile[]): Record<string, boolean> {
+  return Object.fromEntries(files.map(file => [file.path, true]));
 }
 
 /** The totals runs the header paints, in document order. */
@@ -126,6 +153,84 @@ describe('SessionDiffFileList totals under an RTL interface', () => {
       expect(run.props.className).toContain('text-xs');
       expect(run.props.className).toContain('tabular-nums');
     }
+  });
+});
+
+describe('SessionDiffFileList initial expansion', () => {
+  it('expands every file for a small list with small patches', () => {
+    mountList();
+
+    expect(state.expanded).toEqual(allExpanded(SMALL_FILES));
+  });
+
+  it('keeps every file collapsed when combined patch characters exceed the budget', () => {
+    const files: TestFile[] = [{ path: 'src/huge.ts', patch: 'a'.repeat(50_001) }];
+    mountList(files);
+
+    expect(state.expanded).toEqual({});
+  });
+
+  it('keeps every file collapsed when combined patch newlines exceed the budget', () => {
+    const files: TestFile[] = [{ path: 'src/tall.ts', patch: '\n'.repeat(501) }];
+    mountList(files);
+
+    expect(state.expanded).toEqual({});
+  });
+
+  it('keeps every file collapsed when several files overflow the aggregate character budget', () => {
+    const files: TestFile[] = [
+      { path: 'src/a.ts', patch: 'a'.repeat(25_001) },
+      { path: 'src/b.ts', patch: 'b'.repeat(25_001) },
+    ];
+    mountList(files);
+
+    expect(state.expanded).toEqual({});
+  });
+
+  it('keeps every file collapsed when several files overflow the aggregate line budget', () => {
+    const files: TestFile[] = [
+      { path: 'src/a.ts', patch: '\n'.repeat(251) },
+      { path: 'src/b.ts', patch: '\n'.repeat(251) },
+    ];
+    mountList(files);
+
+    expect(state.expanded).toEqual({});
+  });
+
+  it('expands every file when the combined patch characters are exactly at the budget', () => {
+    const patch = `${'\n'.repeat(249)}${'a'.repeat(50_000 - 249)}`;
+    const files: TestFile[] = [{ path: 'src/limit.ts', patch }];
+    mountList(files);
+
+    expect(patch).toHaveLength(50_000);
+    expect(state.expanded).toEqual(allExpanded(files));
+  });
+
+  it('expands every file when the combined patch newlines are exactly at the budget', () => {
+    const files: TestFile[] = [{ path: 'src/limit.ts', patch: '\n'.repeat(500) }];
+    mountList(files);
+
+    expect(state.expanded).toEqual(allExpanded(files));
+  });
+
+  it('ignores files whose patch is null', () => {
+    const files: TestFile[] = [
+      { path: 'src/no-patch.ts', patch: null },
+      { path: 'src/small.ts', patch: '@@ -1 +1 @@\n-a\n+b' },
+    ];
+    mountList(files);
+
+    expect(state.expanded).toEqual(allExpanded(files));
+  });
+
+  it('keeps every file collapsed when the list has more than five files', () => {
+    const files: TestFile[] = Array.from({ length: 6 }, (_, index) => ({
+      path: `src/file-${index}.ts`,
+      patch: '@@ -1 +1 @@\n-a\n+b',
+    }));
+    mountList(files);
+
+    expect(state.expanded).toEqual({});
   });
 });
 

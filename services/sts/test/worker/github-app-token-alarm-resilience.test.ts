@@ -1,0 +1,746 @@
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import {
+  GITHUB_RELAY_ERROR_HEADER,
+  GITHUB_RELAY_UPSTREAM_HEADER,
+  GITHUB_RELAY_UPSTREAM_VALUE,
+} from '@kilocode/sts-contracts';
+import { exportPKCS8, generateKeyPair } from 'jose';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { STALE_ALARM_GRACE_MS } from '../../src/audit/log';
+import {
+  GITHUB_APP_PRIVATE_KEY_SECRET,
+  GITHUB_APP_TOKEN_MINT_BUDGET_MS,
+  GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+  GITHUB_APP_TOKEN_ROW_RETENTION_MS,
+  MINTING_FOLDER,
+  RELAY_DELAY_MS,
+} from '../../src/constants';
+import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/GithubAppTokenDO';
+import { getGithubAppTokenStub } from '../../src/dos/stubs';
+import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
+import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
+import { stubOfflineNetwork } from './manager';
+import { resetGithubAppTokenObject } from './reset';
+import { config, env, fixtureIdentityDigest } from './test-env';
+
+const WORKFLOW = 'acme/maintainer/.github/workflows/publish.yml@refs/heads/main';
+const WORKLOAD = 'ci-app-token';
+const INSTALLATION_ID = 77;
+const RELAY_URL = 'https://github-app-relay.sts-test.invalid/sts-github-app';
+
+const policyIndex = loadPolicies({
+  'ci-app-token.yaml': `
+workload: ${WORKLOAD}
+environments: [development]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets]
+    permissions:
+      contents: read
+    maxPerHour: 4
+`,
+});
+
+function stub() {
+  return getGithubAppTokenStub(env, config);
+}
+
+function grant(): GithubAppTokenGrant {
+  const policy = policyIndex.get(config.environment, WORKLOAD);
+  const found = policy === null ? undefined : githubAppTokenGrant(policy);
+  if (found === undefined) throw new Error('missing fixture github-app-token grant');
+  return found;
+}
+
+function withoutGrant(index: PolicyIndex): PolicyIndex {
+  return {
+    ...index,
+    get: (environment, workload) => {
+      const policy = index.get(environment, workload);
+      return policy !== null && workload === WORKLOAD ? { ...policy, dynamic: [] } : policy;
+    },
+  };
+}
+
+async function mintRequest(): Promise<GithubAppTokenMintRequest> {
+  return {
+    environment: config.environment,
+    policyIdentityDigest: await fixtureIdentityDigest(policyIndex, config.environment, WORKLOAD),
+    caller: {
+      workload: WORKLOAD,
+      identity: 'github',
+      channel: 'http',
+      run: { jobWorkflowRef: WORKFLOW, runId: '5000' },
+    },
+    grant: grant(),
+    repositories: ['Kilo-Org/widgets'],
+    permissions: { contents: 'read' },
+    requestedAt: Date.now(),
+  };
+}
+
+type DeleteAnswer =
+  | { status: number; headers?: Record<string, string>; body?: string }
+  | { transportError: true };
+
+type Recorded = {
+  method: string;
+  origin: string;
+  path: string;
+  authorization: string | null;
+  body: unknown;
+};
+
+type Fakes = {
+  calls: Recorded[];
+  deleteAnswers: DeleteAnswer[];
+  deleteStatus: number;
+  onCreate: (() => Promise<void>) | null;
+  onDelete: (() => Promise<void>) | null;
+};
+
+/** Local GitHub and manager stub; faults are scripted per test and never leave the test isolate. */
+function installFakes(pem: string): Fakes {
+  const calls: Recorded[] = [];
+  const fakes: Fakes = {
+    calls,
+    deleteAnswers: [],
+    deleteStatus: 204,
+    onCreate: null,
+    onDelete: null,
+  };
+  let serial = 0;
+  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = new URL(
+      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    );
+    const method = init?.method ?? 'GET';
+    if (url.origin === 'https://manager.sts-test.invalid') {
+      if (url.pathname === '/api/v1/auth/jwt-auth/login') {
+        return Response.json({ accessToken: 'manager-access-token', expiresIn: 600 });
+      }
+      if (url.pathname === '/api/v4/secrets') {
+        const secrets =
+          url.searchParams.get('secretPath') === MINTING_FOLDER &&
+          url.searchParams.get('recursive') === 'false'
+            ? [
+                {
+                  id: 'app-key-id',
+                  secretKey: GITHUB_APP_PRIVATE_KEY_SECRET,
+                  secretValue: pem,
+                  version: 3,
+                  type: 'shared',
+                  secretPath: MINTING_FOLDER,
+                  secretValueHidden: false,
+                },
+              ]
+            : [];
+        return Response.json({ secrets, imports: [] });
+      }
+      return new Response('not found', { status: 404 });
+    }
+    const isRelay =
+      url.origin === new URL(RELAY_URL).origin && url.pathname.startsWith('/sts-github-app/');
+    if (url.origin !== 'https://api.github.com' && !isRelay) {
+      return new Response('not found', { status: 404 });
+    }
+    const path = isRelay ? url.pathname.slice('/sts-github-app'.length) : url.pathname;
+    const upstreamHeaders: Record<string, string> = isRelay
+      ? { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE }
+      : {};
+    const raw = init?.body;
+    const body: unknown = typeof raw === 'string' ? JSON.parse(raw) : null;
+    calls.push({
+      method,
+      origin: url.origin,
+      path,
+      authorization: new Headers(init?.headers).get('authorization'),
+      body,
+    });
+    if (path === '/orgs/Kilo-Org/installation' && method === 'GET') {
+      return Response.json(
+        {
+          id: INSTALLATION_ID,
+          app_slug: 'kilo-maintainer',
+          account: { login: 'Kilo-Org' },
+        },
+        { headers: upstreamHeaders }
+      );
+    }
+    if (path === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === 'POST') {
+      await fakes.onCreate?.();
+      const request = body as { repositories: string[]; permissions: Record<string, string> };
+      serial += 1;
+      return Response.json(
+        {
+          token: `ghs_fault_injected_${serial}`,
+          expires_at: new Date(Date.now() + 3600_000).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          permissions: { ...request.permissions, metadata: 'read' },
+          repositories: request.repositories.map(name => ({ full_name: `Kilo-Org/${name}` })),
+          repository_selection: 'selected',
+        },
+        { headers: upstreamHeaders }
+      );
+    }
+    if (path === '/installation/token' && method === 'DELETE') {
+      await fakes.onDelete?.();
+      const answer = fakes.deleteAnswers.shift();
+      if (answer !== undefined && 'transportError' in answer) {
+        throw new TypeError('seeded transport failure');
+      }
+      // A relay-originated refusal must not carry the upstream GitHub response marker.
+      const headers: Record<string, string> =
+        answer?.headers?.[GITHUB_RELAY_ERROR_HEADER] !== undefined
+          ? { ...answer.headers }
+          : { ...upstreamHeaders, ...answer?.headers };
+      return new Response(answer?.body ?? null, {
+        status: answer?.status ?? fakes.deleteStatus,
+        headers,
+      });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  vi.stubGlobal('fetch', fetchImpl);
+  return fakes;
+}
+
+async function mintToken(): Promise<void> {
+  const result = await stub().mint(await mintRequest());
+  expect(result.status).toBe('minted');
+}
+
+function clearAuditRows(state: DurableObjectState): void {
+  for (const table of ['audit_event', 'audit_watermark', 'audit_prune']) {
+    state.storage.sql.exec(`DELETE FROM ${table}`);
+  }
+}
+
+async function restart(): Promise<void> {
+  await runInDurableObject(stub(), (_instance, state) => state.abort('test restart')).catch(
+    () => undefined
+  );
+}
+
+async function coldStartAlarm(): Promise<number | null> {
+  await restart();
+  return await runInDurableObject(stub(), (_instance, state) => state.storage.getAlarm());
+}
+
+function sealedCount(state: DurableObjectState): number {
+  const sql = state.storage.sql
+    .exec<{ count: number }>(
+      'SELECT count(*) AS count FROM github_app_token WHERE sealed_token IS NOT NULL'
+    )
+    .one().count;
+  const legacy = [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length;
+  return sql + legacy;
+}
+
+async function replicateSealedRevocation(count: number): Promise<void> {
+  await runInDurableObject(stub(), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<Record<string, string | number | null>>(
+        'SELECT workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
+      )
+      .toArray()[0];
+    if (row === undefined) throw new Error('no sealed revocation entry');
+    state.storage.sql.exec('DELETE FROM github_app_token');
+    for (let index = 0; index < count; index += 1) {
+      state.storage.sql.exec(
+        `INSERT INTO github_app_token (slot, workload, run_id, run_attempt, installation, repositories, permissions, state, created_at, expires_at, policy_identity_digest, sealed_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        index + 1,
+        row.workload ?? null,
+        row.run_id ?? null,
+        row.run_attempt ?? null,
+        row.installation ?? null,
+        row.repositories ?? null,
+        row.permissions ?? null,
+        row.state ?? null,
+        row.created_at ?? null,
+        row.expires_at ?? null,
+        row.policy_identity_digest ?? null,
+        row.sealed_token ?? null
+      );
+    }
+  });
+}
+
+let keyPem: string;
+
+beforeAll(async () => {
+  const pair = await generateKeyPair('RS256', { extractable: true });
+  keyPem = await exportPKCS8(pair.privateKey);
+});
+
+beforeEach(async () => {
+  stubOfflineNetwork();
+  vi.useRealTimers();
+  GithubAppTokenDO.policyIndexOverride = policyIndex;
+  await resetGithubAppTokenObject(stub());
+});
+
+afterEach(() => {
+  stubOfflineNetwork();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  GithubAppTokenDO.policyIndexOverride = policyIndex;
+});
+
+it('pre-arms the alarm before GitHub token creation and keeps it across a mid-mint crash', async () => {
+  const start = 1_800_000_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  let duringCreate: number | null = null;
+  await runInDurableObject(stub(), async (instance, state) => {
+    fakes.onCreate = async () => {
+      duringCreate = await state.storage.getAlarm();
+      // Seed an isolate crash while the GitHub create call is in flight: mint()'s finally
+      // never runs, so only the pre-armed alarm remains durable.
+      state.abort('seeded mid-mint crash');
+    };
+    await instance.mint(await mintRequest()).catch(() => undefined);
+  }).catch(() => undefined);
+  expect(duringCreate).toBe(start + GITHUB_APP_TOKEN_MINT_BUDGET_MS + RELAY_DELAY_MS);
+  const afterCrash = await coldStartAlarm();
+  expect(afterCrash).toBe(start + GITHUB_APP_TOKEN_MINT_BUDGET_MS + RELAY_DELAY_MS);
+});
+
+it.each(['audit', 'sealed', 'token-row'] as const)(
+  'cold-starts with a missing alarm for persisted %s work',
+  async kind => {
+    const start = 1_800_010_000_000;
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    installFakes(keyPem);
+    await mintToken();
+    await runInDurableObject(stub(), async (_instance, state) => {
+      if (kind !== 'sealed') {
+        state.storage.sql.exec(
+          'UPDATE github_app_token SET sealed_token = NULL WHERE sealed_token IS NOT NULL'
+        );
+      }
+      if (kind !== 'audit') clearAuditRows(state);
+      if (kind !== 'token-row') {
+        state.storage.sql.exec('DELETE FROM github_app_token WHERE sealed_token IS NULL');
+      }
+      await state.storage.deleteAlarm();
+    });
+    const expected =
+      kind === 'audit'
+        ? start + RELAY_DELAY_MS
+        : kind === 'sealed'
+          ? start + 60_000
+          : start + GITHUB_APP_TOKEN_ROW_RETENTION_MS + 1;
+    expect(await coldStartAlarm()).toBe(expected);
+  }
+);
+
+it('cold-starts by replacing a stale past alarm with the pending work alarm', async () => {
+  const start = 1_800_020_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  installFakes(keyPem);
+  await mintToken();
+  const stale = start - STALE_ALARM_GRACE_MS - 60_000;
+  await runInDurableObject(stub(), async (_instance, state) => {
+    await state.storage.setAlarm(stale);
+  });
+  expect(await coldStartAlarm()).toBe(start + RELAY_DELAY_MS);
+});
+
+it('never arms an alarm on an empty cold-started object', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_800_030_000_000);
+  expect(await coldStartAlarm()).toBeNull();
+});
+
+it('cold-start seeding respects persisted backoff, then cursor, then periodic checks', async () => {
+  const start = 1_800_040_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  installFakes(keyPem);
+  await mintToken();
+  await runInDurableObject(stub(), async (_instance, state) => {
+    clearAuditRows(state);
+  });
+  await runInDurableObject(stub(), async (_instance, state) => {
+    state.storage.kv.put('github-token-revoke-backoff', {
+      until: start + 120_000,
+      consecutiveFailures: 2,
+    });
+    state.storage.kv.put('github-token-revoke-cursor', 'github-token-revoke:0-0001');
+    await state.storage.deleteAlarm();
+  });
+  expect(await coldStartAlarm()).toBe(start + 120_000);
+
+  await runInDurableObject(stub(), async (_instance, state) => {
+    state.storage.kv.delete('github-token-revoke-backoff');
+    await state.storage.deleteAlarm();
+  });
+  expect(await coldStartAlarm()).toBe(start + 1_000);
+
+  await runInDurableObject(stub(), async (_instance, state) => {
+    state.storage.kv.delete('github-token-revoke-cursor');
+    await state.storage.deleteAlarm();
+  });
+  expect(await coldStartAlarm()).toBe(start + 60_000);
+});
+
+it('cold-starts with a legacy KV sealed sidecar and seeds the revocation check', async () => {
+  const start = 1_800_045_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  installFakes(keyPem);
+  await mintToken();
+  await runInDurableObject(stub(), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<Record<string, string | number | null>>(
+        'SELECT workload, policy_identity_digest, installation, repositories, permissions, expires_at, sealed_token FROM github_app_token WHERE sealed_token IS NOT NULL LIMIT 1'
+      )
+      .toArray()[0];
+    if (row === undefined) throw new Error('no sealed row');
+    state.storage.sql.exec('UPDATE github_app_token SET sealed_token = NULL');
+    clearAuditRows(state);
+    state.storage.kv.put('github-token-revoke:legacy', {
+      sealed: JSON.parse(String(row.sealed_token)),
+      workload: row.workload,
+      policyIdentityDigest: row.policy_identity_digest,
+      installation: row.installation,
+      repositories: JSON.parse(String(row.repositories)),
+      permissions: JSON.parse(String(row.permissions)),
+      expiresAt: row.expires_at,
+    });
+    return state.storage.deleteAlarm();
+  });
+  expect(await coldStartAlarm()).toBe(start + 60_000);
+});
+
+it('fails closed when pre-arming the alarm fails before minting and the next denied mint re-arms', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_800_050_000_000);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    const setAlarm = vi
+      .spyOn(state.storage, 'setAlarm')
+      .mockRejectedValue(new Error('seeded setAlarm failure'));
+    try {
+      const result = await instance.mint(await mintRequest());
+      const states = state.storage.sql
+        .exec<{ state: string }>('SELECT state FROM github_app_token')
+        .toArray()
+        .map(row => row.state);
+      const alarm = await state.storage.getAlarm();
+      return { result, states, alarm };
+    } finally {
+      setAlarm.mockRestore();
+    }
+  });
+  expect(observed.result).toEqual({
+    status: 'unavailable',
+    retryAfterSeconds: GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+  });
+  expect(fakes.calls).toHaveLength(0);
+  expect(observed.states).toEqual(['failed']);
+  expect(observed.alarm).toBeNull();
+
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const denied = await stub().mint(await mintRequest());
+  expect(denied).toEqual({ status: 'denied', reason: 'grant_not_allowed' });
+  const rearmed = await runInDurableObject(stub(), async (_instance, state) =>
+    state.storage.getAlarm()
+  );
+  expect(rearmed).not.toBeNull();
+});
+
+it('keeps an in-flight mint pre-arm when an alarm runs concurrently', async () => {
+  const start = 1_800_060_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  fakes.onCreate = async () => {
+    entered.resolve();
+    await release.promise;
+  };
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    const mintPromise = instance.mint(await mintRequest());
+    await entered.promise;
+    const preArm = await state.storage.getAlarm();
+    await instance.alarm();
+    const afterAlarm = await state.storage.getAlarm();
+    release.resolve();
+    const minted = await mintPromise;
+    const finalAlarm = await state.storage.getAlarm();
+    return { preArm, afterAlarm, minted, finalAlarm };
+  });
+  expect(observed.preArm).toBe(start + GITHUB_APP_TOKEN_MINT_BUDGET_MS + RELAY_DELAY_MS);
+  expect(observed.afterAlarm).toBe(start + GITHUB_APP_TOKEN_MINT_BUDGET_MS + RELAY_DELAY_MS);
+  expect(observed.minted.status).toBe('minted');
+  expect(observed.finalAlarm).toBe(start + RELAY_DELAY_MS);
+});
+
+it('does not push back an alarm a mint schedules while an alarm is awaiting revocation', async () => {
+  const start = 1_800_065_000_000;
+  // The alarm due from the initial mint runs at its scheduled wake, before the periodic
+  // revocation check the mint also seeded.
+  const mid = start + RELAY_DELAY_MS;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  await mintToken();
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const deleteEntered = Promise.withResolvers<void>();
+  const releaseDelete = Promise.withResolvers<void>();
+  fakes.onDelete = async () => {
+    deleteEntered.resolve();
+    await releaseDelete.promise;
+  };
+  vi.setSystemTime(mid);
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const alarmPromise = instance.alarm();
+    await deleteEntered.promise;
+    // The concurrent mint finishes and schedules its own wake while the handler is still
+    // awaiting the revocation call.
+    GithubAppTokenDO.policyIndexOverride = policyIndex;
+    const minted = await instance.mint(await mintRequest());
+    const mintAlarm = await state.storage.getAlarm();
+    vi.setSystemTime(mid + 20_000);
+    releaseDelete.resolve();
+    await alarmPromise;
+    const finalAlarm = await state.storage.getAlarm();
+    return { minted, mintAlarm, finalAlarm };
+  });
+  expect(observed.minted.status).toBe('minted');
+  expect(observed.mintAlarm).toBe(mid + RELAY_DELAY_MS);
+  expect(observed.finalAlarm).toBe(mid + RELAY_DELAY_MS);
+});
+
+it('still returns an audited minted token when finally scheduling fails and re-arms on the next denied mint', async () => {
+  const start = 1_800_070_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const observed = await runInDurableObject(stub(), async (instance, state) => {
+    const originalSetAlarm = state.storage.setAlarm.bind(state.storage);
+    let failAfterCreate = false;
+    let finallySetAlarmAttempts = 0;
+    const setAlarm = vi.spyOn(state.storage, 'setAlarm').mockImplementation(async value => {
+      if (failAfterCreate) {
+        finallySetAlarmAttempts += 1;
+        throw new Error('seeded setAlarm failure');
+      }
+      await originalSetAlarm(value);
+    });
+    fakes.onCreate = async () => {
+      // Model a concurrent alarm that succeeds and clears AlarmTracker before the mint's
+      // finally schedules, then lose the stored alarm: only the finally attempt fails.
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      await state.storage.deleteAlarm();
+      failAfterCreate = true;
+    };
+    try {
+      const minted = await instance.mint(await mintRequest());
+      const alarm = await state.storage.getAlarm();
+      const auditCount = state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event')
+        .toArray().length;
+      const tokenState = state.storage.sql
+        .exec<{ state: string }>('SELECT state FROM github_app_token')
+        .toArray()[0]?.state;
+      return { minted, alarm, auditCount, tokenState, finallySetAlarmAttempts };
+    } finally {
+      setAlarm.mockRestore();
+    }
+  });
+  expect(observed.minted.status).toBe('minted');
+  expect(observed.alarm).toBeNull();
+  expect(observed.finallySetAlarmAttempts).toBe(1);
+  expect(observed.auditCount).toBe(1);
+  expect(observed.tokenState).toBe('minted');
+
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const denied = await stub().mint(await mintRequest());
+  expect(denied).toEqual({ status: 'denied', reason: 'grant_not_allowed' });
+  const rearmed = await runInDurableObject(stub(), async (_instance, state) =>
+    state.storage.getAlarm()
+  );
+  expect(rearmed).not.toBeNull();
+});
+
+it('preserves a 502-triggered revocation backoff across a cold restart and retries idempotently', async () => {
+  const start = 1_800_080_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await replicateSealedRevocation(3);
+  fakes.deleteAnswers.push({ status: 502 }, { status: 502 }, { status: 502 });
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  await runDurableObjectAlarm(stub());
+
+  const afterFault = await runInDurableObject(stub(), async (_instance, state) => ({
+    backoff: state.storage.kv.get('github-token-revoke-backoff'),
+    sealed: sealedCount(state),
+  }));
+  expect(afterFault.backoff).toEqual({ until: start + 60_000, consecutiveFailures: 1 });
+  expect(afterFault.sealed).toBe(3);
+
+  vi.setSystemTime(start + 60_001);
+  fakes.deleteAnswers.push({ status: 502 }, { status: 502 }, { status: 502 });
+  await runDurableObjectAlarm(stub());
+  const afterSecondFault = await runInDurableObject(stub(), async (_instance, state) => ({
+    backoff: state.storage.kv.get('github-token-revoke-backoff'),
+    sealed: sealedCount(state),
+  }));
+  expect(afterSecondFault).toEqual({
+    backoff: { until: start + 180_001, consecutiveFailures: 2 },
+    sealed: 3,
+  });
+
+  await runInDurableObject(stub(), async (_instance, state) => {
+    await state.storage.deleteAlarm();
+  });
+  expect(await coldStartAlarm()).toBe(start + 180_001);
+
+  vi.setSystemTime(start + 180_002);
+  await runDurableObjectAlarm(stub());
+  const recovered = await runInDurableObject(stub(), async (_instance, state) => ({
+    backoff: state.storage.kv.get('github-token-revoke-backoff'),
+    sealed: sealedCount(state),
+  }));
+  expect(recovered).toEqual({ backoff: undefined, sealed: 0 });
+  expect(fakes.calls.filter(call => call.method === 'DELETE')).toHaveLength(9);
+});
+
+it('persists exponential backoff for relay-refused 401 revocations and recovers on relay 204', async () => {
+  const start = 1_800_090_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await replicateSealedRevocation(3);
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const relayEnv = { ...env, GITHUB_APP_RELAY_URL: RELAY_URL };
+  const relayRefused = (): DeleteAnswer => ({
+    status: 401,
+    headers: { [GITHUB_RELAY_ERROR_HEADER]: 'expired' },
+  });
+  const runRelayAlarm = async (): Promise<void> => {
+    await runInDurableObject(stub(), async (_instance, state) => {
+      await state.storage.deleteAlarm();
+      await new GithubAppTokenDO(state, relayEnv).alarm();
+    });
+  };
+  const snapshot = async () =>
+    await runInDurableObject(stub(), async (_instance, state) => ({
+      backoff: state.storage.kv.get('github-token-revoke-backoff'),
+      sealed: sealedCount(state),
+    }));
+
+  fakes.deleteAnswers.push(relayRefused(), relayRefused(), relayRefused());
+  await runRelayAlarm();
+  expect(await snapshot()).toEqual({
+    backoff: { until: start + 60_000, consecutiveFailures: 1 },
+    sealed: 3,
+  });
+
+  vi.setSystemTime(start + 60_001);
+  fakes.deleteAnswers.push(relayRefused(), relayRefused(), relayRefused());
+  await runRelayAlarm();
+  expect(await snapshot()).toEqual({
+    backoff: { until: start + 180_001, consecutiveFailures: 2 },
+    sealed: 3,
+  });
+
+  vi.setSystemTime(start + 180_002);
+  await runRelayAlarm();
+  expect(await snapshot()).toEqual({ backoff: undefined, sealed: 0 });
+
+  const deletes = fakes.calls.filter(call => call.method === 'DELETE');
+  expect(deletes).toHaveLength(9);
+  expect(
+    deletes.every(
+      call => call.origin === new URL(RELAY_URL).origin && call.path === '/installation/token'
+    )
+  ).toBe(true);
+});
+
+it('caps exponential revocation backoff at 15 minutes across consecutive transient failures', async () => {
+  const start = 1_800_100_000_000;
+  vi.useFakeTimers();
+  vi.setSystemTime(start);
+  const fakes = installFakes(keyPem);
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await mintToken();
+  await replicateSealedRevocation(3);
+  GithubAppTokenDO.policyIndexOverride = withoutGrant(policyIndex);
+  const queueFault = (): void => {
+    fakes.deleteAnswers.push({ status: 502 }, { status: 502 }, { status: 502 });
+  };
+  const snapshot = async () =>
+    await runInDurableObject(stub(), async (_instance, state) => ({
+      backoff: state.storage.kv.get('github-token-revoke-backoff'),
+      sealed: sealedCount(state),
+      alarm: await state.storage.getAlarm(),
+    }));
+  const deleteCount = (): number => fakes.calls.filter(call => call.method === 'DELETE').length;
+
+  const delays = [60_000, 120_000, 240_000, 480_000, 900_000, 900_000];
+  let time = start;
+  let lastCappedUntil = 0;
+  for (let index = 0; index < delays.length; index += 1) {
+    vi.setSystemTime(time);
+    queueFault();
+    await runDurableObjectAlarm(stub());
+    const until = time + delays[index]!;
+    expect(await snapshot()).toEqual({
+      backoff: { until, consecutiveFailures: index + 1 },
+      sealed: 3,
+      alarm: until,
+    });
+    expect(deleteCount()).toBe((index + 1) * 3);
+    lastCappedUntil = until;
+    time = until + 1;
+  }
+
+  // An early wakeup during the capped window dispatches no revocation and preserves the backoff.
+  const earlyWake = lastCappedUntil - 100_000;
+  vi.setSystemTime(earlyWake);
+  const deletesBeforeEarlyWake = deleteCount();
+  await runDurableObjectAlarm(stub());
+  const earlyWakeSnapshot = await snapshot();
+  expect(earlyWakeSnapshot.backoff).toEqual({
+    until: lastCappedUntil,
+    consecutiveFailures: delays.length,
+  });
+  expect(earlyWakeSnapshot.sealed).toBe(3);
+  expect(earlyWakeSnapshot.alarm).toBe(lastCappedUntil);
+  expect(deleteCount()).toBe(deletesBeforeEarlyWake);
+
+  // Once the capped backoff expires and GitHub recovers, the sweep revokes and clears the backoff.
+  vi.setSystemTime(time);
+  await runDurableObjectAlarm(stub());
+  const recovered = await snapshot();
+  expect(recovered.backoff).toBeUndefined();
+  expect(recovered.sealed).toBe(0);
+  expect(deleteCount()).toBe(7 * 3);
+});

@@ -1,5 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 
+import { providerPrScopedKey } from '@kilocode/app-shared/provider-review';
+
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { clearDraft, prMergeDraftKey, saveDraft } from '@/lib/persist/drafts';
 import { isMergeDraft, type MergeDraft } from '@/lib/persist/merge-draft';
@@ -13,7 +15,7 @@ import {
   type AllowedMergeMethod,
   isAllowedMergeMethod,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
-import { type ProviderPrRef, providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 // The native inputs stay uncontrolled; writing their refs also schedules persistence.
 function savingRef<T>(target: { current: T }, onWrite: () => void) {
@@ -55,7 +57,7 @@ export function usePrMergeDraft({
   const methodRef = useRef<AllowedMergeMethod>(fallbackMethod);
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
   const positionDraftKey = prMergeDraftKey(owner, repoName, number);
-  const mergeDraftKey = prRef ? `${positionDraftKey}@${providerPrRefKey(prRef)}` : positionDraftKey;
+  const mergeDraftKey = providerPrScopedKey(prRef, positionDraftKey);
   const draft = useFencedDraftLoad<MergeDraft>({
     userId,
     isIdentityLoading,

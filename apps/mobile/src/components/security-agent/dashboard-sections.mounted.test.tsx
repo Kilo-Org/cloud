@@ -57,8 +57,9 @@ vi.mock('@/components/ui/directional-icons', () => ({
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ good: '#0a0', mutedForeground: '#666', muted: '#999' }),
 }));
+const { pushRoute } = vi.hoisted(() => ({ pushRoute: vi.fn() }));
 vi.mock('@/lib/hooks/use-single-push-route', () => ({
-  useSinglePushRoute: () => vi.fn(),
+  useSinglePushRoute: () => pushRoute,
 }));
 vi.mock('@/lib/security-agent', () => ({
   getSecurityAgentPath: (scope: string, section: string) => `/security/${scope}/${section}`,
@@ -123,6 +124,7 @@ function renderSections(props: {
   data?: DashboardData;
   slaEnabled?: boolean;
   nothingRecorded?: boolean;
+  repoFullName?: string;
   emptyGrant?: boolean;
   emptyGrantAction?: SectionAction | null;
 }): TestRenderer.ReactTestRenderer {
@@ -134,7 +136,7 @@ function renderSections(props: {
         scope="personal"
         data={props.data ?? dashboardData()}
         slaEnabled={props.slaEnabled ?? true}
-        repoFullName={undefined}
+        repoFullName={props.repoFullName}
         nothingRecorded={props.nothingRecorded ?? false}
         emptyGrant={props.emptyGrant ?? false}
         emptyGrantAction={props.emptyGrantAction ?? null}
@@ -433,21 +435,6 @@ describe('DashboardSections repository card with an empty grant', () => {
 });
 
 describe('DashboardSections SLA posture', () => {
-  // The compliance and deadline tiles above these sections already state the
-  // within-deadline ratio and the per-severity overdue counts. The posture card
-  // repeated them, so it is gone while SLA tracking is on; the analysis posture
-  // it still shows is the part the tiles leave out.
-  it('leaves the SLA figures to the tiles while SLA tracking is on', () => {
-    const labels = renderSections({ nothingRecorded: false, slaEnabled: true })
-      .root.findAllByType('KvRow')
-      .map(row => row.props.label);
-
-    expect(labels).not.toContain('securityAgent.dashboard.withinDeadline');
-    expect(labels).not.toContain('securityAgent.dashboard.criticalOverdue');
-    expect(labels).not.toContain('securityAgent.dashboard.highOverdue');
-    expect(labels).not.toContain('securityAgent.dashboard.mediumLowOverdue');
-  });
-
   it('keeps the analysis posture for a scope without SLA tracking', () => {
     const labels = renderSections({ nothingRecorded: false, slaEnabled: false })
       .root.findAllByType('KvRow')
@@ -592,5 +579,76 @@ describe('DashboardSections Codebase risk card', () => {
 
     expect(labels(true)).toHaveLength(4);
     expect(labels(true)).toEqual(labels(false));
+  });
+
+  // Drill-down links serialize through the shared finding filter contract, so
+  // defaults the findings route already assumes (status=open, no repository)
+  // stay out of the query string and outcome rows use the canonical parameter.
+  it('omits default filters from the risk card drill-downs', () => {
+    pushRoute.mockClear();
+    const pressables = coverageCard(renderSections({ nothingRecorded: false })).findAllByType(
+      'Pressable'
+    );
+
+    for (const pressable of pressables) {
+      (pressable.props.onPress as () => void)();
+    }
+
+    expect(pushRoute.mock.calls).toEqual([
+      ['/security/personal/findings?outcomeFilter=exploitable'],
+      ['/security/personal/findings?outcomeFilter=not_exploitable'],
+      ['/security/personal/findings?outcomeFilter=needs_review'],
+      ['/security/personal/findings'],
+    ]);
+  });
+
+  it('preserves the repository scope on scoped drill-downs', () => {
+    pushRoute.mockClear();
+    const renderer = renderSections({
+      nothingRecorded: false,
+      repoFullName: 'acme/widgets',
+      data: dashboardData({
+        repoHealth: [
+          {
+            repoFullName: 'acme/widgets',
+            open: 1,
+            critical: 1,
+            high: 0,
+            medium: 0,
+            low: 0,
+            overdue: 0,
+            exploitable: 1,
+            needsAction: 1,
+            slaCompliancePercent: 100,
+            slaComplianceMeasured: true,
+          },
+        ],
+      }),
+    });
+
+    for (const pressable of coverageCard(renderer).findAllByType('Pressable')) {
+      (pressable.props.onPress as () => void)();
+    }
+    for (const pressable of priorityCard(renderer).findAllByType('Pressable')) {
+      (pressable.props.onPress as () => void)();
+    }
+    const repoRows = renderer.root
+      .findAllByType('Pressable')
+      .filter(pressable => copy(pressable).some(text => String(text) === 'acme/widgets'));
+    expect(repoRows).toHaveLength(1);
+    const repoRow = repoRows[0];
+    if (!repoRow) {
+      throw new Error('repository row not found');
+    }
+    (repoRow.props.onPress as () => void)();
+
+    expect(pushRoute.mock.calls).toEqual([
+      ['/security/personal/findings?outcomeFilter=exploitable&repoFullName=acme%2Fwidgets'],
+      ['/security/personal/findings?outcomeFilter=not_exploitable&repoFullName=acme%2Fwidgets'],
+      ['/security/personal/findings?outcomeFilter=needs_review&repoFullName=acme%2Fwidgets'],
+      ['/security/personal/findings?repoFullName=acme%2Fwidgets'],
+      ['/security/personal/findings'],
+      ['/security/personal/findings?repoFullName=acme%2Fwidgets'],
+    ]);
   });
 });

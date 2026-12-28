@@ -6,7 +6,7 @@ import {
   parseKiloOrganizationsResponse,
   thinkingEffortLabel,
 } from './kilo-api-client';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 
 const jsonResponse = (body: unknown, init: ResponseInit = {}): Response =>
   Response.json(body, {
@@ -152,6 +152,46 @@ describe('kilo API client', () => {
     ]);
   });
 
+  it('derives v2 variants from reasoning options and keeps explicit variants without them', () => {
+    expect(
+      parseKiloGatewayModelsResponse({
+        data: [
+          {
+            id: 'options-only',
+            name: 'Options Only',
+            opencode: {
+              ai_sdk_provider: 'anthropic',
+              reasoning_options: [{ type: 'effort', values: ['low', 'high', 'budget_tokens'] }],
+            },
+          },
+          {
+            id: 'explicit-wins',
+            name: 'Explicit Wins',
+            opencode: {
+              reasoning_options: [{ type: 'toggle' }],
+              variants: { high: {}, low: {} },
+            },
+          },
+          {
+            id: 'always-on',
+            name: 'Always On',
+            opencode: { reasoning_options: [] },
+          },
+          {
+            id: 'bad-options',
+            name: 'Bad Options',
+            opencode: { ai_sdk_provider: 7, reasoning_options: 'nope', variants: { medium: {} } },
+          },
+        ],
+      }).map(({ id, variants }) => ({ id, variants }))
+    ).toStrictEqual([
+      { id: 'always-on', variants: [] },
+      { id: 'bad-options', variants: ['medium'] },
+      { id: 'explicit-wins', variants: ['none', 'thinking'] },
+      { id: 'options-only', variants: ['low', 'high'] },
+    ]);
+  });
+
   it('rejects malformed model responses', () => {
     expect(() => parseKiloGatewayModelsResponse({ data: {} })).toThrow(
       'Gateway models response did not include a model list.'
@@ -175,6 +215,36 @@ describe('kilo API client', () => {
     expect(() => parseKiloOrganizationsResponse({ organizations: {} })).toThrow(
       'Organizations response did not include a list.'
     );
+  });
+
+  it('drops malformed retires_on without dropping the model', () => {
+    const options = parseKiloGatewayModelsResponse({
+      data: [
+        { id: 'valid-retire', name: 'Valid Retire', retires_on: '2026-07-01' },
+        { id: 'null-retire', name: 'Null Retire', retires_on: null },
+        { id: 'number-retire', name: 'Number Retire', retires_on: 42 },
+      ],
+    });
+
+    expect(options.map(({ id, name }) => ({ id, name }))).toStrictEqual([
+      { id: 'null-retire', name: 'Null Retire' },
+      { id: 'number-retire', name: 'Number Retire' },
+      { id: 'valid-retire', name: 'Valid Retire (retires Jul 1)' },
+    ]);
+  });
+
+  it('drops malformed opencode.variants instead of dropping the model', () => {
+    const options = parseKiloGatewayModelsResponse({
+      data: [
+        { id: 'null-variants', name: 'Null Variants', opencode: { variants: null } },
+        { id: 'bad-variants', name: 'Bad Variants', opencode: { variants: 'nope' } },
+      ],
+    });
+
+    expect(options).toStrictEqual([
+      { id: 'bad-variants', isPreferred: false, name: 'Bad Variants', variants: [] },
+      { id: 'null-variants', isPreferred: false, name: 'Null Variants', variants: [] },
+    ]);
   });
 
   it('parses context_length into contextLength', () => {

@@ -12,30 +12,28 @@
 // tool inputs are not unified patches.
 
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { z } from 'zod';
 import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
 import { languageForPath } from '@/lib/pr-review/diff/highlight';
 
-/** Zod's validation `.catch()` fallback, not a Promise catch. */
-function tolerant<T>(schema: z.ZodType<T>, fallback: T): z.ZodType<T> {
-  // oxlint-disable-next-line promise/prefer-await-to-then -- zod schema fallback, not a Promise
-  return schema.catch(fallback);
-}
-
-const editToolInputSchema = tolerant(
-  z.object({
-    filePath: tolerant(z.string(), ''),
-    oldString: tolerant(z.string(), ''),
-    newString: tolerant(z.string(), ''),
-  }),
-  { filePath: '', oldString: '', newString: '' }
-);
+import { toolInputFields } from './tool-input-fields';
 
 // Sized for the scrolling detail sheet: an order of magnitude above the old
 // transcript-preview caps (1000/2000) because the sheet scrolls and only one
 // body renders at a time.
 const EDIT_CHARACTER_CAP = 10_000;
 const EDIT_LINE_CAP = 500;
+
+/**
+ * Rows `ToolDiffPreview` mounts in its first commit. Matching `EDIT_LINE_CAP`
+ * per side, a model can retain up to 1,000 rows, and every `DiffLine` mounts
+ * native views and highlights its line on mount, so opening a large preview
+ * mounts only a screen-sized front first and appends the rest in bounded
+ * batches (see `ToolDiffPreview`).
+ */
+export const DIFF_FIRST_PAINT_ROWS = 60;
+
+/** Rows appended per bounded batch after the first paint. */
+export const DIFF_MOUNT_BATCH_ROWS = 60;
 
 export type ToolDiffModel = {
   lines: readonly ParsedDiffLine[];
@@ -53,10 +51,12 @@ export type ToolDiffModel = {
  */
 export function buildToolDiffModel(part: ToolPart): ToolDiffModel | null {
   const tool = part.tool;
-  const input = part.state.input as Record<string, unknown>;
 
   if (tool === 'edit') {
-    const { filePath, oldString, newString } = editToolInputSchema.parse(input);
+    const fields = toolInputFields(part);
+    const filePath = fields.filePath ?? '';
+    const oldString = fields.oldString ?? '';
+    const newString = fields.newString ?? '';
 
     const slicedOld = oldString.slice(0, EDIT_CHARACTER_CAP);
     const slicedNew = newString.slice(0, EDIT_CHARACTER_CAP);

@@ -3,9 +3,11 @@ import { act, TestRenderer } from '@/test/renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
-import { SideBySideRow } from './pr-diff-side-by-side-row';
+import { HunkSideBySideHeader, SideBySideRow } from './pr-diff-side-by-side-row';
+import { DIFF_GUTTER_WIDTH, DIFF_VERTICAL_PADDING } from './diff-font-metrics';
+import { escapeBidiControls } from '@/lib/bidi';
 import { MUTED_COLOR, tokenColorFor } from '@/lib/pr-review/diff/syntax-colors';
-import { type ParsedDiffLine } from '@/lib/pr-review/diff/parse-patch';
+import { type ParsedDiffLine, type ParsedHunk } from '@/lib/pr-review/diff/parse-patch';
 import { type SideBySideRow as SideBySideRowData } from '@/lib/pr-review/diff/side-by-side';
 
 const { useColorSchemeMock } = vi.hoisted(() => ({
@@ -28,6 +30,9 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
     mutedForeground: '#777777',
   }),
 }));
+vi.mock('@/components/ui/icons', () => ({}));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
+vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 
 function line(overrides: Partial<ParsedDiffLine> = {}): ParsedDiffLine {
   return {
@@ -69,6 +74,25 @@ function paintedColors(root: TestRenderer.ReactTestInstance): string[] {
       return typeof style?.color === 'string';
     })
     .map(node => (node.props.style as { color: string }).color);
+}
+
+function columnParts(
+  renderer: TestRenderer.ReactTestRenderer
+): { gutter: TestRenderer.ReactTestInstance; code: TestRenderer.ReactTestInstance }[] {
+  const columns = renderer.root.findAll(
+    node =>
+      node.type === ('View' as never) &&
+      typeof node.props.className === 'string' &&
+      node.props.className.includes('flex-1 flex-row items-stretch')
+  );
+  expect(columns).toHaveLength(2);
+  return columns.map(column => {
+    const [gutter, code] = column.props.children as TestRenderer.ReactTestInstance[];
+    if (gutter === undefined || code === undefined) {
+      throw new Error('the column rendered without its gutter or code container');
+    }
+    return { gutter, code };
+  });
 }
 
 describe('SideBySideRow syntax palette follows the color scheme', () => {
@@ -120,21 +144,7 @@ describe('SideBySideRow code end inset', () => {
   // the column's mirrored end. Every column's code container names a logical
   // end inset instead, and the empty column keeps the same shape.
   function codeContainers(renderer: TestRenderer.ReactTestRenderer) {
-    const columns = renderer.root.findAll(
-      node =>
-        node.type === ('View' as never) &&
-        typeof node.props.className === 'string' &&
-        node.props.className.includes('flex-1 flex-row items-stretch')
-    );
-    expect(columns).toHaveLength(2);
-    return columns.map(column => {
-      const children = column.props.children as TestRenderer.ReactTestInstance[];
-      const code = children[1];
-      if (code === undefined) {
-        throw new Error('the column rendered without a code container');
-      }
-      return code;
-    });
+    return columnParts(renderer).map(({ code }) => code);
   }
 
   function expectEndInset(code: TestRenderer.ReactTestInstance) {
@@ -195,23 +205,140 @@ describe('SideBySideRow gutter alignment', () => {
       })
     );
 
-    const columns = renderer.root.findAll(
-      node =>
-        node.type === ('View' as never) &&
-        typeof node.props.className === 'string' &&
-        node.props.className.includes('flex-1 flex-row items-stretch')
-    );
-    expect(columns).toHaveLength(2);
-
-    for (const column of columns) {
-      const children = column.props.children as TestRenderer.ReactTestInstance[];
-      const gutter = children[0];
-      if (gutter === undefined) {
-        throw new Error('the column rendered without a gutter');
-      }
+    for (const { gutter, code } of columnParts(renderer)) {
       expect(gutter.props.className).toContain('justify-start');
       expect(gutter.props.className).not.toContain('justify-center');
-      expect((gutter.props.style as { paddingTop: number }).paddingTop).toBe(2);
+      const gutterStyle = gutter.props.style as { width: number; paddingTop: number };
+      expect(gutterStyle.width).toBe(56);
+      expect(gutterStyle.width).toBe(DIFF_GUTTER_WIDTH);
+      expect(gutterStyle.paddingTop).toBe(2);
+      expect(gutterStyle.paddingTop).toBe(DIFF_VERTICAL_PADDING);
+      const codeStyle = code.props.style as { paddingVertical: number };
+      expect(codeStyle.paddingVertical).toBe(2);
+      expect(codeStyle.paddingVertical).toBe(DIFF_VERTICAL_PADDING);
     }
+  });
+});
+
+const BIDI_CHARS = '\u061C\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069'.split(
+  ''
+);
+const RAW_BIDI = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+
+function renderedStrings(node: unknown): string[] {
+  if (typeof node === 'string') {
+    return [node];
+  }
+  if (Array.isArray(node)) {
+    return node.flatMap(child => renderedStrings(child));
+  }
+  return node !== null && typeof node === 'object' && 'props' in node
+    ? renderedStrings((node as { props: { children?: unknown } }).props.children)
+    : [];
+}
+
+function codeStrings(root: TestRenderer.ReactTestInstance): string[] {
+  return root
+    .findAll(node => node.type === ('RNText' as never) && node.props.selectable === true)
+    .flatMap(node => renderedStrings(node.props.children));
+}
+
+function a11yLabels(root: TestRenderer.ReactTestInstance): string[] {
+  return root
+    .findAll(node => typeof node.props.accessibilityLabel === 'string')
+    .map(node => node.props.accessibilityLabel as string);
+}
+
+describe('SideBySideRow bidi controls', () => {
+  it('escapes every bidi control in plain code, single-sided rows, and accessibility labels', () => {
+    const source = BIDI_CHARS.map((ch, i) => `a${ch}${i}`).join('');
+    const expected = escapeBidiControls(source);
+    const both = mountRow(row({ text: source }), null);
+    expect(codeStrings(both.root)).toEqual([expected, expected]);
+    expect(
+      both.root
+        .findAll(node => node.type === ('View' as never) && node.props.className === 'flex-1')
+        .map(node => node.props.accessibilityLabel as string)
+    ).toEqual([expected, expected]);
+
+    const addOnly = mountRow(
+      {
+        left: null,
+        right: { line: line({ type: 'add', text: source, oldLine: undefined, newLine: 1 }) },
+      },
+      null
+    );
+    const delOnly = mountRow(
+      {
+        left: { line: line({ type: 'del', text: source, oldLine: 1, newLine: undefined }) },
+        right: null,
+      },
+      null
+    );
+    expect(codeStrings(addOnly.root)).toEqual([expected]);
+    expect(codeStrings(delOnly.root)).toEqual([expected]);
+    for (const label of [
+      ...a11yLabels(both.root),
+      ...a11yLabels(addOnly.root),
+      ...a11yLabels(delOnly.root),
+    ]) {
+      expect(label).not.toMatch(RAW_BIDI);
+    }
+  });
+
+  it('escapes bidi controls after syntax tokenization without losing token runs', () => {
+    const renderer = mountRow(row({ text: 'const ok = 1; // \u202Ehidden\u202C' }), 'typescript');
+    const runs = codeStrings(renderer.root);
+    expect(runs.join('')).toContain('<U+202E>hidden<U+202C>');
+    expect(runs.every(text => !RAW_BIDI.test(text))).toBe(true);
+    const themedRuns = renderer.root.findAll(
+      node =>
+        node.type === ('RNText' as never) &&
+        typeof (node.props.style as { color?: string } | undefined)?.color === 'string' &&
+        node.props.selectable !== true
+    );
+    expect(themedRuns.length).toBeGreaterThan(0);
+    expect(a11yLabels(renderer.root).every(label => !RAW_BIDI.test(label))).toBe(true);
+  });
+
+  it('leaves ordinary code and RTL script letters unchanged', () => {
+    const sample = 'const greeting = "مرحبا"; // שלום';
+    expect(codeStrings(mountRow(row({ text: sample }), null).root)).toEqual([sample, sample]);
+  });
+});
+
+describe('HunkSideBySideHeader bidi controls', () => {
+  function mountHunk(header: string): TestRenderer.ReactTestRenderer {
+    const hunk: ParsedHunk = {
+      header,
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: [],
+    };
+    const ref: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
+    act(() => {
+      ref.current = TestRenderer.create(createElement(HunkSideBySideHeader, { hunk }));
+    });
+    if (ref.current === null) {
+      throw new Error('the hunk header did not render');
+    }
+    return ref.current;
+  }
+
+  it('escapes bidi controls in the header text and accessibility label', () => {
+    const renderer = mountHunk('@@ -1 +1 @@ \u202E// \u2066');
+    const [content] = renderer.root.findAll(node => node.type === ('Text' as never));
+    expect(content?.props.children).toBe('@@ -1 +1 @@ <U+202E>// <U+2066>');
+    const [label] = a11yLabels(renderer.root);
+    expect(label).toContain('<U+202E>// <U+2066>');
+    expect(label).not.toMatch(RAW_BIDI);
+  });
+
+  it('leaves ordinary hunk headers unchanged', () => {
+    const header = '@@ -1,2 +1,2 @@ function';
+    const [content] = mountHunk(header).root.findAll(node => node.type === ('Text' as never));
+    expect(content?.props.children).toBe(header);
   });
 });

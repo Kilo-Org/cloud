@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -60,6 +60,8 @@ type McpFormSheetProps = Readonly<{
   onSave: (payload: McpServerPayload) => Promise<void>;
   /** The last save refusal, each arm rendered where it belongs in the sheet. */
   saveFailure?: McpSaveFailure | null;
+  /** A field changed, so the refusal it corrects no longer applies. */
+  onFieldEdited: () => void;
 }>;
 
 /**
@@ -79,10 +81,16 @@ export function McpFormSheet({
   onClose,
   onSave,
   saveFailure = null,
+  onFieldEdited,
 }: Readonly<McpFormSheetProps>) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const initial = initialMcpFormState(server ?? undefined);
+  // The fields are mount-seeded while the edit source comes from a live query,
+  // so the open sheet keeps the server it mounted with: a background refetch
+  // must not rewrite the title, dirty baseline, or add-vs-edit layout under the
+  // typed text.
+  const [source] = useState(server);
+  const [initial] = useState(() => initialMcpFormState(source ?? undefined));
   const scope = draftScope;
   const nameRef = useFormDraftRef(scope, 'name', initial.name);
   const commandRef = useFormDraftRef(scope, 'command', initial.command);
@@ -92,15 +100,9 @@ export function McpFormSheet({
   const [type, setType] = useFormDraftState<McpFormType>(scope, 'type', initial.type);
   const [enabled, setEnabled] = useFormDraftState(scope, 'enabled', initial.enabled);
   const [error, setError] = useState<McpFormError | null>(null);
-  // The screen raises the server-reported conflict after a refused save; it stays
-  // up until the name changes, so it never outlives the input it describes.
+  // The screen raises the server-reported conflict after a refused save and
+  // owns it: the field shows it until the screen retires the note on edit.
   const nameConflictFromServer = saveFailure?.kind === 'name-conflict';
-  const [serverConflict, setServerConflict] = useState(nameConflictFromServer);
-  useEffect(() => {
-    if (nameConflictFromServer) {
-      setServerConflict(true);
-    }
-  }, [nameConflictFromServer]);
   const { scrollRef, fieldLayout, scrollToField } = useFormFieldScroll<
     'name' | 'command' | 'url' | 'config' | 'timeout'
   >();
@@ -154,7 +156,7 @@ export function McpFormSheet({
   };
 
   const nameError =
-    error === 'name-conflict' || (error === null && serverConflict)
+    error === 'name-conflict' || (error === null && nameConflictFromServer)
       ? t(ERROR_KEYS['name-conflict'])
       : errorKeyFor(t, error, ['name-required', 'name-invalid']);
 
@@ -177,7 +179,7 @@ export function McpFormSheet({
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>
       <SheetHeader
-        title={server === null ? t('profiles.mcp.add') : server.name}
+        title={source === null ? t('profiles.mcp.add') : source.name}
         onDone={submit}
         onCancel={requestClose}
         doneLabel={t('common.save')}
@@ -193,7 +195,7 @@ export function McpFormSheet({
         showsVerticalScrollIndicator={false}
       >
         <AccessibleStatus message={refusalMessage} tone={refusalTone} className="text-sm" />
-        {server === null ? (
+        {source === null ? (
           <View className="gap-1.5">
             <FormFieldLabel label={t('profiles.mcp.type')} />
             <SegmentedControl
@@ -218,7 +220,7 @@ export function McpFormSheet({
           onChangeText={value => {
             nameRef.current = value;
             setError(null);
-            setServerConflict(false);
+            onFieldEdited();
           }}
         />
 
@@ -282,7 +284,7 @@ export function McpFormSheet({
               setError(null);
             }}
           />
-          {server !== null ? (
+          {source !== null ? (
             <Text variant="caption">
               {type === 'local' ? t('profiles.mcp.environmentHint') : t('profiles.mcp.headersHint')}
             </Text>

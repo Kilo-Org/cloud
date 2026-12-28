@@ -8,8 +8,9 @@ import {
   type CodeReviewType,
   type ManualCodeReviewConfig,
 } from '@kilocode/db/schema-types';
+import { OPERATION_KEY_REUSE_MISMATCH_MESSAGE } from '@kilocode/app-shared/pr-review';
 import { MANUAL_REVIEW_INSTRUCTIONS_MAX_LENGTH } from '@kilocode/app-shared/code-review';
-import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
+import { createDefaultCodeReviewConfig } from './core/default-config';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import {
@@ -25,9 +26,13 @@ import { assertCouncilCreationAllowed } from './core/council-entitlement';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
+import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   buildGitLabPlatformRepositoryId,
@@ -118,6 +123,11 @@ type GitHubPullRequestFetchResult =
   | {
       status: 'error';
       message: string;
+    }
+  | {
+      status: 'egress_refused';
+      message: string;
+      error: GitHubEgressError;
     };
 
 const GitHubPullRequestApiSchema = z.object({
@@ -163,21 +173,6 @@ const GitLabMergeRequestApiSchema = z.object({
 });
 
 type GitLabMergeRequestApi = z.infer<typeof GitLabMergeRequestApiSchema>;
-
-const defaultCodeReviewAgentConfig: CodeReviewAgentConfig = {
-  review_style: 'balanced',
-  focus_areas: [],
-  custom_instructions: null,
-  model_slug: PRIMARY_DEFAULT_MODEL,
-  thinking_effort: null,
-  gate_threshold: 'off',
-  repository_selection_mode: 'all',
-  selected_repository_ids: [],
-  manually_added_repositories: [],
-  disable_review_md: true,
-  review_memory_enabled: false,
-  review_analytics_enabled: false,
-};
 
 export async function createManualCodeReviewJob(params: {
   owner: Owner;
@@ -247,7 +242,10 @@ export async function createManualCodeReviewJob(params: {
       if (!replayedReviewMatchesDraft(replay, platform, input.url)) {
         // The key already produced another change's review. Reusing it is a
         // client bug, so refuse it instead of handing back the wrong review.
-        throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+        });
       }
       logExceptInTest('[manual-code-review-job] Replayed an accepted manual start', {
         reviewId: replay.id,
@@ -291,7 +289,12 @@ export async function createManualCodeReviewJob(params: {
               ? {
                   platformIntegrationId: source.integrationId,
                   platformProjectId: source.platformProjectId,
-                  prUrl: source.prUrl,
+                  // Rows without an instance use the connection URL for identity.
+                  prUrl: buildGitLabMergeRequestUrl(
+                    source.gitLabInstanceUrl,
+                    source.repoFullName,
+                    source.prNumber
+                  ),
                 }
               : undefined,
         }
@@ -435,7 +438,7 @@ async function buildManualAgentConfig(params: {
     : null;
   const baseConfig = parsedSavedConfig?.success
     ? parsedSavedConfig.data
-    : defaultCodeReviewAgentConfig;
+    : createDefaultCodeReviewConfig();
 
   return {
     ...baseConfig,
@@ -569,7 +572,7 @@ async function resolveConnectedGitHubSource(
   const integrations = (await getAllIntegrationsForOwner(owner)).filter(
     integration =>
       integration.platform === PLATFORM.GITHUB &&
-      integration.integration_status === 'active' &&
+      isPlatformIntegrationHealthy(integration) &&
       integration.github_connection_role === 'workflow'
   );
 
@@ -581,26 +584,45 @@ async function resolveConnectedGitHubSource(
   }
 
   let sawReadOnlyIntegration = false;
+  let sawEgressRefusal = false;
+  let egressError: GitHubEgressError | undefined;
   const errors: string[] = [];
   for (const integration of integrations) {
     if (integration.github_app_type === 'lite') {
       sawReadOnlyIntegration = true;
       continue;
     }
-    if (!integration.platform_installation_id || integration.suspended_at) continue;
+    if (!integration.platform_installation_id) continue;
 
     const appType = integration.github_app_type ?? 'standard';
-    const tokenData = await generateGitHubInstallationToken(
-      integration.platform_installation_id,
-      appType,
-      integration.id
-    );
-    const result = await fetchGitHubPullRequest(parsed, tokenData.token);
+    let tokenData: Awaited<ReturnType<typeof generateGitHubInstallationToken>>;
+    let egress: GitHubEgressFetch | null;
+    try {
+      tokenData = await generateGitHubInstallationToken(
+        integration.platform_installation_id,
+        appType,
+        integration.id
+      );
+      egress = await gitHubEgressFetchForInstallation(integration.platform_installation_id);
+    } catch (error) {
+      if (error instanceof GitHubEgressError) {
+        sawEgressRefusal = true;
+        egressError ??= error;
+        errors.push(error.message);
+        continue;
+      }
+      throw error;
+    }
+    const result = await fetchGitHubPullRequest(parsed, tokenData.token, egress);
     if (result.status === 'ok') {
       validateOpenGitHubPullRequest(result.pullRequest);
       return buildGitHubSource(result.pullRequest, integration.id);
     }
-    if (result.status === 'error') {
+    if (result.status === 'egress_refused') {
+      sawEgressRefusal = true;
+      egressError ??= result.error;
+      errors.push(result.message);
+    } else if (result.status === 'error') {
       errors.push(result.message);
     }
   }
@@ -613,6 +635,14 @@ async function resolveConnectedGitHubSource(
       code: 'PRECONDITION_FAILED',
       message:
         'GitHub Lite is read-only. Connect the standard GitHub App to publish manual Code Reviewer findings.',
+    });
+  }
+
+  if (sawEgressRefusal) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'GitHub is temporarily unavailable through the shared egress. Try again shortly.',
+      cause: egressError,
     });
   }
 
@@ -629,7 +659,7 @@ async function resolveConnectedGitLabSource(
   const parsed = parseGitLabMergeRequestUrl(url);
   const integrations = (await getAllIntegrationsForOwner(owner)).filter(
     integration =>
-      integration.platform === PLATFORM.GITLAB && integration.integration_status === 'active'
+      integration.platform === PLATFORM.GITLAB && isPlatformIntegrationHealthy(integration)
   );
 
   if (integrations.length === 0) {
@@ -651,16 +681,22 @@ async function resolveConnectedGitLabSource(
     const access = await authorizeProject(reviewOwner, parsed.projectPath, parsed.origin);
     const rawMergeRequest = await fetchGitLabMergeRequest({
       accessToken: access.accessToken,
-      projectId: access.projectPath,
+      projectId: access.repositoryId,
       mrIid: parsed.mrIid,
       instanceUrl: access.instanceUrl,
     });
     const mergeRequest = GitLabMergeRequestApiSchema.parse(rawMergeRequest);
     validateOpenGitLabMergeRequest(mergeRequest);
+    const expectedUrl = buildGitLabMergeRequestUrl(
+      access.instanceUrl,
+      access.projectPath,
+      parsed.mrIid
+    );
     if (
       mergeRequest.iid !== parsed.mrIid ||
-      mergeRequest.web_url !==
-        buildGitLabMergeRequestUrl(access.instanceUrl, access.projectPath, parsed.mrIid)
+      (mergeRequest.web_url !== expectedUrl &&
+        (mergeRequest.target_project_id !== access.repositoryId ||
+          !hasMatchingGitLabMergeRequestPath(mergeRequest.web_url, expectedUrl)))
     ) {
       throw new TRPCError({
         code: 'BAD_GATEWAY',
@@ -682,6 +718,24 @@ async function resolveConnectedGitLabSource(
     });
   } catch (error) {
     throw gitlabReviewErrorToTrpcError(error, reviewOwner);
+  }
+}
+
+// The authenticated API may return a browser URL on a different host. The
+// caller verifies the numeric target before accepting that URL.
+function hasMatchingGitLabMergeRequestPath(webUrl: string, expectedUrl: string): boolean {
+  const url = new URL(webUrl);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    return false;
+  }
+
+  try {
+    return (
+      decodeURI(url.pathname).toLowerCase() ===
+      decodeURI(new URL(expectedUrl).pathname).toLowerCase()
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -722,7 +776,7 @@ function buildGitLabSource(params: {
     prTitle: params.mergeRequest.title,
     prAuthor: params.mergeRequest.author.username,
     baseRef: params.mergeRequest.target_branch,
-    headRef: `refs/merge-requests/${params.mergeRequest.iid}/head`,
+    headRef: getGitLabMergeRequestCheckoutRef(params.mergeRequest.iid),
     headSha: params.mergeRequest.sha,
     platformProjectId: params.platformProjectId,
     gitLabInstanceUrl: params.gitLabInstanceUrl,
@@ -849,20 +903,28 @@ async function fetchPublicGitHubPullRequest(
 
 async function fetchGitHubPullRequest(
   parsed: ParsedGitHubPullRequestUrl,
-  token: string
+  token: string,
+  egress: GitHubEgressFetch | null
 ): Promise<GitHubPullRequestFetchResult> {
   const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/pulls/${parsed.prNumber}`;
   try {
-    const data = await fetchJson(url, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+    const data = await fetchJson(
+      url,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+        },
       },
-    });
+      egress ?? undefined
+    );
     return { status: 'ok', pullRequest: GitHubPullRequestApiSchema.parse(data) };
   } catch (error) {
     if (error instanceof ProviderFetchError && (error.status === 403 || error.status === 404)) {
       return { status: 'inaccessible' };
+    }
+    if (error instanceof GitHubEgressError) {
+      return { status: 'egress_refused', message: error.message, error };
     }
     return { status: 'error', message: error instanceof Error ? error.message : String(error) };
   }
@@ -876,8 +938,12 @@ async function fetchPublicGitLabMergeRequest(
   return GitLabMergeRequestApiSchema.parse(data);
 }
 
-async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
-  const response = await fetch(url, {
+async function fetchJson(
+  url: string,
+  init: RequestInit,
+  transport: typeof fetch = fetch
+): Promise<unknown> {
+  const response = await transport(url, {
     ...init,
     redirect: 'error',
     signal: AbortSignal.timeout(MANUAL_REVIEW_REQUEST_TIMEOUT_MS),

@@ -10,7 +10,6 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/lib/auth/auth-context';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { SESSION_SYNC_URL } from '@/lib/config';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
@@ -86,7 +85,7 @@ function fixtureParam(value: string | undefined): NativeRemoteFixtureName | unde
 }
 
 export function NativeRemoteEntryScreen() {
-  const { token, utsUserId, authEpoch, isSigningOut } = useAuth();
+  const { hasSession, authEpoch, isSigningOut } = useAuth();
   const { organizationId, isLoaded } = useOrganization();
   // The link handler (`+native-intent.tsx`) is the documented fixture entry
   // point, but its selection is process-global and only sets what links name;
@@ -99,17 +98,16 @@ export function NativeRemoteEntryScreen() {
   if (fixture) {
     return <FixtureNativeRemote fixture={fixture} />;
   }
-  const hasSession = token != null || utsUserId != null;
   if (!SESSION_SYNC_URL || !hasSession || isSigningOut) {
     return <Redirect href="/" />;
   }
   if (!isLoaded) {
     return <NativeRemoteLoading />;
   }
-  // The hosted credential is personal. The organization-bound exchange needs a grant bound to
-  // that organization, which this sign-in does not request, so refuse rather than exchange a
-  // personal token for an organization grant.
-  if (MOBILE_USES_UTS && organizationId != null) {
+  // The hosted credential is personal. An organization-bound exchange needs a
+  // grant bound to that organization, which this sign-in does not request, so
+  // refuse rather than exchange a personal token for an organization grant.
+  if (organizationId != null) {
     return <Redirect href="/" />;
   }
   return (
@@ -117,7 +115,7 @@ export function NativeRemoteEntryScreen() {
       key={authEpoch}
       epoch={authEpoch}
       baseUrl={SESSION_SYNC_URL}
-      organizationID={organizationId ?? undefined}
+      organizationID={undefined}
     />
   );
 }

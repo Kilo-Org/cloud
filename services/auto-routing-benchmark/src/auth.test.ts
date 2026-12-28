@@ -1,11 +1,20 @@
+import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import {
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
   BENCHMARK_CASE_ADMIT_PATH,
+  benchmarkAdminRunCancelPath,
+  benchmarkAdminRunSummariesPath,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
   CUSTOM_ROUTER_EVAL_PLAN_PATH,
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
   PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
 } from '@kilocode/auto-routing-contracts';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_SCOPE_REGISTRY,
+  STS_SCOPE_WORKLOADS,
+} from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +26,7 @@ import {
   routeFamily,
   type RouteFamily,
 } from './auth';
+import type * as AuthModule from './auth';
 import type { HonoEnv } from './hono-env';
 import { app as workerApp } from './index';
 import { stsBinding } from './test-support/sts-bundle';
@@ -25,7 +35,7 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from './test-support/sts-token-fixture';
+} from '@kilocode/sts-contracts/testing';
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
@@ -92,7 +102,11 @@ afterEach(() => {
 function makeEnv(vars: Record<string, string | undefined> = {}, secret = LEGACY_SECRET) {
   const STS = stsBinding({ INTERNAL_API_SECRET: secret });
   const getBundle = vi.spyOn(STS, 'getBundle');
-  const env = { STS, ...vars } as unknown as Env;
+  const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS,
+    ...vars,
+  } as unknown as Env;
   return { env, secretReads: () => getBundle.mock.calls.length };
 }
 
@@ -215,7 +229,7 @@ describe('POST /internal/case-admit', () => {
     expect(fetches).toEqual([]);
   });
 
-  it('publishes the case scope only in a production STS environment', async () => {
+  it('publishes every scope usable in each STS environment', async () => {
     const production = makeEnv(PRODUCTION);
     const metadata = await call(
       workerApp,
@@ -226,16 +240,17 @@ describe('POST /internal/case-admit', () => {
       scopes_supported: Object.values(ROUTE_CONTRACTS).map(contract => contract.scope),
     });
 
-    const staging = makeEnv({ STS_ENVIRONMENT: 'staging', STS_ISSUER: LOCAL_STS_ISSUER });
-    const stagingMetadata = await call(
+    const development = makeEnv({ STS_ENVIRONMENT: 'development', STS_ISSUER: LOCAL_STS_ISSUER });
+    const developmentMetadata = await call(
       workerApp,
       { method: 'GET', path: '/.well-known/oauth-protected-resource' },
-      staging.env
+      development.env
     );
-    await expect(stagingMetadata.json()).resolves.toMatchObject({
+    await expect(developmentMetadata.json()).resolves.toMatchObject({
+      resource: 'http://localhost:8814',
       scopes_supported: Object.values(ROUTE_CONTRACTS)
-        .filter(contract => contract !== ROUTE_CONTRACTS.caseAdmit)
-        .map(contract => contract.scope),
+        .map(contract => contract.scope)
+        .filter(scope => scope !== ROUTE_CONTRACTS.caseAdmit.scope),
     });
   });
 });
@@ -246,7 +261,8 @@ describe('client eval', () => {
     const route = { method: 'POST', path };
     expect((await call(testApp(), route, env, bearer(await token('clientEval')))).status).toBe(200);
     expect(secretReads()).toBe(0);
-    expect(fetches).toEqual([JWKS_URL]);
+    // The one receiver keeps its verifier per isolate, so an earlier test may have warmed it.
+    expect(fetches.filter(url => url !== JWKS_URL)).toEqual([]);
   });
 
   it('refuses the shared secret without reading it', async () => {
@@ -300,7 +316,8 @@ describe('the admin routes', () => {
     const response = await call(testApp(), family, env, bearer(await token(family)));
     expect(response.status).toBe(200);
     expect(secretReads()).toBe(0);
-    expect(fetches).toEqual([JWKS_URL]);
+    // The one receiver keeps its verifier per isolate, so an earlier test may have warmed it.
+    expect(fetches.filter(url => url !== JWKS_URL)).toEqual([]);
     const [line] = counterLines();
     expect(Object.keys(line ?? {}).sort()).toEqual(
       ['auth', 'caller', 'count', 'event', 'minute', 'receiver', 'route', 'v'].sort()
@@ -352,26 +369,72 @@ describe('the admin routes', () => {
     );
     expect(response.status).toBe(200);
     const text = await response.text();
-    expect(JSON.parse(text)).toEqual({
+    const metadata = JSON.parse(text);
+    expect(metadata).toEqual({
       resource: 'https://auto-routing-benchmark.kiloapps.io',
       authorization_servers: [ISSUER],
       bearer_methods_supported: ['header'],
       scopes_supported: Object.values(ROUTE_CONTRACTS).map(contract => contract.scope),
     });
+    expect(metadata.resource).toBe(AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN);
     expect(text).not.toContain(secret);
     expect(secretReads()).toBe(0);
   });
 
-  it('refuses an STS token on an /admin path outside the table', async () => {
-    const { env } = makeEnv(PRODUCTION);
+  it('answers 404 on a path outside the table without reading the secret', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
     const response = await call(
       testApp(),
       { method: 'DELETE', path: '/admin/config' },
       env,
       bearer(await token('adminWrite'))
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(404);
+    expect(secretReads()).toBe(0);
     expect(fetches).toEqual([]);
+  });
+
+  it('answers 404 on an unregistered /admin path before the router-query validator', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const unmatched = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/admin/nonexistent?router=invalid',
+      {},
+      env
+    );
+    expect(unmatched.status).toBe(404);
+    expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
+
+    // A registered admin route still validates the query before its handler runs.
+    const registered = await call(
+      workerApp,
+      { method: 'GET', path: '/admin/config?router=invalid' },
+      env,
+      bearer(await token('adminRead'))
+    );
+    expect(registered.status).toBe(400);
+    await expect(registered.json()).resolves.toEqual({ error: 'Invalid router' });
+  });
+
+  it('serves /health and answers 404 on an unmatched path without reading the secret', async () => {
+    const { env, secretReads } = makeEnv();
+    const health = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/health',
+      {},
+      env
+    );
+    expect(health.status).toBe(200);
+    await expect(health.json()).resolves.toEqual({
+      status: 'ok',
+      service: 'auto-routing-benchmark',
+    });
+    const unmatched = await workerApp.request(
+      'https://auto-routing-benchmark.kiloapps.io/no-such-path',
+      {},
+      env
+    );
+    expect(unmatched.status).toBe(404);
+    expect(secretReads()).toBe(0);
   });
 
   it('answers 500 for an STS token while STS_ENVIRONMENT is unset', async () => {
@@ -387,8 +450,8 @@ describe('STS token checks', () => {
     ['a wrong audience', () => token('adminWrite', { aud: 'auto-routing' }), 403],
     ['the scope of another route', () => token('adminRead'), 403],
     ['an expired token', () => token('adminWrite', { iat: now - 900, exp: now - 600 }), 401],
-    ['a wrong issuer', () => token('adminWrite', { iss: STS_ISSUERS.staging }), 401],
-    ['another environment', () => token('adminWrite', { env: 'staging' }), 401],
+    ['a wrong issuer', () => token('adminWrite', { iss: 'https://sts.example.test' }), 401],
+    ['another environment', () => token('adminWrite', { env: 'development' }), 401],
     ['a workload outside the route', () => token('adminWrite', {}, 'ai-gateway'), 403],
   ];
 
@@ -398,11 +461,11 @@ describe('STS token checks', () => {
     expect(response.status).toBe(status);
     expect(secretReads()).toBe(0);
     expect(counterLines()).toEqual([]);
-    // The refusal line alone names the route family and its scope.
-    const refusal = logs.find(line => line.includes('"auto_routing_benchmark_sts_refused"'));
+    // The refusal line alone names the route and the rule.
+    const refusal = logs.find(line => line.includes('"internal_receiver_sts_refused"'));
     expect(JSON.parse(refusal ?? '{}')).toMatchObject({
-      family: 'adminWrite',
-      scope: 'auto-routing-benchmark:admin.write',
+      receiver: 'auto-routing-benchmark',
+      route: 'admin_and_client',
       status,
     });
   });
@@ -435,6 +498,71 @@ describe('STS token checks', () => {
 });
 
 describe('route table', () => {
+  it('lists each governed route once and classifies it by its manifest family', () => {
+    const routes = GOVERNED_ROUTES.map(route => `${route.method} ${route.path}`);
+    expect(new Set(routes).size).toBe(routes.length);
+    for (const route of GOVERNED_ROUTES) {
+      expect(routeFamily(route.method, route.path)).toBe(route.family);
+    }
+  });
+
+  it('derives every route family workload allowlist from STS_SCOPE_WORKLOADS', () => {
+    for (const family of Object.keys(ROUTE_CONTRACTS) as RouteFamily[]) {
+      const contract = ROUTE_CONTRACTS[family];
+      expect(contract.workloads).toBe(
+        STS_SCOPE_WORKLOADS[contract.scope as keyof typeof STS_SCOPE_WORKLOADS]
+      );
+    }
+  });
+
+  it('keeps every governed route at its contracted method, path and family', () => {
+    const key = (route: { method: string; path: string }) => `${route.method} ${route.path}`;
+    expect([...GOVERNED_ROUTES].sort((a, b) => key(a).localeCompare(key(b)))).toEqual(
+      [
+        { method: 'GET', path: '/admin/classifier-winner', family: 'routingTablesRead' },
+        { method: 'GET', path: '/admin/config', family: 'adminRead' },
+        { method: 'GET', path: '/admin/paid-requests', family: 'adminRead' },
+        { method: 'GET', path: '/admin/paid-requests/progress', family: 'adminRead' },
+        { method: 'GET', path: '/admin/platform-measurements', family: 'adminRead' },
+        { method: 'GET', path: '/admin/registry', family: 'adminRead' },
+        { method: 'GET', path: '/admin/routing-table', family: 'routingTablesRead' },
+        { method: 'GET', path: '/admin/runs', family: 'adminRead' },
+        { method: 'GET', path: '/admin/runs/:runId/summaries', family: 'adminRead' },
+        { method: 'GET', path: '/admin/scheduler-config', family: 'adminRead' },
+        { method: 'POST', path: '/admin/alias-promotion', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/custom-router-benchmark', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/custom-router-blocked-models', family: 'adminRead' },
+        { method: 'POST', path: '/admin/custom-router-epoch', family: 'routingTablesRead' },
+        { method: 'POST', path: '/admin/custom-router-status', family: 'adminRead' },
+        { method: 'POST', path: '/admin/custom-router-status-batch', family: 'adminRead' },
+        { method: 'POST', path: '/admin/custom-router-table', family: 'routingTablesRead' },
+        { method: 'POST', path: '/admin/custom-router-table-version', family: 'routingTablesRead' },
+        { method: 'POST', path: '/admin/debug-cli', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/paid-requests/pause', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/paid-requests/routing-table', family: 'adminRead' },
+        { method: 'POST', path: '/admin/profiles/register', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/profiles/subscriptions', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/registry/readmit', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/registry/refresh', family: 'adminWrite' },
+        {
+          method: 'POST',
+          path: '/admin/registry/remeasure-prompt-transport',
+          family: 'adminWrite',
+        },
+        { method: 'POST', path: '/admin/registry/requeue', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/registry/requeue-immediate', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/runs', family: 'adminWrite' },
+        { method: 'POST', path: '/admin/runs/:runId/cancel', family: 'adminWrite' },
+        { method: 'POST', path: '/internal/case-admit', family: 'caseAdmit' },
+        { method: 'POST', path: '/v1/eval/case', family: 'clientEval' },
+        { method: 'POST', path: '/v1/eval/plan', family: 'clientEval' },
+        { method: 'POST', path: '/v1/eval/result', family: 'clientEval' },
+        { method: 'PUT', path: '/admin/config', family: 'adminWrite' },
+        { method: 'PUT', path: '/admin/scheduler-config', family: 'adminWrite' },
+      ].sort((a, b) => key(a).localeCompare(key(b)))
+    );
+  });
+
   it('names every registered STS route, and nothing else', () => {
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
@@ -451,6 +579,95 @@ describe('route table', () => {
       ),
     ].sort();
     expect(GOVERNED_ROUTES.map(r => `${r.method} ${r.path}`).sort()).toEqual(registered);
+  });
+
+  it('governs the benchmark admin read routes at their exact paths', () => {
+    expect(GOVERNED_ROUTES).toEqual(
+      expect.arrayContaining([
+        { method: 'GET', path: '/admin/routing-table', family: 'routingTablesRead' },
+        { method: 'GET', path: '/admin/classifier-winner', family: 'routingTablesRead' },
+      ])
+    );
+  });
+
+  it('expands parameterized run paths with percent-encoded ids', () => {
+    expect(benchmarkAdminRunSummariesPath('decider/1')).toBe('/admin/runs/decider%2F1/summaries');
+    expect(benchmarkAdminRunCancelPath('run id')).toBe('/admin/runs/run%20id/cancel');
+  });
+
+  it('registers admin routes from the canonical manifest', async () => {
+    const actual = await vi.importActual<typeof AuthModule>('./auth');
+    const manifest = {
+      ...actual.GOVERNED_ROUTE_TABLE,
+      runSummariesGet: {
+        ...actual.GOVERNED_ROUTE_TABLE.runSummariesGet,
+        path: '/admin/runs/:runId/manifest-summaries',
+      },
+    };
+    vi.doMock('./auth', () => ({
+      ...actual,
+      GOVERNED_ROUTE_TABLE: manifest,
+      GOVERNED_ROUTES: Object.values(manifest),
+    }));
+    try {
+      vi.resetModules();
+      const [{ GOVERNED_ROUTES: routes }, { registerAdminRoutes }] = await Promise.all([
+        import('./auth'),
+        import('./admin'),
+      ]);
+
+      expect(routes).toContainEqual({
+        method: 'GET',
+        path: '/admin/runs/:runId/manifest-summaries',
+        family: 'adminRead',
+      });
+
+      const app = new Hono<HonoEnv>();
+      registerAdminRoutes(app);
+      const registered = app.routes.map(route => `${route.method} ${route.path}`);
+      expect(registered).toContain('GET /admin/runs/:runId/manifest-summaries');
+      expect(registered).not.toContain('GET /admin/runs/:runId/summaries');
+    } finally {
+      vi.doUnmock('./auth');
+      vi.resetModules();
+    }
+  });
+
+  it('registers and governs the admin reads at the shared contract paths', async () => {
+    const actual = await vi.importActual<typeof AutoRoutingContracts>(
+      '@kilocode/auto-routing-contracts'
+    );
+    vi.doMock('@kilocode/auto-routing-contracts', () => ({
+      ...actual,
+      BENCHMARK_ROUTING_TABLE_PATH: '/admin/shared-routing-table',
+      BENCHMARK_CLASSIFIER_WINNER_PATH: '/admin/shared-classifier-winner',
+    }));
+    try {
+      vi.resetModules();
+      const [{ GOVERNED_ROUTES: routes, routeFamily: family }, { registerAdminRoutes }] =
+        await Promise.all([import('./auth'), import('./admin')]);
+
+      expect(routes).toEqual(
+        expect.arrayContaining([
+          { method: 'GET', path: '/admin/shared-routing-table', family: 'routingTablesRead' },
+          { method: 'GET', path: '/admin/shared-classifier-winner', family: 'routingTablesRead' },
+        ])
+      );
+      expect(family('GET', '/admin/shared-routing-table')).toBe('routingTablesRead');
+      expect(family('GET', '/admin/shared-classifier-winner')).toBe('routingTablesRead');
+
+      const app = new Hono<HonoEnv>();
+      registerAdminRoutes(app);
+      expect(app.routes.map(route => `${route.method} ${route.path}`)).toEqual(
+        expect.arrayContaining([
+          'GET /admin/shared-routing-table',
+          'GET /admin/shared-classifier-winner',
+        ])
+      );
+    } finally {
+      vi.doUnmock('@kilocode/auto-routing-contracts');
+      vi.resetModules();
+    }
   });
 });
 

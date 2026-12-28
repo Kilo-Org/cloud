@@ -180,3 +180,52 @@ it('redispatches an abandoned lease and prevents the old producer from settling 
   await processScheduledExportWork(env, state);
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it('queues the archive of every export it fails, and of no other', async () => {
+  const state = createStateDb({ connectionString });
+  const leaseToken = crypto.randomUUID();
+  const objectKey = `exports/${exportId}/kilo-data-export.jsonl.gz`;
+  const queued = async () => {
+    const { rows } = await pool.query<{ due: boolean }>(
+      'SELECT available_at <= now() AS due FROM user_data_export_object_deletions WHERE object_key = $1',
+      [objectKey]
+    );
+    return rows;
+  };
+  const reset = (attempts: number, lease: string) =>
+    pool.query(
+      `UPDATE user_data_exports SET status = 'processing', failure_code = NULL,
+         last_error_redacted = NULL, attempt_count = $2, lease_token = $3,
+         lease_expires_at = now() + $4::interval WHERE id = $1`,
+      [exportId, attempts, leaseToken, lease]
+    );
+  const clear = () =>
+    pool.query('DELETE FROM user_data_export_object_deletions WHERE object_key = $1', [objectKey]);
+
+  try {
+    await reset(1, '10 minutes');
+    await state.markFailed(exportId, 99);
+    expect(await queued()).toEqual([]);
+
+    await state.markFailed(exportId, 0);
+    expect(await queued()).toEqual([{ due: true }]);
+    await clear();
+
+    await reset(1, '10 minutes');
+    await state.markLeasedExportFailed({
+      exportId,
+      generation: 0,
+      leaseToken,
+      failureCode: 'fixture',
+      redactedMessage: 'fixture',
+    });
+    expect(await queued()).toEqual([{ due: true }]);
+    await clear();
+
+    await reset(5, '-1 minute');
+    await state.reconcile();
+    expect(await queued()).toEqual([{ due: true }]);
+  } finally {
+    await clear();
+  }
+});

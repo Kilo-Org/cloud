@@ -7,18 +7,19 @@
   "name": "o11y",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-02-01",
+  "compatibility_date": "2026-06-03",
   // Traces stay off: a fetch span records url.full, and the Slack webhook URL is the secret.
   // https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/
   "observability": {
     "enabled": true,
-    "logs": { "enabled": true, "invocation_logs": true },
+    "logs": { "enabled": true, "invocation_logs": false },
     "traces": { "enabled": false },
   },
   "logpush": true,
-  // `@kilocode/verify` verifies JOSE tokens; before 2026-03-03 this flag is not on by default
-  // (design section 7). It changes when Workerd reports unhandled rejections, not verification.
-  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  // The custom domain below is the only ingress.
+  "workers_dev": false,
+  "preview_urls": false,
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "dev": { "port": 8829 },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   /**
@@ -54,10 +55,11 @@
    * provision the corresponding streams, sinks, and pipelines via wrangler CLI.
    *
    * Changing a stream schema? Streams are immutable, so you must destroy and recreate.
-   * Use the helper script (run from cloudflare-o11y/):
-   *   ./pipelines/recreate-stream.sh <stream-name> <schema-file> <pipeline-name> <sink-name>
+   * Use the helper script (run from cloudflare-o11y/); it generates the schema JSON from
+   * src/stream-schemas.ts. Pass a schema-file argument to override with a custom file:
+   *   ./pipelines/recreate-stream.sh <stream-name> <pipeline-name> <sink-name>
    * e.g.:
-   *   ./pipelines/recreate-stream.sh o11y_api_metrics_stream pipelines/api-metrics-schema.json \
+   *   ./pipelines/recreate-stream.sh o11y_api_metrics_stream \
    *     o11y_api_metrics_pipeline o11y_api_metrics_sink
    */
   "pipelines": [
@@ -84,58 +86,34 @@
     },
   ],
   /**
-   * Durable Objects — strongly consistent alert config storage
+   * Durable Objects — strongly consistent alert config storage, and the product-signal episode
+   * state and route history (one `global` SignalStateDO, written only by the cron)
    */
   "durable_objects": {
-    "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
+    "bindings": [
+      { "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" },
+      { "name": "SIGNAL_STATE_DO", "class_name": "SignalStateDO" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AlertConfigDO"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["AlertConfigDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["SignalStateDO"] },
+  ],
   "vars": {
     "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
+    // Product signals POST episode opens and closes to the KWF incident intake, authenticated with
+    // KWF_O11Y_INTAKE_TOKEN from STS; telemetry is read with O11Y_AXIOM_QUERY_TOKEN.
+    "O11Y_SIGNALS_ENABLED": "true",
+    "SIGNALS_DISPATCH_MODE": "webhook",
+    "SIGNALS_WEBHOOK_URL": "https://kwf-webhook-dqbttfjgaq-uc.a.run.app/intake/o11y",
   },
   /**
    * Alert deployment requirements:
    * - CF_ANALYTICS_ENGINE_TOKEN needs account Analytics Read access.
    * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts.
    */
-  /**
-   * Secrets Store
-   * https://developers.cloudflare.com/workers/configuration/secrets/#secrets-store
-   * STS supplies every runtime secret. Leave the unused bindings in place until separately approved
-   * cleanup; they are not a rollback path for the production analytics lookup.
-   * A store secret itself goes only once its last consumer reads it through STS (design C.5):
-   * other Workers also bind O11Y_CF_AE_API_TOKEN, and the web app also reads
-   * O11Y_KILO_GATEWAY_CLIENT_SECRET.
-   */
-  "secrets_store_secrets": [
-    {
-      "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-    },
-    {
-      "binding": "O11Y_CF_AE_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-    },
-    {
-      "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-    },
-  ],
   "env": {
     // Local development only: the `dev` and `start` scripts run
     // `wrangler dev --env local --name o11y`; no deploy workflow targets this name. Bindings are
@@ -172,45 +150,21 @@
         },
       ],
       "durable_objects": {
-        "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
+        "bindings": [
+          { "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" },
+          { "name": "SIGNAL_STATE_DO", "class_name": "SignalStateDO" },
+        ],
       },
       "vars": {
         "O11Y_ENVIRONMENT": "local",
+        "O11Y_SIGNALS_ENABLED": "false",
+        "SIGNALS_DISPATCH_MODE": "shadow",
         "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "O11Y_API_BASE_URL": "https://api.kilo.ai",
         // The local run verifies STS tokens from the simulated broker bound below.
-        "STS_ENVIRONMENT": "staging",
+        "STS_ENVIRONMENT": "development",
         "STS_ISSUER": "http://localhost:8825",
       },
-      // Canonical secret names (design 4.7) in a local placeholder store, never the production
-      // one. Nothing reads them: the local run reads sts-local. `pnpm dev:env` still seeds them.
-      "secrets_store_secrets": [
-        {
-          "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-        },
-        {
-          "binding": "O11Y_CF_AE_API_TOKEN",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_CF_AE_API_TOKEN",
-        },
-        {
-          "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-        },
-        {
-          "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-        },
-        {
-          "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-          "store_id": "o11y-local",
-          "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-        },
-      ],
     },
   },
 }

@@ -33,6 +33,7 @@ export {
   getFieldKeysByCategory,
   // Custom secret helpers
   MAX_CUSTOM_SECRETS,
+  MAX_SECRETS_PER_WRITE,
   MAX_CUSTOM_SECRET_VALUE_LENGTH,
   isValidCustomSecretKey,
   isCustomSecretEnvVar,
@@ -43,3 +44,11 @@ export type { SecretFieldKey } from './catalog';
 
 // Validation
 export { validateFieldValue } from './validation';
+
+// Cloud KMS envelope AAD, shared by KiloClaw writers and the worker
+export {
+  aadForEncryptedSecret,
+  buildKiloClawChannelSecretAad,
+  buildKiloClawEnvSecretAad,
+  buildKiloClawGoogleTarballAad,
+} from './kms-aad';

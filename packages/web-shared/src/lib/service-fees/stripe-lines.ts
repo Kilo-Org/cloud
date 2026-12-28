@@ -2,18 +2,12 @@ import 'server-only';
 
 import type Stripe from 'stripe';
 
-import {
-  STRIPE_ENTERPRISE_ANNUAL_PRICE_ID,
-  STRIPE_ENTERPRISE_MONTHLY_PRICE_ID,
-  STRIPE_TEAMS_ANNUAL_PRICE_ID,
-  STRIPE_TEAMS_MONTHLY_PRICE_ID,
-} from '@kilocode/web-shared/lib/config.server';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import { getKnownStripePriceIdsForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getKnownStripePriceIdsForKiloClaw } from '@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server';
 import {
-  SEAT_PRODUCT_IDS,
+  classifySeatInvoiceLine,
   isSeatLineItem,
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getNetPretaxLineAmountMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
@@ -22,22 +16,19 @@ import {
   SERVICE_FEE_RATE_BASIS_POINTS,
   SERVICE_FEE_VERSION,
 } from '@kilocode/web-shared/lib/service-fees/constants';
+import {
+  isServiceFeeInvoiceLine,
+  isServiceFeeMetadata,
+} from '@kilocode/web-shared/lib/service-fees/metadata';
 import type {
   ServiceFeeCommercialMetadata,
   ServiceFeeFlow,
   ServiceFeeLineMetadata,
 } from '@kilocode/web-shared/lib/service-fees/types';
 
-const INVOICE_LINE_PAGE_SIZE = 100;
+export { isServiceFeeInvoiceLine, isServiceFeeMetadata };
 
-const KNOWN_SEAT_PRICE_IDS = new Set(
-  [
-    STRIPE_TEAMS_MONTHLY_PRICE_ID,
-    STRIPE_TEAMS_ANNUAL_PRICE_ID,
-    STRIPE_ENTERPRISE_MONTHLY_PRICE_ID,
-    STRIPE_ENTERPRISE_ANNUAL_PRICE_ID,
-  ].filter((priceId): priceId is string => Boolean(priceId && priceId.trim()))
-);
+const INVOICE_LINE_PAGE_SIZE = 100;
 
 export type InvoiceLineItemListClient = {
   invoices: {
@@ -76,19 +67,6 @@ export function buildServiceFeeCommercialMetadata(input: {
       : {}),
     ...(input.organizationId ? { serviceFeeOrganizationId: input.organizationId } : {}),
   };
-}
-
-export function isServiceFeeMetadata(
-  metadata: Stripe.Metadata | Stripe.MetadataParam | null | undefined
-): boolean {
-  return (
-    metadata?.type === SERVICE_FEE_METADATA_TYPE &&
-    metadata.serviceFeeVersion === SERVICE_FEE_VERSION
-  );
-}
-
-export function isServiceFeeInvoiceLine(line: Stripe.InvoiceLineItem): boolean {
-  return isServiceFeeMetadata(line.metadata);
 }
 
 export function getInvoiceLineInvoiceItemId(line: Stripe.InvoiceLineItem): string | null {
@@ -154,11 +132,7 @@ export function isSeatInvoiceLine(
 ): boolean {
   if (isServiceFeeInvoiceLine(line)) return false;
 
-  const productId = getInvoiceLineProductId(line);
-  if (productId && SEAT_PRODUCT_IDS.has(productId)) return true;
-
-  const priceId = getInvoiceLinePriceId(line);
-  if (priceId && KNOWN_SEAT_PRICE_IDS.has(priceId)) return true;
+  if (classifySeatInvoiceLine(line) !== null) return true;
 
   if (!subscription) return false;
   const subscriptionItemId = getInvoiceLineSubscriptionItemId(line);
@@ -249,10 +223,6 @@ export async function getEligibleKiloPassSubtotalMinor(input: {
 
 function getInvoiceLinePriceId(line: Stripe.InvoiceLineItem): string | null {
   return line.pricing?.price_details?.price ?? null;
-}
-
-function getInvoiceLineProductId(line: Stripe.InvoiceLineItem): string | null {
-  return line.pricing?.price_details?.product ?? null;
 }
 
 function getInvoiceLineSubscriptionItemId(line: Stripe.InvoiceLineItem): string | null {

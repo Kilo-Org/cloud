@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
+import { RUNTIME_BUN_PATH } from '../shared/runtime-distribution.js';
 import {
   RUNTIME_DESCRIPTOR_MAX_BYTES,
   serializeRuntimeRelease,
@@ -110,6 +112,13 @@ describe('runtime release descriptor', () => {
     expect(launch).toContain(
       'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE="${CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE:-}"'
     );
+    for (const key of [
+      'CONTROL_WORKLOAD_CGROUP',
+      'CONTROL_WORKLOAD_LIMIT_MB',
+      'CONTROL_WORKLOAD_RESERVE_MB',
+    ]) {
+      expect(launch).toContain(`${key}="\${${key}:-}"`);
+    }
     for (const key of ['CLOUD_AGENT_SENTRY_DSN', 'CLOUD_AGENT_SENTRY_ENVIRONMENT']) {
       expect(script).toContain(`${key}="\${${key}:-}"`);
     }
@@ -121,5 +130,39 @@ describe('runtime release descriptor', () => {
   it('serializes the compact descriptor within the 64 KiB launch cap', () => {
     const bytes = serializeRuntimeRelease(descriptor());
     expect(bytes.byteLength).toBeLessThanOrEqual(RUNTIME_DESCRIPTOR_MAX_BYTES);
+  });
+
+  it('names the setup lock state and the failing stage in the startup-failure report', () => {
+    const command = renderRuntimeBootstrap({
+      descriptor: JSON.stringify(descriptor()),
+      artifactBaseUrl: 'https://runtime.example.com/artifacts',
+      reportUrl: 'https://runtime.example.com/startup',
+      allocationId: 'allocation_test',
+      grant: 'runtime-test-grant',
+      deadlineAt: Date.now() + 300_000,
+    });
+    const script = command.argv[2] ?? '';
+    // A refused lock runs the bounded probe and reports its holder.
+    expect(script).toContain('/usr/bin/flock -n -E 74 9');
+    expect(script).toContain('lock_state=acquired');
+    expect(script).toContain('"MainThread":"MainThread"');
+    expect(script).toContain('Object.hasOwn(known, processName)');
+    // The failure diagnostic must reach the shell before the immediate exit.
+    expect(script).toContain('fs.writeSync(1, JSON.stringify(diagnostic))');
+    expect(script).toContain('result.holderCommand = unknown ? ');
+    // Installer diagnostics travel on stdout, never through a file on the disk
+    // that may be the thing that failed.
+    expect(script).toContain('install_out=$(');
+    expect(script).toContain('diag=$install_out');
+    expect(script).toContain('diag=$preflight_out');
+    expect(script).not.toContain('.setup.diagnostic');
+    expect(script).toContain('stage=install');
+    expect(script).toContain('spawnSync(C.bunPath,');
+    expect(script).not.toContain("spawnSync('/usr/local/bin/bun'");
+    expect(script).toContain(`"bunPath":${JSON.stringify(RUNTIME_BUN_PATH)}`);
+    for (const argument of command.argv)
+      expect(new TextEncoder().encode(argument).byteLength).toBeLessThan(128 * 1024);
+    const syntax = spawnSync('/bin/sh', ['-n'], { input: script, encoding: 'utf8' });
+    expect(syntax.status, syntax.stderr).toBe(0);
   });
 });

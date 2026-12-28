@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as z from 'zod';
 import { describe, expect, it } from 'vitest';
-import { PROBE_CASES, probeCaseId } from '../datasets/probe-cases';
+import { getProbeCases, probeCaseId } from '../datasets/probe-cases';
 import { comparableBody } from './body-compare';
 import { probePromptId } from './family';
 import { PROBE_TEMPLATES, probeRequestBody } from './request';
@@ -29,6 +29,7 @@ const FixtureSchema = z.object({
 
 type Capture = z.infer<typeof CaptureSchema>;
 
+const PROBE_CASES = getProbeCases();
 const fixture = FixtureSchema.parse(
   JSON.parse(readFileSync(join(import.meta.dirname, 'pilot-captures.json'), 'utf8'))
 );

@@ -17,7 +17,7 @@ export const CONTROL_SUPERVISOR_PATH = runtimeInstallPath(CONTROL_PLANE_SUPERVIS
 export const CONTROL_WRAPPER_PATH = runtimeInstallPath(
   wrapperBundle('src/control-plane/main.ts').installName
 );
-export const CONTROL_WRAPPER_LOG_PATH = '/tmp/kilocode-control-wrapper.log';
+export { CONTROL_WRAPPER_LOG_PATH } from '../shared/runtime-distribution.js';
 
 /**
  * The environment builder bundle. A builder container runs it as its main

@@ -7,7 +7,8 @@ import {
   WORKSPACE_STOP_RETRY_MESSAGE,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
-import { WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
+import { isControlPlaneSessionId, WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
+import { isSelectedModelUnavailableMessage } from '@kilocode/app-shared/code-review';
 import type { CloudSessionSnapshotPage } from './types';
 import {
   errorShapeSchema,
@@ -37,14 +38,15 @@ import { atom } from 'jotai';
 import type { Atom, WritableAtom } from 'jotai';
 import {
   createCloudAgentSession,
-  REMOTE_SESSION_EXIT_NOT_SUPPORTED,
   REMOTE_SESSION_CREATION_NOT_SUPPORTED,
   REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED,
   REMOTE_SESSION_ORGANIZATION_MISMATCH,
 } from './session';
+import { REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './remote-session-exit-messages';
 import type { CloudAgentSession, CloudAgentSessionConfig } from './session';
-import { createChatProcessor } from './chat-processor';
+import { createChatProcessor, createSyntheticUserMessage } from './chat-processor';
 import { removePendingRequest, upsertByRequestId } from './pending-requests';
+import { statusMessageFor } from './status-copy';
 import {
   isSessionSnapshotFailure,
   replayStoredMessages,
@@ -82,8 +84,6 @@ import type {
   MessageInfo,
   Part,
   FilePart,
-  TextPart,
-  UserMessage,
   OlderMessagesError,
   PreparationAttempt,
   SessionCommit,
@@ -269,6 +269,11 @@ const PENDING_CONFIRMATION_MAX_SESSIONS = 20;
  */
 export const RETAINED_MESSAGE_WINDOW = 200;
 
+/** Run `fn` inside the storage's batch when it provides one. */
+function runStorageBatch<T>(storage: SessionStorage, fn: () => T): T {
+  return storage.batch ? storage.batch(fn) : fn();
+}
+
 /**
  * How long a matching `Aborted` error stays suppressed after an interrupt RPC
  * settles. The service can deliver the abort before the HTTP acknowledgement or
@@ -416,6 +421,13 @@ type SessionManagerConfig = {
   readCachedSnapshotPage?: (
     kiloSessionId: KiloSessionId
   ) => CachedSessionSnapshotPage | null | Promise<CachedSessionSnapshotPage | null>;
+  /**
+   * Optional subscription to cache updates. The manager listens for a page
+   * that becomes available after an open began (for example streamed server
+   * hydration) and re-reads `readCachedSnapshotPage` while that open still
+   * accepts a cached page. Returns an unsubscribe callback.
+   */
+  subscribeCachedSnapshotPage?: (listener: (kiloSessionId: KiloSessionId) => void) => () => void;
   writeCachedSnapshotPage?: (page: CachedSessionSnapshotPage) => void;
   /**
    * Optional request to remove the caller-persisted page for a session.
@@ -537,6 +549,22 @@ type SessionManagerConfig = {
   onRemoteSessionOpened?: (data: { kiloSessionId: KiloSessionId }) => void;
   onRemoteSessionMessageSent?: (data: { kiloSessionId: KiloSessionId }) => void;
 };
+
+/**
+ * Config for callers that supply `fetchSnapshotPage` and omit the legacy
+ * unpaginated `fetchSnapshot` callback. Kept separate from
+ * `SessionManagerConfig` so existing callers indexing
+ * `SessionManagerConfig['fetchSnapshot']` remain backward-compatible.
+ */
+type PaginatedSessionManagerConfig = Omit<
+  SessionManagerConfig,
+  'fetchSnapshot' | 'fetchSnapshotPage'
+> & {
+  fetchSnapshot?: SessionManagerConfig['fetchSnapshot'] | undefined;
+  fetchSnapshotPage: NonNullable<SessionManagerConfig['fetchSnapshotPage']>;
+};
+
+type CreateSessionManagerConfig = SessionManagerConfig | PaginatedSessionManagerConfig;
 
 type W<T> = WritableAtom<T, [T], void>;
 
@@ -747,6 +775,14 @@ type SessionManager = {
    */
   updateFetchedAssociatedPr(pr: AssociatedPrData | null): void;
   /**
+   * Merge the branch a live session metadata notification reports into the
+   * current `fetchedSessionData` atom, so an open chat shows the branch the
+   * agent is on rather than the one its snapshot had when it opened. The
+   * notification covers every session the user owns, so a row for another chat
+   * is ignored.
+   */
+  updateFetchedSessionBranch(kiloSessionId: KiloSessionId, branch: string): void;
+  /**
    * Whether the server accepted the prompt, so the transcript owns its text and
    * the caller must not put it back in the composer. A confirmed row under the
    * client message id counts as accepted even when the response was lost: the
@@ -781,6 +817,8 @@ type SessionManager = {
   retryRemoteModels(): void;
   retryRemoteCommands(): void;
   retryBackgroundActivity(): void;
+  /** Read the wrapper inventory now, because the pushed activity state changed. */
+  refreshBackgroundActivity(): void;
   createRemoteSession(input?: CreateRemoteSessionInput): Promise<KiloSessionId>;
   exitRemoteSession(): Promise<void>;
   interrupt(): Promise<void>;
@@ -844,22 +882,30 @@ export type SpawnedSessionOpenOptions = {
 const DEFAULT_SPAWNED_RETRY_DELAY_MS = 1_000;
 const DEFAULT_SPAWNED_MAX_ATTEMPTS = 10;
 
-const GENERIC_ERROR = 'Something went wrong. Please retry in a moment.';
 /**
  * Terminal not-available text for a session the backend answered 404, used by
  * the child hydration path and by a denied root open.
  */
-const CHILD_SESSION_NOT_FOUND_MESSAGE = 'This session is no longer available.';
-const SELECTED_MODEL_UNAVAILABLE_MESSAGE =
-  'selected model is not available for this cloud agent session';
-const SELECTED_MODEL_UNAVAILABLE_ERROR =
-  'Selected model is unavailable for Cloud Agent. Choose another available model or select a different agent, then try again.';
-
-function isSelectedModelUnavailable(message: string | undefined): boolean {
-  return message?.toLowerCase().includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE) ?? false;
-}
+const CHILD_SESSION_NOT_FOUND_MESSAGE = statusMessageFor('child-session-not-found');
 
 type FormattedErrorDetail = { message: string; code: SdkStatusMessageCode; detail?: string };
+
+function codedError(code: SdkStatusMessageCode, detail?: string): FormattedErrorDetail {
+  return { message: statusMessageFor(code), code, ...(detail === undefined ? {} : { detail }) };
+}
+
+function codedIndicator(
+  type: SessionStatusIndicator['type'],
+  code: SdkStatusMessageCode,
+  message?: string
+): SessionStatusIndicator {
+  return {
+    type,
+    message: message ?? statusMessageFor(code),
+    timestamp: Date.now(),
+    ...(message === undefined ? { code } : {}),
+  };
+}
 
 const MAX_ERROR_DETAIL_CHARS = 240;
 const TRANSPORT_ERROR_TEXT =
@@ -873,7 +919,7 @@ const TRANSPORT_ERROR_TEXT =
 function serverErrorReason(message: string | undefined): string | undefined {
   if (message === undefined) return undefined;
   const reason = message.replaceAll(/\s+/g, ' ').trim().slice(0, MAX_ERROR_DETAIL_CHARS);
-  if (reason === '' || reason === GENERIC_ERROR) return undefined;
+  if (reason === '' || reason === statusMessageFor('generic-error')) return undefined;
   if (TRANSPORT_ERROR_TEXT.test(reason)) return undefined;
   return reason;
 }
@@ -886,45 +932,25 @@ function serverErrorReason(message: string | undefined): string | undefined {
 function formatErrorDetail(err: unknown): FormattedErrorDetail {
   const r = errorShapeSchema.safeParse(err);
   if (r.success) {
-    if (isSelectedModelUnavailable(r.data.message))
-      return { message: SELECTED_MODEL_UNAVAILABLE_ERROR, code: 'selected-model-unavailable' };
+    if (isSelectedModelUnavailableMessage(r.data.message)) {
+      return codedError('selected-model-unavailable');
+    }
     const fields = readCloudAgentErrorFields(err);
     const { code, httpStatus } = fields;
     if (code === 'PAYMENT_REQUIRED' || httpStatus === 402)
-      return {
-        message: 'Insufficient credits. Please add at least $1 to continue using Cloud Agent.',
-        code: 'insufficient-credits',
-      };
-    if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN')
-      return { message: 'You are not authorized to use the Cloud Agent.', code: 'not-authorized' };
-    if (code === 'NOT_FOUND')
-      return {
-        message: 'Service is unavailable right now. Please try again.',
-        code: 'service-unavailable',
-      };
+      return codedError('insufficient-credits');
+    if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN') return codedError('not-authorized');
+    if (code === 'NOT_FOUND') return codedError('service-unavailable');
     if (code === 'CONFLICT' || httpStatus === 409) {
-      if (r.data.message === WORKSPACE_DELETING)
-        return { message: 'This workspace is being deleted.', code: 'workspace-deleting' };
-      return {
-        message: 'Previous task is still finishing up. Please wait a moment.',
-        code: 'previous-task-in-progress',
-      };
+      if (r.data.message === WORKSPACE_DELETING) return codedError('workspace-deleting');
+      return codedError('previous-task-in-progress');
     }
     if (code === 'SERVICE_UNAVAILABLE' || httpStatus === 503)
-      return {
-        message: 'Service is temporarily unavailable. Please retry in a moment.',
-        code: 'service-temporarily-unavailable',
-      };
+      return codedError('service-temporarily-unavailable');
     // The numeric JSON-RPC `shape.code` is a server answer, not a code, so it
     // reaches this branch through `answeredByServer`.
-    if (code !== undefined || httpStatus !== undefined || fields.answeredByServer) {
-      const reason = serverErrorReason(r.data.message);
-      return {
-        message: GENERIC_ERROR,
-        code: 'generic-error',
-        ...(reason === undefined ? {} : { detail: reason }),
-      };
-    }
+    if (code !== undefined || httpStatus !== undefined || fields.answeredByServer)
+      return codedError('generic-error', serverErrorReason(r.data.message));
     // `errorShapeSchema` uses `.passthrough()`, so `safeParse` succeeds on any
     // object — including plain `Error` instances whose own properties satisfy
     // the schema vacuously. Fall through to the transport-level checks below
@@ -933,10 +959,10 @@ function formatErrorDetail(err: unknown): FormattedErrorDetail {
   }
   if (err instanceof Error) {
     if (err.message.includes('ECONNREFUSED') || err.message.includes('fetch failed'))
-      return { message: 'Connection lost. Please retry in a moment.', code: 'connection-lost' };
-    return { message: 'Connection failed. Please retry in a moment.', code: 'connection-failed' };
+      return codedError('connection-lost');
+    return codedError('connection-failed');
   }
-  return { message: GENERIC_ERROR, code: 'generic-error' };
+  return codedError('generic-error');
 }
 
 function formatError(err: unknown): string {
@@ -1025,28 +1051,18 @@ function insertOptimisticUserMessage(input: {
   attachmentParts?: RemoteAttachmentPart[];
 }): void {
   const { storage, sessionId, messageId, messageText } = input;
-  const syntheticMessage: UserMessage = {
-    id: messageId,
-    sessionID: sessionId,
-    role: 'user',
-    time: { created: Date.now() },
-    agent: '',
-    model: { providerID: '', modelID: '' },
-    synthetic: true,
-  };
-  storage.upsertMessage(syntheticMessage);
-  const textPart: TextPart = {
-    id: `${messageId}-text`,
-    sessionID: sessionId,
-    messageID: messageId,
-    type: 'text',
+  const { message: syntheticMessage, part: textPart } = createSyntheticUserMessage({
+    messageId,
+    sessionId,
     text: messageText,
-    synthetic: true,
-  };
-  storage.upsertPart(messageId, textPart);
-  for (const filePart of buildOptimisticFileParts(messageId, sessionId, input)) {
-    storage.upsertPart(messageId, filePart);
-  }
+  });
+  runStorageBatch(storage, () => {
+    storage.upsertMessage(syntheticMessage);
+    storage.upsertPart(messageId, textPart);
+    for (const filePart of buildOptimisticFileParts(messageId, sessionId, input)) {
+      storage.upsertPart(messageId, filePart);
+    }
+  });
 }
 
 function toModelSelection(model: ModelRef, variant?: string): ModelSelection {
@@ -1216,6 +1232,7 @@ type SessionOpen = {
   pendingSendConfirmationsReady: Promise<void>;
   /** False once live replay can start, so a slower cache cannot overwrite it. */
   acceptCachedPage: boolean;
+  cachedPageApplied: boolean;
   cacheReadPending: boolean;
   surfaceDeferredOpenFailure: (() => void) | null;
 };
@@ -1252,7 +1269,7 @@ type OpenSessionHandlers = {
   [K in keyof OpenSessionCallbacks]-?: NonNullable<OpenSessionCallbacks[K]>;
 };
 
-function createSessionManager(config: SessionManagerConfig): SessionManager {
+function createSessionManager(config: CreateSessionManagerConfig): SessionManager {
   const { store } = config;
 
   // In-flight optimistic user-message ids for the active remote session. New
@@ -1722,6 +1739,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
   let interruptAwaitingIdleSession: CloudAgentSession | null = null;
   let stateUnsub: (() => void) | null = null;
   let metadataRecoveryCleanups: Array<() => void> = [];
+  let cachedPageSubscriptionCleanup: (() => void) | null = null;
   let indicatorTimer: ReturnType<typeof setTimeout> | null = null;
   let childSessionHydrationGeneration = 0;
   let activeCloudSessionId: CloudAgentSessionId | null = null;
@@ -1994,16 +2012,18 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     // Same boundary as the live sink in `session.ts`: a stored page reaches the
     // processor unvalidated, so one row it cannot apply must not take the rows
     // after it. Report the row and keep replaying the rest of the page.
-    return replayStoredMessages(
-      messages,
-      event => {
-        try {
-          chatProcessor.process(event);
-        } catch (error) {
-          console.error(`[SessionManager] Failed to replay ${event.type}:`, error);
-        }
-      },
-      version
+    return runStorageBatch(storage, () =>
+      replayStoredMessages(
+        messages,
+        event => {
+          try {
+            chatProcessor.process(event);
+          } catch (error) {
+            console.error(`[SessionManager] Failed to replay ${event.type}:`, error);
+          }
+        },
+        version
+      )
     );
   }
 
@@ -2143,6 +2163,14 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         }
 
         // Legacy fallback: full snapshot, no pagination state.
+        if (!config.fetchSnapshot) {
+          if (!isCurrentChildSessionHydration(generation, rootSessionId, storage)) return;
+          storeChildHydrationFailure(storage, childSessionId, {
+            kind: null,
+            message: 'Session snapshot fetching is not configured',
+          });
+          return;
+        }
         const snapshot = await config.fetchSnapshot(childSessionId);
         if (!isCurrentChildSessionHydration(generation, rootSessionId, storage)) return;
 
@@ -2804,8 +2832,10 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     }
   }
 
-  function countRootTranscriptMessages(storage: JotaiSessionStorage): number {
-    const rootSessionId = store.get(rootSessionIdAtom);
+  function countRootTranscriptMessages(
+    storage: JotaiSessionStorage,
+    rootSessionId: string | null
+  ): number {
     let count = 0;
     for (const id of storage.getMessageIds()) {
       const info = storage.getMessageInfo(id);
@@ -2819,20 +2849,26 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
   function trimRetainedHistory(): void {
     const storage = store.get(sessionStorageAtom);
     if (!storage) return;
+    const rootSessionId = store.get(rootSessionIdAtom);
+    let rootCount = countRootTranscriptMessages(storage, rootSessionId);
+    if (rootCount <= RETAINED_MESSAGE_WINDOW || retainedHistoryStack.length === 0) return;
     let trimmedAny = false;
     let resumeCursor: string | null = null;
-    while (
-      countRootTranscriptMessages(storage) > RETAINED_MESSAGE_WINDOW &&
-      retainedHistoryStack.length > 0
-    ) {
-      const entry = retainedHistoryStack.pop();
-      if (!entry) break;
-      trimmedAny = true;
-      resumeCursor = entry.cursorBefore;
-      for (const id of entry.messageIds) {
-        storage.deleteMessage(id);
+    runStorageBatch(storage, () => {
+      while (rootCount > RETAINED_MESSAGE_WINDOW && retainedHistoryStack.length > 0) {
+        const entry = retainedHistoryStack.pop();
+        if (!entry) break;
+        trimmedAny = true;
+        resumeCursor = entry.cursorBefore;
+        for (const id of entry.messageIds) {
+          const info = storage.getMessageInfo(id);
+          storage.deleteMessage(id);
+          if (info && (rootSessionId === null || info.sessionID === rootSessionId)) {
+            rootCount -= 1;
+          }
+        }
       }
-    }
+    });
     if (trimmedAny) {
       olderMessagesCursor = resumeCursor;
       // The rewind restores a page boundary the backend already served — only
@@ -3211,6 +3247,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       preserveTranscript,
       resolvedFailures
     );
+    watchCachedPage(open);
     const data = await fetchOpenSessionData(open);
     if (!data) return;
     store.set(fetchedSessionDataAtom, data);
@@ -3250,6 +3287,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
 
   /** Retires the previous open and reserves the generations this open checks. */
   function beginSessionOpen(kiloSessionId: KiloSessionId): number {
+    stopCachedPageSubscription();
     for (const cleanup of metadataRecoveryCleanups) cleanup();
     metadataRecoveryCleanups = [];
     resetChildSessionHydration();
@@ -3382,40 +3420,91 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       // A session the server already refused does not use the caller's page
       // until it confirms access again.
       acceptCachedPage: !deniedSessionIds.has(kiloSessionId),
+      cachedPageApplied: false,
       cacheReadPending: false,
       surfaceDeferredOpenFailure: null,
     };
   }
 
+  function applyCachedPage(open: SessionOpen, cachedPage: CachedSessionSnapshotPage | null): void {
+    if (
+      !cachedPage ||
+      !open.acceptCachedPage ||
+      open.cachedPageApplied ||
+      open.expectedGeneration !== switchGeneration
+    ) {
+      return;
+    }
+    if (applyPage({ ...cachedPage, kind: 'success' }, open.initialPageGeneration, true) === null)
+      return;
+    open.cachedPageApplied = true;
+    open.cacheReadPending = false;
+    stopCachedPageSubscription();
+    store.set(cachedTranscriptSessionIdAtom, open.kiloSessionId);
+    transcriptRows.restore(cachedPage);
+    // Settings are cached only for Cloud Agent sessions, so the composer can show
+    // that session's controls until the live metadata confirms them.
+    if (cachedPage.sessionConfig && store.get(sessionConfigAtom) === null) {
+      store.set(sessionConfigAtom, cachedPage.sessionConfig);
+      if (store.get(activeSessionTypeAtom) === null) {
+        store.set(activeSessionTypeAtom, 'cloud-agent');
+        store.set(supportsAttachmentsAtom, true);
+      }
+    }
+    store.set(isLoadingAtom, false);
+    // Rows are on screen but they are the cached page: the live transcript
+    // is still being fetched, so the open is refreshing, not done.
+    store.set(isRefreshingCachedTranscriptAtom, true);
+  }
+
+  function readCachedPageForOpen(open: SessionOpen): Promise<void> | null {
+    const { readCachedSnapshotPage } = config;
+    if (
+      !readCachedSnapshotPage ||
+      open.preserveTranscript ||
+      !open.acceptCachedPage ||
+      open.cachedPageApplied
+    ) {
+      return null;
+    }
+    return readCachedPage(
+      () => readCachedSnapshotPage(open.kiloSessionId),
+      cachedPage => applyCachedPage(open, cachedPage)
+    );
+  }
+
+  function stopCachedPageSubscription(): void {
+    cachedPageSubscriptionCleanup?.();
+    cachedPageSubscriptionCleanup = null;
+  }
+
+  /**
+   * Watches for a cache page that lands after the open started, such as a
+   * streamed server hydration, and applies it while live replay has not begun.
+   */
+  function watchCachedPage(open: SessionOpen): void {
+    stopCachedPageSubscription();
+    const subscribe = config.subscribeCachedSnapshotPage;
+    if (!subscribe || !config.readCachedSnapshotPage) return;
+    if (open.preserveTranscript || !open.acceptCachedPage || open.cachedPageApplied) return;
+    let stopped = false;
+    const unsubscribe = subscribe(kiloSessionId => {
+      if (stopped || kiloSessionId !== open.kiloSessionId) return;
+      // Hydration can notify while React is rendering; apply after the render.
+      queueMicrotask(() => {
+        if (stopped) return;
+        void readCachedPageForOpen(open);
+      });
+    });
+    cachedPageSubscriptionCleanup = () => {
+      stopped = true;
+      unsubscribe();
+    };
+  }
+
   /** Starts this open's cached-transcript read, when the caller keeps a cache. */
   function startCachedPageRead(open: SessionOpen): void {
-    const applyCachedPage = (cachedPage: CachedSessionSnapshotPage | null) => {
-      if (!cachedPage || !open.acceptCachedPage || open.expectedGeneration !== switchGeneration) {
-        return;
-      }
-      if (applyPage({ ...cachedPage, kind: 'success' }, open.initialPageGeneration, true) === null)
-        return;
-      store.set(cachedTranscriptSessionIdAtom, open.kiloSessionId);
-      transcriptRows.restore(cachedPage);
-      // Settings are cached only for Cloud Agent sessions, so the composer can show
-      // that session's controls until the live metadata confirms them.
-      if (cachedPage.sessionConfig && store.get(sessionConfigAtom) === null) {
-        store.set(sessionConfigAtom, cachedPage.sessionConfig);
-        if (store.get(activeSessionTypeAtom) === null) {
-          store.set(activeSessionTypeAtom, 'cloud-agent');
-          store.set(supportsAttachmentsAtom, true);
-        }
-      }
-      store.set(isLoadingAtom, false);
-      // Rows are on screen but they are the cached page: the live transcript
-      // is still being fetched, so the open is refreshing, not done.
-      store.set(isRefreshingCachedTranscriptAtom, true);
-    };
-    const { readCachedSnapshotPage } = config;
-    const pendingCacheRead =
-      readCachedSnapshotPage && !open.preserveTranscript && open.acceptCachedPage
-        ? readCachedPage(() => readCachedSnapshotPage(open.kiloSessionId), applyCachedPage)
-        : null;
+    const pendingCacheRead = readCachedPageForOpen(open);
     if (!pendingCacheRead) return;
     // While this open's cached-transcript read is in flight a retryable
     // metadata failure must not decide the screen: a warm offline open would
@@ -3445,7 +3534,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         open.initialResolvedSession = initialResolvedSession;
         if (
           initialResolvedSession.type === 'cloud-agent' &&
-          initialResolvedSession.cloudAgentSessionId.startsWith('workspace_')
+          isControlPlaneSessionId(initialResolvedSession.cloudAgentSessionId)
         ) {
           activeCloudSessionId = initialResolvedSession.cloudAgentSessionId;
           if (config.fetchCloudSnapshotPage) {
@@ -3502,6 +3591,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
           isInitiated: Boolean(metadata.initiatedAt),
           isPreparingAsync: !metadata.preparedAt,
           ...(metadata.routeReady === undefined ? {} : { routeReady: metadata.routeReady }),
+          ...(metadata.hostedStorageLimit === true ? { hostedStorageLimit: true } : {}),
           prompt: metadata.prompt ?? null,
           initialMessageId: metadata.initialMessageId ?? null,
           ...(metadata.runtimeAgents ? { runtimeAgents: metadata.runtimeAgents } : {}),
@@ -3548,6 +3638,9 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       } else {
         open.surfaceDeferredOpenFailure = surfaceFailure;
       }
+      // A failed open will not paint a page that lands later, so stop waiting
+      // for streamed cache updates.
+      stopCachedPageSubscription();
       return null;
     }
     if (open.expectedGeneration !== switchGeneration || open.denied) return null;
@@ -3561,6 +3654,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
   function denySessionOpen(open: SessionOpen, error: unknown): boolean {
     const { code } = readCloudAgentErrorFields(error);
     if (code !== 'NOT_FOUND' && code !== 'UNAUTHORIZED' && code !== 'FORBIDDEN') return false;
+    stopCachedPageSubscription();
     if (code === 'NOT_FOUND' && takeSpawnedRetry(open.kiloSessionId)) {
       open.denied = true;
       open.acceptCachedPage = false;
@@ -3746,11 +3840,13 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         postClearSurvivorIds = null;
         if (!store.get(transcriptClearedAtom) || survivors === null) return;
         const session = getSession();
-        for (const messageId of session.storage.getMessageIds()) {
-          if (!survivors.has(messageId)) {
-            session.storage.deleteMessage(messageId);
+        runStorageBatch(session.storage, () => {
+          for (const messageId of session.storage.getMessageIds()) {
+            if (!survivors.has(messageId)) {
+              session.storage.deleteMessage(messageId);
+            }
           }
-        }
+        });
       },
 
       onBranchChanged: branch => {
@@ -3793,14 +3889,28 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       },
       onMessageFailed: (_messageId, deliveryState) => {
         if (deliveryState.reason !== 'exhausted') return;
-        setIndicator({
-          type: 'error',
-          message: 'Message failed to deliver',
-          timestamp: Date.now(),
-          code: 'message-delivery-failed',
-        });
+        setIndicator(codedIndicator('error', 'message-delivery-failed'));
       },
       onEvent: event => {
+        if (event.type === 'cloud.hosted.status') {
+          // The background precreate can settle after the first metadata read. Apply the state to
+          // the session this event names, never to a chat opened after it.
+          if (currentSession !== getSession() || event.cloudSessionId !== store.get(sessionIdAtom))
+            return;
+          const current = store.get(fetchedSessionDataAtom);
+          if (current === null) return;
+          const next = event.hostedStorageLimit ? true : undefined;
+          if (current.hostedStorageLimit === next) return;
+          // `exactOptionalPropertyTypes` forbids writing undefined into an optional property, so
+          // the false state is represented by omitting the key.
+          const rest = { ...current };
+          delete rest.hostedStorageLimit;
+          store.set(
+            fetchedSessionDataAtom,
+            event.hostedStorageLimit ? { ...rest, hostedStorageLimit: true } : rest
+          );
+          return;
+        }
         if (event.type === 'workspace.preparation.settled') {
           if (currentSession !== getSession() || event.cloudSessionId !== store.get(sessionIdAtom))
             return;
@@ -4046,6 +4156,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
   /** Builds the transport callbacks and the session for one prepared open. */
   function createOpenSession(open: SessionOpen): CloudAgentSession {
     const { kiloSessionId, initialPageGeneration, storage, resolvedFailures } = open;
+    stopCachedPageSubscription();
 
     // Persist the bounded page's cursor / hasOlderMessages / omittedItemCount
     // so `loadOlderMessages` can continue from where the transport left off.
@@ -4102,7 +4213,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       transport: {
         getTicket: config.getTicket,
         api: config.api,
-        fetchSnapshot: config.fetchSnapshot,
+        ...(config.fetchSnapshot ? { fetchSnapshot: config.fetchSnapshot } : {}),
         initialSnapshotRead: open.initialPageRead,
         ...(config.fetchCloudSnapshotPage
           ? { fetchCloudSnapshotPage: config.fetchCloudSnapshotPage }
@@ -4449,12 +4560,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
           interruptAwaitingIdleSession = session;
         }
         restoreAfterInterrupt(session);
-        setIndicator({
-          type: 'info',
-          message: 'Session stopped',
-          timestamp: Date.now(),
-          code: 'session-stopped',
-        });
+        setIndicator(codedIndicator('info', 'session-stopped'));
       }
     } catch (error) {
       // A rejected interrupt never aborts the turn, so nothing will report it.
@@ -4476,12 +4582,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         }
         // Never poison errorAtom — that disables the composer. Use the
         // transient indicator instead (Item 14 / Decision 2).
-        setIndicator({
-          type: 'error',
-          message: retryMessage ?? 'Failed to stop execution',
-          timestamp: Date.now(),
-          ...(retryMessage === undefined ? { code: 'failed-to-stop-execution' } : {}),
-        });
+        setIndicator(codedIndicator('error', 'failed-to-stop-execution', retryMessage));
       }
     }
   }
@@ -4491,6 +4592,13 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     if (currentFetched) {
       store.set(fetchedSessionDataAtom, { ...currentFetched, associatedPr: pr });
     }
+  }
+
+  function updateFetchedSessionBranch(kiloSessionId: KiloSessionId, branch: string): void {
+    const currentFetched = store.get(fetchedSessionDataAtom);
+    if (!currentFetched || currentFetched.kiloSessionId !== kiloSessionId) return;
+    if (currentFetched.gitBranch === branch) return;
+    store.set(fetchedSessionDataAtom, { ...currentFetched, gitBranch: branch });
   }
 
   async function cancelQueuedMessage(messageId: string): Promise<{ dropped: boolean }> {
@@ -4739,6 +4847,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
 
   function destroy(): void {
     unsubDeliveredFailedPrompt();
+    stopCachedPageSubscription();
     cacheActiveSessionPage();
     for (const cleanup of metadataRecoveryCleanups) cleanup();
     metadataRecoveryCleanups = [];
@@ -4788,12 +4897,14 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     loadOlderMessages,
     trimRetainedHistory,
     updateFetchedAssociatedPr,
+    updateFetchedSessionBranch,
     send,
     setRemoteModelOverride,
     setCloudAgentModelOverride,
     retryRemoteModels,
     retryRemoteCommands,
     retryBackgroundActivity: () => currentSession?.retryBackgroundActivity?.(),
+    refreshBackgroundActivity: () => currentSession?.refreshBackgroundActivity?.(),
     createRemoteSession,
     exitRemoteSession,
     interrupt,
@@ -4890,6 +5001,8 @@ export { CLI_MODEL_ID, cliModelLabel, createSessionManager, formatError, formatE
 export type {
   ActiveSessionType,
   CloudAgentModelOverride,
+  CreateSessionManagerConfig,
+  PaginatedSessionManagerConfig,
   SessionManager,
   SessionManagerConfig,
   SessionManagerAtoms,

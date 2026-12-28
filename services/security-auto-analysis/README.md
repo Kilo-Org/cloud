@@ -5,23 +5,39 @@ Cloudflare Worker that automatically triages and analyzes security findings via 
 ## Endpoints
 
 - `GET /health` — health check
-- `POST /internal/dispatch` — manual dispatch trigger (bearer-token auth)
-- `POST /internal/manual-analysis-start` — manual command ingress; `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED=false` pauses new Worker commands
-- `POST /internal/security-analysis-callback/:findingId` — callback ingress; `SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED=false` pauses Worker callback acceptance
+- `GET /.well-known/oauth-protected-resource` — OAuth protected-resource metadata for the web control routes
+- `POST /internal/manual-analysis-start` — manual analysis command ingress; when `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED=false`, this route returns `503`
+- `POST /internal/remediation/start` — manual remediation start ingress
+- `POST /internal/remediation/cancel` — manual remediation cancellation ingress
+- `POST /internal/apply-auto-remediation` — apply auto-remediation command ingress
+- `POST /_binding/security-callback` — production-only Cloud Agent Next callback delivery over the service binding
+- `POST /internal/security-analysis-callback/:findingId` — development-only legacy analysis callback over HTTP
+- `POST /internal/security-remediation-callback/:attemptId` — development-only legacy remediation callback over HTTP
 - Cron trigger (`* * * * *`) — discovers owners with queued work and enqueues them
 
-## Queue
+## Queues
 
-- Producer binding: `OWNER_QUEUE`
-- Consumer queue: `security-auto-analysis-owner-queue` (`-dev` in dev)
-- DLQ: `security-auto-analysis-owner-dlq`
+All six producer/consumer bindings are defined in `wrangler.jsonc`. Each queue has a matching DLQ, and `env.dev` uses the same names with a `-dev` suffix.
 
-The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an actor, runs triage, and launches analysis via `cloud-agent-next`.
+- `OWNER_QUEUE` — `security-auto-analysis-owner-queue`; DLQ `security-auto-analysis-owner-dlq`
+- `CALLBACK_QUEUE` — `security-auto-analysis-callback-queue`; DLQ `security-auto-analysis-callback-dlq`
+- `MANUAL_ANALYSIS_QUEUE` — `security-manual-analysis-command-queue`; DLQ `security-manual-analysis-command-dlq`
+- `REMEDIATION_ATTEMPT_QUEUE` — `security-remediation-attempt-queue`; DLQ `security-remediation-attempt-dlq`
+- `REMEDIATION_COMMAND_QUEUE` — `security-remediation-command-queue`; DLQ `security-remediation-command-dlq`
+- `REMEDIATION_CALLBACK_QUEUE` — `security-remediation-callback-queue`; DLQ `security-remediation-callback-dlq`
+
+The owner consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an actor, runs triage, and launches analysis via `cloud-agent-next`. The callback consumers finalize analysis and remediation results; the manual-analysis and remediation queues execute their respective commands.
 
 ## Service bindings
 
 - `CLOUD_AGENT_NEXT` — launches analysis sessions
 - `GIT_TOKEN_SERVICE` — resolves GitHub tokens for repo access (RPC via `GitTokenRPCEntrypoint`)
+- `STS` — mints `cloud-agent-next:session.prepare` for both analysis and remediation. The
+  customer bearer still identifies the user; the service token grants neither a balance
+  bypass nor access to another procedure.
+
+Deploy the broker policy and Cloud Agent receiver first. Verify both are live before deploying
+the sender without the shared key. If rolling back both, roll back the sender first.
 
 ## Local development
 
@@ -60,13 +76,14 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 - Exactly one queue row per finding (`UQ_security_analysis_queue_finding_id`)
 - Owner XOR: exactly one of `owned_by_organization_id` / `owned_by_user_id`
 - `claim_token` must be non-null when state is `pending` or `running`
+- `queue_status` is the single canonical analysis lifecycle state; `security_findings.analysis_status` is a backward-compatible read projection updated atomically by lifecycle transitions, while transient claim/reservation bookkeeping and claim-settlement updates may project separately
 
 ### Staleness thresholds
 
 - `pending` is stale after 15 minutes
 - `running` is stale after 2 hours
 
-> **Note:** The dispatcher reconciles stale rows before enqueueing due owners: queue rows first heal to already-advanced finding states, remaining stale `pending` rows return to `queued`, and stale `running` rows become terminal `failed` rows with `RUN_LOST` only while the finding still reports `running`. Diagnostic queries below remain useful for verification and incident review.
+> **Note:** The dispatcher reconciles stale rows before enqueueing due owners. Reconciliation is driven by canonical `queue_status` and projects `analysis_status` atomically: ambiguous stale `pending` claims settle to terminal `failed`, other stale `pending` rows return to `queued`, and stale `running` rows become terminal `failed` rows with `RUN_LOST`. Diagnostic queries below remain useful for verification and incident review.
 
 ### Failure codes
 
@@ -147,7 +164,7 @@ SET queue_status = 'failed', failure_code = 'RUN_LOST',
 WHERE id = '<queue_id>' AND queue_status = 'running';
 ```
 
-Then trigger the dispatcher manually to resume processing.
+Then the next cron run picks the requeued work up.
 
 ### Diagnostic: duplicate launch suspicion
 
@@ -174,7 +191,7 @@ WHERE block_reason = 'ACTOR_RESOLUTION_FAILED'
 ORDER BY updated_at DESC;
 ```
 
-Fix: ensure the owner has at least one eligible member with a GitHub token, then clear the block and trigger the dispatcher.
+Fix: ensure the owner has at least one eligible member with a GitHub token, then clear the block; the next cron run retries.
 
 ### Diagnostic: credit blocking
 
@@ -192,27 +209,35 @@ WHERE s.block_reason = 'INSUFFICIENT_CREDITS'
 GROUP BY s.owned_by_organization_id, s.owned_by_user_id, s.block_reason, s.blocked_until;
 ```
 
-Do not clear the block until credits are restored. After top-up, clear the block and trigger the dispatcher.
+Do not clear the block until credits are restored. After top-up, clear the block; the next cron run retries.
 
 ### Rollback and kill-switch
 
 **Runtime secrets:** Production reads its runtime secrets from the STS bundle over the `STS`
-binding (caller `security-auto-analysis`); `INTERNAL_API_SECRET`, `CALLBACK_TOKEN_SECRET` and
-`NEXTAUTH_SECRET` resolve from production `/shared`. `ENVIRONMENT` fixes the source: `production`
-reads the bundle only and never falls back to the Secrets Store, `development` reads its own
-`_DEV` bindings, and any other value refuses every read. The `_PROD` Secrets Store bindings stay
-configured with their values but production no longer reads them. Two rollback modes:
+binding (caller `security-auto-analysis`); `CALLBACK_TOKEN_SECRET` and `NEXTAUTH_SECRET` resolve
+from production `/shared`. `ENVIRONMENT` fixes the source: `production` reads the bundle only and
+never falls back to the Secrets Store, `development` reads its own `_DEV` bindings, and any other
+value refuses every read. `INTERNAL_API_SECRET` is not in the bundle: production pins the
+lifecycle push to STS, and only the development binding serves the legacy push.
 
-- **Revert this cleanup** to restore the previous committed state. That brings back the
-  `SECRETS_SOURCE=sts` selector and the legacy read path, with production still serving STS.
-- **Serve the legacy store during an STS outage:** start from that reverted config, set
+At HEAD, the production `wrangler.jsonc` config defines no `secrets_store_secrets` bindings; only
+`env.dev` configures the three `_DEV` bindings (`INTERNAL_API_SECRET_DEV`,
+`CALLBACK_TOKEN_SECRET_DEV`, and `NEXTAUTH_SECRET_DEV`). Current `secretsSource` logic therefore
+always selects STS for `ENVIRONMENT=production`, so the legacy store path is unreachable until the
+pre-cleanup configuration and read path are restored. Two rollback modes:
+
+- **Revert this cleanup** to restore the previous committed state. That brings back the `_PROD`
+  `secrets_store_secrets` bindings, the `SECRETS_SOURCE=sts` selector, and the legacy read path,
+  with production still serving STS.
+- **Serve the legacy store during an STS outage:** first restore the pre-cleanup configuration
+  (the `_PROD` `secrets_store_secrets` bindings) and read path, then set
   `SECRETS_SOURCE=secrets-store`, keep `SECRETS_COMPARE_ENABLED=false`, and deploy only
-  `security-auto-analysis`. The retained `_PROD` bindings serve the reads; no other Worker,
+  `security-auto-analysis`. The restored `_PROD` bindings serve the reads; no other Worker,
   policy, grant or secret changes.
 
 Neither path changes auth modes, callback routing, queue controls, Logpush, or bindings.
 
-The switch rested on same-object provenance: all three bundle entries resolve from production
+The switch rested on same-object provenance: the two bundle entries resolve from production
 `/shared` (a same-named entry under `/workloads/security-auto-analysis` takes precedence), which
 `services/sts/policy/security-auto-analysis.yaml` grants and `services/sts/test/repo` reads. The
 optional STS comparison went with the production legacy read path; nothing samples or changes the
@@ -221,46 +246,39 @@ serving source anymore.
 **Global stop** (fastest):
 
 1. Disable the Cloudflare scheduled trigger for `security-auto-analysis`
-2. Pause the `security-auto-analysis-owner-queue` consumer
-3. Set `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED=false` to reject new manual Worker launches
-4. Set `SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED=false` only when routing callbacks back through compatibility ingress
+2. Pause every queue consumer (`security-auto-analysis-owner-queue`,
+   `security-auto-analysis-callback-queue`, `security-manual-analysis-command-queue`,
+   `security-remediation-attempt-queue`, `security-remediation-command-queue`, and
+   `security-remediation-callback-queue`)
+3. Set `MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED=false` to return `503` on
+   `POST /internal/manual-analysis-start` only. This flag does not block the remediation routes
+   (`/internal/remediation/start`, `/internal/remediation/cancel`,
+   `/internal/apply-auto-remediation`), already-queued commands, or other queue consumers.
+4. For a full stop, block the remediation routes separately. They have no equivalent environment
+   flag and authenticate through the STS internal-call credential presented by the `web` workload;
+   revoke that credential/grant (or block the routes at ingress) when the routes themselves must
+   refuse requests.
 5. Verify queued backlog is no longer draining
 
 **Callback routing:**
 
-- `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE=worker` is the default and targets `${SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL}/internal/security-analysis-callback/:findingId`; base URL must be reachable from `cloud-agent-next`. Worker ingress validates, enqueues callback finalization, then returns `202`.
-- `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE=web` targets `${SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL}/api/internal/security-analysis-callback/:findingId`; this is compatibility-only rollback routing while legacy callback traffic drains, not the durable default.
+Production callbacks are delivered through the Cloud Agent Next service binding to
+`POST /_binding/security-callback`; outside production that route returns `404`. The legacy HTTP
+callback routes
+`${SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL}/internal/security-analysis-callback/:findingId`
+and `/internal/security-remediation-callback/:attemptId` are development-only: production returns
+`401`. In development they authenticate with the `x-callback-token` HMAC and an `attempt` query
+proof. Worker ingress validates, enqueues callback finalization, then returns `202`.
 
 **Callback service binding:**
 
-`SECURITY_CALLBACK_CREDENTIAL_ACCEPT` is unset by default (`legacy-only`). Use
-`legacy-and-binding` to accept legacy HTTP HMACs alongside the binding, or `binding-only` to
-refuse HTTP callback authentication on the legacy routes. The dedicated binding route requires
-exactly `props: { caller: 'cloud-agent-next' }`, the current random attempt proof in the typed
-request body, and a running attempt. Its URL is routing only and carries no authorization.
-The consumer rechecks attempt state. Remediation settlement also conditions the final write on the
-running attempt, its proof hash and its session. A callback refused by the binding is never retried
-via the public URL or with an HMAC.
+Production sends and receives callbacks through the Cloud Agent Next service binding. The binding
+requires exactly `props: { caller: 'cloud-agent-next' }` and the current random attempt proof in
+the typed request body. The URL carries no proof. A restart gets a random proof before launch.
+The consumer rechecks attempt state, and remediation settlement conditions its final write on the
+running attempt, proof hash, and session. A refusal never retries through the public HTTP route.
 
-Keep the switches unset until the compatible restart reader is serving as the rollback floor,
-the random restart writer is serving, and older deterministic or potentially logged proofs have
-settled over HTTP. Then enable `legacy-and-binding`, set
-`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` on Cloud Agent Next, and finally set
-`SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates typed targets; the
-proof is never in their URL, and previously prepared targets still carry their original HMAC.
-A deterministic restart claim is never a binding proof. With the binding writer set, the
-restart uses the existing HMAC path only if the receiver accepts legacy credentials; otherwise
-the replacement launch fails before session preparation. Exclude public compatibility ingress
-before `binding-only`, and prove a full legacy drain.
-
-Rollback floor: stop the writer first. Restore `legacy-and-binding` if the receiver had moved to
-`binding-only`, then unset `SECURITY_CALLBACK_TARGET_AUTH` so new targets use the existing Worker
-HTTP/HMAC path. Keep the typed binding reader (`legacy-and-binding`) and
-`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` serving until every previously prepared
-binding target has settled and its pending sender retries and queued callbacks have drained. Only
-then roll either Worker back below this change or clear those switches; a receiver that no longer
-accepts the binding refuses those callbacks permanently. Do not switch to web routing as rollback:
-the web callback sender can omit the legacy token that the compatibility relay needs.
+Development can use the request-bound HTTP HMAC. Web control routes use separate authentication.
 
 **Owner-scoped stop** (surgical):
 

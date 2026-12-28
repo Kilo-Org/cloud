@@ -17,6 +17,7 @@ import { and, eq } from 'drizzle-orm';
 import {
   bindProfileToRepo,
   createProfileWithContent,
+  getCommandsForSession,
   MASKED_SECRET_VALUE,
   MAX_OWNER_PROFILES,
   MAX_PROFILE_COMMANDS,
@@ -33,14 +34,15 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 
 /**
- * The router reaches `createProfileWithContent` through the package namespace,
- * so replacing that one export puts a driver-shaped failure at the service
- * boundary. Every other export stays the real module, and the default
- * implementation is the real create, so no other case in this file changes.
+ * The router reaches `createProfileWithContent`, `createCustomSkill` and
+ * `updateSkill` through the package namespace, so replacing those exports puts
+ * a driver-shaped failure at the service boundary. Every other export stays the
+ * real module, and the default implementations are the real services, so no
+ * other case in this file changes.
  *
- * The factory delegates through an arrow closure, so it reads no `const`
- * binding while the mock registers: the module is first required during this
- * file's own imports, before the declarations below have run.
+ * The factory delegates through arrow closures, so it reads no `const` binding
+ * while the mock registers: the module is first required during this file's own
+ * imports, before the declarations below have run.
  */
 jest.mock('@kilocode/cloud-agent-profile', () => {
   const actual: Record<string, unknown> = jest.requireActual('@kilocode/cloud-agent-profile');
@@ -48,19 +50,29 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
     ...actual,
     createProfileWithContent: (...args: Parameters<typeof realCreateProfileWithContent>) =>
       createProfileWithContentMock(...args),
+    createCustomSkill: (...args: Parameters<typeof realCreateCustomSkill>) =>
+      createCustomSkillMock(...args),
+    updateSkill: (...args: Parameters<typeof realUpdateSkill>) => updateSkillMock(...args),
   };
 });
 
-const realCreateProfileWithContent = jest.requireActual<typeof ProfileModule>(
-  '@kilocode/cloud-agent-profile'
-).createProfileWithContent;
+const realProfileModule = jest.requireActual<typeof ProfileModule>('@kilocode/cloud-agent-profile');
+const realCreateProfileWithContent = realProfileModule.createProfileWithContent;
+const realCreateCustomSkill = realProfileModule.createCustomSkill;
+const realUpdateSkill = realProfileModule.updateSkill;
 
 const createProfileWithContentMock = jest.fn(realCreateProfileWithContent);
+const createCustomSkillMock = jest.fn(realCreateCustomSkill);
+const updateSkillMock = jest.fn(realUpdateSkill);
 
 // A queued once-value that a case never reached would fire inside the next one.
 afterEach(() => {
   createProfileWithContentMock.mockReset();
   createProfileWithContentMock.mockImplementation(realCreateProfileWithContent);
+  createCustomSkillMock.mockReset();
+  createCustomSkillMock.mockImplementation(realCreateCustomSkill);
+  updateSkillMock.mockReset();
+  updateSkillMock.mockImplementation(realUpdateSkill);
 });
 
 /** A `pg` driver error: SQLSTATE and index name on the same object. */
@@ -716,6 +728,93 @@ describe('Agent Profiles Router', () => {
       });
     });
 
+    describe('skill name conflicts', () => {
+      const SKILL_NAME_CONSTRAINT = 'UQ_agent_env_profile_skills_profile_name';
+      const SKILL_ID = '11111111-1111-4111-8111-111111111111';
+
+      for (const [label, makeError] of [
+        ['direct PG error', () => postgresConstraintError('23505', SKILL_NAME_CONSTRAINT)],
+        ['Drizzle-wrapped error', () => wrappedConstraintError('23505', SKILL_NAME_CONSTRAINT)],
+      ] as const) {
+        test(`createCustomSkill maps a ${label} to CONFLICT`, async () => {
+          const caller = await createCallerForUser(ownerUser.id);
+          const { id: profileId } = await caller.agentProfiles.create({
+            name: 'Skill Create Conflict',
+          });
+          createCustomSkillMock.mockRejectedValueOnce(makeError());
+
+          await expect(
+            caller.agentProfiles.createCustomSkill({
+              profileId,
+              name: 'deploy',
+              rawMarkdown: '# deploy',
+            })
+          ).rejects.toMatchObject({
+            code: 'CONFLICT',
+            message: "A skill named 'deploy' already exists in this profile",
+          });
+        });
+
+        test(`updateSkill maps a ${label} to CONFLICT`, async () => {
+          const caller = await createCallerForUser(ownerUser.id);
+          const { id: profileId } = await caller.agentProfiles.create({
+            name: 'Skill Rename Conflict',
+          });
+          updateSkillMock.mockRejectedValueOnce(makeError());
+
+          await expect(
+            caller.agentProfiles.updateSkill({
+              profileId,
+              skillId: SKILL_ID,
+              name: 'deploy',
+            })
+          ).rejects.toMatchObject({
+            code: 'CONFLICT',
+            message: "A skill named 'deploy' already exists in this profile",
+          });
+        });
+      }
+
+      test('skill writes propagate unrelated database errors', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Skill Unrelated Error',
+        });
+        const databaseError = Object.assign(new Error('connection terminated'), {
+          code: '08006',
+        });
+
+        createCustomSkillMock.mockRejectedValueOnce(databaseError);
+        await expect(
+          caller.agentProfiles.createCustomSkill({
+            profileId,
+            name: 'deploy',
+            rawMarkdown: '# deploy',
+          })
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+        createCustomSkillMock.mockRejectedValueOnce(
+          postgresConstraintError('23505', 'UQ_agent_env_profile_vars_profile_key')
+        );
+        await expect(
+          caller.agentProfiles.createCustomSkill({
+            profileId,
+            name: 'deploy',
+            rawMarkdown: '# deploy',
+          })
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+
+        updateSkillMock.mockRejectedValueOnce(databaseError);
+        await expect(
+          caller.agentProfiles.updateSkill({
+            profileId,
+            skillId: SKILL_ID,
+            name: 'deploy',
+          })
+        ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+      });
+    });
+
     describe('list', () => {
       test('should return empty array when user has no profiles', async () => {
         const caller = await createCallerForUser(ownerUser.id);
@@ -949,6 +1048,7 @@ describe('Agent Profiles Router', () => {
           mcpServerCount: 0,
           kiloCommandCount: 0,
           instructionCount: 0,
+          lastUsedAt: null,
         });
         // The overview answers counts; the collection payloads stay behind
         // `get`, so the response cannot grow with their contents.
@@ -962,6 +1062,7 @@ describe('Agent Profiles Router', () => {
             'instructionCount',
             'isDefault',
             'kiloCommandCount',
+            'lastUsedAt',
             'mcpServerCount',
             'name',
             'skillCount',
@@ -969,6 +1070,34 @@ describe('Agent Profiles Router', () => {
             'varCount',
           ].sort()
         );
+      });
+
+      test('should report the latest session activity for a profile overview', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Used Profile',
+        });
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: `${profileId}-older`,
+            kilo_user_id: ownerUser.id,
+            profile_id: profileId,
+            created_at: '2026-04-28 01:16:12.945+00',
+            last_activity_at: '2026-04-29 01:16:12.945+00',
+            updated_at: '2026-05-02 01:16:12.945+00',
+          },
+          {
+            session_id: `${profileId}-latest`,
+            kilo_user_id: ownerUser.id,
+            profile_id: profileId,
+            created_at: '2026-04-29 00:00:00+00',
+            last_activity_at: '2026-04-30 01:16:12.945+00',
+          },
+        ]);
+
+        const overview = await caller.agentProfiles.overview({ profileId });
+
+        expect(overview.lastUsedAt).toBe('2026-04-30T01:16:12.945Z');
       });
 
       test('should throw NOT_FOUND when accessing another user profile', async () => {
@@ -1534,6 +1663,29 @@ describe('Agent Profiles Router', () => {
         expect(result.commands[1].command).toBe('npm run build');
         expect(result.commands[2].sequence).toBe(2);
         expect(result.commands[2].command).toBe('npm test');
+      });
+
+      test('round-trips a multi-line script through the stored commands', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Multi-line Command Test',
+        });
+        const script = [
+          'if [ -f pnpm-lock.yaml ]; then',
+          '  pnpm install --frozen-lockfile',
+          'fi',
+          '',
+        ].join('\n');
+
+        await caller.agentProfiles.setCommands({ profileId, commands: [script] });
+
+        // The list read keeps every line break the editor sent.
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.commands.map(row => row.command)).toEqual([script]);
+
+        // The session preparation read is what a starting session runs, so it
+        // has to hand over the same script the profile holds.
+        await expect(getCommandsForSession(db, profileId)).resolves.toEqual([script]);
       });
 
       test('should replace existing commands', async () => {

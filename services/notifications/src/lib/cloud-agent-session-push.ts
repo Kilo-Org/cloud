@@ -1,18 +1,24 @@
 import { presenceContextForCliSession, presenceContextForPlatform } from '@kilocode/event-service';
 import {
+  NOTIFICATION_PREFERENCE_DEFAULTS,
   SESSION_READY_I18N_KEY,
   classifyCloudAgentSessionPush,
   cloudAgentSessionCategorySchema,
+  needsInputAttentionKindForStatus,
+  notificationPreferenceCategoryForPushData,
   sendCloudAgentSessionNotificationInputSchema,
   sendSessionReadyNotificationInputSchema,
   type CloudAgentSessionCategory,
   type DispatchPushInput,
   type DispatchPushOutcome,
+  type PushData,
+  type PushNotificationCategory,
   type SendCloudAgentSessionNotificationParams,
   type SendCloudAgentSessionNotificationResult,
   type SendSessionReadyNotificationParams,
   type SendSessionReadyNotificationResult,
 } from '@kilocode/notifications';
+import { pushFallbackCopy } from '@kilocode/notifications/i18n';
 
 type CloudAgentNotificationSession = {
   title: string | null;
@@ -33,9 +39,6 @@ type CloudAgentNotificationSession = {
   statusUpdatedAt?: string | Date | null;
 };
 
-/** The statuses that mean the agent waits for the user's answer. */
-const WAITING_STATUS: Record<string, true> = { question: true, permission: true };
-
 /**
  * The raise a waiting session row presents, in the payload's ISO form, or null
  * when the row is not waiting or carries no status time.
@@ -50,7 +53,7 @@ export function raiseIdForWaitingRow(row: {
   statusUpdatedAt?: string | Date | null;
 }): string | null {
   const status = row.status ?? null;
-  if (status === null || WAITING_STATUS[status] !== true) {
+  if (needsInputAttentionKindForStatus(status) === null) {
     return null;
   }
   const at = row.statusUpdatedAt ?? null;
@@ -73,13 +76,34 @@ export type UserNotificationPreferences = {
 
 /** Default-on value used when a preference read returns no row. */
 export const DEFAULT_USER_NOTIFICATION_PREFERENCES: UserNotificationPreferences = {
-  agentPushEnabled: true,
-  agentAttentionEnabled: true,
-  sessionStatusEnabled: true,
-  balanceAlertsEnabled: true,
-  spendAlertsEnabled: true,
-  securityFindingsEnabled: true,
+  agentPushEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentUpdates,
+  agentAttentionEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.agentAttention,
+  sessionStatusEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.sessionStatus,
+  balanceAlertsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.balanceAlerts,
+  spendAlertsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.spendAlerts,
+  securityFindingsEnabled: NOTIFICATION_PREFERENCE_DEFAULTS.securityFindings,
 };
+
+/** Preference flag for each canonical push-gating category. */
+const PREFERENCE_FLAG_BY_CATEGORY = {
+  agentAttention: 'agentAttentionEnabled',
+  sessionStatus: 'sessionStatusEnabled',
+  balanceAlerts: 'balanceAlertsEnabled',
+  spendAlerts: 'spendAlertsEnabled',
+  securityFindings: 'securityFindingsEnabled',
+} as const satisfies Record<PushNotificationCategory, keyof UserNotificationPreferences>;
+
+/**
+ * Resolve the canonical category for a push payload and read its preference
+ * flag. Kinds without a settings category are never gated.
+ */
+export function isPushDataPreferenceEnabled(
+  prefs: UserNotificationPreferences,
+  data: PushData
+): boolean {
+  const category = notificationPreferenceCategoryForPushData(data);
+  return category === null || prefs[PREFERENCE_FLAG_BY_CATEGORY[category]];
+}
 
 const TITLE_MAX_LENGTH = 80;
 
@@ -129,9 +153,20 @@ async function dispatchSessionPush(
   userId: string,
   cliSessionId: string,
   buildContent: (session: CloudAgentNotificationSession) => SessionPushContent,
-  preferenceColumn: (prefs: UserNotificationPreferences) => boolean,
+  preferenceData: PushData,
   deps: DispatchCloudAgentSessionPushDeps
 ): Promise<SendCloudAgentSessionNotificationResult> {
+  // Preferences depend only on the user id, so start that read alongside the
+  // session lookup instead of paying for two sequential round trips. Attach a
+  // no-op rejection handler so an early return (missing session or
+  // organization access) or a session failure never leaks an unhandled
+  // rejection; awaiting `preferencesPromise` below still observes the error.
+  const preferencesPromise = (async () => {
+    const row = await deps.readPreferences(userId);
+    return row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
+  })();
+  void preferencesPromise.catch(() => {});
+
   const session = await deps.getSession(userId, cliSessionId);
 
   if (!session) {
@@ -150,12 +185,11 @@ async function dispatchSessionPush(
   // existing failure reason on this RPC).
   let prefs: UserNotificationPreferences;
   try {
-    const row = await deps.readPreferences(userId);
-    prefs = row ?? DEFAULT_USER_NOTIFICATION_PREFERENCES;
+    prefs = await preferencesPromise;
   } catch {
     return { dispatched: false, reason: 'dispatch_failed' };
   }
-  if (!preferenceColumn(prefs)) {
+  if (!isPushDataPreferenceEnabled(prefs, preferenceData)) {
     return { dispatched: false, reason: 'suppressed_preference' };
   }
 
@@ -251,7 +285,7 @@ export async function dispatchCloudAgentSessionPush(
         prUrl: session.prUrl ?? undefined,
       };
     },
-    prefs => (category === 'attention' ? prefs.agentAttentionEnabled : prefs.sessionStatusEnabled),
+    { type: 'cloud_agent_session', cliSessionId: parsed.cliSessionId, category },
     deps
   );
 }
@@ -279,17 +313,26 @@ export async function dispatchSessionReadyPush(
     session => {
       const title =
         sanitizeTitle(parsed.title ?? null) ?? sanitizeTitle(session.title) ?? 'Kilo session ready';
+      const i18nKey = SESSION_READY_I18N_KEY;
+      const i18nParams = { sessionTitle: title };
       return {
         presenceContext: presenceContextForPlatform('app'),
         idempotencyKey: `cloud-agent:${parsed.cliSessionId}:session-ready`,
-        title,
-        body: 'Your Kilo session is ready to control from your phone',
-        i18nKey: SESSION_READY_I18N_KEY,
-        i18nParams: { sessionTitle: title },
+        ...pushFallbackCopy({
+          data: {
+            type: 'cloud_agent_session',
+            cliSessionId: parsed.cliSessionId,
+            category: 'status',
+          },
+          i18nKey,
+          i18nParams,
+        }),
+        i18nKey,
+        i18nParams,
         category: 'status',
       };
     },
-    prefs => prefs.sessionStatusEnabled,
+    { type: 'cloud_agent_session', cliSessionId: parsed.cliSessionId, category: 'status' },
     deps
   );
 }

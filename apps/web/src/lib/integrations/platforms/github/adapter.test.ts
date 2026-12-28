@@ -6,6 +6,7 @@ const mockReposGet = jest.fn();
 const mockReposListBranches = jest.fn();
 const mockListReposAccessibleToInstallation = jest.fn();
 const mockListInstallationRequests = jest.fn();
+const mockGetInstallation = jest.fn();
 const mockPaginate = jest.fn();
 const mockInstallationAuth = jest.fn();
 const mockOctokitRequest = jest.fn();
@@ -16,6 +17,7 @@ jest.mock('@octokit/rest', () => ({
     apps: {
       listReposAccessibleToInstallation: mockListReposAccessibleToInstallation,
       listInstallationRequestsForAuthenticatedApp: mockListInstallationRequests,
+      getInstallation: mockGetInstallation,
     },
     repos: {
       get: mockReposGet,
@@ -51,8 +53,11 @@ import {
   fetchGitHubBranches,
   fetchGitHubInstallationRequests,
   fetchGitHubRepositories,
+  fetchGitHubRepositoriesForMaintenance,
+  fetchOpenPullRequestByNumber,
   fetchPullRequestByNumber,
   getCollaboratorPermissionLevel,
+  getInstallationSettingsUrl,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
   isGitHubCredentialRejection,
@@ -68,7 +73,7 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 
 function tokenResponse() {
-  return Response.json({ access_token: 'gho_access-token' });
+  return Response.json({ access_token: 'synthetic-access-token' });
 }
 
 function requestBody(fetchMock: jest.SpiedFunction<typeof fetch>): Record<string, unknown> {
@@ -119,7 +124,7 @@ describe('exchangeGitHubOAuthCode', () => {
 
     await expect(
       exchangeGitHubOAuthCode('auth-code', 'standard', 'the-code-verifier')
-    ).resolves.toEqual({ id: '101', login: 'octocat', accessToken: 'gho_access-token' });
+    ).resolves.toEqual({ id: '101', login: 'octocat', accessToken: 'synthetic-access-token' });
 
     expect(fetchMock).toHaveBeenCalledWith(
       'https://github.com/login/oauth/access_token',
@@ -133,6 +138,27 @@ describe('exchangeGitHubOAuthCode', () => {
       client_id: 'github-client-id',
       client_secret: 'github-client-secret',
       code: 'auth-code',
+      grant_type: 'authorization_code',
+      code_verifier: 'the-code-verifier',
+    });
+  });
+
+  it('includes grant_type and the matching redirect_uri in the token request', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValueOnce(tokenResponse());
+
+    await exchangeGitHubOAuthCode(
+      'auth-code',
+      'standard',
+      'the-code-verifier',
+      'https://kilo.example/api/integrations/github/connection/callback'
+    );
+
+    expect(requestBody(fetchMock)).toEqual({
+      client_id: 'github-client-id',
+      client_secret: 'github-client-secret',
+      code: 'auth-code',
+      grant_type: 'authorization_code',
+      redirect_uri: 'https://kilo.example/api/integrations/github/connection/callback',
       code_verifier: 'the-code-verifier',
     });
   });
@@ -143,15 +169,17 @@ describe('exchangeGitHubOAuthCode', () => {
     await expect(exchangeGitHubOAuthCode('auth-code', 'standard')).resolves.toEqual({
       id: '101',
       login: 'octocat',
-      accessToken: 'gho_access-token',
+      accessToken: 'synthetic-access-token',
     });
 
     const body = requestBody(fetchMock);
     expect(body).not.toHaveProperty('code_verifier');
+    expect(body).not.toHaveProperty('redirect_uri');
     expect(body).toEqual({
       client_id: 'github-client-id',
       client_secret: 'github-client-secret',
       code: 'auth-code',
+      grant_type: 'authorization_code',
     });
   });
 
@@ -201,6 +229,10 @@ describe('exchangeGitHubOAuthCode', () => {
 
     await exchangeGitHubOAuthCode('auth-code', 'standard');
 
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'synthetic-access-token',
+      log: expect.any(Object),
+    });
     expect(mockGetAuthenticated).toHaveBeenCalledWith({
       request: { signal: expect.any(AbortSignal) },
     });
@@ -223,6 +255,30 @@ describe('exchangeGitHubOAuthCode', () => {
     });
     await expect(request).rejects.not.toHaveProperty('cause');
     await expect(request).rejects.not.toHaveProperty('response');
+  });
+});
+
+describe('getInstallationSettingsUrl', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockInstallationAuth.mockResolvedValue({
+      token: 'app-token',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+  });
+
+  it('reads the installation with a silent Octokit client', async () => {
+    mockGetInstallation.mockResolvedValue({
+      data: { account: { login: 'acme', type: 'Organization' } },
+    });
+
+    await expect(getInstallationSettingsUrl('42')).resolves.toBe(
+      'https://github.com/organizations/acme/settings/installations/42'
+    );
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'app-token',
+      log: expect.any(Object),
+    });
   });
 });
 
@@ -496,6 +552,27 @@ describe('fetchPullRequestByNumber', () => {
     });
   });
 
+  it('derives stack size and position from pull_requests metadata', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        stack: {
+          number: 5,
+          position: 1,
+          size: 99,
+          pull_requests: [{ number: 4 }, { number: 7 }, { number: 9 }],
+        },
+      }),
+    });
+
+    const result = await fetchPullRequestByNumber(fetchParams);
+
+    expect(result).toMatchObject({
+      stackNumber: 5,
+      stackPosition: 2,
+      stackSize: 3,
+    });
+  });
+
   it('reports an empty head repo when the head repository is gone (deleted fork)', async () => {
     mockPullsGet.mockResolvedValue({
       data: githubPrPayload({
@@ -628,7 +705,10 @@ describe('fetchPullRequestByNumber', () => {
       signal: controller.signal,
     });
 
-    expect(Octokit).toHaveBeenCalledWith({ request: { signal: controller.signal } });
+    expect(Octokit).toHaveBeenCalledWith({
+      request: { signal: controller.signal },
+      log: expect.any(Object),
+    });
     expect(createAppAuth).toHaveBeenCalledWith(
       expect.objectContaining({ request: mockOctokitRequest })
     );
@@ -689,6 +769,82 @@ describe('fetchPullRequestByNumber', () => {
         pullRequest: fetched!,
       })
     ).toEqual({ verified: false, reason: 'head_repo_mismatch' });
+  });
+});
+
+describe('fetchOpenPullRequestByNumber', () => {
+  const params = {
+    installationId: '12345',
+    owner: 'kilo',
+    repo: 'repo',
+    number: 7,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockInstallationAuth.mockReset().mockResolvedValue({
+      token: 'installation-token',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('maps one open pull request with the admission fields', async () => {
+    mockPullsGet.mockResolvedValue({
+      data: githubPrPayload({
+        user: { id: 9, login: 'person', avatar_url: 'https://example.com/avatar', type: 'User' },
+        labels: [{ name: 'bug' }],
+        head: {
+          sha: 'head-sha',
+          ref: 'feature/z',
+          repo: {
+            full_name: 'kilo/repo',
+            clone_url: 'https://github.com/kilo/repo.git',
+            html_url: 'https://github.com/kilo/repo',
+          },
+        },
+        base: {
+          sha: 'base-sha',
+          ref: 'main',
+          repo: { id: 42, name: 'repo', full_name: 'kilo/repo' },
+        },
+      }),
+    });
+
+    await expect(fetchOpenPullRequestByNumber(params)).resolves.toEqual({
+      number: 7,
+      title: 'Feature Z',
+      body: null,
+      draft: false,
+      htmlUrl: 'https://github.com/kilo/repo/pull/7',
+      createdAt: '2025-12-31T23:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      authorId: 9,
+      authorLogin: 'person',
+      authorAvatarUrl: 'https://example.com/avatar',
+      authorType: 'User',
+      labels: ['bug'],
+      headSha: 'head-sha',
+      headRef: 'feature/z',
+      headRepoFullName: 'kilo/repo',
+      headRepoCloneUrl: 'https://github.com/kilo/repo.git',
+      headRepoHtmlUrl: 'https://github.com/kilo/repo',
+      baseSha: 'base-sha',
+      baseRef: 'main',
+      baseRepoId: 42,
+      baseRepoName: 'repo',
+      baseRepoFullName: 'kilo/repo',
+    });
+    expect(mockPullsGet).toHaveBeenCalledWith({ owner: 'kilo', repo: 'repo', pull_number: 7 });
+  });
+
+  it('returns null for a closed pull request', async () => {
+    mockPullsGet.mockResolvedValue({ data: githubPrPayload({ state: 'closed' }) });
+
+    await expect(fetchOpenPullRequestByNumber(params)).resolves.toBeNull();
   });
 });
 
@@ -931,6 +1087,40 @@ describe('fetchGitHubRepositories', () => {
     expect(thrown).toBe(failure);
     expect(mockListReposAccessibleToInstallation).toHaveBeenCalledTimes(1);
   });
+
+  it('aborts an in-flight maintenance listing when the caller signal aborts', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    mockListReposAccessibleToInstallation.mockImplementationOnce(
+      (params: { request: { signal: AbortSignal } }) => {
+        started.resolve();
+        const { signal } = params.request;
+        const { promise, reject } = Promise.withResolvers<never>();
+        const abort = () => reject(signal.reason ?? new Error('aborted'));
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+        return promise;
+      }
+    );
+
+    const read = fetchGitHubRepositoriesForMaintenance('5001', 'standard', controller.signal);
+    await started.promise;
+    controller.abort(new Error('inventory no longer needed'));
+
+    await expect(read).rejects.toThrow('inventory no longer needed');
+    expect(mockListReposAccessibleToInstallation).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips token minting for an already aborted maintenance listing', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('inventory no longer needed'));
+
+    await expect(
+      fetchGitHubRepositoriesForMaintenance('5001', 'standard', controller.signal)
+    ).rejects.toThrow('inventory no longer needed');
+    expect(mockInstallationAuth).not.toHaveBeenCalled();
+    expect(mockListReposAccessibleToInstallation).not.toHaveBeenCalled();
+  });
 });
 
 describe('fetchGitHubBranches', () => {
@@ -970,6 +1160,48 @@ describe('fetchGitHubBranches', () => {
       page: 2,
       request: { signal: expect.any(AbortSignal) },
     });
+  });
+
+  it('rejects a repository redirect from the egress with a clear moved-or-renamed error', async () => {
+    mockReposGet.mockRejectedValueOnce(
+      Object.assign(new Error('Moved Permanently'), { name: 'HttpError', status: 301 })
+    );
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(
+      'GitHub repository kilo/old-name moved or was renamed. The shared egress does not follow redirects; use the current repository name.'
+    );
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
+  it('rejects a returned repository redirect status with the same clear error', async () => {
+    mockReposGet.mockResolvedValueOnce({ status: 301, data: {} });
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain('moved or was renamed');
+    expect(mockReposListBranches).not.toHaveBeenCalled();
+  });
+
+  it('rejects a repository response without a default branch', async () => {
+    mockReposGet.mockResolvedValueOnce({ data: {} });
+
+    const thrown: unknown = await fetchGitHubBranches('5001', 'kilo/old-name').catch(
+      (error: unknown) => error
+    );
+
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe(
+      'GitHub repository kilo/old-name moved or was renamed. The shared egress does not follow redirects; use the current repository name.'
+    );
+    expect(mockReposListBranches).not.toHaveBeenCalled();
   });
 
   it('rejects a listing whose full pages pass the page cap', async () => {
@@ -1128,6 +1360,10 @@ describe('fetchGitHubInstallationRequests', () => {
 
     const requests = await fetchGitHubInstallationRequests();
 
+    expect(Octokit).toHaveBeenCalledWith({
+      auth: 'app-token',
+      log: expect.any(Object),
+    });
     expect(requests).toHaveLength(101);
     expect(requests[0]).toEqual({
       id: '0',

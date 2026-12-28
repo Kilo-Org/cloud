@@ -120,10 +120,10 @@ describe('client-uploaded measurements under probe activation (real SQLite)', ()
     sqlite
       .prepare(
         `INSERT INTO client_profiles (id, owner_type, owner_id, router, entry_kind, provider, model,
-          variant, engine_identity, repetitions, status, results, accuracy, route_summaries,
-          created_at, updated_at)
+          variant, engine_identity, repetitions, status, results, accuracy, p50_latency_ms,
+          route_summaries, created_at, updated_at)
          VALUES ('current', 'user', 'user-1', 'efficient', 'client', 'ollama', 'qwen3:32b',
-           'low', ?, 3, 'ready', ?, 0.9, ?, '2026-10-10', '2026-10-10')`
+           'low', ?, 3, 'ready', ?, 0.9, 900, ?, '2026-10-10', '2026-10-10')`
       )
       .run(
         ENGINE,

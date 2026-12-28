@@ -1,7 +1,6 @@
-import { readProviderSecret } from '../../secrets';
 import type { KiloClawEnv } from '../../types';
 import type { PersistedState } from '../../schemas/instance-config';
-import { decryptChannelTokens, EncryptionConfigurationError } from '../../utils/encryption';
+import { createKiloClawEnvelopeReader, decryptChannelTokens } from '../../kms-envelope';
 
 export type ChannelConfigPatch = {
   channels: {
@@ -39,23 +38,17 @@ export type ChannelConfigPatch = {
 export async function buildChannelConfigPatch(
   env: Pick<
     KiloClawEnv,
-    | 'AGENT_ENV_VARS_PRIVATE_KEY'
-    | 'TELEGRAM_DM_POLICY'
-    | 'DISCORD_DM_POLICY'
-    | 'STS'
-    | 'PROVIDER_SECRETS_SOURCE'
+    'AGENT_ENV_VARS_PRIVATE_KEY' | 'KMS_GCP' | 'TELEGRAM_DM_POLICY' | 'DISCORD_DM_POLICY'
   >,
+  sandboxId: string,
   channels: PersistedState['channels']
 ): Promise<ChannelConfigPatch | null> {
   if (!channels) return null;
-  const privateKey = await readProviderSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY');
-  if (!privateKey) {
-    throw new EncryptionConfigurationError(
-      'AGENT_ENV_VARS_PRIVATE_KEY is required to build live channel config patch'
-    );
-  }
-
-  const channelEnv = decryptChannelTokens(channels, privateKey);
+  const channelEnv = await decryptChannelTokens(
+    sandboxId,
+    channels,
+    createKiloClawEnvelopeReader(env)
+  );
   const patch: ChannelConfigPatch = {
     channels: {},
     plugins: { entries: {} },

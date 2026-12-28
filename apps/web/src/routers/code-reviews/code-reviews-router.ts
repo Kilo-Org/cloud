@@ -5,14 +5,24 @@
  * Supports both organization and personal user code reviews.
  */
 
+import {
+  isRetriggerableReviewStatus,
+  isTerminalReviewStatus,
+} from '@kilocode/app-shared/code-review';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationMemberProcedure,
   ensureOrganizationAccess,
+  assertSignedOrganizationScope,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
-import { successResult, failureResult } from '@kilocode/web-shared/lib/maybe-result';
+import {
+  successResult,
+  failureResult,
+  type SuccessResult,
+} from '@kilocode/web-shared/lib/maybe-result';
 import * as z from 'zod';
 import {
   listCodeReviews,
@@ -29,6 +39,7 @@ import { getIntegrationById } from '@/lib/integrations/db/platform-integrations'
 import { readCodeReviewContainerCost } from '@/lib/code-reviews/compute-billing';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
   getValidGitLabProjectAccessToken,
   getValidGitLabToken,
@@ -47,20 +58,30 @@ import {
   RetriggerCodeReviewInputSchema,
   type Owner,
 } from '@/lib/code-reviews/core';
-import { DEFAULT_LIST_LIMIT } from '@/lib/code-reviews/core/constants';
+import { DEFAULT_LIST_LIMIT, DEFAULT_LIST_OFFSET } from '@/lib/code-reviews/core/constants';
 import { selectedModelFromReviewSources } from '@/lib/code-reviews/core/model-selection';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
-import type { CloudAgentCodeReview } from '@kilocode/db/schema';
+import type { CloudAgentCodeReview, CloudAgentCodeReviewAttempt } from '@kilocode/db/schema';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
-import { fetchSessionTranscript } from '@/lib/session-transcript';
+import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
+import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
-import { v2SnapshotToLogEntries, v1BlobToLogEntries } from '@/lib/code-reviews/session-log';
+import {
+  v2SnapshotToLogEntries,
+  v1BlobToLogEntries,
+  type SessionLogEntry,
+} from '@/lib/code-reviews/session-log';
+import { applySessionLogCursor } from '@/lib/code-reviews/session-log-cursor';
+import {
+  getCachedSessionTranscript,
+  invalidateSessionTranscriptCache,
+} from '@/lib/code-reviews/session-transcript-cache';
 import { codeReviewAnalyticsRouter } from './code-review-analytics-router';
 import {
   getManualCodeReviewConfigForDetail,
@@ -79,6 +100,54 @@ import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
  * procedure budget.
  */
 const CODE_REVIEWS_UNAVAILABLE_MESSAGE = 'Your code reviews took too long to load. Try again.';
+
+type SessionMessagesPayload = {
+  entries: SessionLogEntry[];
+  nextCursor?: string;
+  incremental?: boolean;
+  fromIndex?: number;
+};
+
+function sessionMessagesResult(
+  entries: SessionLogEntry[],
+  cursor?: string
+): SuccessResult<SessionMessagesPayload> {
+  if (!cursor && entries.length === 0) {
+    return successResult({ entries: [] });
+  }
+  const page = applySessionLogCursor(entries, cursor);
+  return successResult({
+    entries: page.entries,
+    nextCursor: page.nextCursor,
+    ...(cursor === undefined ? {} : { incremental: page.incremental, fromIndex: page.fromIndex }),
+  });
+}
+
+type ReviewStreamInfoPayload = {
+  cloudAgentSessionId: string | null;
+  organizationId: string | undefined;
+  status: string;
+  agentVersion: string;
+};
+
+function buildReviewStreamInfo(
+  review: CloudAgentCodeReview,
+  attempt: CloudAgentCodeReviewAttempt | null
+): ReviewStreamInfoPayload {
+  return {
+    cloudAgentSessionId: attempt ? (attempt.session_id ?? null) : review.session_id,
+    organizationId: review.owned_by_organization_id ?? undefined,
+    status: attempt?.status ?? review.status,
+    agentVersion: review.agent_version ?? 'v1',
+  };
+}
+
+function invalidateCodeReviewTranscriptCache(review: CloudAgentCodeReview): void {
+  invalidateSessionTranscriptCache({
+    reviewId: review.id,
+    sessionIds: [review.session_id, review.cli_session_id],
+  });
+}
 
 /**
  * The answer a person gets when the reviewer configuration refuses a retry.
@@ -141,13 +210,21 @@ async function cancelPRGateCheck(review: CloudAgentCodeReview, actor: GitLabCred
     const accessToken = review.platform_project_id
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'canceled',
-      { targetUrl: detailsUrl, description: 'Kilo Code Review cancelled' },
+      { targetUrl: detailsUrl, description: 'Kilo Code Review cancelled', ref },
       instanceUrl
     );
     logExceptInTest(
@@ -196,6 +273,7 @@ export const codeReviewRouter = createTRPCRouter({
    * Requires organization membership
    */
   listForOrganization: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(ListCodeReviewsInputSchema.omit({ organizationId: true }))
     .query(async ({ input, ctx }) => {
       try {
@@ -210,7 +288,7 @@ export const codeReviewRouter = createTRPCRouter({
         };
 
         const limit = fullInput.limit ?? DEFAULT_LIST_LIMIT;
-        const offset = fullInput.offset ?? 0;
+        const offset = fullInput.offset ?? DEFAULT_LIST_OFFSET;
 
         const [reviews, total] = await withControlPlaneReadBudget({
           clock: ctx,
@@ -275,8 +353,11 @@ export const codeReviewRouter = createTRPCRouter({
    * List code reviews for the current user (personal)
    */
   listForUser: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(ListCodeReviewsForUserInputSchema)
     .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+
       const owner: Owner = {
         type: 'user',
         id: ctx.user.id,
@@ -284,7 +365,7 @@ export const codeReviewRouter = createTRPCRouter({
       };
 
       const limit = input.limit ?? DEFAULT_LIST_LIMIT;
-      const offset = input.offset ?? 0;
+      const offset = input.offset ?? DEFAULT_LIST_OFFSET;
 
       try {
         // Both reads are unbounded lists/counts over one owner, so a slow
@@ -330,172 +411,178 @@ export const codeReviewRouter = createTRPCRouter({
    * Get a specific code review by ID
    * Verifies user ownership
    */
-  get: baseProcedure.input(GetCodeReviewInputSchema).query(async ({ input, ctx }) => {
-    try {
-      const review = await getCodeReviewById(input.reviewId);
+  get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
+    .input(GetCodeReviewInputSchema)
+    .query(async ({ input, ctx }) => {
+      try {
+        const review = await getCodeReviewById(input.reviewId);
 
-      if (!review) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Code review not found',
-        });
-      }
-
-      // Authorization check based on owner type
-      let canSeeRawIds = true;
-      if (review.owned_by_organization_id) {
-        // Organization review: verify user is org member
-        const callerRole = await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
-        canSeeRawIds = callerRole === 'owner' || callerRole === 'admin';
-      } else if (review.owned_by_user_id) {
-        // Personal review: verify user owns it
-        if (review.owned_by_user_id !== ctx.user.id) {
+        if (!review) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this code review',
+            code: 'NOT_FOUND',
+            message: 'Code review not found',
           });
         }
-      } else {
-        // Should not happen, but handle edge case
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Invalid review ownership data',
-        });
-      }
 
-      const cliSessionId = review.cli_session_id;
-      const isTerminal = ['completed', 'failed', 'cancelled', 'interrupted'].includes(
-        review.status
-      );
-      const shouldLoadBillingUsage = isTerminal && cliSessionId !== null;
-      // `council_result` is written only once, at terminal completion (no streaming), so
-      // there's nothing to load while a council review is in flight — skip the query on the
-      // 5s in-flight polls. `getCodeReviewById` omits the heavy JSONB, so the detail screen
-      // (the one consumer) loads it explicitly here, in parallel with attempts/billing.
-      const shouldLoadCouncilResult = review.review_type === 'council' && isTerminal;
-      const attemptsPromise = listCodeReviewAttempts(input.reviewId);
-      const [attempts, billingUsage, council_result, containerCostMusd] = await Promise.all([
-        attemptsPromise,
-        shouldLoadBillingUsage
-          ? getSessionUsageFromBilling(
-              cliSessionId,
-              review.created_at,
-              review.completed_at ?? undefined
-            )
-          : Promise.resolve(null),
-        shouldLoadCouncilResult
-          ? getCodeReviewCouncilResult(input.reviewId)
-          : Promise.resolve(null),
-        attemptsPromise.then(attempts =>
-          readCodeReviewContainerCost(
-            db,
-            review.owned_by_organization_id
-              ? { type: 'org', id: review.owned_by_organization_id }
-              : { type: 'user', id: ctx.user.id },
-            [
-              ...new Set(
-                [review.session_id, ...attempts.map(attempt => attempt.session_id)].filter(
-                  (id): id is string => id !== null
-                )
-              ),
-            ],
-            review.created_at
-          ).catch(error => {
-            captureException(error, {
-              tags: { operation: 'readCodeReviewContainerCost' },
-              extra: { reviewId: input.reviewId },
+        // Authorization check based on owner type
+        let canSeeRawIds = true;
+        if (review.owned_by_organization_id) {
+          // Organization review: verify user is org member
+          const callerRole = await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
+          canSeeRawIds = callerRole === 'owner' || callerRole === 'admin';
+        } else if (review.owned_by_user_id) {
+          // Personal review: verify user owns it
+          assertSignedOrganizationScope(ctx, undefined);
+          if (review.owned_by_user_id !== ctx.user.id) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: 'You do not have access to this code review',
             });
-            return null;
-          })
-        ),
-      ]);
-      const tokenUsage = billingUsage
-        ? {
-            input: billingUsage.tokensIn,
-            output: billingUsage.tokensOut,
-            cached: billingUsage.cachedTokens,
           }
-        : {
-            input: review.total_tokens_in ?? 0,
-            output: review.total_tokens_out ?? 0,
-            cached: 0,
-          };
+        } else {
+          // Should not happen, but handle edge case
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Invalid review ownership data',
+          });
+        }
 
-      let selectedModel = review.model ?? (isTerminal ? (billingUsage?.model ?? null) : null);
-      if (!selectedModel && !isTerminal) {
-        selectedModel = selectedModelFromReviewSources({
-          persistedModel: null,
-          repoFullName: review.repo_full_name,
-          // Detail-read tolerance: a legacy row whose stored manual_config
-          // fails the strict schema must not fail the whole load; read it as
-          // "no manual config" and fall through to the owner agent config.
-          config: getManualCodeReviewConfigForDetail(review)?.agentConfig ?? null,
-        });
-        if (!selectedModel) {
-          const owner = review.owned_by_organization_id
-            ? { type: 'org' as const, id: review.owned_by_organization_id }
-            : review.owned_by_user_id
-              ? { type: 'user' as const, id: review.owned_by_user_id }
-              : null;
-          if (owner) {
-            const agentConfig = await getAgentConfigForOwner(owner, 'code_review', review.platform);
-            selectedModel = selectedModelFromReviewSources({
-              persistedModel: null,
-              repoFullName: review.repo_full_name,
-              config: (agentConfig?.config as CodeReviewAgentConfig | undefined) ?? null,
-            });
+        const cliSessionId = review.cli_session_id;
+        const isTerminal = isTerminalReviewStatus(review.status);
+        const shouldLoadBillingUsage = isTerminal && cliSessionId !== null;
+        // `council_result` is written only once, at terminal completion (no streaming), so
+        // there's nothing to load while a council review is in flight — skip the query on the
+        // 5s in-flight polls. `getCodeReviewById` omits the heavy JSONB, so the detail screen
+        // (the one consumer) loads it explicitly here, in parallel with attempts/billing.
+        const shouldLoadCouncilResult = review.review_type === 'council' && isTerminal;
+        const attemptsPromise = listCodeReviewAttempts(input.reviewId);
+        const [attempts, billingUsage, council_result, containerCostMusd] = await Promise.all([
+          attemptsPromise,
+          shouldLoadBillingUsage
+            ? getSessionUsageFromBilling(
+                cliSessionId,
+                review.created_at,
+                review.completed_at ?? undefined
+              )
+            : Promise.resolve(null),
+          shouldLoadCouncilResult
+            ? getCodeReviewCouncilResult(input.reviewId)
+            : Promise.resolve(null),
+          attemptsPromise.then(attempts =>
+            readCodeReviewContainerCost(
+              db,
+              review.owned_by_organization_id
+                ? { type: 'org', id: review.owned_by_organization_id }
+                : { type: 'user', id: ctx.user.id },
+              [
+                ...new Set(
+                  [review.session_id, ...attempts.map(attempt => attempt.session_id)].filter(
+                    (id): id is string => id !== null
+                  )
+                ),
+              ],
+              review.created_at
+            ).catch(error => {
+              captureException(error, {
+                tags: { operation: 'readCodeReviewContainerCost' },
+                extra: { reviewId: input.reviewId },
+              });
+              return null;
+            })
+          ),
+        ]);
+        const tokenUsage = billingUsage
+          ? {
+              input: billingUsage.tokensIn,
+              output: billingUsage.tokensOut,
+              cached: billingUsage.cachedTokens,
+            }
+          : {
+              input: review.total_tokens_in ?? 0,
+              output: review.total_tokens_out ?? 0,
+              cached: 0,
+            };
+
+        let selectedModel = review.model ?? (isTerminal ? (billingUsage?.model ?? null) : null);
+        if (!selectedModel && !isTerminal) {
+          selectedModel = selectedModelFromReviewSources({
+            persistedModel: null,
+            repoFullName: review.repo_full_name,
+            // Detail-read tolerance: a legacy row whose stored manual_config
+            // fails the strict schema must not fail the whole load; read it as
+            // "no manual config" and fall through to the owner agent config.
+            config: getManualCodeReviewConfigForDetail(review)?.agentConfig ?? null,
+          });
+          if (!selectedModel) {
+            const owner = review.owned_by_organization_id
+              ? { type: 'org' as const, id: review.owned_by_organization_id }
+              : review.owned_by_user_id
+                ? { type: 'user' as const, id: review.owned_by_user_id }
+                : null;
+            if (owner) {
+              const agentConfig = await getAgentConfigForOwner(
+                owner,
+                'code_review',
+                review.platform
+              );
+              selectedModel = selectedModelFromReviewSources({
+                persistedModel: null,
+                repoFullName: review.repo_full_name,
+                config: (agentConfig?.config as CodeReviewAgentConfig | undefined) ?? null,
+              });
+            }
           }
         }
-      }
 
-      // Role-gated DTO: raw ledger/transaction identifiers are admin+ only,
-      // matching listForOrganization. Non-owner/non-admin org members get nulls.
-      const visibleReview = canSeeRawIds
-        ? review
-        : {
-            ...review,
-            session_id: null,
-            cli_session_id: null,
-            dispatch_reservation_id: null,
-            check_run_id: null,
-          };
-      const visibleAttempts = canSeeRawIds
-        ? attempts
-        : attempts.map(attempt => ({
-            ...attempt,
-            session_id: null,
-            cli_session_id: null,
-            execution_id: null,
-          }));
+        // Role-gated DTO: raw ledger/transaction identifiers are admin+ only,
+        // matching listForOrganization. Non-owner/non-admin org members get nulls.
+        const visibleReview = canSeeRawIds
+          ? review
+          : {
+              ...review,
+              session_id: null,
+              cli_session_id: null,
+              dispatch_reservation_id: null,
+              check_run_id: null,
+            };
+        const visibleAttempts = canSeeRawIds
+          ? attempts
+          : attempts.map(attempt => ({
+              ...attempt,
+              session_id: null,
+              cli_session_id: null,
+              execution_id: null,
+            }));
 
-      return successResult({
-        review: {
-          ...visibleReview,
-          rawIdsRedacted: !canSeeRawIds,
-          council_result,
-          model: selectedModel ?? review.model,
-        },
-        attempts: visibleAttempts,
-        tokenUsage,
-        sessionCostMusd: billingUsage?.totalCostMusd ?? null,
-        containerCostMusd,
-      });
-    } catch (error) {
-      if (error instanceof TRPCError) {
-        throw error;
+        return successResult({
+          review: {
+            ...visibleReview,
+            rawIdsRedacted: !canSeeRawIds,
+            council_result,
+            model: selectedModel ?? review.model,
+          },
+          attempts: visibleAttempts,
+          tokenUsage,
+          sessionCostMusd: billingUsage?.totalCostMusd ?? null,
+          containerCostMusd,
+        });
+      } catch (error) {
+        if (error instanceof TRPCError) {
+          throw error;
+        }
+        // A non-TRPC failure here resolves to the client as a generic, retryable
+        // `success: false`. Without this line the real cause is invisible in
+        // production: the resolved failure never reaches Sentry and the request
+        // logs show only a 200/207. reviewId identifies the row; the line
+        // carries no user data.
+        logExceptInTest('[codeReviews.get] Failed to load review', {
+          reviewId: input.reviewId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return failureResult(error instanceof Error ? error.message : 'Failed to get code review');
       }
-      // A non-TRPC failure here resolves to the client as a generic, retryable
-      // `success: false`. Without this line the real cause is invisible in
-      // production: the resolved failure never reaches Sentry and the request
-      // logs show only a 200/207. reviewId identifies the row; the line
-      // carries no user data.
-      logExceptInTest('[codeReviews.get] Failed to load review', {
-        reviewId: input.reviewId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return failureResult(error instanceof Error ? error.message : 'Failed to get code review');
-    }
-  }),
+    }),
 
   /**
    * Cancel a code review
@@ -519,6 +606,7 @@ export const codeReviewRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
       } else if (review.owned_by_user_id) {
         // Personal review: verify user owns it
+        assertSignedOrganizationScope(ctx, undefined);
         if (review.owned_by_user_id !== ctx.user.id) {
           throw new TRPCError({
             code: 'FORBIDDEN',
@@ -540,8 +628,8 @@ export const codeReviewRouter = createTRPCRouter({
           : {}),
       };
 
-      // Don't allow cancelling already completed/failed/cancelled/interrupted reviews
-      if (['completed', 'failed', 'cancelled', 'interrupted'].includes(review.status)) {
+      // Don't allow cancelling already terminal reviews
+      if (isTerminalReviewStatus(review.status)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: `Cannot cancel a review that is already ${review.status}`,
@@ -556,7 +644,8 @@ export const codeReviewRouter = createTRPCRouter({
           const cancelResult = await codeReviewWorkerClient.cancelReview(
             input.reviewId,
             'Cancelled by user',
-            latestAttempt?.id
+            latestAttempt?.id,
+            'user_cancelled'
           );
           if (!cancelResult.success && review.status === 'queued' && !review.session_id) {
             logExceptInTest(
@@ -569,12 +658,14 @@ export const codeReviewRouter = createTRPCRouter({
             if (!(await cancelReviewLocally(review, credentialActor))) {
               return failureResult('Code review is no longer running');
             }
+            invalidateCodeReviewTranscriptCache(review);
             return successResult({ message: 'Code review cancelled successfully' });
           }
           if (!cancelResult.success) {
             return failureResult('Worker could not cancel code review');
           }
           // Worker updates DB status and interrupts cloud agent session when cancellation succeeds.
+          invalidateCodeReviewTranscriptCache(review);
           return successResult({ message: 'Code review cancelled successfully' });
         } catch (workerError) {
           if (review.status === 'queued' && !review.session_id) {
@@ -582,6 +673,7 @@ export const codeReviewRouter = createTRPCRouter({
             if (!(await cancelReviewLocally(review, credentialActor))) {
               return failureResult('Code review is no longer running');
             }
+            invalidateCodeReviewTranscriptCache(review);
             return successResult({ message: 'Code review cancelled (worker unreachable)' });
           }
           console.error('Worker cancel failed:', workerError);
@@ -594,6 +686,7 @@ export const codeReviewRouter = createTRPCRouter({
         return failureResult('Code review is no longer running');
       }
 
+      invalidateCodeReviewTranscriptCache(review);
       return successResult({ message: 'Code review cancelled successfully' });
     } catch (error) {
       if (error instanceof TRPCError) {
@@ -608,6 +701,7 @@ export const codeReviewRouter = createTRPCRouter({
    * Resets status to 'pending' and dispatches for processing
    */
   retrigger: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(RetriggerCodeReviewInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -626,6 +720,7 @@ export const codeReviewRouter = createTRPCRouter({
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
           // Personal review: verify user owns it
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -641,8 +736,7 @@ export const codeReviewRouter = createTRPCRouter({
         }
 
         // Allow retriggering failed, cancelled, and interrupted reviews
-        const retriggableStatuses = ['failed', 'cancelled', 'interrupted'];
-        if (!retriggableStatuses.includes(review.status)) {
+        if (!isRetriggerableReviewStatus(review.status)) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
             message: `Cannot retrigger a review that is ${review.status}. Only failed, cancelled, or interrupted reviews can be retriggered.`,
@@ -680,10 +774,27 @@ export const codeReviewRouter = createTRPCRouter({
           });
         }
 
+        if (retry.outcome === 'active_review') {
+          // A manual refusal resolves as a conflict, which production tRPC does
+          // not log. Emit a stable event so the refusal is countable in Axiom;
+          // it carries no review, user or organization identifiers.
+          logExceptInTest(
+            JSON.stringify({
+              event: 'code_review.retrigger_active_review',
+              platform: review.platform,
+            })
+          );
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'A code review is already in progress for this pull request.',
+          });
+        }
+
         if (retry.outcome === 'still_failed') {
           return failureResult(retry.errorMessage ?? 'The code review retry did not start');
         }
 
+        invalidateCodeReviewTranscriptCache(review);
         return successResult({ message: 'Code review retriggered successfully' });
       } catch (error) {
         if (error instanceof TRPCError) {
@@ -705,6 +816,7 @@ export const codeReviewRouter = createTRPCRouter({
    * - For personal reviews: user must be the owner
    */
   getReviewStreamInfo: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       z.object({
         reviewId: z.string().uuid(),
@@ -726,6 +838,7 @@ export const codeReviewRouter = createTRPCRouter({
         if (review.owned_by_organization_id) {
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -749,12 +862,7 @@ export const codeReviewRouter = createTRPCRouter({
           });
         }
 
-        return successResult({
-          cloudAgentSessionId: input.attemptId ? (attempt?.session_id ?? null) : review.session_id,
-          organizationId: review.owned_by_organization_id ?? undefined,
-          status: attempt?.status ?? review.status,
-          agentVersion: review.agent_version ?? 'v1',
-        });
+        return successResult(buildReviewStreamInfo(review, attempt));
       } catch (error) {
         if (error instanceof TRPCError) {
           throw error;
@@ -766,13 +874,17 @@ export const codeReviewRouter = createTRPCRouter({
     }),
 
   getSessionMessages: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(
       z.object({
         reviewId: z.string().uuid(),
         attemptId: z.string().uuid().optional(),
+        cursor: z.string().max(128).optional(),
+        includeStreamInfo: z.boolean().optional(),
       })
     )
     .query(async ({ input, ctx }) => {
+      let streamInfo: ReviewStreamInfoPayload | undefined;
       try {
         const review = await getCodeReviewById(input.reviewId);
 
@@ -787,6 +899,7 @@ export const codeReviewRouter = createTRPCRouter({
         if (review.owned_by_organization_id) {
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -810,82 +923,159 @@ export const codeReviewRouter = createTRPCRouter({
           });
         }
 
+        const currentStreamInfo = buildReviewStreamInfo(review, attempt);
+        streamInfo = currentStreamInfo;
+        const withStreamInfo = <T extends { success: boolean }>(result: T) =>
+          input.includeStreamInfo ? { ...result, streamInfo: currentStreamInfo } : result;
+
         const source = attempt ?? review;
         const cliSessionId = source.cli_session_id;
         const cloudAgentSessionId = source.session_id;
         if (!cliSessionId && !cloudAgentSessionId) {
-          return successResult({ entries: [] });
+          return withStreamInfo(successResult({ entries: [] }));
         }
 
-        if (cliSessionId ? isNewSession(cliSessionId) : review.agent_version === 'v2') {
-          const [session, duplicateSession] = await db
-            .select({
-              sessionId: cli_sessions_v2.session_id,
-              userId: cli_sessions_v2.kilo_user_id,
-              organizationId: cli_sessions_v2.organization_id,
-              version: cli_sessions_v2.version,
-            })
-            .from(cli_sessions_v2)
-            .where(
-              and(
-                cloudAgentSessionId
-                  ? eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId)
-                  : undefined,
-                cliSessionId ? eq(cli_sessions_v2.session_id, cliSessionId) : undefined,
-                review.owned_by_organization_id
-                  ? eq(cli_sessions_v2.organization_id, review.owned_by_organization_id)
-                  : and(
-                      eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
-                      isNull(cli_sessions_v2.organization_id)
-                    )
-              )
-            )
-            .limit(2);
+        const transcriptStatus = attempt?.status ?? review.status;
+        const includeFullAssistantText = isLocalKiloCodeReview(review);
+        const isV2Transcript = cliSessionId
+          ? isNewSession(cliSessionId)
+          : review.agent_version === 'v2';
+        const sessionIdentity = cloudAgentSessionId ?? cliSessionId;
+        if (!sessionIdentity) {
+          return withStreamInfo(successResult({ entries: [] }));
+        }
 
-          if (!session || duplicateSession) {
-            return successResult({ entries: [] });
+        const ownerScope = review.owned_by_organization_id
+          ? `organization:${review.owned_by_organization_id}`
+          : `personal:${ctx.user.id}`;
+        const entries = await getCachedSessionTranscript(
+          {
+            reviewId: review.id,
+            ownerScope,
+            sessionId: sessionIdentity,
+            status: transcriptStatus,
+            variant: `${isV2Transcript ? 'v2' : 'v1'}:${
+              includeFullAssistantText ? 'full' : 'summary'
+            }`,
+          },
+          async () => {
+            if (isV2Transcript) {
+              const [session, duplicateSession] = await db
+                .select({
+                  sessionId: cli_sessions_v2.session_id,
+                  userId: cli_sessions_v2.kilo_user_id,
+                  organizationId: cli_sessions_v2.organization_id,
+                  version: cli_sessions_v2.version,
+                  cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+                })
+                .from(cli_sessions_v2)
+                .where(
+                  and(
+                    cloudAgentSessionId
+                      ? eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId)
+                      : undefined,
+                    cliSessionId ? eq(cli_sessions_v2.session_id, cliSessionId) : undefined,
+                    review.owned_by_organization_id
+                      ? eq(cli_sessions_v2.organization_id, review.owned_by_organization_id)
+                      : and(
+                          eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
+                          isNull(cli_sessions_v2.organization_id)
+                        )
+                  )
+                )
+                .limit(2);
+
+              if (!session || duplicateSession) {
+                return [];
+              }
+
+              const read = await readSessionTranscriptForDisplay(session);
+              if (
+                read.messages.length === 0 &&
+                read.incompleteMessageCount === 0 &&
+                read.failures.length > 0
+              ) {
+                logExceptInTest(
+                  JSON.stringify({
+                    event: 'code_review_session_log_read',
+                    outcome: 'failed',
+                    sources: read.failures.map(failure => failure.source),
+                  })
+                );
+                throw new Error(
+                  `Failed to load the session transcript: ${describeTranscriptFailure(
+                    read.failures[0]?.error
+                  )}`
+                );
+              }
+              if (
+                read.messages.length === 0 &&
+                read.incompleteMessageCount > 0 &&
+                read.failures.length > 0
+              ) {
+                logExceptInTest(
+                  JSON.stringify({
+                    event: 'code_review_session_log_read',
+                    outcome: 'incomplete',
+                    failedSources: read.failures.map(failure => failure.source),
+                  })
+                );
+              }
+              if (read.source === 'cloud-agent' || read.source === 'ingest-history') {
+                logExceptInTest(
+                  JSON.stringify({
+                    event: 'code_review_session_log_read',
+                    outcome: 'fallback',
+                    source: read.source,
+                    ...(read.failures.length > 0
+                      ? { failedSources: read.failures.map(failure => failure.source) }
+                      : {}),
+                  })
+                );
+              }
+
+              return v2SnapshotToLogEntries(
+                {
+                  messages: read.messages,
+                  incompleteMessageCount: read.incompleteMessageCount,
+                },
+                { includeFullAssistantText }
+              );
+            }
+
+            if (!cliSessionId) {
+              return [];
+            }
+
+            // V1 sessions (UUID): fetch from R2 blob storage
+            const [session] = await db
+              .select({ ui_messages_blob_url: cliSessions.ui_messages_blob_url })
+              .from(cliSessions)
+              .where(eq(cliSessions.session_id, cliSessionId))
+              .limit(1);
+
+            if (!session?.ui_messages_blob_url) {
+              return [];
+            }
+
+            const blobContent = await getBlobContent(session.ui_messages_blob_url);
+            return v1BlobToLogEntries(blobContent, { includeFullAssistantText });
+          },
+          {
+            // Never retain failed reads (they reject) or empty terminal reads so
+            // a late ingest can still be observed on the next request.
+            shouldCache: loaded => loaded.length > 0 || !isTerminalReviewStatus(transcriptStatus),
           }
-
-          const snapshot = await fetchSessionTranscript(session);
-          if (!snapshot) {
-            return successResult({ entries: [] });
-          }
-
-          return successResult({
-            entries: v2SnapshotToLogEntries(snapshot, {
-              includeFullAssistantText: isLocalKiloCodeReview(review),
-            }),
-          });
-        }
-
-        if (!cliSessionId) {
-          return successResult({ entries: [] });
-        }
-
-        // V1 sessions (UUID): fetch from R2 blob storage
-        const [session] = await db
-          .select({ ui_messages_blob_url: cliSessions.ui_messages_blob_url })
-          .from(cliSessions)
-          .where(eq(cliSessions.session_id, cliSessionId))
-          .limit(1);
-
-        if (!session?.ui_messages_blob_url) {
-          return successResult({ entries: [] });
-        }
-
-        const blobContent = await getBlobContent(session.ui_messages_blob_url);
-        return successResult({
-          entries: v1BlobToLogEntries(blobContent, {
-            includeFullAssistantText: isLocalKiloCodeReview(review),
-          }),
-        });
+        );
+        return withStreamInfo(sessionMessagesResult(entries, input.cursor));
       } catch (error) {
         if (error instanceof TRPCError) {
           throw error;
         }
-        return failureResult(
+        const failure = failureResult(
           error instanceof Error ? error.message : 'Failed to get session messages'
         );
+        return streamInfo && input.includeStreamInfo ? { ...failure, streamInfo } : failure;
       }
     }),
 });

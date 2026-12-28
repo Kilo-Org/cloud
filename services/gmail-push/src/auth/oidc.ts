@@ -14,10 +14,9 @@ function getJwks() {
 
 export type OidcResult = { valid: true; email: string } | { valid: false; error: string };
 
-export async function validateOidcToken(
+export async function verifyOidcToken(
   authHeader: string | null | undefined,
-  expectedAudience: string,
-  allowedEmail: string
+  expectedAudience: string
 ): Promise<OidcResult> {
   if (!authHeader) {
     return { valid: false, error: 'Missing authorization header' };
@@ -36,6 +35,7 @@ export async function validateOidcToken(
     const { payload } = await jwtVerify(token, getJwks(), {
       issuer: GOOGLE_ISSUER,
       audience: expectedAudience,
+      algorithms: ['RS256'],
     });
 
     const email = payload.email as string | undefined;
@@ -44,9 +44,6 @@ export async function validateOidcToken(
     }
     if (!payload.email_verified) {
       return { valid: false, error: 'Email not verified' };
-    }
-    if (email !== allowedEmail) {
-      return { valid: false, error: 'Unexpected email' };
     }
 
     return { valid: true, email };

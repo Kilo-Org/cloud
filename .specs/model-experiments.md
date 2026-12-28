@@ -2,7 +2,7 @@
 
 ## Role of This Document
 
-This spec defines the business rules and invariants for model experiments. It is the source of truth for what future implementation, refactor, admin, reporting, and retention changes must preserve. It deliberately avoids prescribing internal handler names or UI layout details except where those choices enforce a business rule.
+Historical requirements for the retired model experiment system. [Migration 0262](../packages/db/src/migrations/0262_drop_model_experiment_tables.sql) removed its tables. Preserve these constraints if reintroducing experiments; do not infer current gateway behavior from them.
 
 ## Scope
 

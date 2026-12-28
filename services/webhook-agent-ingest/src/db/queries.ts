@@ -5,6 +5,19 @@ import {
   organizations,
   organization_memberships,
 } from '@kilocode/db/schema';
+import {
+  BOT_EMAIL_DOMAIN,
+  WEBHOOK_BOT_TYPE,
+  productBotDisplayName,
+  productBotUserEmail,
+  productBotUserId,
+} from '@kilocode/uts-contracts';
+import { provisionBotUserForOrg } from '@kilocode/worker-utils/account-access';
+import {
+  hasOrganizationAccess,
+  liveOrganizationCondition,
+  organizationMembershipJoinCondition,
+} from '@kilocode/worker-utils/organization-membership';
 import { eq, and, isNull } from 'drizzle-orm';
 
 export { getWorkerDb, type WorkerDb };
@@ -21,35 +34,12 @@ export type BotUserForToken = {
   blocked_reason: string | null;
 };
 
-// Bot user constants — must match kilocode-backend's src/lib/bot-users/types.ts
-const WEBHOOK_BOT_ID_PREFIX = 'bot-webhook';
-const WEBHOOK_BOT_EMAIL_SUFFIX = 'webhook-bot';
-const WEBHOOK_BOT_DISPLAY_NAME = 'Webhook Bot';
-const BOT_AVATAR_PLACEHOLDER =
-  'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==';
-
 export function generateBotUserId(organizationId: string): string {
-  return `${WEBHOOK_BOT_ID_PREFIX}-${organizationId}`;
+  return productBotUserId(organizationId, WEBHOOK_BOT_TYPE);
 }
 
 export function generateBotUserEmail(organizationId: string): string {
-  return `${WEBHOOK_BOT_EMAIL_SUFFIX}-${organizationId}@kilocode.internal`;
-}
-
-function generateApiTokenPepper(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes)
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function generateBotStripeCustomerId(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return `bot_stripe_${Array.from(bytes)
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('')}`;
+  return productBotUserEmail(organizationId, WEBHOOK_BOT_TYPE);
 }
 
 /**
@@ -102,109 +92,91 @@ export async function organizationExists(db: WorkerDb, orgId: string): Promise<b
   const rows = await db
     .select({ id: organizations.id })
     .from(organizations)
-    .where(and(eq(organizations.id, orgId), isNull(organizations.deleted_at)))
+    .where(and(eq(organizations.id, orgId), liveOrganizationCondition(organizations)))
     .limit(1);
 
   return rows.length > 0;
 }
 
-export async function isDirectOrgMember(
+export type CreatorExecutionAuthorization = {
+  user: UserForToken | null;
+  isDirectMember: boolean;
+};
+
+/**
+ * Resolve organization existence, the creator user's state, and direct organization membership
+ * in a single query so creator-execution token minting performs one Postgres round trip.
+ * Returns null when the active organization does not exist.
+ */
+export async function findCreatorExecutionAuthorization(
   db: WorkerDb,
   orgId: string,
   userId: string
-): Promise<boolean> {
+): Promise<CreatorExecutionAuthorization | null> {
   const rows = await db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, orgId),
-        eq(organization_memberships.kilo_user_id, userId)
-      )
+    .select({
+      userId: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      membershipId: organization_memberships.id,
+    })
+    .from(organizations)
+    .leftJoin(kilocode_users, eq(kilocode_users.id, userId))
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        organizationIdColumn: organizations.id,
+        kiloUserId: userId,
+      })
     )
+    .where(and(eq(organizations.id, orgId), liveOrganizationCondition(organizations)))
     .limit(1);
-  return rows.length > 0;
+
+  const row = rows[0];
+  if (!row) return null;
+
+  return {
+    user: row.userId
+      ? {
+          id: row.userId,
+          blocked_at: row.blocked_at,
+          blocked_reason: row.blocked_reason,
+          api_token_pepper: row.api_token_pepper,
+        }
+      : null,
+    isDirectMember: row.membershipId != null,
+  };
+}
+
+export function isDirectOrgMember(db: WorkerDb, orgId: string, userId: string): Promise<boolean> {
+  return hasOrganizationAccess(db, { organizationId: orgId, kiloUserId: userId });
 }
 
 export async function ensureBotUserForOrg(db: WorkerDb, orgId: string): Promise<BotUserForToken> {
   const botId = generateBotUserId(orgId);
   const botEmail = generateBotUserEmail(orgId);
 
-  const existingRows = await db
-    .select({
-      id: kilocode_users.id,
-      api_token_pepper: kilocode_users.api_token_pepper,
-      blocked_at: kilocode_users.blocked_at,
-      blocked_reason: kilocode_users.blocked_reason,
-    })
-    .from(kilocode_users)
-    .where(and(eq(kilocode_users.id, botId), eq(kilocode_users.is_bot, true)))
-    .limit(1);
+  const { user } = await provisionBotUserForOrg(db, {
+    organizationId: orgId,
+    identity: {
+      id: botId,
+      email: botEmail,
+      displayName: productBotDisplayName(WEBHOOK_BOT_TYPE),
+      emailDomain: BOT_EMAIL_DOMAIN,
+    },
+    blockedMessage: () => 'Webhook bot user is blocked',
+    backfillNullPepper: true,
+  });
 
-  if (existingRows.length > 0) {
-    const existing = existingRows[0];
-
-    await ensureBotIsOrgMember(db, existing.id, orgId);
-
-    if (existing.api_token_pepper) {
-      return {
-        id: existing.id,
-        api_token_pepper: existing.api_token_pepper,
-        blocked_at: existing.blocked_at,
-        blocked_reason: existing.blocked_reason,
-      };
-    }
-
-    const newPepper = generateApiTokenPepper();
-    await db
-      .update(kilocode_users)
-      .set({ api_token_pepper: newPepper })
-      .where(eq(kilocode_users.id, existing.id));
-
-    return {
-      id: existing.id,
-      api_token_pepper: newPepper,
-      blocked_at: existing.blocked_at,
-      blocked_reason: existing.blocked_reason,
-    };
+  if (user.api_token_pepper == null || user.api_token_pepper.trim().length === 0) {
+    throw new Error(`Webhook bot user ${user.id} has no API token pepper`);
   }
 
-  const apiTokenPepper = generateApiTokenPepper();
-  const stripeCustomerId = generateBotStripeCustomerId();
-
-  await db.insert(kilocode_users).values({
-    id: botId,
-    google_user_email: botEmail,
-    google_user_name: WEBHOOK_BOT_DISPLAY_NAME,
-    google_user_image_url: BOT_AVATAR_PLACEHOLDER,
-    stripe_customer_id: stripeCustomerId,
-    is_bot: true,
-    api_token_pepper: apiTokenPepper,
-  });
-
-  await ensureBotIsOrgMember(db, botId, orgId);
-
-  return { id: botId, api_token_pepper: apiTokenPepper, blocked_at: null, blocked_reason: null };
-}
-
-async function ensureBotIsOrgMember(db: WorkerDb, botUserId: string, orgId: string) {
-  const existingRows = await db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .where(
-      and(
-        eq(organization_memberships.organization_id, orgId),
-        eq(organization_memberships.kilo_user_id, botUserId)
-      )
-    )
-    .limit(1);
-
-  if (existingRows.length > 0) return;
-
-  await db.insert(organization_memberships).values({
-    id: crypto.randomUUID(),
-    organization_id: orgId,
-    kilo_user_id: botUserId,
-    role: 'member',
-  });
+  return {
+    id: user.id,
+    api_token_pepper: user.api_token_pepper,
+    blocked_at: user.blocked_at,
+    blocked_reason: user.blocked_reason,
+  };
 }

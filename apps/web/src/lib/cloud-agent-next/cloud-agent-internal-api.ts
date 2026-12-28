@@ -6,19 +6,22 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
-  STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
-  STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
-  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
-  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
 } from '@kilocode/sts-contracts';
 import { cloudAgentInternalAuth } from './sender-auth';
-import { fetchWithinBudget, readJsonWithinBudget, untilAborted } from '@/lib/bounded-service-fetch';
+import {
+  ServiceFetchTimeoutError,
+  fetchWithinBudget,
+  readJsonWithinBudget,
+  untilAborted,
+} from '@/lib/bounded-service-fetch';
 import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import * as z from 'zod';
 
-const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
+function cloudAgentNextApiUrl(): string {
+  return getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
+}
 
 /**
  * Close live Cloud Agent stream sockets for a removed organization member.
@@ -29,13 +32,10 @@ export async function closeCloudAgentOrgStreams(
   userId: string,
   organizationId: string
 ): Promise<void> {
-  const response = await fetch(`${CLOUD_AGENT_NEXT_API_URL}/internal/streams/close`, {
+  const apiUrl = cloudAgentNextApiUrl();
+  const response = await fetch(`${apiUrl}/internal/streams/close`, {
     method: 'POST',
-    ...(await cloudAgentInternalAuth(
-      CLOUD_AGENT_NEXT_API_URL,
-      STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
-      true
-    )),
+    ...(await cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE, true)),
     body: JSON.stringify({ userId, organizationId }),
     signal: AbortSignal.timeout(30_000),
   });
@@ -53,14 +53,43 @@ export async function closeCloudAgentOrgStreams(
 // The fetch and the body read share this budget.
 const WIDGET_APPROVAL_KEY_BUDGET_MS = 1_500;
 
+function throwIfWidgetBudgetExhausted(deadline: AbortSignal, readDeadlineAt: number): void {
+  deadline.throwIfAborted();
+  if (readDeadlineAt - Date.now() <= 0) {
+    throw new ServiceFetchTimeoutError(0, WIDGET_APPROVAL_KEY_BUDGET_MS, 'fetch_headers');
+  }
+}
+
+async function remainingWidgetBodyBudget(
+  response: Response,
+  deadline: AbortSignal,
+  readDeadlineAt: number
+): Promise<number> {
+  const remainingBudgetMs = readDeadlineAt - Date.now();
+  if (!deadline.aborted && remainingBudgetMs > 0) return remainingBudgetMs;
+  await response.body?.cancel().catch(() => undefined);
+  deadline.throwIfAborted();
+  throw new ServiceFetchTimeoutError(0, WIDGET_APPROVAL_KEY_BUDGET_MS, 'response_body');
+}
+
+/** The most sessions one batched approval-key request may name. */
+export const WIDGET_APPROVAL_KEY_BATCH_LIMIT = 100;
+
 const widgetApprovalKeyResponseSchema = z.object({
   approvalKey: approvalKeySchema,
   // Absent when an older Worker answers; the session card then shows no command.
   command: z.string().max(60).nullable().optional(),
 });
 
+const widgetApprovalKeysResponseSchema = z.object({
+  approvals: z.array(widgetApprovalKeyResponseSchema),
+});
+
 /** The approval binding and the pending request's command, both null when none waits. */
 export type CloudAgentWidgetApproval = { approvalKey: string | null; command: string | null };
+
+/** One owned session whose pending permission identity is requested. */
+export type CloudAgentWidgetApprovalTarget = { kiloSessionId: string; cloudAgentSessionId: string };
 
 /**
  * The binding of the oldest pending permission on one owned control-plane
@@ -85,25 +114,19 @@ export async function readCloudAgentWidgetApprovalKey(
   const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
   // Acquiring the service credential spends the same budget as the request.
   deadline.throwIfAborted();
+  const apiUrl = cloudAgentNextApiUrl();
   const auth = await untilAborted(
-    cloudAgentInternalAuth(
-      CLOUD_AGENT_NEXT_API_URL,
-      STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
-      true
-    ),
+    cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
     deadline
   );
-  deadline.throwIfAborted();
-  const response = await fetchWithinBudget(
-    `${CLOUD_AGENT_NEXT_API_URL}/internal/widgets/approval-key`,
-    {
-      method: 'POST',
-      ...auth,
-      body: JSON.stringify(input),
-      cache: 'no-store',
-      signal: deadline,
-    }
-  );
+  throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
+  const response = await fetchWithinBudget(`${apiUrl}/internal/widgets/approval-key`, {
+    method: 'POST',
+    ...auth,
+    body: JSON.stringify(input),
+    cache: 'no-store',
+    signal: deadline,
+  });
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     throw new Error(`Cloud Agent widget approval key failed: ${response.status}`);
@@ -111,7 +134,7 @@ export async function readCloudAgentWidgetApprovalKey(
   const parsed = widgetApprovalKeyResponseSchema.parse(
     await readJsonWithinBudget(
       response,
-      readDeadlineAt - Date.now(),
+      await remainingWidgetBodyBudget(response, deadline, readDeadlineAt),
       WIDGET_APPROVAL_KEY_BUDGET_MS,
       signal
     )
@@ -119,183 +142,68 @@ export async function readCloudAgentWidgetApprovalKey(
   return { approvalKey: parsed.approvalKey, command: parsed.command ?? null };
 }
 
-export type VercelSnapshotBuildStartInput = (
-  | { organizationId: string; userId?: never }
-  | { userId: string; organizationId?: never }
-) & {
-  credentialId: string;
-  buildGeneration: string;
-};
-
 /**
- * Start a BYOC Vercel snapshot build through the authenticated Cloud Agent
- * internal API. This is intentionally not part of the browser-facing tRPC
- * client.
+ * The batched form of {@link readCloudAgentWidgetApprovalKey}: resolve the
+ * approval identities of every owned control-plane session named in one call,
+ * preserving input order. An empty input returns immediately without acquiring
+ * a credential; inputs above the Worker's batch limit are sent as sequential
+ * chunks under the same widget budget. The Worker re-checks user, organization
+ * scope and each Kilo/cloud session pairing per entry; the keys grant no
+ * authority.
  */
-export async function startVercelSnapshotBuild(
-  input: VercelSnapshotBuildStartInput
-): Promise<void> {
-  let response: Response;
-  try {
-    response = await fetch(
-      `${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-snapshot-build/start`,
-      {
-        method: 'POST',
-        ...(await cloudAgentInternalAuth(
-          CLOUD_AGENT_NEXT_API_URL,
-          STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
-          true
-        )),
-        body: JSON.stringify(input),
-        signal: AbortSignal.timeout(30_000),
-      }
-    );
-  } catch {
-    throw new Error('Cloud Agent snapshot build request failed');
-  }
+export async function readCloudAgentWidgetApprovalKeys(
+  input: {
+    userId: string;
+    organizationId: string | null;
+    sessions: readonly CloudAgentWidgetApprovalTarget[];
+  },
+  signal?: AbortSignal
+): Promise<CloudAgentWidgetApproval[]> {
+  if (input.sessions.length === 0) return [];
+  const budget = AbortSignal.timeout(WIDGET_APPROVAL_KEY_BUDGET_MS);
+  const readDeadlineAt = Date.now() + WIDGET_APPROVAL_KEY_BUDGET_MS;
+  const deadline = signal ? AbortSignal.any([budget, signal]) : budget;
+  deadline.throwIfAborted();
+  const apiUrl = cloudAgentNextApiUrl();
+  const auth = await untilAborted(
+    cloudAgentInternalAuth(apiUrl, STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ, true),
+    deadline
+  );
+  throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
 
-  if (!response.ok) {
-    throw new Error('Cloud Agent snapshot build request was rejected');
-  }
-}
-
-export type VercelRuntimeIdentity = {
-  wrapperVersion: string;
-  releasedAt: string;
-  digest: string;
-};
-
-export async function getVercelRuntimeIdentity(): Promise<VercelRuntimeIdentity> {
-  let response: Response;
-  try {
-    response = await fetch(`${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-runtime-identity`, {
-      ...(await cloudAgentInternalAuth(
-        CLOUD_AGENT_NEXT_API_URL,
-        STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ
-      )),
+  const approvals: CloudAgentWidgetApproval[] = [];
+  for (let offset = 0; offset < input.sessions.length; offset += WIDGET_APPROVAL_KEY_BATCH_LIMIT) {
+    throwIfWidgetBudgetExhausted(deadline, readDeadlineAt);
+    const sessions = input.sessions.slice(offset, offset + WIDGET_APPROVAL_KEY_BATCH_LIMIT);
+    const response = await fetchWithinBudget(`${apiUrl}/internal/widgets/approval-keys`, {
+      method: 'POST',
+      ...auth,
+      body: JSON.stringify({
+        userId: input.userId,
+        organizationId: input.organizationId,
+        sessions,
+      }),
       cache: 'no-store',
-      signal: AbortSignal.timeout(30_000),
+      signal: deadline,
     });
-  } catch {
-    throw new Error('Cloud Agent runtime identity could not be verified');
-  }
-
-  if (!response.ok) {
-    throw new Error('Cloud Agent runtime identity could not be verified');
-  }
-
-  const body: unknown = await response.json().catch(() => null);
-  const parsed = z
-    .object({
-      wrapperVersion: z.string().min(1),
-      releasedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      digest: z.string().min(1),
-    })
-    .safeParse(body);
-  if (!parsed.success) {
-    throw new Error('Cloud Agent runtime identity could not be verified');
-  }
-  return parsed.data;
-}
-
-export async function getVercelComputeEnrollment(organizationId: string): Promise<boolean> {
-  let response: Response;
-  try {
-    response = await fetch(
-      `${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-enrollment/${encodeURIComponent(organizationId)}`,
-      {
-        ...(await cloudAgentInternalAuth(
-          CLOUD_AGENT_NEXT_API_URL,
-          STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ
-        )),
-        cache: 'no-store',
-        signal: AbortSignal.timeout(30_000),
-      }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Cloud Agent widget approval keys failed: ${response.status}`);
+    }
+    const parsed = widgetApprovalKeysResponseSchema.parse(
+      await readJsonWithinBudget(
+        response,
+        await remainingWidgetBodyBudget(response, deadline, readDeadlineAt),
+        WIDGET_APPROVAL_KEY_BUDGET_MS,
+        signal
+      )
     );
-  } catch {
-    throw new Error('Cloud Agent Vercel compute enrollment could not be verified');
+    if (parsed.approvals.length !== sessions.length) {
+      throw new Error('Cloud Agent widget approval keys response mismatch');
+    }
+    for (const approval of parsed.approvals) {
+      approvals.push({ approvalKey: approval.approvalKey, command: approval.command ?? null });
+    }
   }
-
-  if (!response.ok) {
-    throw new Error('Cloud Agent Vercel compute enrollment could not be verified');
-  }
-
-  const body: unknown = await response.json().catch(() => null);
-  if (
-    typeof body !== 'object' ||
-    body === null ||
-    !('enrolled' in body) ||
-    typeof body.enrolled !== 'boolean'
-  ) {
-    throw new Error('Cloud Agent Vercel compute enrollment could not be verified');
-  }
-
-  return body.enrolled;
-}
-
-export async function getVercelComputeEnrollmentForUser(userId: string): Promise<boolean> {
-  let response: Response;
-  try {
-    response = await fetch(
-      `${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-enrollment/user/${encodeURIComponent(userId)}`,
-      {
-        ...(await cloudAgentInternalAuth(
-          CLOUD_AGENT_NEXT_API_URL,
-          STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ
-        )),
-        cache: 'no-store',
-        signal: AbortSignal.timeout(30_000),
-      }
-    );
-  } catch {
-    throw new Error('Cloud Agent Vercel compute enrollment could not be verified');
-  }
-
-  if (!response.ok) {
-    throw new Error('Cloud Agent Vercel compute enrollment could not be verified');
-  }
-
-  const body: unknown = await response.json().catch(() => null);
-  if (
-    typeof body !== 'object' ||
-    body === null ||
-    !('enrolled' in body) ||
-    typeof body.enrolled !== 'boolean'
-  ) {
-    throw new Error('Cloud Agent Vercel compute enrollment could not be verified');
-  }
-
-  return body.enrolled;
-}
-
-/** Exactly one of organizationId or userId must be set. */
-export type VercelSnapshotBuildCleanupInput = VercelSnapshotBuildStartInput & {
-  snapshotId?: string;
-};
-
-export async function cleanupVercelSnapshotBuild(
-  input: VercelSnapshotBuildCleanupInput
-): Promise<void> {
-  let response: Response;
-  try {
-    response = await fetch(
-      `${CLOUD_AGENT_NEXT_API_URL}/internal/byoc/vercel-snapshot-build/cleanup`,
-      {
-        method: 'POST',
-        ...(await cloudAgentInternalAuth(
-          CLOUD_AGENT_NEXT_API_URL,
-          STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
-          true
-        )),
-        body: JSON.stringify(input),
-        signal: AbortSignal.timeout(30_000),
-      }
-    );
-  } catch {
-    throw new Error('Cloud Agent Vercel compute cleanup could not be completed');
-  }
-
-  if (!response.ok) {
-    throw new Error('Cloud Agent Vercel compute cleanup could not be completed');
-  }
+  return approvals;
 }

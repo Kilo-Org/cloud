@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   MAX_AUTHORIZATION_LENGTH,
+  classifyBearerFamily,
   createVerifier,
   failureResponse,
   inspectBearerScope,
@@ -14,7 +15,11 @@ import {
   SCOPE,
   SESSION_SCOPE,
   STS_ISSUER,
+  STS_FOREIGN_ISSUER,
   UTS_ISSUER,
+  UTS_REGISTRY,
+  UTS_FEED_KID,
+  UTS_TOKEN_KID,
   bearer,
   createIssuer,
   harness,
@@ -98,7 +103,54 @@ describe('bearer scope inspection', () => {
   });
 });
 
-describe('row 1: algorithm is EdDSA only, and the header names a kid', () => {
+it.each(['sts', 'uts'] as const)(
+  'verifies mixed %s keys without algorithm fallback',
+  async issuer => {
+    const prefix = issuer === 'uts' ? UTS_TOKEN_KID : '';
+    const classical = h[issuer];
+    const modern = await createIssuer(classical.issuer, prefix, 'ML-DSA-87');
+    const claims = issuer === 'uts' ? utsClaims() : stsClaims();
+    if (issuer === 'uts') {
+      h.feed.signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID, 'ML-DSA-87');
+      h.utsJwks.keys.push(modern.jwk, h.feed.signer.jwk);
+    } else {
+      h.stsJwks.keys.push(modern.jwk);
+    }
+    const verify = (token: string) =>
+      h.verifier.verify(bearer(token), { issuer, scope: SCOPE }, h.ctx);
+    for (const [key, other] of [
+      [classical, modern],
+      [modern, classical],
+    ] as const) {
+      const token = await sign(key, claims);
+      if (issuer === 'uts') expect(classifyBearerFamily(token)).toBe('uts');
+      check(await verify(token), OK);
+      const wrong = await createIssuer(
+        classical.issuer,
+        prefix,
+        key === modern ? 'ML-DSA-87' : 'EdDSA'
+      );
+      check(await verify(await sign(wrong, claims, { kid: key.kid })), invalid('signature'));
+      check(await verify(await sign(key, claims, { kid: other.kid })), invalid('signature'));
+      const changed = Buffer.from(JSON.stringify({ ...claims, jti: crypto.randomUUID() })).toString(
+        'base64url'
+      );
+      check(await verify(token.replace(/\.[^.]+\./, `.${changed}.`)), invalid('signature'));
+    }
+  }
+);
+
+it('accepts a signed ML-DSA-87 UTS bearer with a long client identifier', async () => {
+  const modern = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+  h.utsJwks.keys.push(modern.jwk);
+  const claims = utsClaims({ client_id: `https://client.example/${'a'.repeat(1_600)}` });
+  const authorization = bearer(await sign(modern, claims));
+  expect(authorization.length).toBeGreaterThan(8_192);
+  expect(authorization.length).toBeLessThan(MAX_AUTHORIZATION_LENGTH);
+  check(await h.verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, h.ctx), OK);
+});
+
+describe('row 1: allowed algorithm and a kid', () => {
   table([
     { name: 'EdDSA with a kid is accepted', token: h => sign(h.sts, stsClaims()), expected: OK },
     {
@@ -258,6 +310,27 @@ describe('row 3: issuer is an exact match and the key comes from that issuer set
   });
 });
 
+describe('row 3 with a foreign STS issuer', () => {
+  it('refuses a token naming any STS iss other than the configured primary', async () => {
+    const result = await h.verifier.verify(
+      bearer(await sign(h.sts, stsClaims({ iss: STS_FOREIGN_ISSUER }))),
+      { issuer: 'sts', scope: SCOPE },
+      h.ctx
+    );
+    check(result, invalid('issuer'));
+  });
+
+  it('refuses a foreign STS iss on a UTS route before loading UTS keys', async () => {
+    const result = await h.verifier.verify(
+      bearer(await sign(h.sts, stsClaims({ iss: STS_FOREIGN_ISSUER }))),
+      { issuer: 'uts', scope: SCOPE },
+      h.ctx
+    );
+    check(result, invalid('issuer'));
+    expect(h.utsJwks.calls).toBe(0);
+  });
+});
+
 describe('row 4: exactly one audience, equal to this service', () => {
   table([
     {
@@ -301,11 +374,31 @@ describe('row 5: typ is at+jwt', () => {
       expected: invalid('type'),
     },
     {
-      name: 'typ application/at+jwt is refused',
+      name: 'typ application/at+jwt is accepted (RFC 9068 §4)',
       token: h =>
         signWithHeader(h.sts, stsClaims(), {
           alg: 'EdDSA',
           typ: 'application/at+jwt',
+          kid: h.sts.kid,
+        }),
+      expected: OK,
+    },
+    {
+      name: 'typ AT+JWT is accepted case-insensitively (RFC 9068 §4)',
+      token: h =>
+        signWithHeader(h.sts, stsClaims(), {
+          alg: 'EdDSA',
+          typ: 'AT+JWT',
+          kid: h.sts.kid,
+        }),
+      expected: OK,
+    },
+    {
+      name: 'typ text/at+jwt is refused',
+      token: h =>
+        signWithHeader(h.sts, stsClaims(), {
+          alg: 'EdDSA',
+          typ: 'text/at+jwt',
           kid: h.sts.kid,
         }),
       expected: invalid('type'),
@@ -404,12 +497,12 @@ describe('environment: the env claim equals the environment the verifier runs in
   table([
     {
       name: 'an STS token of another environment is refused',
-      token: h => sign(h.sts, stsClaims({ env: 'staging' })),
+      token: h => sign(h.sts, stsClaims({ env: 'development' })),
       expected: invalid('environment'),
     },
     {
       name: 'a UTS token of another environment is refused',
-      token: h => sign(h.uts, utsClaims({ env: 'staging' })),
+      token: h => sign(h.uts, utsClaims({ env: 'development' })),
       route: uts,
       expected: invalid('environment'),
     },
@@ -477,9 +570,21 @@ describe('row 7: sub, jti and client_id present', () => {
     },
     {
       name: 'unknown claims are tolerated',
-      token: h => sign(h.uts, utsClaims({ cnf: { jkt: 'x' }, custom: 1 })),
+      token: h => sign(h.uts, utsClaims({ future_claim: { nested: 'x' }, custom: 1 })),
       route: uts,
       expected: OK,
+    },
+    {
+      name: 'an sso_org claim of an SSO sign-in is accepted on a UTS token',
+      token: h => sign(h.uts, utsClaims({ sso_org: 'org_01JA3F8W2X9YV6T5S4R3Q2P1N0' })),
+      route: uts,
+      expected: OK,
+    },
+    {
+      name: 'an empty sso_org claim is refused',
+      token: h => sign(h.uts, utsClaims({ sso_org: '' })),
+      route: uts,
+      expected: invalid('claims'),
     },
   ]);
 });
@@ -638,6 +743,12 @@ describe('row 10: revocation for UTS tokens; STS tokens skip the feed', () => {
       token: h => sign(h.uts, utsClaims()),
       route: uts,
       expected: invalid('revoked_session'),
+    },
+    {
+      name: 'a token carrying dlg outside the personal Cloud Agent gateway shape is refused',
+      token: h => sign(h.uts, utsClaims({ dlg: '5f0c9a52-8a9e-4c4b-9d0e-2f6f3b1a7c11' })),
+      route: uts,
+      expected: invalid('claims'),
     },
     {
       name: 'a revoked kid is refused even with a cached key',
@@ -869,6 +980,7 @@ describe('error responses', () => {
     expect(result).toMatchObject({
       ok: true,
       issuerKind: 'uts',
+      kid: h.uts.kid,
       caller: {
         kind: 'user',
         subject: 'user-1',
@@ -909,5 +1021,90 @@ describe('error responses', () => {
       threw = true;
     }
     expect(threw).toBe(refused);
+  });
+});
+
+describe('UTS trust shared per source triple', () => {
+  it('reads the key set and the feed once for two verifiers built from one triple', async () => {
+    const config = {
+      audience: AUDIENCE,
+      environment: 'production' as const,
+      resourceMetadataUrl: RESOURCE_METADATA,
+      uts: {
+        issuer: UTS_ISSUER,
+        jwks: h.utsJwks.source,
+        scopeRegistry: UTS_REGISTRY,
+        revocation: h.feed.source,
+      },
+    };
+    const first = createVerifier(config);
+    const second = createVerifier(config);
+    const route: Route = { issuer: 'uts', scope: SCOPE };
+    const token = bearer(await sign(h.uts, utsClaims()));
+    expect(await first.verify(token, route, h.ctx)).toMatchObject({ ok: true });
+    expect(await second.verify(token, route, h.ctx)).toMatchObject({ ok: true });
+    expect(h.utsJwks.calls).toBe(1);
+    expect(h.feed.calls).toBe(1);
+  });
+});
+
+describe('runtime delegation (dlg) verification and revocation', () => {
+  const gatewayConfig = () => ({
+    audience: 'kilo-gateway',
+    environment: 'production' as const,
+    resourceMetadataUrl: RESOURCE_METADATA,
+    uts: {
+      issuer: UTS_ISSUER,
+      jwks: h.utsJwks.source,
+      scopeRegistry: (audience: string, scope: string) =>
+        audience === 'kilo-gateway' && scope === 'kilo-gateway:inference'
+          ? { requiresSession: true, patEligible: false }
+          : null,
+      revocation: h.feed.source,
+    },
+  });
+  const gatewayRoute: Route = { issuer: 'uts', scope: 'kilo-gateway:inference' };
+  const dlgId = '5f0c9a52-8a9e-4c4b-9d0e-2f6f3b1a7c11';
+
+  it('accepts a live personal Cloud Agent gateway token carrying dlg', async () => {
+    const verifier = createVerifier(gatewayConfig());
+    const claims = utsClaims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      act: { sub: 'cloud-agent-next' },
+      dlg: dlgId,
+    });
+    h.feed.list.revokedSids = new Set(['0b8d7f6e-1c2a-4e3b-8f9a-6d5c4b3a2f10']);
+    check(await verifier.verify(bearer(await sign(h.uts, claims)), gatewayRoute, h.ctx), OK);
+  });
+
+  it('refuses a personal Cloud Agent gateway token once its dlg is revoked', async () => {
+    const verifier = createVerifier(gatewayConfig());
+    const claims = utsClaims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      act: { sub: 'cloud-agent-next' },
+      dlg: dlgId,
+    });
+    h.feed.list.revokedSids = new Set([dlgId]);
+    check(
+      await verifier.verify(bearer(await sign(h.uts, claims)), gatewayRoute, h.ctx),
+      invalid('revoked_session')
+    );
+  });
+
+  it('refuses a gateway token carrying dlg alongside req or workflow_root', async () => {
+    const verifier = createVerifier(gatewayConfig());
+    const withReq = utsClaims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      dlg: dlgId,
+    });
+    check(
+      await verifier.verify(bearer(await sign(h.uts, withReq)), gatewayRoute, h.ctx),
+      invalid('claims')
+    );
   });
 });

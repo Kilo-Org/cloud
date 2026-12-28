@@ -1,0 +1,192 @@
+import type { BuilderRefusal } from './builder-errors.js';
+import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
+import type { Env } from '../types.js';
+import { enrolledByocOwner } from '../byoc/owner.js';
+import type { EnvironmentActorAccess } from './access.js';
+import { awsEc2BuildTargetSchema, type AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
+import { builderSandboxIdForBuild } from './builder-identity.js';
+import { readAwsBuildState } from './aws-build-state.js';
+import { assertBuildActive } from './build-scm.js';
+import { createBuildAuthority, type BuildAuthoritySubject } from './build-authority.js';
+import { parseBuildInput, type BuildStore } from './store.js';
+import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
+
+export type AwsBuildAuthority = { ok: true } | { ok: false; reason: BuilderRefusal };
+
+export type AwsBuildContextDeps = {
+  env: Env;
+  store: Pick<BuildStore, 'build' | 'environment' | 'providerState' | 'setProviderState'>;
+  transaction<T>(write: () => T): T;
+  reference(environmentId: string): Promise<EnvironmentReference | null>;
+  actorAccess(
+    owner: EnvironmentReference['owner'],
+    userId: string
+  ): Promise<EnvironmentActorAccess>;
+  refuse(buildId: string, reason: BuilderRefusal): Promise<void>;
+  now?: () => number;
+};
+
+/** The environment DO owns lifecycle and synchronous state writes; PostgreSQL owns current actor access. */
+export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
+  const now = deps.now ?? Date.now;
+  function pin(buildId: string) {
+    const build = deps.store.build(buildId);
+    if (!build || !build.allocation_id) throw new BuildInactiveError();
+    const input = parseBuildInput(build);
+    const target = awsEc2BuildTargetSchema.safeParse(input.target);
+    const environment = deps.store.environment();
+    if (
+      !target.success ||
+      !environment ||
+      environment.environmentId !== input.reference.environmentId ||
+      build.revision !== input.reference.configurationRevision
+    )
+      throw new BuilderStateInvalidError();
+    const scope = {
+      environmentId: environment.environmentId,
+      buildId: build.id,
+      allocationId: build.allocation_id,
+      actorUserId: build.actor_user_id,
+      owner: input.reference.owner,
+    };
+    const allocation: AwsEc2BuilderAllocation = {
+      ...scope,
+      target: target.data,
+      provider: 'aws-ec2',
+      sandboxId: builderSandboxIdForBuild(build.id),
+    };
+    return { build, input, allocation, environment };
+  }
+  type Pinned = ReturnType<typeof pin>;
+  type Context = {
+    build: Pinned['build'];
+    input: Pinned['input'];
+    allocation: Pinned['allocation'];
+    state: ReturnType<typeof readAwsBuildState>;
+  };
+  function contextFor(initial: Pinned, build: Context['build']): Context {
+    return {
+      build,
+      input: initial.input,
+      allocation: initial.allocation,
+      state: readAwsBuildState(deps.store.providerState(build.id), initial.allocation),
+    };
+  }
+  function pinned(buildId: string): Context {
+    const initial = pin(buildId);
+    return contextFor(initial, initial.build);
+  }
+  function assertActive(initial: Pick<Pinned, 'build' | 'allocation'>): Context['build'] {
+    return assertBuildActive(
+      { store: deps.store, now },
+      initial.build,
+      initial.allocation.environmentId
+    );
+  }
+  async function refuse(context: Pick<Pinned, 'build'>, reason: BuilderRefusal): Promise<never> {
+    await deps.refuse(context.build.id, reason);
+    throw new BuildInactiveError();
+  }
+  const buildAuthority = createBuildAuthority({
+    reference: id => deps.reference(id),
+    actorAccess: (owner, userId) => deps.actorAccess(owner, userId),
+  });
+  function authoritySubject(
+    initial: Pick<Pinned, 'build' | 'allocation' | 'input'>
+  ): BuildAuthoritySubject {
+    return {
+      buildId: initial.build.id,
+      allocationId: initial.allocation.allocationId,
+      revision: initial.build.revision,
+      deadlineAt: initial.build.deadline_at,
+      trigger: initial.build.trigger,
+      actorUserId: initial.allocation.actorUserId,
+      environmentId: initial.allocation.environmentId,
+      owner: initial.allocation.owner,
+      reference: initial.input.reference,
+    };
+  }
+  /**
+   * Current PostgreSQL build authority, coalesced across concurrent callers of one build state.
+   * `fresh` bypasses an in-flight check so serialized revalidation cannot reuse a lookup that
+   * started before the caller entered the serialized section.
+   */
+  function authority(
+    initial: Pick<Pinned, 'build' | 'allocation' | 'input'>,
+    options: { fresh?: boolean } = {}
+  ): Promise<AwsBuildAuthority> {
+    return buildAuthority.authority(authoritySubject(initial), options);
+  }
+  /**
+   * Synchronous local state for an admission. It never performs PostgreSQL or HTTP I/O, so callers
+   * may read it while holding the Durable Object admission mutex.
+   */
+  function local(buildId: string): {
+    context: Context;
+    available: boolean;
+    refusal?: BuilderRefusal;
+  } {
+    const initial = pinned(buildId);
+    if (initial.build.state !== 'preparing') return { context: initial, available: false };
+    if (initial.build.deadline_at <= now())
+      return { context: initial, available: false, refusal: 'deadline' };
+    if (deps.store.environment()?.deletedAt != null)
+      return { context: initial, available: false, refusal: 'environment_deleted' };
+    const owner = initial.allocation.owner;
+    if (
+      !enrolledByocOwner(
+        deps.env.BYOC_AWS_IDS,
+        owner.type === 'organization' ? { orgId: owner.id } : { userId: owner.id }
+      )
+    )
+      return { context: initial, available: false, refusal: 'unsupported' };
+    try {
+      assertActive(initial);
+    } catch (error) {
+      if (error instanceof BuildInactiveError) return { context: initial, available: false };
+      throw error;
+    }
+    return { context: initial, available: true };
+  }
+  async function active(buildId: string): Promise<Context> {
+    const initial = pin(buildId);
+    if (initial.build.state !== 'preparing') throw new BuildInactiveError();
+    if (initial.build.deadline_at <= now()) return refuse(initial, 'deadline');
+    if (initial.environment.deletedAt != null) return refuse(initial, 'environment_deleted');
+    const owner = initial.allocation.owner;
+    if (
+      !enrolledByocOwner(
+        deps.env.BYOC_AWS_IDS,
+        owner.type === 'organization' ? { orgId: owner.id } : { userId: owner.id }
+      )
+    )
+      return refuse(initial, 'unsupported');
+    const verdict = await authority(initial);
+    if (!verdict.ok) return refuse(initial, verdict.reason);
+    const current = assertActive(initial);
+    if (current.revision !== initial.build.revision) throw new BuilderStateInvalidError();
+    return contextFor(initial, current);
+  }
+  function assertAllocation(context: Context, allocation: AwsEc2BuilderAllocation): void {
+    const stored = context.allocation;
+    if (
+      stored.provider !== allocation.provider ||
+      stored.sandboxId !== allocation.sandboxId ||
+      stored.environmentId !== allocation.environmentId ||
+      stored.buildId !== allocation.buildId ||
+      stored.allocationId !== allocation.allocationId ||
+      stored.actorUserId !== allocation.actorUserId ||
+      stored.owner.type !== allocation.owner.type ||
+      stored.owner.id !== allocation.owner.id ||
+      stored.target.provider !== allocation.target.provider ||
+      stored.target.credentialId !== allocation.target.credentialId ||
+      stored.target.baseImage !== allocation.target.baseImage ||
+      stored.target.instance !== allocation.target.instance
+    )
+      throw new BuilderStateInvalidError();
+  }
+
+  return { pinned, active, local, authority, assertActive, assertAllocation, now };
+}
+export type AwsBuildContexts = ReturnType<typeof createAwsBuildContexts>;
+export type AwsPinnedBuild = ReturnType<AwsBuildContexts['pinned']>;

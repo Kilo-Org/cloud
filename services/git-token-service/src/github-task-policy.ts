@@ -1,4 +1,3 @@
-import { z } from 'zod';
 import {
   allowGitHubTaskRequest as allow,
   denyGitHubTaskRequest as deny,
@@ -14,8 +13,16 @@ import {
   githubLfsBatchSchema,
   githubLfsLockVerificationSchema,
 } from '@kilocode/worker-utils/github-task-lfs';
-
-export const MAX_GITHUB_TASK_JSON_BYTES = 256 * 1024;
+import { MAX_GITHUB_TASK_JSON_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
+import {
+  commentSchema,
+  issueCreateSchema,
+  issueUpdateSchema,
+  pullRequestCreateSchema,
+  pullRequestUpdateSchema,
+  pullReviewSchema,
+  reviewCommentSchema,
+} from './github-task-mutations.js';
 
 export type GitHubTaskRequest = {
   method: string;
@@ -23,82 +30,6 @@ export type GitHubTaskRequest = {
   contentType?: string;
   body?: Uint8Array;
 };
-
-const pullRequestCreateSchema = z
-  .object({
-    title: z.string().min(1).max(1024),
-    body: z.string().max(65_536).optional(),
-    head: z.string().min(1),
-    base: z.string().min(1),
-    draft: z.boolean().optional(),
-    maintainer_can_modify: z.boolean().optional(),
-  })
-  .strict();
-const pullRequestUpdateSchema = z
-  .object({
-    title: z.string().min(1).max(1024).optional(),
-    body: z.string().max(65_536).optional(),
-    state: z.enum(['open', 'closed']).optional(),
-    base: z.string().min(1).optional(),
-    maintainer_can_modify: z.boolean().optional(),
-  })
-  .strict()
-  .refine(value => Object.keys(value).length > 0);
-const commentSchema = z.object({ body: z.string().min(1).max(65_536) }).strict();
-const reviewLocation = {
-  path: z.string().min(1).max(4096).optional(),
-  line: z.number().int().positive().optional(),
-  side: z.enum(['LEFT', 'RIGHT']).optional(),
-  start_line: z.number().int().positive().optional(),
-  start_side: z.enum(['LEFT', 'RIGHT']).optional(),
-  position: z.number().int().positive().optional(),
-};
-const pullReviewSchema = z
-  .object({
-    body: z.string().max(65_536).optional(),
-    event: z.enum(['COMMENT', 'REQUEST_CHANGES', 'APPROVE']),
-    commit_id: z
-      .string()
-      .regex(/^[a-f0-9]{40}$/)
-      .optional(),
-    comments: z
-      .array(z.object({ body: z.string().min(1).max(65_536), ...reviewLocation }).strict())
-      .max(100)
-      .optional(),
-  })
-  .strict();
-const reviewCommentSchema = z
-  .object({
-    body: z.string().min(1).max(65_536),
-    commit_id: z
-      .string()
-      .regex(/^[a-f0-9]{40}$/)
-      .optional(),
-    subject_type: z.enum(['line', 'file']).optional(),
-    in_reply_to: z.number().int().positive().optional(),
-    ...reviewLocation,
-  })
-  .strict();
-
-const issueFields = {
-  title: z.string().min(1).max(1024),
-  body: z.string().max(65_536).optional(),
-  assignees: z.array(z.string().min(1)).max(100).optional(),
-  labels: z
-    .array(z.union([z.string(), z.number().int().positive()]))
-    .max(100)
-    .optional(),
-  milestone: z.number().int().positive().nullable().optional(),
-};
-const issueCreateSchema = z.object(issueFields).strict();
-const issueUpdateSchema = z
-  .object({
-    ...issueFields,
-    title: issueFields.title.optional(),
-    state: z.enum(['open', 'closed']).optional(),
-    state_reason: z.enum(['completed', 'not_planned', 'reopened']).nullable().optional(),
-  })
-  .strict();
 
 function parseUrl(value: string): URL | null {
   if (
@@ -209,6 +140,15 @@ function authorizeGit(
   return deny('operation_not_allowed');
 }
 
+function isAllowedBranchReadPath(path: string): boolean {
+  if (path === 'branches') return true;
+  if (!path.startsWith('branches/')) return false;
+  const segments = path.slice('branches/'.length).split('/');
+  if (segments.some(segment => segment.length === 0)) return false;
+  // A slash-containing branch name is ambiguous with nested protection routes.
+  return segments.length === 1 || segments.every(segment => segment.toLowerCase() !== 'protection');
+}
+
 function authorizeRest(
   request: GitHubTaskRequest,
   url: URL,
@@ -223,23 +163,42 @@ function authorizeRest(
       : deny('repository_mismatch');
   }
   const parts = url.pathname.split('/');
-  // Decode only path components after the owner/repository boundary.
-  if (
-    parts[1] !== 'repos' ||
-    !/^[a-z0-9_.-]+$/i.test(parts[2] ?? '') ||
-    !/^[a-z0-9_.-]+$/i.test(parts[3] ?? '')
-  ) {
-    return deny('repository_mismatch');
+  let owner: string;
+  let name: string;
+  let rest: string[];
+  let archiveUrl = url;
+  if (parts[1] === 'repositories') {
+    // `/repositories/<id>` addresses only the granted repository, by its numeric ID.
+    const id = /^[1-9][0-9]*$/.test(parts[2] ?? '') ? Number(parts[2]) : NaN;
+    if (!Number.isSafeInteger(id) || id !== grant.repository.id) {
+      return deny('repository_mismatch');
+    }
+    owner = grant.repository.owner;
+    name = grant.repository.name;
+    rest = parts.slice(3);
+    archiveUrl = new URL(url.href);
+    archiveUrl.pathname = ['', 'repos', owner, name, ...rest].join('/');
+  } else {
+    // Decode only path components after the owner/repository boundary.
+    if (
+      parts[1] !== 'repos' ||
+      !/^[a-z0-9_.-]+$/i.test(parts[2] ?? '') ||
+      !/^[a-z0-9_.-]+$/i.test(parts[3] ?? '')
+    ) {
+      return deny('repository_mismatch');
+    }
+    owner = parts[2].toLowerCase();
+    name = parts[3].toLowerCase();
+    rest = parts.slice(4);
   }
-  const owner = parts[2].toLowerCase();
-  const name = parts[3].toLowerCase();
-  const path = decodeURIComponent(parts.slice(4).join('/'));
+  const path = decodeURIComponent(rest.join('/'));
   const download = () => repositoryRead(owner, name, grant);
   if (read) {
-    if (getGitHubTaskArchive(url)) return download();
+    if (getGitHubTaskArchive(archiveUrl)) return download();
     const allowed =
       path === '' ||
-      /^(?:contents(?:\/.*)?|readme|branches(?:\/[^/]+)?|tags|languages)$/.test(path) ||
+      isAllowedBranchReadPath(path) ||
+      /^(?:contents(?:\/.*)?|readme|tags|languages)$/.test(path) ||
       /^(?:commits(?:\/[^/]+(?:\/(?:status|statuses|check-runs))?)?|compare\/[^/]+|git\/(?:ref|refs|matching-refs)\/.*|git\/(?:blobs|trees|commits)\/[a-f0-9]{40})$/.test(
         path
       ) ||

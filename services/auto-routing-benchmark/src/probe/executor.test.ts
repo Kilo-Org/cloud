@@ -1,15 +1,17 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { BENCHMARK_PROBE_RESPONSE_MAX_BYTES } from '@kilocode/auto-routing-contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CatalogModel } from '../platform-models';
 import {
   BenchmarkCaseCancelledError,
+  isCatalogLoadFailureResult,
   isExactModelUnavailableResult,
   isUnbilledTransientProviderResult,
 } from '../cli-runner';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from '../case-inference-capability';
 import { gradeProbeOutput } from '../grading';
-import { PROBE_CASES } from '../datasets/probe-cases';
+import { getProbeCases } from '../datasets/probe-cases';
 import {
   BenchmarkProbeFamilyError,
   PROBE_TIMEOUT_MS,
@@ -19,8 +21,9 @@ import {
 } from './executor';
 import { PROBE_TEMPLATES, probeTemplate } from './request';
 import { probeFamily } from './family';
+import dynamicHeaders from '../../scripts/probe-dynamic-headers.json';
 
-const probeCase = PROBE_CASES[0]!;
+const probeCase = getProbeCases()[0]!;
 
 type Reply = {
   status: number;
@@ -498,7 +501,7 @@ describe('probe executor — chat endpoint', () => {
     expect(result.tools.calls).toBe(1);
     expect(result.tools.finalFinishReason).toBe('tool-calls');
     expect(result.costUsd).toBe(0.0004);
-    expect(result.inputTokens).toBe(3000);
+    expect(result.inputTokens).toBe(2000);
     expect(result.cachedInputTokens).toBe(1000);
     expect(result.outputTokens).toBe(12);
     expect(
@@ -554,6 +557,45 @@ describe('probe executor — chat endpoint', () => {
     expect(
       gradeProbeOutput(probeCase.check, { text: result.text, toolCalls: result.tools.calls })
     ).toBe(1);
+  });
+});
+
+describe('probe executor — body limits', () => {
+  function endless(status: number) {
+    let sent = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024).fill(120);
+    const fetchImpl = (async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            sent += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status }
+      )) as unknown as typeof fetch;
+    return { fetchImpl, state: () => ({ sent, cancelled }) };
+  }
+
+  it('cancels an accepted stream past the byte limit and never grades it', async () => {
+    const upstream = endless(200);
+    await expect(run({ fetchImpl: upstream.fetchImpl })).rejects.toThrow('exceeded');
+    expect(upstream.state().cancelled).toBe(true);
+    expect(upstream.state().sent).toBeLessThanOrEqual(
+      BENCHMARK_PROBE_RESPONSE_MAX_BYTES + 3 * 1024 * 1024
+    );
+  });
+
+  it('reads only the head of an error body', async () => {
+    const upstream = endless(503);
+    const result = await run({ fetchImpl: upstream.fetchImpl });
+    expect(result.stderrTail).toBe(`HTTP 503 ${'x'.repeat(400)}`);
+    expect(upstream.state().cancelled).toBe(true);
+    expect(upstream.state().sent).toBeLessThanOrEqual(3 * 1024 * 1024);
   });
 });
 
@@ -739,6 +781,17 @@ describe('probe executor — failures keep the paid-call policy', () => {
     expect(isUnbilledTransientProviderResult(result)).toBe(true);
   });
 
+  it('never classifies upstream catalog text as a catalog failure', async () => {
+    replies.push({
+      status: 500,
+      body: '{"error":{"message":"Failed to load the Kilo model catalog (network). No models are currently available."}}',
+    });
+    const result = await run();
+    expect(result.inferenceAttempted).toBe(true);
+    expect(isCatalogLoadFailureResult(result)).toBe(false);
+    expect(isUnbilledTransientProviderResult(result)).toBe(true);
+  });
+
   it('defers an unbilled 503', async () => {
     replies.push({ status: 503, body: 'upstream unavailable' });
     const result = await run();
@@ -895,15 +948,18 @@ const cancellableInference = {
   invocationHeader: BENCHMARK_CASE_HEADER,
 };
 
-function cancellableProbe(env: Env) {
+function cancellableProbe(
+  env: Env,
+  overrides: { model?: string; catalogModel?: CatalogModel } = {}
+) {
   return runCancellableProbeCase(env, {
     instanceName: 'run:model:0',
     execution: cancellableExecution,
     inference: cancellableInference,
-    model,
+    model: overrides.model ?? model,
     variant: 'high',
     benchCase: probeCase,
-    catalogModel: catalogModel(),
+    catalogModel: overrides.catalogModel ?? catalogModel(),
     kiloApiUrl: 'https://api.test',
     orgId: 'org-1',
     now: new Date('2026-11-20T09:00:00.000Z').getTime(),
@@ -932,6 +988,78 @@ describe('runCancellableProbeCase', () => {
     expect(forwarded.inference).toEqual(cancellableInference);
     expect(forwarded.timeoutMs).toBe(PROBE_TIMEOUT_MS);
     expect(JSON.parse(forwarded.body)).toMatchObject({ model });
+  });
+
+  it('forwards the template gateway endpoint to the runner for every endpoint family', async () => {
+    const cases = [
+      {
+        modelId: model,
+        catalog: catalogModel(),
+        reply: responsesCall(0.0012, 7),
+        endpoint: 'responses',
+      },
+      {
+        modelId: 'deepseek/deepseek-v4.1-flash-1017',
+        catalog: catalogModel({
+          id: 'deepseek/deepseek-v4.1-flash-1017',
+          opencode: { variants: { high: { reasoning: { effort: 'high' } } } },
+        }),
+        reply: chatToolCalls(0.0004),
+        endpoint: 'chat/completions',
+      },
+      {
+        modelId: 'anthropic/claude-haiku-5.5',
+        catalog: catalogModel({
+          id: 'anthropic/claude-haiku-5.5',
+          opencode: {
+            ai_sdk_provider: 'anthropic',
+            variants: { high: { reasoning: { effort: 'high' } } },
+          },
+        }),
+        reply: anthropicCall({ input_tokens: 4100, output_tokens: 1, cost: 0.0007 }),
+        endpoint: 'messages',
+      },
+    ];
+
+    for (const entry of cases) {
+      const sent: Request[] = [];
+      const env = probeEnv(async request => {
+        sent.push(request);
+        return new Response(entry.reply, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      });
+
+      await cancellableProbe(env, { model: entry.modelId, catalogModel: entry.catalog });
+
+      expect(sent).toHaveLength(1);
+      const forwarded = JSON.parse(await sent[0]!.clone().text());
+      expect(forwarded.endpoint).toBe(entry.endpoint);
+    }
+  });
+
+  it('replaces or omits every per-run header the templates leave empty', () => {
+    const transportHeaders = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+    const values = {
+      kiloToken: 'user-token',
+      orgId: 'org-1',
+      sessionId: 'ses_test',
+      machineId: 'machine-1',
+    };
+    for (const template of Object.values(PROBE_TEMPLATES.families)) {
+      if (template === undefined) continue;
+      const headers = probeHeaders(template, values);
+      for (const [name, value] of Object.entries(template.headers)) {
+        if (value !== '') continue;
+        if (transportHeaders.has(name)) {
+          expect(headers).not.toHaveProperty(name);
+          continue;
+        }
+        expect(dynamicHeaders).toHaveProperty(name);
+        expect(headers[name]).toBeTruthy();
+      }
+    }
   });
 
   it('builds no credential header for the runner transport, whichever header the template names', () => {

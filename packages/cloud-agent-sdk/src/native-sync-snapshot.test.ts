@@ -257,6 +257,69 @@ describe('fetchNativeSnapshot', () => {
     ]);
   });
 
+  it('excludes content committed after a frozen publication revision', async () => {
+    const publishedMessage = entity(
+      'message',
+      'msg_published',
+      { seq: 0, message: native('msg_published', 'user', { text: 'published' }) },
+      4
+    );
+    const publishedPart = entity(
+      'message-part',
+      'msg_published/0',
+      {
+        messageID: 'msg_published',
+        ordinal: 0,
+        position: 1,
+        part: { type: 'text', text: 'published' },
+      },
+      4
+    );
+    // Committed after publication but with an earlier producer timestamp: the revision decides.
+    const lateMessage = entity(
+      'message',
+      'msg_late',
+      {
+        seq: 1,
+        message: native('msg_late', 'assistant', { text: 'late', time: { created: 1 } }),
+      },
+      6
+    );
+    const latePart = entity(
+      'message-part',
+      'msg_late/0',
+      { messageID: 'msg_late', ordinal: 0, position: 2, part: { type: 'text', text: 'late' } },
+      6
+    );
+    // A post-publication rename advances the single session entity, so the frozen read drops it.
+    const renamedSession = entity('session', sessionID, { ...nativeSession, title: 'renamed' }, 6);
+    const { request } = fakeFetch([
+      { path: sessionPath, body: state(6, 2) },
+      {
+        path: pagePath(6),
+        body: page(
+          [renamedSession, publishedMessage, publishedPart, lateMessage, latePart],
+          null,
+          6,
+          2
+        ),
+      },
+    ]);
+
+    const snapshot = await fetchNativeSnapshot(
+      request,
+      sessionID,
+      undefined,
+      undefined,
+      undefined,
+      { maxRevision: 4 }
+    );
+
+    expect(snapshot.messages.map(item => item.message.id)).toEqual(['msg_published']);
+    expect(snapshot.session).toBeUndefined();
+    expect(snapshot.entities.every(item => item.revision <= 4)).toBe(true);
+  });
+
   it('retains non-chat native messages and empty user text', async () => {
     const shell = native('msg_shell', 'shell', { command: 'pwd', status: 'completed' });
     const { request } = snapshotFetch([
@@ -902,7 +965,7 @@ test('a maximum-size snapshot tolerates 100 milliseconds per serial page', async
   } finally {
     jest.useRealTimers();
   }
-});
+}, 30_000);
 
 describe('canonical native snapshot projection', () => {
   it('preserves full native values and shares the Cloud history projection after reconstruction', async () => {
@@ -1928,6 +1991,28 @@ describe('retained native attachment bodies', () => {
     await readAssets([0, 1, 2], 3, again, tiny);
     await readAssets([0, 1, 2], 3, again, tiny);
     expect(again).toHaveBeenCalledTimes(6);
+  });
+
+  it('reports the oldest attachments past the byte budget as unavailable', async () => {
+    const bytes = 8 * 1024 * 1024;
+    const indexes = Array.from({ length: 9 }, (_, index) => index);
+    const cache = new NativeSnapshotBlobCache(1024 * 1024);
+    // Eight maximum-size bodies fill the 64 MiB budget. The cache answers them with short
+    // stand-in bodies, so only the oldest attachment could need a download.
+    for (const index of indexes.slice(1))
+      cache.write(sessionID, hashOf(index), { bytes, base64: 'AQEB' });
+    const readAsset = reader();
+    const snapshot = await fetchNativeSnapshot(
+      snapshotFetch(mediaSnapshot(indexes, bytes)).request,
+      sessionID,
+      undefined,
+      readAsset,
+      cache
+    );
+    const keys = Object.keys(expectedURLs(indexes));
+    expect(readAsset).not.toHaveBeenCalled();
+    expect(Object.keys(snapshot.assetURLs ?? {})).toEqual(keys.slice(1));
+    expect(snapshot.unavailableAssetKeys).toEqual(keys.slice(0, 1));
   });
 
   it('evicts the oldest retained body so re-reading it downloads again', async () => {

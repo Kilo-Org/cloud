@@ -1,15 +1,16 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { platform_integrations } from '@kilocode/db/schema';
+import { organizations, platform_integrations } from '@kilocode/db/schema';
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
+  CachedBitbucketRepositorySchema,
+  type BitbucketRepository,
+  type BitbucketRepositoryListResult,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { and, eq, isNull } from 'drizzle-orm';
-import { z } from 'zod';
 import {
   BitbucketApiError,
   listBitbucketWorkspaceRepositories,
-  type BitbucketRepository,
   type BitbucketRepositoryApiOptions,
 } from './bitbucket-api.js';
 import {
@@ -25,13 +26,7 @@ import {
 import { normalizeBitbucketUuid, parseBitbucketCloneUrl } from './bitbucket-url.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
-export type BitbucketRepositoryListResult =
-  | { status: 'available'; repositories: BitbucketRepository[] }
-  | { status: 'invalid_request' }
-  | { status: 'not_connected' }
-  | { status: 'reconnect_required' }
-  | { status: 'insufficient_permissions' }
-  | { status: 'temporarily_unavailable' };
+export type { BitbucketRepositoryListResult };
 
 export type GetBitbucketTokenParams = {
   userId: string;
@@ -57,16 +52,6 @@ export type GetBitbucketTokenResult =
         | 'repository_not_found'
         | 'repository_mismatch';
     };
-
-const CachedRepositorySchema = z
-  .object({
-    id: z.uuid(),
-    name: z.string().min(1),
-    full_name: z.string().min(3),
-    private: z.boolean(),
-    default_branch: z.string().min(1).optional(),
-  })
-  .strict();
 
 type CachedRepositoryLookupResult =
   | { status: 'available'; repository: BitbucketRepository }
@@ -130,7 +115,7 @@ export function selectCachedBitbucketRepository(
       candidate !== null &&
       (candidate as { id?: unknown }).id === input.repositoryUuid
   );
-  const parsed = CachedRepositorySchema.safeParse(match);
+  const parsed = CachedBitbucketRepositorySchema.safeParse(match);
   if (!parsed.success) return { status: 'repository_not_found' };
   const repository = parsed.data;
   return {
@@ -165,6 +150,10 @@ async function findCachedBitbucketRepository(
         repositoriesSyncedAt: platform_integrations.repositories_synced_at,
       })
       .from(platform_integrations)
+      .innerJoin(
+        organizations,
+        eq(organizations.id, platform_integrations.owned_by_organization_id)
+      )
       .where(
         and(
           eq(platform_integrations.id, input.integrationId),
@@ -172,7 +161,9 @@ async function findCachedBitbucketRepository(
           isNull(platform_integrations.owned_by_user_id),
           eq(platform_integrations.platform, BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM),
           eq(platform_integrations.integration_status, 'active'),
+          isNull(platform_integrations.suspended_at),
           isNull(platform_integrations.auth_invalid_at),
+          isNull(organizations.deleted_at),
           eq(platform_integrations.platform_account_id, input.workspace.uuid),
           eq(platform_integrations.platform_account_login, input.workspace.slug)
         )
@@ -203,7 +194,7 @@ function dependencies(
 ): BitbucketRuntimeTokenResolverDependencies {
   if (overrides) return overrides;
   return {
-    authorizationService: new BitbucketWorkspaceAccessTokenAuthorizationService(env, {}, ctx),
+    authorizationService: new BitbucketWorkspaceAccessTokenAuthorizationService(env),
     oauthAuthorizationService: new BitbucketAuthorizationService(env, ctx),
     listRepositories: listBitbucketWorkspaceRepositories,
     findCachedRepository: input => findCachedBitbucketRepository(env, input),

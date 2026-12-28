@@ -1,30 +1,63 @@
+import * as z from 'zod';
+import { createOAuthState } from '@/lib/integrations/oauth-state';
+import { createOwnerSchema } from '@/lib/owner';
 import { GOOGLE_CAPABILITY } from './capabilities';
-import { createGoogleOAuthState, verifyGoogleOAuthState } from './oauth-state';
+import {
+  createGoogleOAuthState,
+  isSafeGoogleOAuthReturnTo,
+  verifyGoogleOAuthState,
+} from './oauth-state';
 
 describe('google oauth state', () => {
   test('round-trips payload and user binding', async () => {
     const state = await createGoogleOAuthState(
       {
-        owner: { type: 'org', id: '4f17f611-3021-495d-98fd-6eb53de9adf5' },
-        instanceId: 'bcab9f2b-968f-43f4-8254-668212e04031',
+        owner: { type: 'org', id: '11111111-1111-4111-8111-111111111111' },
+        instanceId: '00000000-0000-4000-8000-000000000001',
         capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ, GOOGLE_CAPABILITY.GMAIL_READ],
       },
       'user_123'
     );
 
     expect(await verifyGoogleOAuthState(state)).toEqual({
-      owner: { type: 'org', id: '4f17f611-3021-495d-98fd-6eb53de9adf5' },
-      instanceId: 'bcab9f2b-968f-43f4-8254-668212e04031',
+      owner: { type: 'org', id: '11111111-1111-4111-8111-111111111111' },
+      instanceId: '00000000-0000-4000-8000-000000000001',
       capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ, GOOGLE_CAPABILITY.GMAIL_READ],
       userId: 'user_123',
     });
+  });
+
+  test('rejects a non-UUID organization owner id', async () => {
+    const state = await createGoogleOAuthState(
+      {
+        owner: { type: 'org', id: 'org_123' },
+        instanceId: '00000000-0000-4000-8000-000000000001',
+        capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
+      },
+      'user_123'
+    );
+
+    expect(await verifyGoogleOAuthState(state)).toBeNull();
+  });
+
+  test('shared owner contract preserves caller-specific organization id validation', () => {
+    const schema = createOwnerSchema({
+      userId: z.string().min(1),
+      orgId: z.string().uuid(),
+    });
+
+    expect(schema.safeParse({ type: 'org', id: 'org_123' }).success).toBe(false);
+    expect(
+      schema.safeParse({ type: 'org', id: '11111111-1111-4111-8111-111111111111' }).success
+    ).toBe(true);
+    expect(schema.safeParse({ type: 'user', id: 'user_123' }).success).toBe(true);
   });
 
   test('rejects tampered state', async () => {
     const state = await createGoogleOAuthState(
       {
         owner: { type: 'user', id: 'user_abc' },
-        instanceId: 'bcab9f2b-968f-43f4-8254-668212e04031',
+        instanceId: '00000000-0000-4000-8000-000000000001',
         capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
       },
       'user_abc'
@@ -34,9 +67,50 @@ describe('google oauth state', () => {
     expect(await verifyGoogleOAuthState(tampered)).toBeNull();
   });
 
+  test('validates returnTo with the strict shared profile', async () => {
+    expect(isSafeGoogleOAuthReturnTo('/integrations/google?step=connect')).toBe(true);
+    expect(isSafeGoogleOAuthReturnTo('/integrations/google#frag')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('/integrations/google/../admin')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('/integrations/google/%2e%2e/admin')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('//evil.example/path')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('//return-path.invalid/path')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('/integrations/google%3F/../admin')).toBe(false);
+    expect(isSafeGoogleOAuthReturnTo('/integrations/google?q=%')).toBe(false);
+
+    const basePayload = {
+      owner: { type: 'user' as const, id: 'user_123' },
+      instanceId: '00000000-0000-4000-8000-000000000001',
+      capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
+    };
+
+    const rejectedState = await createGoogleOAuthState(
+      { ...basePayload, returnTo: '/integrations/google/../admin' },
+      'user_123'
+    );
+    expect(await verifyGoogleOAuthState(rejectedState)).toBeNull();
+
+    const acceptedState = await createGoogleOAuthState(
+      { ...basePayload, returnTo: '/integrations/google?step=connect' },
+      'user_123'
+    );
+    expect(await verifyGoogleOAuthState(acceptedState)).toMatchObject({
+      returnTo: '/integrations/google?step=connect',
+      userId: 'user_123',
+    });
+  });
+
   test('rejects non-google signed state payload', async () => {
-    // This string is a syntactically valid signed state format but not the google-prefixed payload.
-    // We only validate google-specific state envelopes in this module.
-    expect(await verifyGoogleOAuthState('eyJvd25lciI6InVzZXJfMSJ9.signature')).toBeNull();
+    const payload = Buffer.from(
+      JSON.stringify({
+        owner: { type: 'user', id: 'user_1' },
+        instanceId: '00000000-0000-4000-8000-000000000001',
+        capabilities: [GOOGLE_CAPABILITY.CALENDAR_READ],
+      })
+    ).toString('base64url');
+    const state = await createOAuthState(`google:${payload}`, 'user_1', undefined, {
+      provider: 'github',
+    });
+
+    expect(await verifyGoogleOAuthState(state)).toBeNull();
   });
 });

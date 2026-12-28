@@ -42,7 +42,8 @@ export default defineProject({
     execArgv: ['--disable-warning=ExperimentalWarning'],
     include: [
       'plugins/**/*.test.ts',
-      // Node-environment contract tests for the app scripts.
+      // Node-environment contract tests for the app scripts and E2E stubs.
+      'e2e/**/*.test.ts',
       'scripts/**/*.test.ts',
       'src/i18n/**/*.test.ts',
       'src/lib/*.test.ts',
@@ -66,6 +67,7 @@ export default defineProject({
       'src/glanceable-android/**/*.test.ts',
       'src/lib/font-scale/**/*.test.ts',
       'src/lib/hooks/**/*.test.ts',
+      'src/hooks/**/*.test.ts',
       'src/lib/integrations/**/*.test.ts',
       'src/lib/iap/**/*.test.ts',
       'src/lib/kilo-pass/**/*.test.ts',
@@ -81,6 +83,7 @@ export default defineProject({
       'src/lib/onboarding/**/*.test.ts',
       'src/lib/organization/**/*.test.ts',
       'src/lib/persist/**/*.test.ts',
+      'src/lib/ssh/**/*.test.ts',
       'src/lib/passkeys/**/*.test.ts',
       'src/lib/pr-review/**/*.test.ts',
       'src/lib/app-actions/**/*.test.ts',
@@ -91,6 +94,7 @@ export default defineProject({
       'modules/kilo-apple-model/*.test.ts',
       'modules/home-widget-refresh/*.test.ts',
       'modules/kilo-launcher-surfaces/*.test.ts',
+      'modules/kilo-system-search/*.test.ts',
       'src/lib/query/**/*.test.ts',
       'src/lib/settings/**/*.test.ts',
       'src/lib/settings-search/**/*.test.ts',
@@ -103,6 +107,7 @@ export default defineProject({
       'src/lib/telemetry/**/*.test.ts',
       'src/lib/tour/**/*.test.ts',
       'modules/kilo-surface-geometry/*.test.ts',
+      'modules/kilo-ssh/*.test.ts',
     ],
   },
 });

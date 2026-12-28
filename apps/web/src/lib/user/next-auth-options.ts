@@ -1,4 +1,8 @@
 import 'server-only';
+import {
+  PENDING_LINK_FAILURES,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+} from '@kilocode/app-shared/auth';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import { cookies, headers } from 'next/headers';
 
@@ -6,8 +10,14 @@ import type { NextRequest } from 'next/server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
-import { createOrUpdateUser, findAndSyncExistingUser } from '@/lib/user';
-import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import { createOrUpdateUser, findExistingUserByAuthProvider } from '@/lib/user';
+import { preferredProfileDisplayName } from '@/lib/user/profile-image-url';
+import { TURNSTILE_VERIFICATION_COOKIE_NAME } from '@/lib/auth/turnstile-verification';
+import {
+  verifyTurnstileJwtValue,
+  type TurnstileJwtPayload,
+  type TurnstileJwtVerification,
+} from '@/lib/auth/verify-turnstile-jwt';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import {
   discardUtsAuthHandoff,
@@ -18,7 +28,9 @@ import {
   utsAuthMethodReceipt,
   utsAuthReceiptHandoffId,
 } from '@/lib/auth/uts-account-import';
+import { adminTierFor } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
+import { claimAfterSignInAttributionProofUser } from '@/lib/auth/after-sign-in-attribution-proof';
 import type { NextAuthOptions, Account, User as NextUser, Profile } from 'next-auth';
 import NextAuth from 'next-auth';
 import type { GoogleProfile } from 'next-auth/providers/google';
@@ -46,17 +58,16 @@ import {
 import { secondsInDay } from 'date-fns/constants';
 import type { AdapterUser } from 'next-auth/adapters';
 import assert from 'node:assert';
-import { randomBytes } from 'node:crypto';
-import type { User } from '@kilocode/db/schema';
+import { createHash, randomBytes } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { User as DbUser } from '@kilocode/db/schema';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException } from '@sentry/nextjs';
 import {
-  getOrganizationById,
-  getUserOrgMemberships,
-} from '@kilocode/web-shared/lib/organizations/organizations';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
+  resolveSsoAuthorityForDomain,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { AccountLinkingSession } from '@/lib/account-linking-session';
 import {
   getAccountLinkingSession,
@@ -66,8 +77,10 @@ import {
 import {
   findUserIdByAuthProvider,
   findUserByEmail,
+  findUserByEmailCaseInsensitive,
   getUserAuthProviders,
   linkAccountToExistingUser,
+  userMailboxProofStanding,
 } from '@/lib/user';
 import {
   createPendingLink,
@@ -76,8 +89,14 @@ import {
   pendingLinkPageUrl,
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
-import { isSignInMethodLinkAllowed } from '@/lib/auth/sign-in-method-change';
-import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
+import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
+import {
+  googleEmailIsAuthoritative,
+  UTS_ANACONDA_ISSUER,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+} from '@kilocode/uts-contracts';
 import {
   claimOpenAiLink,
   LEGACY_OAUTH_PKCE_COOKIE,
@@ -86,7 +105,7 @@ import {
   legacyBrowserReturnPath,
   parkLegacyBrowserVerification,
 } from '@/lib/auth/legacy-browser-attempt';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import type { OpenAiConnectSessionProof } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   authAuditCode,
@@ -98,13 +117,6 @@ import { whenOk } from '@kilocode/web-shared/lib/maybe-result';
 import type { AuthErrorType, SignupStepUpMethod } from '@kilocode/web-shared/lib/auth/constants';
 import { hosted_domain_specials, SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
-import {
-  guidedMigrationEnvironment,
-  guidedLegacyReturn,
-  guidedRefusalPath,
-} from '@/lib/auth/guided-migration-config';
-import { guidedMethodKey } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
-import { guidedWorkosProfile, verifyGuidedWorkosAccount } from '@/lib/auth/guided-migration-workos';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
   OPENAI_DISCOVERY_URL,
@@ -115,15 +127,27 @@ import {
   isOpenAiTokenSharingGrant,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import {
-  markOpenAiChatGptNotEligible,
-  openAiChatGptSharedServicesOwner,
-  saveOpenAiChatGptConnection,
+  createOpenAiChatGptConnectionSealingKey,
+  OpenAiChatGptAuthorizationError,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
-import type { OpenAiChatGptOwner } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import type {
+  OpenAiChatGptOwner,
+  OpenAiChatGptSealingKey,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import {
-  OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
-  probeOpenAiChatGptEligibility,
-} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
+  assertOpenAiOrganizationConnectAuthorized,
+  buildOpenAiAccountInfo,
+  openAiChatGptConnectFailureUrl,
+  openAiChatGptConnectOwner,
+  openAiChatGptConnectRequiredRoles,
+  parseOpenAiProfile,
+  persistOpenAiChatGptConnection,
+  probeAndMarkOpenAiChatGptEligibility,
+  saveOpenAiChatGptConnectionInCallback,
+  type OpenAiChatGptConnectScope,
+} from '@/lib/auth/openai/chatgpt-connection';
+import { openAiChatGptConnectErrorUrl } from '@/lib/auth/openai/connect';
+export { parseOpenAiProfile } from '@/lib/auth/openai/chatgpt-connection';
 import { claudeSignInProvider } from '@/lib/auth/claude/sign-in-provider';
 import {
   CLAUDE_OIDC_ISSUER,
@@ -143,32 +167,31 @@ import {
   APPLE_KEY_ID,
 } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { parseDiscordOAuthCredentials } from '@/lib/auth/discord-oauth-credentials';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
-import type { UUID } from 'node:crypto';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { processSSOUserLogin } from '@/lib/user/sso';
+import { processSSOUserLogin, verifyWorkOsSignInAuthority } from '@/lib/user/sso';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { z } from 'zod';
 import {
   getUserFromSessionForCredentialIssuance,
   sessionAuthOptions,
 } from '@kilocode/web-shared/lib/user/server';
+import { isWebSessionRevoked } from '@kilocode/web-shared/lib/web-session-revocation';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { logScopedOpenAiNextAuth } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 
-export type TurnstileJwtPayload = {
-  /**
-   * SECURITY: this guid MUST be generated server side!
-   * It's used to ensure idempotency, but also to determine the user id.
-   */
-  guid: UUID;
-  ip: string;
-  iat: number;
-  exp: number;
-};
+const turnstileFailureCode = {
+  missing: 'TURNSTILE_REQUIRED',
+  invalid: 'INVALID_VERIFICATION',
+  ip_mismatch: 'IP_MISMATCH',
+  replayed: 'INVALID_VERIFICATION',
+  unavailable: 'SIGNUP-UNAVAILABLE',
+} as const satisfies Record<Exclude<TurnstileJwtVerification, { ok: true }>['reason'], string>;
 
 const warnInSentry = sentryLogger('user.server', 'warning');
 
@@ -185,7 +208,7 @@ function generateAppleClientSecret(privateKey: string): string {
       iss: APPLE_TEAM_ID,
       iat: now,
       exp: now + sixMonths,
-      aud: 'https://appleid.apple.com',
+      aud: UTS_APPLE_ISSUER,
       sub: APPLE_CLIENT_ID,
     },
     privateKey.replace(/\\n/g, '\n'),
@@ -227,30 +250,93 @@ export function parseAnacondaProfile(profile: unknown) {
   return {
     id: parsedProfile.sub,
     email: parsedProfile.email,
-    name: parsedProfile.name?.trim() || fullName || parsedProfile.email.split('@')[0],
+    name:
+      preferredProfileDisplayName(parsedProfile.name, fullName, parsedProfile.email) ||
+      parsedProfile.email.split('@')[0],
     image: parsedProfile.picture ?? null,
   };
 }
 
-const openAiProfileSchema = z.object({
-  sub: z.string().trim().min(1),
-  email: z.string().email(),
-  name: z.string().nullish(),
-  picture: z.string().nullish(),
-});
-
 /**
- * Maps the verified OpenAI ID-token claims to a NextAuth user. `sub` is the
- * stable external identity: it is the only claim used to bind the account, so
- * a missing or empty subject is rejected rather than coerced.
+ * The browser-session pepper the sign-in credential proved, carried on the
+ * NextAuth user from credential consumption (or, for OAuth, from the sign-in
+ * settlement) to the jwt callback. Account recovery rotates the pepper, so a
+ * proof consumed before a recovery must not mint a session stamped with the
+ * post-recovery pepper: the jwt callback compares this stamp against its
+ * fresh read and refuses on mismatch. The stamp is never copied into the
+ * token or session, and the session callback deletes it defensively.
  */
-export function parseOpenAiProfile(profile: unknown) {
-  const parsedProfile = openAiProfileSchema.parse(profile);
+type PepperStampedUser = {
+  webSessionPepperAtConsume?: string | null;
+};
+
+// A null capture means no account row was locked at consume time (first
+// sign-up, or an alias spelling of an existing account): there is no epoch
+// to compare, so nothing is stamped and the jwt callback applies no pepper
+// comparison for that sign-in. Existing-account credentials (passkeys) pass
+// `allowNull: true` so even an initial `null -> rotated` recovery rotation is
+// detected and rejected.
+function stampPepperAtConsume(
+  user: object,
+  pepper: string | null,
+  options?: { allowNull?: boolean }
+): void {
+  if (pepper === null && !options?.allowNull) return;
+  Object.assign(user as PepperStampedUser, { webSessionPepperAtConsume: pepper });
+}
+
+function pepperStampedAtConsume(user: unknown): string | null | undefined {
+  if (!user || typeof user !== 'object') return undefined;
+  if (!Object.prototype.hasOwnProperty.call(user, 'webSessionPepperAtConsume')) return undefined;
+  const stamped = (user as PepperStampedUser).webSessionPepperAtConsume;
+  return typeof stamped === 'string' || stamped === null ? stamped : undefined;
+}
+
+export function parseWorkOsProfile(profile: {
+  id: string;
+  email: string;
+  first_name?: string | null;
+  last_name?: string | null;
+  organization_id?: string | null;
+  connection_id?: string | null;
+  raw_attributes?: Record<string, unknown> | null;
+}) {
+  const fullName = [
+    typeof profile.first_name === 'string' ? profile.first_name.trim() : '',
+    typeof profile.last_name === 'string' ? profile.last_name.trim() : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const rawAttributes = profile.raw_attributes ?? {};
+  const rawName =
+    typeof rawAttributes.name === 'string'
+      ? rawAttributes.name
+      : typeof rawAttributes.displayName === 'string'
+        ? rawAttributes.displayName
+        : '';
+  const picture = typeof rawAttributes.picture === 'string' ? rawAttributes.picture : null;
+  // The authenticated WorkOS organization and connection ride along: SSO
+  // settlement binds local authority to the sign-in's connection, never to
+  // the asserted mailbox alone. Only the top-level WorkOS-owned exchange
+  // fields count: `raw_attributes` is IdP-controlled profile data, so an
+  // IdP that asserts a mailbox could otherwise also assert the victim
+  // organization's and connection's ids.
+  const organizationId =
+    typeof profile.organization_id === 'string' && profile.organization_id
+      ? profile.organization_id
+      : null;
+  const connectionId =
+    typeof profile.connection_id === 'string' && profile.connection_id
+      ? profile.connection_id
+      : null;
+
   return {
-    id: parsedProfile.sub,
-    email: parsedProfile.email,
-    name: parsedProfile.name?.trim() || parsedProfile.email.split('@')[0],
-    image: parsedProfile.picture ?? null,
+    id: profile.id,
+    name: preferredProfileDisplayName(rawName, fullName, profile.email),
+    email: profile.email,
+    image: picture,
+    organization_id: organizationId,
+    connection_id: connectionId,
   };
 }
 
@@ -303,21 +389,12 @@ function createOpenAiAccountInfo(
   assert(user.email, 'User email is required for OpenAI auth');
 
   const sub = (profile as { sub?: unknown } | undefined)?.sub;
-  if (typeof sub !== 'string' || sub.trim() === '') {
-    throw new Error('OpenAI auth profile is missing the subject');
-  }
-
-  return {
-    google_user_email: user.email,
-    google_user_name: user.name || user.email.split('@')[0],
-    google_user_image_url: user.image || '',
-    hosted_domain: hosted_domain_specials.openai,
-    provider: account.provider,
-    // Issuer-qualified subject: a `sub` from any other issuer or client can
-    // never collide with an OpenAI account.
-    provider_account_id: `${OPENAI_ISSUER}#${sub}`,
-    display_name: null,
-  };
+  return buildOpenAiAccountInfo({
+    id: typeof sub === 'string' ? sub : '',
+    email: user.email,
+    name: user.name || '',
+    image: user.image || null,
+  });
 }
 
 function createClaudeAccountInfo(
@@ -339,107 +416,6 @@ function createClaudeAccountInfo(
     provider_account_id: `${CLAUDE_OIDC_ISSUER}#${account.providerAccountId}`,
     display_name: null,
   };
-}
-
-/**
- * Stores a delegated grant only. Flag-on authentication never calls this;
- * flag-off sign-in retains its combined behavior. An identity-only or refused
- * grant must not overwrite a working connection.
- */
-async function persistOpenAiChatGptConnection(
-  userId: string,
-  account: Account,
-  profile: Profile | undefined,
-  scopedOwner?: OpenAiChatGptOwner
-): Promise<void> {
-  try {
-    const accessToken = account.access_token;
-    const subject = (profile as { sub?: unknown } | undefined)?.sub;
-    if (!accessToken || typeof subject !== 'string' || subject.trim() === '') return;
-    if (!isOpenAiTokenSharingGrant(account)) return;
-
-    const email = (profile as { email?: unknown } | undefined)?.email;
-    const extendedProfile = profile as ExtendedProfile | undefined;
-    const organizationId = extendedProfile?.openAiChatGptOrganizationId;
-    // A shared-services link stores the organization's single row instead of the
-    // linking person's own connection.
-    const owner: OpenAiChatGptOwner =
-      scopedOwner ??
-      (organizationId && extendedProfile?.openAiChatGptSharedServices === true
-        ? openAiChatGptSharedServicesOwner(organizationId)
-        : { kiloUserId: userId, organizationId: organizationId ?? null });
-    const { credentialKeyId } = await saveOpenAiChatGptConnection(
-      owner,
-      {
-        access_token: accessToken,
-        ...(account.refresh_token ? { refresh_token: account.refresh_token } : {}),
-        expires_at: account.expires_at ?? Math.floor(Date.now() / 1000) + 3600,
-        ...(account.scope ? { scope: account.scope } : {}),
-        ...(account.token_type ? { token_type: account.token_type } : {}),
-        issuer: OPENAI_ISSUER,
-        client_id: OPENAI_CLIENT_ID,
-        subject,
-        ...(typeof email === 'string' && email ? { email } : {}),
-        connected_at: new Date().toISOString(),
-        status: 'connected',
-      },
-      userId
-    );
-    // OpenAI refuses some accounts and workspaces outright. The probe finds
-    // that now, so the card explains it instead of the first request failing.
-    // The refused row is kept, disabled, so the card can show the reason.
-    if (!(await probeOpenAiChatGptEligibility(accessToken))) {
-      await markOpenAiChatGptNotEligible(owner, {
-        accessToken,
-        credentialKeyId,
-        message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
-      });
-    }
-  } catch (error) {
-    if (scopedOwner !== undefined) {
-      warnInSentry('Scoped ChatGPT connection could not be persisted');
-      return;
-    }
-    captureException(error, {
-      tags: { operation: 'openai_chatgpt_connection_persist' },
-    });
-  }
-}
-
-/**
- * Whether the person completing a shared-services authorization may still
- * connect the organization's connection. The link start authorized the role,
- * but the consent round-trip can outlive it, so the callback re-reads the
- * current membership: an owner or admin of the organization, or an owner or
- * admin of the parent organization whose access it inherits, may persist the
- * connection. The Kilo platform-admin flag never stands in for that role: the
- * connection is an organization credential. `canManageOrganization` is the
- * rule every other organization management surface uses.
- */
-async function mayConnectOpenAiChatGptSharedServices(
-  user: Pick<User, 'id'>,
-  organizationId: string
-): Promise<boolean> {
-  const memberships = await getUserOrgMemberships(user.id);
-  const organization = await getOrganizationById(organizationId);
-  const roleIn = (id: string | null | undefined) =>
-    memberships.find(membership => membership.orgId === id)?.role;
-
-  return (
-    canManageOrganization(roleIn(organizationId)) ||
-    canManageOrganization(roleIn(organization?.parent_organization_id))
-  );
-}
-
-/**
- * Where a refused shared-services authorization returns: the organization's
- * BYOK page, whose card renders the `openai_error` code. The generic
- * account-linking failure page cannot carry the organization, so the refusal
- * would land on a page with no card to show it.
- */
-function openAiChatGptConnectFailureUrl(organizationId: string, error: AuthErrorType): string {
-  const query = new URLSearchParams({ openai_error: error });
-  return `/organizations/${organizationId}/byok?${query.toString()}`;
 }
 
 /**
@@ -659,20 +635,42 @@ function createFakeAccountInfo(
 function createSSOAccountInfo(
   account: Account,
   user: NextUser | AdapterUser,
-  _profile: Profile | undefined
+  profile: Profile | undefined
 ): CreateOrUpdateUserArgs | null {
   if (account.provider !== 'workos') return null;
   assert(user.email, 'User email is required for SSO auth');
-  assert(user.name, 'User name is required for SSO auth');
 
+  const rawProfile = profile as { organization_id?: unknown; connection_id?: unknown } | undefined;
+  const profileWithIds = user as unknown as {
+    organization_id?: unknown;
+    connection_id?: unknown;
+  };
+  const organizationId =
+    typeof rawProfile?.organization_id === 'string' && rawProfile.organization_id
+      ? rawProfile.organization_id
+      : typeof profileWithIds.organization_id === 'string' && profileWithIds.organization_id
+        ? profileWithIds.organization_id
+        : null;
+  const connectionId =
+    typeof rawProfile?.connection_id === 'string' && rawProfile.connection_id
+      ? rawProfile.connection_id
+      : typeof profileWithIds.connection_id === 'string' && profileWithIds.connection_id
+        ? profileWithIds.connection_id
+        : null;
+
+  const rawHostedDomain = getLowerDomainFromEmail(user.email);
   return {
     google_user_email: user.email,
     google_user_name: user.name || '',
-    hosted_domain: getLowerDomainFromEmail(user.email) || '@@sso_unknown@@',
+    hosted_domain: rawHostedDomain
+      ? (normalizeSsoDomain(rawHostedDomain) ?? rawHostedDomain)
+      : '@@sso_unknown@@',
     google_user_image_url: user.image || '',
     provider: account.provider,
     provider_account_id: account.providerAccountId,
     display_name: null, // WorkOS SSO does not provide an upstream IdP profile URL
+    organization_id: organizationId,
+    connection_id: connectionId,
   };
 }
 
@@ -701,6 +699,11 @@ const emailVerifiedClaimSchema = z.object({
   email_verified: z.union([z.boolean(), z.string()]).optional(),
 });
 
+const googleOwnershipClaimSchema = z.object({
+  email: z.string().optional(),
+  hd: z.string().optional(),
+});
+
 const discordVerifiedSchema: z.ZodType<Partial<Pick<DiscordProfile, 'verified'>>> = z.object({
   verified: z.boolean().optional(),
 });
@@ -721,6 +724,13 @@ export function githubEmailsProveOwnership(payload: unknown, email: string): boo
 }
 
 const githubCallbackEmails = new WeakMap<Account, Promise<unknown>>();
+
+/**
+ * The Discord client of the provider that ran a callback. `readAuthOptions` takes it from the
+ * one secret read that built the provider, so a secret rotation during the callback cannot make
+ * the proof name a client that did not authenticate it.
+ */
+const discordCallbackClients = new WeakMap<Account, string>();
 
 async function fetchGitHubEmails(accessToken: string): Promise<unknown> {
   try {
@@ -759,6 +769,8 @@ function readImportObservation(
 ) {
   const receipt = utsAuthMethodReceipt(account);
   if (!receipt) return undefined;
+  const discordClientId =
+    method.provider === 'discord' ? discordCallbackClients.get(account) : undefined;
   return async () => {
     const received = await receipt;
     return received === undefined
@@ -768,7 +780,8 @@ function readImportObservation(
           account,
           profile,
           () => githubEmailsForCallback(account),
-          received
+          received,
+          discordClientId
         );
   };
 }
@@ -780,7 +793,8 @@ function readImportObservation(
  * field. GitHub has no such claim in its profile; its proof comes from
  * `/user/emails` via `githubCallbackProvesEmail`. GitLab emits the standard
  * `email_verified` claim from its OIDC provider, so the generic rule already
- * covers it.
+ * covers it. Google is authoritative only for a Gmail address or a Workspace
+ * account (`hd`): another address it verified once may have changed hands.
  */
 export function profileProvesEmailOwnership(profile: unknown, provider?: string): boolean {
   if (provider === 'discord') {
@@ -789,7 +803,14 @@ export function profileProvesEmailOwnership(profile: unknown, provider?: string)
   }
   const parsed = emailVerifiedClaimSchema.safeParse(profile);
   if (!parsed.success) return false;
-  return parsed.data.email_verified === true || parsed.data.email_verified === 'true';
+  if (parsed.data.email_verified !== true && parsed.data.email_verified !== 'true') return false;
+  if (provider !== 'google') return true;
+  const google = googleOwnershipClaimSchema.safeParse(profile);
+  return (
+    google.success &&
+    google.data.email !== undefined &&
+    googleEmailIsAuthoritative(google.data.email.toLowerCase(), !!google.data.hd)
+  );
 }
 
 function createEmailAccountInfo(
@@ -1049,9 +1070,6 @@ export async function getImpactTrackingContextFromAuthFlow(requestHeaders?: Head
 
 type ExtendedProfile = Profile & {
   isNewUser?: boolean; // Add isNewUser to the user type
-  openAiChatGptOrganizationId?: string;
-  /** Set when the authorization connected the organization's shared services. */
-  openAiChatGptSharedServices?: boolean;
 };
 
 const posthogClient = PostHogClient();
@@ -1164,7 +1182,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
         id: 'anaconda',
         name: 'Anaconda',
         type: 'oauth',
-        issuer: 'https://auth.anaconda.com/api/auth',
+        issuer: UTS_ANACONDA_ISSUER,
         wellKnown: 'https://anaconda.com/.well-known/openid-configuration',
         authorization: {
           params: { scope: 'openid profile email' },
@@ -1198,9 +1216,8 @@ const authProviders = new Map<string, AuthProviderDefinition>(
     discord: {
       create: clientSecret =>
         DiscordProvider({
-          clientId: DISCORD_OAUTH_CLIENT_ID ?? '',
-          clientSecret: clientSecret ?? '',
-          issuer: 'https://discord.com',
+          ...parseDiscordOAuthCredentials(clientSecret, DISCORD_OAUTH_CLIENT_ID),
+          issuer: UTS_DISCORD_ISSUER,
         }),
       readClientSecret: () => readServerSecret('DISCORD_OAUTH_CLIENT_SECRET'),
     },
@@ -1209,7 +1226,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
         LinkedInProvider({
           clientSecret: clientSecret ?? '',
           clientId: LINKEDIN_CLIENT_ID,
-          issuer: 'https://www.linkedin.com/oauth',
+          issuer: UTS_LINKEDIN_ISSUER,
           wellKnown: 'https://www.linkedin.com/oauth/.well-known/openid-configuration',
           client: {
             token_endpoint_auth_method: 'client_secret_post',
@@ -1247,6 +1264,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           client: {
             token_endpoint_auth_method: 'client_secret_post',
           },
+          profile: parseWorkOsProfile,
         }),
       readClientSecret: () => readServerSecret('WORKOS_API_KEY'),
     },
@@ -1261,7 +1279,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           },
           authorize: credentials =>
             authorizeWithAudit('email', async () => {
-              if (utsBrowserSessionEnvironment() !== null && !legacyBrowserAttempt()?.original) {
+              if (servesUtsBrowserSignIn() && !legacyBrowserAttempt()?.original) {
                 return null;
               }
               if (!credentials?.token) {
@@ -1277,12 +1295,23 @@ const authProviders = new Map<string, AuthProviderDefinition>(
                 return null;
               }
 
-              return {
+              // Carry the epoch the consume transaction locked: if a
+              // recovery rotates the pepper before the jwt callback mints or
+              // before a UTS proof is parked, downstream checks refuse instead
+              // of reading or stamping the post-recovery pepper. When an
+              // existing account row was locked with a `null` pepper, stamp
+              // `null` explicitly (`allowNull: true`) so `null -> rotated`
+              // recoveries are caught while first sign-ups remain unstamped.
+              const stamped = {
                 id: `email-${tokenData.email}`,
                 email: tokenData.email,
                 name: tokenData.email.split('@')[0],
                 image: '',
               };
+              stampPepperAtConsume(stamped, tokenData.webSessionPepperAtConsume, {
+                allowNull: tokenData.accountLockedAtConsume,
+              });
+              return stamped;
             }),
         }),
     },
@@ -1297,7 +1326,9 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           },
           authorize: credentials =>
             authorizeWithAudit('passkey', async subject => {
-              if (utsBrowserSessionEnvironment() !== null) return null;
+              if (servesUtsBrowserSignIn()) {
+                return null;
+              }
               if (!credentials?.ticket) {
                 await recordCredentialsSignInFailure('passkey', 'missing_ticket');
                 return null;
@@ -1321,12 +1352,18 @@ const authProviders = new Map<string, AuthProviderDefinition>(
                 return null;
               }
 
-              return {
+              const stamped = {
                 id: user.id,
                 email: user.google_user_email,
                 name: user.google_user_name || user.google_user_email.split('@')[0],
                 image: user.google_user_image_url,
               };
+              // Carry the epoch the consume transaction locked: if a recovery
+              // rotates the pepper after consumption (even before `findUserById`
+              // above), the jwt callback sees the pre-recovery stamp and
+              // refuses instead of laundering the ticket into a live session.
+              stampPepperAtConsume(stamped, ticket.webSessionPepperAtConsume, { allowNull: true });
+              return stamped;
             }),
         }),
     },
@@ -1360,7 +1397,11 @@ const authProviders = new Map<string, AuthProviderDefinition>(
   } satisfies Record<string, AuthProviderDefinition>)
 );
 
-const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
+const LINKING_FAILED = PENDING_LINK_FAILURES.linkingFailed;
+const ACCOUNT_ALREADY_LINKED = PENDING_LINK_FAILURES.accountAlreadyLinked;
+const PROVIDER_ALREADY_LINKED = PENDING_LINK_FAILURES.providerAlreadyLinked;
+
+const baseAuthOptions = {
   ...sessionAuthOptions,
   logger: {
     ...sessionAuthOptions.logger,
@@ -1402,6 +1443,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       if (result) {
         delete result.webSessionId;
         delete result.webSessionPepper;
+        delete (result as PepperStampedUser).webSessionPepperAtConsume;
       }
       return result;
     },
@@ -1414,6 +1456,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       let accountInfo: CreateOrUpdateUserArgs | undefined;
       let isAccountLinking: boolean | null = null;
       let linkingSession: AccountLinkingSession | null = null;
+      let linkSsoAuthority: SsoDomainAuthority | null | undefined;
       let connectSession: OpenAiConnectSessionProof | undefined;
       // Every return below sets the decision that the `finally` records.
       let decision: SignInDecision | null = null;
@@ -1427,19 +1470,22 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         decision = { outcome: 'failure', failureReason };
       };
       const browserAttempt = legacyBrowserAttempt();
-      const scopedOpenAi =
-        account?.provider === 'openai' && utsBrowserSessionEnvironment() !== null;
+      const utsBrowserSignIn = servesUtsBrowserSignIn();
+      const scopedOpenAi = account?.provider === 'openai' && utsBrowserSignIn;
       const openAiLink = scopedOpenAi ? browserAttempt?.openAiLink : undefined;
       const connectingOpenAi = openAiLink?.kind === 'connect';
       const redirectContext = await getSignInRedirectContext();
-      const movingAccount = guidedLegacyReturn(redirectContext.callbackPath);
       const redirectUrlForCode = (
         error: AuthErrorType,
         stepUpMethods?: readonly SignupStepUpMethod[]
       ): string => {
         refuse(error);
         if (openAiLink?.kind === 'connect' && browserAttempt?.returnPath) {
-          return `${browserAttempt.returnPath}?${new URLSearchParams({ openai_error: error })}`;
+          return openAiChatGptConnectErrorUrl(
+            browserAttempt.returnPath,
+            error,
+            linkingSession?.chatGptScope
+          );
         }
         const redirectUrl = new URL(
           authFailureRedirectUrl(error, Boolean(isAccountLinking), stepUpMethods),
@@ -1457,9 +1503,13 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       };
       // An organization-scoped OpenAI connect returns its refusal to the card
       // that started it.
-      const openAiConnectRefusal = (organizationId: string, error: AuthErrorType): string => {
+      const openAiConnectRefusal = (
+        organizationId: string,
+        error: AuthErrorType,
+        chatGptScope?: OpenAiChatGptConnectScope
+      ): string => {
         refuse(error);
-        return openAiChatGptConnectFailureUrl(organizationId, error);
+        return openAiChatGptConnectFailureUrl(organizationId, error, chatGptScope);
       };
       try {
         if (!account) {
@@ -1489,19 +1539,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         accountInfo = createAccountInfo(account, user, profile);
         const readProof = readImportObservation(accountInfo, account, profile);
 
-        if (
-          movingAccount &&
-          (isFakeLogin ||
-            (accountInfo.provider !== 'passkey' &&
-              !(await findUserIdByAuthProvider(
-                accountInfo.provider,
-                accountInfo.provider_account_id
-              ))))
-        ) {
-          refuse('migration_method_not_linked');
-          return guidedRefusalPath('another-method', movingAccount.flowId);
-        }
-
         if (scopedOpenAi) {
           if (browserAttempt?.provider !== 'openai' || !browserAttempt.savedStart) {
             refuse('legacy_authority_unavailable');
@@ -1526,16 +1563,18 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               linkingSession?.targetProvider !== 'openai' ||
               linkingSession.openAiIntent !== openAiLink.kind
             )
-              return redirectUrlForCode('LINKING-FAILED');
+              return redirectUrlForCode(LINKING_FAILED);
           }
         } else {
-          linkingSession = await getAccountLinkingSession();
+          linkingSession = await getAccountLinkingSession(browserAttempt?.linkFingerprint);
           isAccountLinking =
             linkingSession && linkingSession.targetProvider === accountInfo.provider;
         }
-        if (isAccountLinking && movingAccount) return redirectUrlForCode('LINKING-FAILED');
+        if (browserAttempt?.mode === 'link' && !isAccountLinking) {
+          return redirectUrlForCode(LINKING_FAILED);
+        }
         if (isAccountLinking && browserAttempt?.mode === 'reauth') {
-          return redirectUrlForCode('LINKING-FAILED');
+          return redirectUrlForCode(LINKING_FAILED);
         }
 
         // Account linking requires the person who started it: the pending link
@@ -1552,14 +1591,23 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           // the policy applied, can not add a method SSO forbids.
           const linkTarget = await findUserById(linkingSession.existingUserId);
           auditLinkEmail = linkTarget?.google_user_email ?? null;
-          const linkRefusal: AuthErrorType | null = !linkTarget
-            ? 'LINKING-FAILED'
-            : (await isSignInMethodLinkAllowed(linkTarget, accountInfo.provider))
-              ? null
-              : 'SIGN-IN-METHOD-SSO-REQUIRED';
+          let linkRefusal: AuthErrorType | null = LINKING_FAILED;
+          if (linkTarget) {
+            const authorization = await authorizeSignInMethodChange({
+              user: linkTarget,
+              change: 'link',
+              provider: accountInfo.provider,
+            });
+            linkRefusal = authorization.refusal ? SIGN_IN_METHOD_SSO_REQUIRED_ERROR : null;
+            linkSsoAuthority = authorization.ssoAuthority;
+          }
           if (linkRefusal) {
             if (account.provider === 'openai' && linkingSession.organizationId) {
-              return openAiConnectRefusal(linkingSession.organizationId, linkRefusal);
+              return openAiConnectRefusal(
+                linkingSession.organizationId,
+                linkRefusal,
+                linkingSession.chatGptScope
+              );
             }
             return redirectUrlForCode(linkRefusal);
           }
@@ -1582,11 +1630,11 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
                 accountInfo.provider_account_id
               );
               if (appleOwnerId && appleOwnerId !== linkingSession.existingUserId) {
-                return redirectUrlForCode('ACCOUNT-ALREADY-LINKED');
+                return redirectUrlForCode(ACCOUNT_ALREADY_LINKED);
               }
               const targetProviders = await getUserAuthProviders(linkingSession.existingUserId);
               if (targetProviders.some(p => p.provider === 'apple')) {
-                return redirectUrlForCode('PROVIDER-ALREADY-LINKED');
+                return redirectUrlForCode(PROVIDER_ALREADY_LINKED);
               }
               const handoffId = receiptHandoff;
               const created = await createPendingLink({
@@ -1610,21 +1658,28 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               extra: { provider: accountInfo.provider },
             });
             // An organization-scoped connect starts on the organization's BYOK
-            // card, which reads `openai_error`; return the refusal there the
-            // same way the shared-services re-check below does.
+            // card, which reads its scoped error parameter.
             if (account.provider === 'openai' && linkingSession.organizationId) {
-              return openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
+              return openAiConnectRefusal(
+                linkingSession.organizationId,
+                LINKING_FAILED,
+                linkingSession.chatGptScope
+              );
             }
-            return redirectUrlForCode('LINKING-FAILED');
+            return redirectUrlForCode(LINKING_FAILED);
           }
           if (!isLinkingWebSession(linkingSession, linkingSessionRead.webSessionId)) {
             warnInSentry('SECURITY: Account link refused: another browser session finished it', {
               extra: { provider: accountInfo.provider },
             });
             if (account.provider === 'openai' && linkingSession.organizationId) {
-              return openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
+              return openAiConnectRefusal(
+                linkingSession.organizationId,
+                LINKING_FAILED,
+                linkingSession.chatGptScope
+              );
             }
-            return redirectUrlForCode('LINKING-FAILED');
+            return redirectUrlForCode(LINKING_FAILED);
           }
           if (openAiLink && browserAttempt) {
             if (isBlockedAccount(linkingPrincipal)) return redirectUrlForCode('BLOCKED');
@@ -1632,20 +1687,36 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               const allowed = await ensureMemberOrganizationAccess(
                 linkingPrincipal,
                 linkingSession.organizationId,
-                linkingSession.chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
+                openAiChatGptConnectRequiredRoles(linkingSession.chatGptScope)
               ).catch(() => null);
-              if (allowed === null) return redirectUrlForCode('LINKING-FAILED');
+              if (allowed === null) return redirectUrlForCode(LINKING_FAILED);
             }
             if (
               openAiLink.kind === 'link' &&
               !(await claimOpenAiLink(browserAttempt, linkingPrincipal.id))
             )
-              return redirectUrlForCode('LINKING-FAILED');
+              return redirectUrlForCode(LINKING_FAILED);
             if (connectingOpenAi && linkingSessionRead.webSessionPepper !== undefined) {
               connectSession = {
                 webSessionPepper: linkingSessionRead.webSessionPepper,
                 verifiedExpiresAt: linkingSessionRead.verifiedExpiresAt,
               };
+            }
+          }
+          if (!scopedOpenAi && account.provider === 'openai' && linkingSession.organizationId) {
+            const { organizationId, chatGptScope } = linkingSession;
+            // The same effective-membership helper the link start and the
+            // scoped callback use: a direct member passes, and a parent
+            // organization's owner or admin inherits access to the child. A
+            // direct-only membership read refused inherited managers the
+            // link start had admitted.
+            const allowed = await ensureMemberOrganizationAccess(
+              linkingPrincipal,
+              organizationId,
+              openAiChatGptConnectRequiredRoles(chatGptScope)
+            ).catch(() => null);
+            if (allowed === null) {
+              return openAiConnectRefusal(organizationId, LINKING_FAILED, chatGptScope);
             }
           }
         }
@@ -1669,8 +1740,21 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (
           !isAccountLinking &&
           (account.provider !== 'openai' || scopedOpenAi) &&
-          (browserAttempt !== undefined || utsBrowserSessionEnvironment() !== null)
+          (browserAttempt !== undefined || utsBrowserSignIn)
         ) {
+          if (account.provider === 'workos') {
+            // Verify the domain WorkOS authority live before any continuation
+            // row is written, so a foreign tenant's IdP is refused here and
+            // never parked. Parking strips the ids from the main proof row
+            // and keeps them on a sibling provenance receipt; completion
+            // restores them from that receipt and settles strictly.
+            try {
+              await verifyWorkOsSignInAuthority(accountInfo);
+            } catch {
+              refuse('sso_refused');
+              return `${SSO_SIGNIN_PATH}?error=OAUTH_ERROR`;
+            }
+          }
           const attempt = browserAttempt;
           if (attempt === undefined || (!attempt.original && !attempt.savedStart)) {
             refuse('legacy_authority_unavailable');
@@ -1678,44 +1762,44 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           }
           let captchaGuid: string | null = null;
           if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
-            const captcha = (await cookies()).get('turnstile_jwt')?.value;
-            if (!captcha) return redirectUrlForCode('TURNSTILE_REQUIRED');
-            let claim: unknown;
-            try {
-              claim = jwt.verify(captcha, await readNextAuthSecret(), {
-                algorithms: ['HS256'],
-              });
-            } catch {
-              return redirectUrlForCode('INVALID_VERIFICATION');
-            }
-            const verifiedCaptcha = z.object({ guid: z.uuid(), ip: z.string() }).safeParse(claim);
-            const originalIp = getTrustedSignupClientIp(attempt.request.headers);
-            if (!verifiedCaptcha.success || !originalIp || originalIp !== verifiedCaptcha.data.ip) {
-              return redirectUrlForCode('IP_MISMATCH');
-            }
-            captchaGuid = verifiedCaptcha.data.guid;
+            const userCookies = await cookies();
+            const captcha = await verifyTurnstileJwtValue(
+              userCookies.get(TURNSTILE_VERIFICATION_COOKIE_NAME)?.value,
+              attempt.request.headers,
+              'auth'
+            );
+            if (!captcha.ok) return redirectUrlForCode(turnstileFailureCode[captcha.reason]);
+            userCookies.delete?.(TURNSTILE_VERIFICATION_COOKIE_NAME);
+            captchaGuid = captcha.payload.guid;
           }
           const existingId = await findUserIdByAuthProvider(
             accountInfo.provider,
             accountInfo.provider_account_id
           );
-          const verifiedEmail =
+          let verifiedEmail =
             isEmailAuth || isFakeLogin || profileProvesEmailOwnership(profile, account.provider);
           let githubMailboxProof: boolean | null = null;
+          let emailCollision: DbUser | undefined;
           if (
             !existingId &&
             !verifiedEmail &&
             account.provider === 'github' &&
             account.access_token
           ) {
-            const collision = await findUserByEmail(accountInfo.google_user_email);
-            if (collision) {
-              const providers = await getUserAuthProviders(collision.id);
+            emailCollision = await findUserByEmail(accountInfo.google_user_email);
+            if (!emailCollision) {
+              verifiedEmail = await githubCallbackProvesEmail(
+                account,
+                accountInfo.google_user_email
+              );
+            } else {
+              const providers = await getUserAuthProviders(emailCollision.id);
+              const collisionStanding = await userMailboxProofStanding(emailCollision, providers);
               if (
                 !providers.some(p => p.provider === 'github') &&
                 !(providers.length === 1 && providers[0].provider === 'fake-login') &&
-                (providers.length === 0 ||
-                  hasVerifiedPrimaryAddress(collision.google_user_email, providers))
+                ((providers.length === 0 && !collisionStanding.quarantined) ||
+                  collisionStanding.verified)
               ) {
                 githubMailboxProof = await githubCallbackProvesEmail(
                   account,
@@ -1724,11 +1808,28 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               }
             }
           }
+          // Bind existing email auto-link targets (including unlinked email
+          // magic links and verified OAuth auto-links) at park time so
+          // `resetAccountToMagicLink` deletes the parked continuation and the
+          // sibling receipt carries the pre-recovery pepper across park->claim.
+          // Never reuse a negative lookup from before `githubCallbackProvesEmail`
+          // so an account created during that network fetch still gets bound.
+          const autoLinkTarget =
+            !existingId &&
+            accountInfo.provider !== 'workos' &&
+            (verifiedEmail || githubMailboxProof === true)
+              ? (emailCollision ?? (await findUserByEmail(accountInfo.google_user_email)))
+              : undefined;
+          const parkedUserId = existingId ?? autoLinkTarget?.id ?? null;
+          const stampedPepper = pepperStampedAtConsume(user);
+          const pepperAtPark =
+            stampedPepper !== undefined
+              ? stampedPepper
+              : autoLinkTarget !== undefined
+                ? (autoLinkTarget.web_session_pepper ?? null)
+                : undefined;
           const handoffId = receiptHandoff;
           const facts = legacyBrowserFactsSchema.safeParse({
-            ...(accountInfo.provider === 'workos' && guidedMigrationEnvironment() !== null
-              ? { guidedWorkosProfile: guidedWorkosProfile.safeParse(profile).data }
-              : {}),
             account: accountInfo,
             verifiedEmail,
             githubMailboxProof,
@@ -1742,7 +1843,8 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             ? await parkLegacyBrowserVerification(
                 facts.data,
                 captchaGuid,
-                existingId ?? null
+                parkedUserId,
+                pepperAtPark !== undefined ? { pepperAtPark } : undefined
               ).catch(() => null)
             : null;
           if (continuation === null) {
@@ -1778,23 +1880,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           return continuation;
         }
 
-        // The linking session is consumed here, so it carries the organization
-        // through to the jwt callback on the profile, the same way `isNewUser`
-        // travels. Only an OpenAI link stores an organization-scoped
-        // connection, so the session must have targeted OpenAI.
-        if (
-          !scopedOpenAi &&
-          account.provider === 'openai' &&
-          linkingSession?.targetProvider === 'openai' &&
-          linkingSession.organizationId &&
-          profile
-        ) {
-          (profile as ExtendedProfile).openAiChatGptOrganizationId = linkingSession.organizationId;
-          if (linkingSession.chatGptScope === 'shared_services') {
-            (profile as ExtendedProfile).openAiChatGptSharedServices = true;
-          }
-        }
-
         // if a user's email domain matches any organization's SSO domain and they are not logging in with SSO, force them to use SSO immediately
         const domain = getLowerDomainFromEmail(accountInfo.google_user_email);
 
@@ -1818,9 +1903,11 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           ? await findUserIdByAuthProvider(accountInfo.provider, accountInfo.provider_account_id)
           : null;
         if (existingProviderOwnerId && existingProviderOwnerId !== linkingSession?.existingUserId) {
-          return redirectUrlForCode('ACCOUNT-ALREADY-LINKED');
+          return redirectUrlForCode(ACCOUNT_ALREADY_LINKED);
         }
-        const existingUser = connectingOpenAi ? null : await findAndSyncExistingUser(accountInfo);
+        const existingUser = connectingOpenAi
+          ? null
+          : await findExistingUserByAuthProvider(accountInfo);
         if (!isAccountLinking) {
           auditUserId = existingUser?.id ?? null;
           auditSignInEmail = existingUser?.google_user_email ?? null;
@@ -1880,7 +1967,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           isAccountLinking &&
           (accountInfo.provider === 'workos' || accountInfo.provider === 'passkey')
         ) {
-          return redirectUrlForCode('LINKING-FAILED');
+          return redirectUrlForCode(LINKING_FAILED);
         }
 
         // A redeemed passkey ticket already proved identity, so a passkey skips
@@ -1890,10 +1977,15 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         // account-status gate refuses a blocked account for every provider: a
         // deletion in progress writes its `blocked_reason` through
         // `disableUserAccessForDeletion`, and the `isBlockedAccount` check right
-        // after `findAndSyncExistingUser` then answers the BLOCKED redirect. No
+        // after `findExistingUserByAuthProvider` then answers the BLOCKED redirect. No
         // `user_auth_provider` row is written for a passkey: the jwt callback
         // resolves it by user id.
         if (accountInfo.provider === 'passkey') {
+          // The authorize stamp already names the consumed ticket's epoch;
+          // only fill it when that read found no account row.
+          if (existingUser && pepperStampedAtConsume(user) === undefined) {
+            stampPepperAtConsume(user, existingUser.web_session_pepper);
+          }
           decision = { outcome: 'success' };
           return true;
         }
@@ -1901,14 +1993,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         const requestHeaders = await headers();
 
         if (accountInfo.provider === 'workos') {
-          if (movingAccount) {
-            if (!existingUser || !(await verifyGuidedWorkosAccount(existingUser, profile))) {
-              refuse('migration_requires_company_setup');
-              return guidedRefusalPath('company-help', movingAccount.flowId);
-            }
-            decision = { outcome: 'success' };
-            return true;
-          }
           const { affiliateTrackingId, trackingContext } =
             await getImpactTrackingContextFromAuthFlow(requestHeaders);
 
@@ -1933,6 +2017,15 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             refuse(new URL(result, 'http://localhost').searchParams.get('error') ?? 'sso_refused');
             return preserveSignInRedirectContext(result, redirectContext);
           }
+          // Settlement may have rotated the pepper (a claimed account); stamp
+          // the settled epoch so the jwt callback mints against it, not
+          // against a recovery that lands after this point.
+          const settledUser = (
+            await findUserByEmailCaseInsensitive(accountInfo.google_user_email)
+          )[0];
+          if (settledUser && pepperStampedAtConsume(user) === undefined) {
+            stampPepperAtConsume(user, settledUser.web_session_pepper);
+          }
           decision = { outcome: 'success' };
           return result;
         }
@@ -1941,48 +2034,43 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         let verifiedToken: TurnstileJwtPayload | null = null;
         if (!isFakeLogin && !isEmailAuth && !isAccountLinking) {
           const userCookies = await cookies();
-          const turnstileJwtCookie = userCookies.get('turnstile_jwt');
-          userCookies.delete('turnstile_jwt');
+          const turnstileJwtCookie = userCookies.get(TURNSTILE_VERIFICATION_COOKIE_NAME);
+          userCookies.delete(TURNSTILE_VERIFICATION_COOKIE_NAME);
 
-          if (!turnstileJwtCookie?.value) {
-            warnInSentry('SECURITY: Missing Turnstile verification token');
-            return redirectUrlForCode('TURNSTILE_REQUIRED');
+          const verification = await verifyTurnstileJwtValue(
+            turnstileJwtCookie?.value,
+            requestHeaders,
+            'auth'
+          );
+          if (!verification.ok) {
+            if (verification.reason === 'missing') {
+              warnInSentry('SECURITY: Missing Turnstile verification token');
+            } else if (verification.reason === 'invalid') {
+              sentryLogger('turnstile-auth')('SECURITY: Invalid Turnstile JWT', {
+                provider: accountInfo.provider,
+                outcome: 'invalid_token',
+              });
+            } else if (verification.reason === 'replayed') {
+              sentryLogger('turnstile-auth')('SECURITY: Replayed Turnstile JWT', {
+                provider: accountInfo.provider,
+                outcome: 'replayed_token',
+              });
+            } else if (verification.reason === 'unavailable') {
+              warnInSentry('SECURITY: Turnstile verification unavailable');
+            } else {
+              sentryLogger('turnstile-auth')('SECURITY: IP mismatch', {
+                provider: accountInfo.provider,
+                outcome: verification.clientIp ? 'address_mismatch' : 'address_unresolved',
+              });
+            }
+            return redirectUrlForCode(turnstileFailureCode[verification.reason]);
           }
-
-          try {
-            verifiedToken = jwt.verify(turnstileJwtCookie.value, await readNextAuthSecret(), {
-              algorithms: ['HS256'],
-            }) as unknown as TurnstileJwtPayload;
-          } catch {
-            sentryLogger('turnstile-auth')('SECURITY: Invalid Turnstile JWT', {
-              provider: accountInfo.provider,
-              outcome: 'invalid_token',
-            });
-            return redirectUrlForCode('INVALID_VERIFICATION');
-          }
-
-          const currentIP = getTrustedSignupClientIp(requestHeaders);
-          if (!currentIP || verifiedToken.ip !== currentIP) {
-            sentryLogger('turnstile-auth')('SECURITY: IP mismatch', {
-              provider: accountInfo.provider,
-              outcome: currentIP ? 'address_mismatch' : 'address_unresolved',
-            });
-            return redirectUrlForCode('IP_MISMATCH');
-          }
+          verifiedToken = verification.payload;
 
           console.log('Turnstile verification validated', {
             provider: accountInfo.provider,
             outcome: 'validated',
           });
-        }
-
-        if (movingAccount && !isAccountLinking) {
-          if (!existingUser) {
-            refuse('migration_method_not_linked');
-            return guidedRefusalPath('another-method', movingAccount.flowId);
-          }
-          decision = { outcome: 'success' };
-          return true;
         }
 
         // Check if this is an account linking operation
@@ -1997,6 +2085,20 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             ? githubCallbackProvesEmail.bind(null, account, accountInfo.google_user_email)
             : undefined;
         const autoLinkToExistingUser = isEmailAuth || isFakeLogin || oauthProvesEmailOwnership;
+        // Mailbox-control attestation for the settlement boundary: a new
+        // account may reserve its primary email only on verified control.
+        // Existing stable-subject links never consult it. GitHub has no
+        // profile claim, so a brand-new GitHub sign-in proves ownership from
+        // the emails API here; collisions keep the lazy proof below.
+        accountInfo.email_verified =
+          autoLinkToExistingUser ||
+          (account.provider === 'github' &&
+          !isAccountLinking &&
+          !existingUser &&
+          !existingProviderOwnerId &&
+          githubEmailProof !== undefined
+            ? await githubEmailProof()
+            : false);
         if (isAccountLinking) {
           logImpactReferralDebug('Auth flow skipped Impact tracking context extraction', {
             provider: accountInfo.provider,
@@ -2017,38 +2119,141 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         });
         if (connectingOpenAi) {
           if (!linkingSession || !browserAttempt || connectSession === undefined) {
-            return redirectUrlForCode('LINKING-FAILED');
+            return redirectUrlForCode(LINKING_FAILED);
           }
           if (!existingProviderOwnerId) {
             const providers = await getUserAuthProviders(linkingSession.existingUserId);
             const linked = providers.find(provider => provider.provider === 'openai');
             if (linked && linked.provider_account_id !== accountInfo.provider_account_id) {
-              return redirectUrlForCode('PROVIDER-ALREADY-LINKED');
+              return redirectUrlForCode(PROVIDER_ALREADY_LINKED);
             }
           }
           if (
             !(await claimOpenAiLink(browserAttempt, linkingSession.existingUserId, connectSession))
           ) {
-            return redirectUrlForCode('LINKING-FAILED');
+            return redirectUrlForCode(LINKING_FAILED);
           }
         }
-        const result =
-          isAccountLinking && linkingSession
-            ? whenOk(
-                await linkAccountToExistingUser(linkingSession.existingUserId, accountInfo),
-                v => ({ ...v, isNew: false })
-              )
-            : await createOrUpdateUser(
-                accountInfo,
-                verifiedToken?.guid,
-                autoLinkToExistingUser,
-                requestHeaders,
-                affiliateTrackingId,
-                trackingContext,
-                false,
-                undefined,
-                githubEmailProof ? { resolveEmailProof: githubEmailProof } : {}
-              );
+        // For an organization ChatGPT connect, the write-boundary authorization
+        // recheck and credential upsert ride inside `linkAccountToExistingUser`'s
+        // own `kilocode_users FOR UPDATE` transaction (`assertAuthorized` +
+        // `afterLinkInTx`), so both `user_auth_provider` and
+        // `openai_chatgpt_connections` commit or roll back atomically with zero
+        // nested transactions, zero self-deadlock, and erasure-safe lock order.
+        // External eligibility probing runs after the transaction commits.
+        let organizationConnectionPersisted = false;
+        let savedOrganizationConnection: {
+          owner: OpenAiChatGptOwner;
+          accessToken: string;
+          credentialKeyId: string;
+        } | null = null;
+        const orgOpenAiConnect =
+          isAccountLinking &&
+          linkingSession?.organizationId &&
+          account.provider === 'openai' &&
+          account.access_token &&
+          (!scopedOpenAi || openAiLink?.kind === 'connect')
+            ? {
+                userId: linkingSession.existingUserId,
+                organizationId: linkingSession.organizationId,
+                providerAccountId: accountInfo.provider_account_id,
+                chatGptScope: linkingSession.chatGptScope,
+                requiredRoles: openAiChatGptConnectRequiredRoles(linkingSession.chatGptScope),
+                owner: openAiChatGptConnectOwner({
+                  kiloUserId: linkingSession.existingUserId,
+                  organizationId: linkingSession.organizationId,
+                  chatGptScope: linkingSession.chatGptScope,
+                }),
+              }
+            : null;
+        let preparedOrgSealingKey: OpenAiChatGptSealingKey | undefined;
+        const linkTxHooks = orgOpenAiConnect
+          ? {
+              beforeTx: async () => {
+                if (isOpenAiTokenSharingGrant(account)) {
+                  preparedOrgSealingKey = await createOpenAiChatGptConnectionSealingKey(
+                    orgOpenAiConnect.owner,
+                    orgOpenAiConnect.userId
+                  );
+                }
+              },
+              assertAuthorized: (tx: DrizzleTransaction) =>
+                assertOpenAiOrganizationConnectAuthorized(
+                  tx,
+                  orgOpenAiConnect.userId,
+                  orgOpenAiConnect.organizationId,
+                  orgOpenAiConnect.requiredRoles,
+                  orgOpenAiConnect.providerAccountId,
+                  { userAlreadyLocked: true }
+                ),
+              // Propagate every credential-write error so Postgres rolls back
+              // both `user_auth_provider` and `openai_chatgpt_connections`
+              // atomically instead of committing a partial link.
+              afterLinkInTx: async (tx: DrizzleTransaction) => {
+                savedOrganizationConnection = await saveOpenAiChatGptConnectionInCallback(
+                  orgOpenAiConnect.userId,
+                  account,
+                  profile,
+                  orgOpenAiConnect.owner,
+                  {
+                    providerAccountId: orgOpenAiConnect.providerAccountId,
+                    executor: tx,
+                    sealingKey: preparedOrgSealingKey,
+                    skipAssertAuthorized: true,
+                  }
+                );
+                organizationConnectionPersisted = true;
+              },
+            }
+          : undefined;
+        const linkOptions =
+          linkSsoAuthority === undefined ? undefined : { ssoAuthority: linkSsoAuthority };
+        let result;
+        try {
+          result =
+            isAccountLinking && linkingSession
+              ? whenOk(
+                  linkTxHooks
+                    ? await linkAccountToExistingUser(
+                        linkingSession.existingUserId,
+                        accountInfo,
+                        linkTxHooks,
+                        linkOptions
+                      )
+                    : await linkAccountToExistingUser(
+                        linkingSession.existingUserId,
+                        accountInfo,
+                        undefined,
+                        linkOptions
+                      ),
+                  v => ({ ...v, isNew: false })
+                )
+              : await createOrUpdateUser(
+                  accountInfo,
+                  verifiedToken?.guid,
+                  autoLinkToExistingUser,
+                  requestHeaders,
+                  affiliateTrackingId,
+                  trackingContext,
+                  false,
+                  undefined,
+                  githubEmailProof ? { resolveEmailProof: githubEmailProof } : {}
+                );
+        } catch (error) {
+          if (orgOpenAiConnect) {
+            if (!(error instanceof OpenAiChatGptAuthorizationError)) {
+              warnInSentry('Scoped ChatGPT connection could not be persisted');
+            }
+            return scopedOpenAi
+              ? redirectUrlForCode(LINKING_FAILED)
+              : openAiConnectRefusal(
+                  orgOpenAiConnect.organizationId,
+                  LINKING_FAILED,
+                  orgOpenAiConnect.chatGptScope
+                );
+          }
+          throw error;
+        }
 
         if (result.success === false) {
           if (
@@ -2078,8 +2283,8 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           }
           // Expected user errors that shouldn't be logged to Sentry
           const expectedErrors: AuthErrorType[] = [
-            'ACCOUNT-ALREADY-LINKED',
-            'PROVIDER-ALREADY-LINKED',
+            ACCOUNT_ALREADY_LINKED,
+            PROVIDER_ALREADY_LINKED,
             'DIFFERENT-OAUTH',
             'SIGNUP-RATE-LIMITED',
             'SIGNUP-STEP-UP',
@@ -2097,6 +2302,13 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               }
             );
           }
+          if (!scopedOpenAi && orgOpenAiConnect) {
+            return openAiConnectRefusal(
+              orgOpenAiConnect.organizationId,
+              result.error,
+              orgOpenAiConnect.chatGptScope
+            );
+          }
           return redirectUrlForCode(
             result.error,
             result.error === 'SIGNUP-STEP-UP' ? result.methods : undefined
@@ -2109,23 +2321,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           return redirectUrlForCode(`BLOCKED`);
         }
 
-        // The link start authorized the connect, but the authorization can be
-        // consented to after that role is revoked: the callback re-reads the
-        // current membership before the jwt callback stores the organization's
-        // shared-services connection, and a refusal returns to the card that
-        // started the connect instead of failing silently.
-        if (
-          !scopedOpenAi &&
-          account.provider === 'openai' &&
-          linkingSession?.targetProvider === 'openai' &&
-          linkingSession.chatGptScope === 'shared_services' &&
-          linkingSession.organizationId &&
-          !(await mayConnectOpenAiChatGptSharedServices(result.user, linkingSession.organizationId))
-        ) {
-          const refusal = openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
-          refuse('shared_services_not_allowed');
-          return refusal;
-        }
         // A link keeps the session that started it. Returning a redirect makes
         // NextAuth stop before the jwt callback, so no new session token is
         // issued and the session keeps its sign-in time and its expiry: a link
@@ -2133,16 +2328,61 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         // ChatGPT credential the jwt callback stores on a sign-in is stored
         // here for a link.
         if (isAccountLinking) {
-          if (account.provider === 'openai' && account.access_token) {
+          if (savedOrganizationConnection !== null) {
+            try {
+              await probeAndMarkOpenAiChatGptEligibility(savedOrganizationConnection);
+            } catch {
+              warnInSentry('Scoped ChatGPT connection could not be persisted');
+            }
+          }
+          if (
+            !organizationConnectionPersisted &&
+            account.provider === 'openai' &&
+            account.access_token
+          ) {
             if (!scopedOpenAi) {
-              await persistOpenAiChatGptConnection(result.user.id, account, profile);
+              // The link session supplies the owner, never the provider profile.
+              const { organizationId, chatGptScope } = linkingSession ?? {};
+              const owner = openAiChatGptConnectOwner({
+                kiloUserId: result.user.id,
+                organizationId,
+                chatGptScope,
+              });
+              try {
+                await persistOpenAiChatGptConnection(
+                  result.user.id,
+                  account,
+                  profile,
+                  owner,
+                  accountInfo.provider_account_id
+                );
+              } catch (error) {
+                if (error instanceof OpenAiChatGptAuthorizationError && organizationId) {
+                  return openAiConnectRefusal(organizationId, LINKING_FAILED, chatGptScope);
+                }
+                throw error;
+              }
             } else if (openAiLink?.kind === 'connect' && linkingSession) {
               const { organizationId, chatGptScope } = linkingSession;
-              const owner =
-                organizationId && chatGptScope === 'shared_services'
-                  ? openAiChatGptSharedServicesOwner(organizationId)
-                  : { kiloUserId: result.user.id, organizationId: organizationId ?? null };
-              await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
+              const owner = openAiChatGptConnectOwner({
+                kiloUserId: result.user.id,
+                organizationId,
+                chatGptScope,
+              });
+              try {
+                await persistOpenAiChatGptConnection(
+                  result.user.id,
+                  account,
+                  profile,
+                  owner,
+                  accountInfo.provider_account_id
+                );
+              } catch (error) {
+                if (error instanceof OpenAiChatGptAuthorizationError && organizationId) {
+                  return redirectUrlForCode(LINKING_FAILED);
+                }
+                throw error;
+              }
             }
           }
           await recordAcceptedUtsAccountImport(
@@ -2163,9 +2403,14 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           // mutate the profile to track if its new (only for new user registrations)
           extendedProfile.isNewUser = 'isNew' in result ? result.isNew : false; // Add isNewUser to the profile
         }
+        // Stamp the settled epoch for the jwt callback (see the WorkOS branch
+        // above); the authorize stamp of a credentials provider already won.
+        if (pepperStampedAtConsume(user) === undefined) {
+          stampPepperAtConsume(user, result.user.web_session_pepper);
+        }
         decision = { outcome: 'success' };
         return true;
-      } catch (error) {
+      } catch {
         if (scopedOpenAi) {
           warnInSentry('Scoped ChatGPT callback failed');
           const redirect = redirectUrlForCode('UNKNOWN-ERROR');
@@ -2173,27 +2418,25 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           return redirect;
         }
         const operation = isAccountLinking ? 'account_linking' : 'user_creation';
-        console.error(`[AUTH][${operation}] Unexpected error:`, error);
-        captureException(error, {
+        // Diagnostics carry fixed codes and the provider name only: raw
+        // errors and the linking objects can hold emails, names, and
+        // provider subject ids outside the sanitized audit path.
+        console.error(`[AUTH][${operation}] Unexpected error`);
+        captureException(new Error(`${operation} callback failed`), {
           tags: {
             operation,
             provider: accountInfo?.provider,
           },
           extra: {
-            ...accountInfo,
             isAccountLinking,
-            linkingSession,
           },
         });
         if (accountInfo)
           posthogClient.capture({
-            distinctId: accountInfo.google_user_email,
+            distinctId: createHash('sha256').update(accountInfo.google_user_email).digest('hex'),
             event: operation + '_failed',
             properties: {
-              error: error instanceof Error ? error.message : String(error),
-              email: accountInfo.google_user_email,
-              name: accountInfo.google_user_name,
-              hosted_domain: accountInfo.hosted_domain,
+              errorCode: 'unexpected_error',
               isAccountLinking,
             },
           });
@@ -2214,20 +2457,45 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       }
     },
     async jwt({ token, account, user, trigger, profile }) {
+      // A session read (no trigger) or update is a rolling renewal: NextAuth re-encodes
+      // the returned token with a fresh `exp` while preserving
+      // `webSessionId`. A locally revoked legacy session must never be
+      // renewed, or the copied JWT would outlive its 30-day revocation row
+      // and resurrect. Throwing here makes NextAuth clear the session cookie
+      // instead of re-signing it; a failed revocation read also throws, so
+      // renewal fails closed. Sign-in triggers mint a fresh id below.
+      if (
+        trigger !== 'signIn' &&
+        trigger !== 'signUp' &&
+        typeof token.webSessionId === 'string' &&
+        token.webSessionId !== ''
+      ) {
+        if (await isWebSessionRevoked(token.webSessionId)) {
+          throw new Error('Web session revoked');
+        }
+      }
       let accountInfo: CreateOrUpdateUserArgs | undefined = undefined;
       let signedInUser: { id: string; google_user_email: string } | null = null;
       try {
         if (!trigger) return token;
         if (!account) throw new Error(`TRAP: No account found: ${trigger}`);
-        if (account.provider === 'openai' && utsBrowserSessionEnvironment() !== null) {
+        if (account.provider === 'openai' && servesUtsBrowserSignIn()) {
           throw new Error('ChatGPT sign-in requires the scoped browser handoff');
         }
 
         accountInfo = createAccountInfo(account, user, profile);
-        const existingUser = await findAndSyncExistingUser(accountInfo);
+        const existingUser = await findExistingUserByAuthProvider(accountInfo);
 
         assert(existingUser, `TRAP: No existing user found for ${accountInfo.google_user_email}`);
         signedInUser = existingUser;
+
+        // A credential consumed before an account recovery proved the old
+        // pepper; stamping the fresh one would launder the pre-recovery
+        // holder into a post-recovery session. Refuse the mint instead.
+        const pepperAtConsume = pepperStampedAtConsume(user);
+        if (pepperAtConsume !== undefined && pepperAtConsume !== existingUser.web_session_pepper) {
+          throw new Error('Sign-in superseded by account recovery');
+        }
 
         token.kiloUserId = existingUser.id;
 
@@ -2248,12 +2516,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         token.isAdmin = existingUser.is_admin;
         token.authProvider = accountInfo.provider;
         token.authenticatedAt = token.iat;
-        if (guidedMigrationEnvironment() !== null && accountInfo.provider !== 'fake-login') {
-          token.guidedMethodKey = guidedMethodKey(
-            accountInfo.provider,
-            accountInfo.provider_account_id
-          );
-        }
         delete token.ssoSourceOrganizationId;
 
         if (accountInfo.provider === 'workos') {
@@ -2265,8 +2527,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             `WorkOS user does not have one active SSO authority for ${domain}`
           );
           token.ssoSourceOrganizationId = ssoAuthority.sourceOrganizationId;
-          if (guidedMigrationEnvironment() !== null)
-            token.guidedWorkos = await verifyGuidedWorkosAccount(existingUser, profile);
         }
 
         if (existingUser.is_admin) {
@@ -2278,7 +2538,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               kiloUserId: existingUser.id,
               email: existingUser.google_user_email,
               provider: accountInfo.provider,
-              adminTier: existingUser.is_super_admin ? 'super_admin' : 'platform_admin',
+              adminTier: adminTierFor(existingUser),
             })
           );
         }
@@ -2313,17 +2573,19 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             utsAuthReceiptHandoffId(account)
           );
         }
+        if (trigger === 'signIn' || trigger === 'signUp') {
+          claimAfterSignInAttributionProofUser(existingUser.id);
+        }
       } catch (error) {
         if (account) await discardUtsAuthHandoff(utsAuthReceiptHandoffId(account));
-        captureException(error, {
+        captureException(new Error('user_sync_jwt failed'), {
           tags: {
             operation: 'user_sync_jwt',
             provider: accountInfo?.provider,
           },
-          extra: accountInfo,
         });
 
-        console.error('Failed to create or update user JWT:', error);
+        console.error('Failed to create or update user JWT');
         // A sign-in the signIn callback accepted ends here without a session.
         if (account) {
           await recordSessionIssued(
@@ -2340,7 +2602,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       return token;
     },
   },
-};
+} satisfies Omit<NextAuthOptions, 'providers' | 'secret'>;
 
 function buildAuthOptions(
   secret: string,
@@ -2355,7 +2617,24 @@ export async function readAuthOptions(providerId?: string): Promise<NextAuthOpti
     readNextAuthSecret(),
     provider?.readClientSecret?.(),
   ]);
-  return buildAuthOptions(secret, provider ? [provider.create(clientSecret)] : []);
+  const options = buildAuthOptions(secret, provider ? [provider.create(clientSecret)] : []);
+  if (providerId !== 'discord') return options;
+  const { clientId } = parseDiscordOAuthCredentials(clientSecret, DISCORD_OAUTH_CLIENT_ID);
+  const { signIn, jwt } = baseAuthOptions.callbacks;
+  return {
+    ...options,
+    callbacks: {
+      ...options.callbacks,
+      signIn: params => {
+        if (params.account) discordCallbackClients.set(params.account, clientId);
+        return signIn(params);
+      },
+      jwt: params => {
+        if (params.account) discordCallbackClients.set(params.account, clientId);
+        return jwt(params);
+      },
+    },
+  };
 }
 
 export async function nextAuthHttpHandler(

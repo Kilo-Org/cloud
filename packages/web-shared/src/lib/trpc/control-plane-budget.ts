@@ -40,6 +40,30 @@ import {
  */
 export const CONTROL_PLANE_PROCEDURE_BUDGET_MS = 10_000;
 
+/**
+ * The error a bounded control-plane read raises when it uses up its share of
+ * the mobile procedure budget.
+ *
+ * `SERVICE_UNAVAILABLE` is the app's retryable outcome, so this is expected
+ * behaviour rather than a defect: the read-budget module counts each expiry in
+ * one structured log line, and the server Sentry `beforeSend` gate drops this
+ * class so the retry does not become an issue. Matching is by class `name`
+ * because Next.js can evaluate the instrumentation bundle and a route bundle
+ * separately, so each copy of this module has its own class identity.
+ */
+const READ_BUDGET_ERROR_NAME = 'ControlPlaneReadBudgetExceededError';
+
+export class ControlPlaneReadBudgetExceededError extends TRPCError {
+  constructor(message: string, cause?: unknown) {
+    super({ code: 'SERVICE_UNAVAILABLE', message, cause });
+    this.name = READ_BUDGET_ERROR_NAME;
+  }
+}
+
+export function isControlPlaneReadBudgetExceededError(error: unknown): boolean {
+  return error instanceof Error && error.name === READ_BUDGET_ERROR_NAME;
+}
+
 const TRPC_HTTP_PREFIX = '/api/trpc/';
 
 /**
@@ -49,8 +73,14 @@ const TRPC_HTTP_PREFIX = '/api/trpc/';
  */
 export type ControlPlaneRequestInfo = {
   type?: ProcedureType | 'unknown';
-  calls?: ReadonlyArray<{ path: string }>;
+  calls?: ReadonlyArray<{ path: string; getRawInput?: () => Promise<unknown> }>;
   url?: URL | null;
+  /** tRPC's own flag: true for a batch request, even one with a single call. */
+  isBatchCall?: boolean;
+  /** The raw HTTP method, before `allowMethodOverride`. */
+  method?: string;
+  /** The raw `x-http-method-override` header value, when present. */
+  methodOverride?: string | null;
 };
 
 export type ControlPlaneBudgetSurface = 'procedure' | 'context';

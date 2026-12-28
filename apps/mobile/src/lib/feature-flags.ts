@@ -1,5 +1,4 @@
 import {
-  CHATGPT_ACCESS_FLAG,
   CODE_REVIEW_COUNCIL_FLAG,
   CODE_REVIEW_MD_CONVERSION_FLAG,
   type FeatureFlagKey,
@@ -30,7 +29,7 @@ export type FeatureFlagDefinition = Readonly<{
   key: FeatureFlagKey;
   /** Oldest app version that understands this flag. Lower builds fall back to `defaultValue`. */
   minAppVersion: string;
-  /** Value used when the build is too old or the remote value is not loaded. Must match every `useFeatureFlag` call site for the key. */
+  /** Value used when the build is too old or the remote value is not loaded. */
   defaultValue: boolean;
 }>;
 
@@ -53,11 +52,6 @@ export const FEATURE_FLAG_DEFINITIONS: readonly FeatureFlagDefinition[] = [
   },
   {
     key: ORGANIZATION_AUTO_MODEL_FLAG,
-    minAppVersion: '1.0.16',
-    defaultValue: false,
-  },
-  {
-    key: CHATGPT_ACCESS_FLAG,
     minAppVersion: '1.0.16',
     defaultValue: false,
   },

@@ -22,14 +22,11 @@ describe('container usage meter deployment configuration', () => {
     expect(config.hyperdrive).toContainEqual(expect.objectContaining({ binding: 'HYPERDRIVE' }));
   });
 
-  it('runs `production` with STS and the legacy binding, without a source setting', () => {
+  it('runs `production` with STS and no Secrets Store bindings, without a source setting', () => {
     expect(config.vars?.WORKER_ENV).toBe('production');
     expect(config.vars).not.toHaveProperty('SECRETS_SOURCE');
     expect(config.vars).not.toHaveProperty('SECRETS_COMPARE_ENABLED');
-    expect(config.vars).not.toHaveProperty('WEB_INTERNAL_AUTH');
-    expect(config.secrets_store_secrets).toContainEqual(
-      expect.objectContaining({ binding: 'INTERNAL_API_SECRET_PROD' })
-    );
+    expect(config.secrets_store_secrets).toBeUndefined();
     expect(config.services).toContainEqual(
       expect.objectContaining({
         binding: 'STS',

@@ -1,3 +1,4 @@
+import { emptyUnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import {
@@ -178,7 +179,12 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
       // The list is already live for auth checks at this point, so a backfill
       // failure must not fail the save. Report it and point the admin at the
       // manual backfill instead.
-      const backfill = { blocked: 0, remaining: false, failed: false };
+      const backfill = {
+        blocked: 0,
+        remaining: false,
+        failed: false,
+        unconfirmedClosures: emptyUnconfirmedDeviceClosures(),
+      };
       if (addedDomains.length > 0) {
         try {
           const result = await backfillBlockBlacklistedDomainsBatch({
@@ -187,6 +193,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
           });
           backfill.blocked = result.processed;
           backfill.remaining = result.remaining;
+          backfill.unconfirmedClosures = result.unconfirmedClosures;
         } catch (error) {
           captureException(error, { tags: { source: 'blacklist_domains_auto_backfill' } });
           backfill.failed = true;

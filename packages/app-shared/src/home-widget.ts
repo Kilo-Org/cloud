@@ -9,16 +9,18 @@ import {
   buildGlanceableSnapshot,
   countGlanceableSessions,
   type GlanceableAgentsSnapshot,
-  type GlanceableCounts,
   glanceableAgentsSnapshotSchema,
   glanceableNeedsInputKind,
   GLANCEABLE_NEEDS_INPUT_STATUSES,
+  GLANCEABLE_STATUS_KIND_RANK,
   GLANCEABLE_STATUS_KINDS,
   GLANCEABLE_TITLE_LIMIT,
   glanceableStatusKind,
+  primaryGlanceableStatusKind,
   isScheduledSessionRow,
   isStartableGlanceableWork,
   isApprovableGlanceableStatus,
+  isCloudAgentGlanceableRow,
   isTerminalGlanceableStatus,
   type BuildGlanceableSnapshotInput,
   type GlanceableAgentsSnapshotStatus,
@@ -125,29 +127,11 @@ export const homeWidgetResponseSchema = homeWidgetDataSchema.extend({
 export type HomeWidgetResponse = z.infer<typeof homeWidgetResponseSchema>;
 export type HomeWidgetSessionRow = GlanceableSessionRow & {
   title?: string | null;
+  /** Marks the row the cloud-agent control plane merged in, so its permission ranks first. */
+  connectionId?: string | null;
   /** Raw candidate value; buildHomeWidgetDetails keeps it only when approvalKeySchema accepts it. */
   approvalKey?: string | null;
 };
-
-const KIND_RANK = {
-  needsInput: 0,
-  running: 1,
-  scheduled: 2,
-  idle: 3,
-} as const satisfies Record<GlanceableStatusKind, number>;
-const KIND_ORDER: readonly GlanceableStatusKind[] = [...GLANCEABLE_STATUS_KINDS].sort(
-  (a, b) => KIND_RANK[a] - KIND_RANK[b]
-);
-
-/**
- * The one primary-kind ranking a snapshot or its rows read: the first kind in
- * `KIND_ORDER` with a positive count, else null. Details and presentation both
- * call it, so the title's kind and the count drawn beside it cannot rank
- * differently.
- */
-function primaryKindOf(counts: GlanceableCounts): GlanceableStatusKind | null {
-  return KIND_ORDER.find(kind => counts[kind] > 0) ?? null;
-}
 
 const ACTIVE_REFRESH_MS = 30 * 60 * 1000;
 const QUIET_REFRESH_MS = 2 * 60 * 60 * 1000;
@@ -233,13 +217,21 @@ export function buildHomeWidgetDetails(
       });
     }
   }
+  // Mirror the approval ranker locally: a cloud-agent permission outranks every
+  // other wait even without a server-minted key, so the widget derived on the
+  // device names the same row the server keyed and keeps that key.
+  const cloudPermission = (row: HomeWidgetSessionRow) =>
+    isApprovableGlanceableStatus(row.status) && isCloudAgentGlanceableRow(row);
   waiting.sort(
-    (a, b) => Number(b.key !== null) - Number(a.key !== null) || byStatusUpdatedAt(a.row, b.row)
+    (a, b) =>
+      Number(b.key !== null) - Number(a.key !== null) ||
+      Number(cloudPermission(b.row)) - Number(cloudPermission(a.row)) ||
+      byStatusUpdatedAt(a.row, b.row)
   );
   const scheduled = sessions
     .filter(isScheduledSessionRow)
     .sort(compareSessionInstant(row => row.scheduledAt, 'earliest'));
-  const primaryKind = primaryKindOf(countGlanceableSessions(sessions));
+  const primaryKind = primaryGlanceableStatusKind(countGlanceableSessions(sessions));
   const primary =
     primaryKind === 'needsInput'
       ? waiting[0]?.row
@@ -302,7 +294,7 @@ function staleness(data: HomeWidgetData): {
 } {
   const { snapshot } = data;
   const terminal = terminalStatusOf(snapshot.status);
-  const primaryKind = terminal === null ? primaryKindOf(snapshot) : null;
+  const primaryKind = terminal === null ? primaryGlanceableStatusKind(snapshot) : null;
   const checkedAt =
     terminal !== null || (primaryKind === null && snapshot.status !== 'empty')
       ? null
@@ -385,7 +377,9 @@ export function buildHomeWidgetPresentation(
     secondaryCounts:
       terminal !== null
         ? []
-        : KIND_ORDER.filter(kind => kind !== primaryKind && snapshot[kind] > 0).map(kind => ({
+        : GLANCEABLE_STATUS_KIND_RANK.filter(
+            kind => kind !== primaryKind && snapshot[kind] > 0
+          ).map(kind => ({
             kind,
             count: snapshot[kind],
           })),

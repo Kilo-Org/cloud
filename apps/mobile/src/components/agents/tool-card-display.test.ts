@@ -18,12 +18,27 @@ import {
   Terminal,
 } from '@/components/ui/icons';
 
+import { i18n } from '@/i18n';
+
 import { getToolDisplay, type ToolDisplay, toolPartHasDetails } from './tool-card-display';
+import { TOOL_LABEL_KEYS } from './tool-label-keys';
 import { getToolRowIcon } from './tool-row-icon';
+import { buildResultRowsModel, countResultRows } from './tool-list-model';
+import type * as ToolListModel from './tool-list-model';
+import { CANONICAL_TOOL_NAMES, type CanonicalToolName } from './tool-presentation';
 
 // tool-card-display imports the Lucide icon components; the pure project cannot
 // parse the Flow-sourced react-native runtime, so stub the module with distinct
 // sentinels and assert the exact icon each tool maps to.
+vi.mock('./tool-list-model', async importOriginal => {
+  const actual = await importOriginal<typeof ToolListModel>();
+  return {
+    ...actual,
+    buildResultRowsModel: vi.fn(actual.buildResultRowsModel),
+    countResultRows: vi.fn(actual.countResultRows),
+  };
+});
+
 vi.mock('@/components/ui/icons', () => ({
   Cpu: 'Cpu',
   Eye: 'Eye',
@@ -521,6 +536,58 @@ describe('getToolDisplay badge rules', () => {
       getDisplay(makeToolPart('glob', completed({ pattern: 'src/**/*.ts' }, 'Found 1 file'))).badge
     ).toBeUndefined();
   });
+
+  it('counts glob and grep badges without building a result-rows model', () => {
+    vi.mocked(buildResultRowsModel).mockClear();
+    vi.mocked(countResultRows).mockClear();
+
+    expect(
+      getDisplay(makeToolPart('glob', completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts'))).badge
+    ).toBe('2 files');
+    expect(
+      getDisplay(makeToolPart('grep', completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2'))).badge
+    ).toBe('2 matches');
+
+    expect(buildResultRowsModel).not.toHaveBeenCalled();
+    expect(countResultRows).toHaveBeenCalledWith('a.ts\nb.ts', 'glob');
+    expect(countResultRows).toHaveBeenCalledWith('a.ts:1\nb.ts:2', 'grep');
+  });
+
+  it('skips result counting and the badge when badges are excluded', () => {
+    vi.mocked(countResultRows).mockClear();
+
+    const glob = getToolDisplay(
+      makeToolPart('glob', completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts')),
+      { includeBadge: false }
+    );
+    const grep = getToolDisplay(
+      makeToolPart('grep', completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2')),
+      { includeBadge: false }
+    );
+
+    expect(glob).toEqual({
+      title: 'glob',
+      subtitle: '**/*.ts',
+      badge: undefined,
+      translatable: true,
+    });
+    expect(grep).toEqual({ title: 'grep', subtitle: 'x', badge: undefined, translatable: true });
+    expect(countResultRows).not.toHaveBeenCalled();
+  });
+
+  it('skips the read badge when badges are excluded', () => {
+    const read = getToolDisplay(
+      makeToolPart('read', completed({ filePath: 'src/a.ts', offset: 10, limit: 20 })),
+      { includeBadge: false }
+    );
+
+    expect(read).toEqual({
+      title: 'read',
+      subtitle: 'a.ts',
+      badge: undefined,
+      translatable: true,
+    });
+  });
 });
 
 describe('getToolDisplay badge rules — live CLI shapes', () => {
@@ -743,6 +810,20 @@ describe('toolPartHasDetails', () => {
     );
   });
 
+  it.each(['read', 'bash', 'mcp', 'unknown-tool'])(
+    'projects a %s part that arrived without an input or an output',
+    tool => {
+      const missing = JSON.parse('{"input":null,"output":null}') as {
+        input: Record<string, unknown>;
+        output: string;
+      };
+      const part = makeToolPart(tool, { ...completed(), ...missing });
+
+      expect(getToolDisplay(part).title).not.toBe('');
+      expect(toolPartHasDetails(part)).toBe(false);
+    }
+  );
+
   it('returns true when a completed part has an image attachment', () => {
     const part = makeToolPart('read', {
       status: 'completed',
@@ -757,27 +838,49 @@ describe('toolPartHasDetails', () => {
   });
 });
 
+describe('canonical tool label keys', () => {
+  it.each([
+    'read',
+    'edit',
+    'write',
+    'bash',
+    'glob',
+    'grep',
+    'list',
+    'patch',
+    'apply_patch',
+    'todoread',
+    'todowrite',
+    'websearch',
+    'codesearch',
+    'webfetch',
+  ] as const)('titles %s from the shared label key table', tool => {
+    expect(getToolDisplay(makeToolPart(tool, completed())).title).toBe(
+      i18n.t(TOOL_LABEL_KEYS[tool])
+    );
+  });
+});
+
 describe('getToolRowIcon mapping', () => {
-  // Every tool named in the ToolPartRenderer switch maps to the exact icon its
-  // card renders.
-  const expectedIcons: [string, unknown][] = [
-    ['read', Eye],
-    ['edit', Pencil],
-    ['write', FilePlus],
-    ['bash', Terminal],
-    ['glob', Search],
-    ['grep', FileSearch],
-    ['list', FolderOpen],
-    ['patch', FileDiff],
-    ['apply_patch', FileDiff],
-    ['todoread', ListTodo],
-    ['todowrite', ListTodo],
-    ['websearch', Globe],
-    ['codesearch', Globe],
-    ['webfetch', Globe],
-    ['task', Cpu],
-    ['suggest', Sparkles],
-  ];
+  // Every canonical tool maps to the exact icon its card renders.
+  const iconByTool: Record<CanonicalToolName, unknown> = {
+    read: Eye,
+    edit: Pencil,
+    write: FilePlus,
+    bash: Terminal,
+    glob: Search,
+    grep: FileSearch,
+    websearch: Globe,
+    list: FolderOpen,
+    patch: FileDiff,
+    todoread: ListTodo,
+    task: Cpu,
+    suggest: Sparkles,
+  };
+  const expectedIcons: [CanonicalToolName, unknown][] = CANONICAL_TOOL_NAMES.map(tool => [
+    tool,
+    iconByTool[tool],
+  ]);
 
   it.each(expectedIcons)('maps %s to its card icon', (tool, icon) => {
     expect(getToolRowIcon(tool)).toBe(icon);
@@ -785,5 +888,22 @@ describe('getToolRowIcon mapping', () => {
 
   it('defaults unknown tools to the generic Plug icon', () => {
     expect(getToolRowIcon('unknown-tool')).toBe(Plug);
+  });
+
+  it.each(['constructor', 'toString', 'hasOwnProperty', '__proto__'])(
+    'defaults prototype-inherited key %s to the generic Plug icon',
+    tool => {
+      expect(getToolRowIcon(tool)).toBe(Plug);
+    }
+  );
+});
+
+describe('getToolDisplay tolerant input projection', () => {
+  it('keeps valid sibling fields when another field has the wrong type', () => {
+    const part = makeToolPart('bash', completed({ command: 42, description: 'List files' }));
+    expect(getDisplay(part)).toMatchObject({
+      title: 'bash',
+      subtitle: 'List files',
+    });
   });
 });

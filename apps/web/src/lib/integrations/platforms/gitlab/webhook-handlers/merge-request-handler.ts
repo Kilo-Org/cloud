@@ -1,6 +1,8 @@
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
+import { runAfterResponse } from '@/lib/after-response';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import type { MergeRequestPayload } from '../webhook-schemas';
 import { GITLAB_ACTION, PLATFORM } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -18,11 +20,10 @@ import {
 } from '@/lib/code-reviews/db/code-reviews';
 import type { GitLabLegacyReviewIdentity } from '@/lib/code-reviews/db/gitlab-review-identity';
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
-import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { getGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
-import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import {
   addReactionToMR,
   fetchGitLabMergeRequest,
@@ -34,9 +35,11 @@ import {
   buildGitLabMergeRequestUrl,
   normalizeGitLabInstanceUrl,
 } from '../instance-url';
+import { resolveGitLabCommitStatusRef } from '../commit-status-ref';
 import { z } from 'zod';
-import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
+import { resolveMergeRequestHeadRef } from './merge-request-checkout-ref';
 import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
+import { CreateReviewParamsSchema } from '@/lib/code-reviews/core/schemas';
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import {
@@ -45,19 +48,29 @@ import {
 } from '@/lib/integrations/db/platform-integrations';
 import {
   getOrCreateProjectAccessToken,
-  getValidGitLabToken,
+  getValidGitLabProjectAccessToken,
 } from '@/lib/integrations/gitlab-service';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  logAutomatedReviewAdmissionSkipped,
+  readAutomatedReviewAdmission,
+} from '@/lib/code-reviews/core/organization-admission';
+import { CODE_REVIEW_CANCELLATION_MESSAGES } from '@kilocode/app-shared/code-review';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  isPullRequestClosedCancellation,
+  retryFailedCodeReview,
+} from '@/lib/code-reviews/retry-review';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
-const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
-const DUPLICATE_MERGE_CONTINUATION_REASON = 'Superseded by duplicate merge-commit continuation';
+const SUPERSEDED_BY_NEW_PUSH_REASON = CODE_REVIEW_CANCELLATION_MESSAGES.supersededByNewPush;
+const DUPLICATE_MERGE_CONTINUATION_REASON =
+  CODE_REVIEW_CANCELLATION_MESSAGES.supersededByDuplicateMergeCommitContinuation;
 
 type ProjectWebhookBinding = {
   integration: PlatformIntegration;
   projectId: number;
   instanceUrl: string;
-  claimDelivery: () => Promise<boolean>;
 };
 
 const gitLabWebhookMergeRequestIdentity = z.object({
@@ -111,6 +124,89 @@ async function verifyProjectWebhookCheckout(
     detail.web_url === canonicalUrl &&
     mr.url === canonicalUrl
   );
+}
+
+export /**
+ * A durable, cross-instance claim for one project's recovery. The holder writes a unique owner
+ * token with `SET NX PX`, retries within a bounded budget, and releases with an atomic
+ * compare-and-delete so a stale holder can never delete a newer claim. A copy that cannot claim
+ * never runs recovery; it answers a retryable refusal instead.
+ */
+const GITLAB_RECOVERY_CLAIM_MS = 60_000;
+const GITLAB_RECOVERY_RENEW_MS = 20_000;
+const GITLAB_RECOVERY_ACQUIRE_ATTEMPTS = 20;
+const GITLAB_RECOVERY_ACQUIRE_DELAY_MS = 250;
+const RENEW_CLAIM_SCRIPT =
+  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end';
+const RELEASE_CLAIM_SCRIPT =
+  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
+
+const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/** A duplicate delivery that could not claim the recovery; the provider is asked to retry. */
+class GitLabRecoveryBusyError extends Error {
+  override name = 'GitLabRecoveryBusyError';
+}
+
+async function withGitLabProjectRecoveryLock<T>(
+  integrationId: string,
+  projectId: string,
+  recover: (assertLeaseOwned: () => void) => Promise<T>
+): Promise<T> {
+  const key = `gitlab-project-recovery:${integrationId}:${projectId}`;
+  const owner = crypto.randomUUID();
+  let redis;
+  try {
+    redis = await getRedisClient();
+  } catch {
+    // No Redis configured: only a single-instance test or development run may proceed, because
+    // there is no other instance to fence against. Production refuses.
+    if (process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'development') {
+      return recover(() => undefined);
+    }
+    throw new GitLabRecoveryBusyError('GitLab project recovery is unavailable');
+  }
+  let acquired = false;
+  for (let attempt = 0; attempt < GITLAB_RECOVERY_ACQUIRE_ATTEMPTS && !acquired; attempt += 1) {
+    try {
+      acquired = (await redis.set(key, owner, { nx: true, px: GITLAB_RECOVERY_CLAIM_MS })) !== null;
+    } catch {
+      throw new GitLabRecoveryBusyError('GitLab project recovery is unavailable');
+    }
+    if (!acquired) await delay(GITLAB_RECOVERY_ACQUIRE_DELAY_MS);
+  }
+  if (!acquired) throw new GitLabRecoveryBusyError('GitLab project recovery is busy');
+  // Renew the lease while the recovery is live, so provider work can never outlive its claim.
+  let leaseLost = false;
+  const heartbeat = setInterval(() => {
+    void redis
+      .eval(RENEW_CLAIM_SCRIPT, [key], [owner, String(GITLAB_RECOVERY_CLAIM_MS)])
+      .then(renewed => {
+        // A zero answer means another holder owns the key: this recovery no longer holds it.
+        if (renewed === 0) leaseLost = true;
+      })
+      .catch(() => {
+        leaseLost = true;
+      });
+  }, GITLAB_RECOVERY_RENEW_MS);
+  // The heartbeat keeps the claim alive for as long as the provider work runs; cleanup runs once
+  // the recovery itself settles, so the claim is never released under live work.
+  const assertLeaseOwned = () => {
+    if (leaseLost) throw new GitLabRecoveryBusyError('GitLab project recovery lost its claim');
+  };
+  try {
+    assertLeaseOwned();
+    const result = await recover(assertLeaseOwned);
+    if (leaseLost) throw new GitLabRecoveryBusyError('GitLab project recovery lost its claim');
+    return result;
+  } finally {
+    clearInterval(heartbeat);
+    try {
+      await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);
+    } catch {
+      // The claim expires on its own.
+    }
+  }
 }
 
 export async function handleMergeRequestCodeReview(
@@ -174,7 +270,7 @@ export async function handleMergeRequestCodeReview(
       ...(owner.type === 'org' ? { organizationId: owner.id } : {}),
     };
 
-    const agentConfig = await getAgentConfigForOwner(owner, 'code_review', PLATFORM.GITLAB);
+    const agentConfig = await getGitLabReviewProjectConfig(owner, project.id);
 
     if (!agentConfig || !agentConfig.is_enabled) {
       logExceptInTest(
@@ -190,21 +286,7 @@ export async function handleMergeRequestCodeReview(
       `Code review agent enabled for ${owner.type} ${owner.id}, processing ${project.path_with_namespace}!${mr.iid}`
     );
 
-    const config = agentConfig.config as CodeReviewAgentConfig;
-    // GitLab code review has no 'all' repository mode, so the allowlist applies to
-    // every delivery: a project is reviewed only when it is selected or was added
-    // manually. A legacy row stored with 'all' therefore reviews nothing until it
-    // selects repositories, which is what the config reads report.
-    const selectedRepositoryIds = Array.isArray(config?.selected_repository_ids)
-      ? config.selected_repository_ids
-      : [];
-    const isInSelectedList = selectedRepositoryIds.includes(project.id);
-    const isInManuallyAddedList = Array.isArray(config?.manually_added_repositories)
-      ? config.manually_added_repositories.some(repo => repo.id === project.id)
-      : false;
-    const isRepositoryAllowed = isInSelectedList || isInManuallyAddedList;
-
-    if (!isRepositoryAllowed) {
+    if (!agentConfig.projectSelected) {
       logExceptInTest(
         `Project ${project.path_with_namespace} (ID: ${project.id}) not in allowed list for ${owner.type} ${owner.id}`
       );
@@ -226,20 +308,56 @@ export async function handleMergeRequestCodeReview(
       });
       return NextResponse.json({ message: 'No head commit found' }, { status: 400 });
     }
+    if (!CreateReviewParamsSchema.shape.headSha.safeParse(headSha).success) {
+      logExceptInTest('Invalid head commit SHA in MR payload:', {
+        mr_iid: mr.iid,
+        project: project.path_with_namespace,
+      });
+      return NextResponse.json({ message: 'Invalid head commit SHA' }, { status: 400 });
+    }
+    if (!CreateReviewParamsSchema.shape.prUrl.safeParse(mr.url).success) {
+      logExceptInTest('Invalid merge request URL in MR payload:', {
+        mr_iid: mr.iid,
+        project: project.path_with_namespace,
+      });
+      return NextResponse.json({ message: 'Invalid merge request URL' }, { status: 400 });
+    }
 
     let providerRepositoryId: string | undefined;
-    const boundAccessToken = binding
-      ? await getValidGitLabToken(binding.integration, credentialActor)
-      : undefined;
+    // Recovery runs first: a stored credential that is missing or broken is re-provisioned under
+    // the caller's live grant. Recovery is serialized per project, so two concurrent copies of one
+    // webhook cannot each mint a provider token. The checkout check below still runs on the
+    // credential this call resolved.
+    let boundAccessToken: string | undefined;
+    if (binding) {
+      try {
+        boundAccessToken = await withGitLabProjectRecoveryLock(
+          binding.integration.id,
+          String(binding.projectId),
+          assertLeaseOwned =>
+            getOrCreateProjectAccessToken(
+              binding.integration,
+              binding.projectId,
+              credentialActor,
+              assertLeaseOwned
+            )
+        );
+      } catch (error) {
+        if (error instanceof GitLabRecoveryBusyError) {
+          return NextResponse.json(
+            { error: 'recovery_in_progress', message: error.message },
+            { status: 503, headers: { 'Retry-After': '2' } }
+          );
+        }
+        throw error;
+      }
+    }
     if (binding && boundAccessToken !== undefined) {
       if (!(await verifyProjectWebhookCheckout(payload, binding, headSha, boundAccessToken))) {
         return NextResponse.json(
           { message: 'Merge request no longer matches webhook' },
           { status: 200 }
         );
-      }
-      if (!(await binding.claimDelivery())) {
-        return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
       }
       providerRepositoryId = buildGitLabPlatformRepositoryId(binding);
     }
@@ -271,10 +389,15 @@ export async function handleMergeRequestCodeReview(
     // optimization so an excluded merge update cannot migrate a review to the new SHA or
     // publish a fresh pending status, which would keep alive a review the exclusion skips.
     // Manual reviews and direct user retries never reach this handler.
-    const branchExclusionScope = automatedReviewBranchExclusion(config, {
-      repositoryId: project.id,
-      headBranch: mr.source_branch,
-    });
+    const branchExclusionScope = automatedReviewBranchExclusion(
+      agentConfig.branchExclusions ?? {},
+      {
+        repositoryId: project.id,
+        headBranch: mr.source_branch,
+      }
+    );
+
+    const { headRef } = resolveMergeRequestHeadRef(payload);
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
@@ -286,7 +409,12 @@ export async function handleMergeRequestCodeReview(
         action: mr.action,
         check: async () => {
           if (!fullIntegration) return false;
-          const accessToken = await getValidGitLabToken(fullIntegration, credentialActor);
+          if (mr.source_project_id !== project.id) return false;
+          const accessToken = await getValidGitLabProjectAccessToken(
+            fullIntegration,
+            project.id,
+            credentialActor
+          );
           return isMergeCommit(accessToken, mr.source_project_id, headSha, instanceUrl);
         },
       }))
@@ -307,6 +435,7 @@ export async function handleMergeRequestCodeReview(
         integrationId: integration.id,
         projectId: project.id,
         newHeadSha: headSha,
+        headRef,
         reviewScope,
         gitLabLegacyReview,
         credentialActor,
@@ -369,6 +498,59 @@ export async function handleMergeRequestCodeReview(
     const existingReview = await findExistingReview(dedupScope, headSha);
 
     if (existingReview) {
+      // A late review cancelled because the merge request closed unmerged can be
+      // restarted at the same commit when the merge request is reopened. Only a
+      // reopen restarts it; a delayed delivery for another action must not.
+      if (mr.action === GITLAB_ACTION.REOPEN && isPullRequestClosedCancellation(existingReview)) {
+        // A restart starts a session, so it passes the same admission gate as a
+        // new delivery.
+        const admission = await readAutomatedReviewAdmission(owner, 'gitlab');
+        if (admission === 'access_blocked') {
+          logAutomatedReviewAdmissionSkipped('gitlab');
+          return NextResponse.json(
+            { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+            { status: 200 }
+          );
+        }
+        if (admission === 'check_failed') {
+          return NextResponse.json(
+            { message: 'Could not check code review admission' },
+            { status: 503 }
+          );
+        }
+
+        const retry = await retryFailedCodeReview({
+          review: existingReview,
+          owner,
+          retryReason: 'pull_request_reopened',
+        });
+        if (retry.outcome === 'retried' || retry.outcome === 'already_in_flight') {
+          logExceptInTest('Restarted a review cancelled when its merge request closed', {
+            reviewId: existingReview.id,
+            action: mr.action,
+          });
+          // A legacy shared-token webhook has no verified project binding, and a
+          // mismatched instance cannot prove the row belongs to this project.
+          // Both withhold the review identifier from the response.
+          const canReturnIdentifiers =
+            binding !== undefined && existingReview.gitlab_instance_url === binding.instanceUrl;
+          return NextResponse.json(
+            {
+              message: 'Review restarted for this commit',
+              ...(canReturnIdentifiers ? { reviewId: existingReview.id } : {}),
+            },
+            { status: 200 }
+          );
+        }
+        logExceptInTest(
+          JSON.stringify({
+            event: 'code_review.reopen_restart_skipped',
+            platform: 'gitlab',
+            outcome: retry.outcome,
+          })
+        );
+      }
+
       if (!binding || existingReview.gitlab_instance_url !== binding.instanceUrl) {
         return NextResponse.json(
           { message: 'Review already exists for this commit' },
@@ -388,6 +570,28 @@ export async function handleMergeRequestCodeReview(
       );
     }
 
+    // An access-blocked organization cannot run a new review's session, so this
+    // delivery stops before a review row or commit status exists. It runs after
+    // the merge-head migration, superseded cancellation, provider status
+    // cleanup and the duplicate-head check above, so existing maintenance is
+    // kept and an already-reviewed head is not counted as an entitlement skip.
+    // The next merge-request event re-evaluates the current plan state.
+    const admission = await readAutomatedReviewAdmission(owner, 'gitlab');
+    if (admission === 'access_blocked') {
+      logAutomatedReviewAdmissionSkipped('gitlab');
+      return NextResponse.json(
+        { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+        { status: 200 }
+      );
+    }
+    if (admission === 'check_failed') {
+      // The lookup error can carry the organization id, so the response is generic.
+      return NextResponse.json(
+        { message: 'Could not check code review admission' },
+        { status: 503 }
+      );
+    }
+
     if (
       await findActiveProviderPublishingReview({
         platformIntegrationId: integration.id,
@@ -404,8 +608,6 @@ export async function handleMergeRequestCodeReview(
       );
     }
 
-    const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
-
     // The review record's session_id is updated async.
     const reviewParams = {
       owner,
@@ -416,7 +618,7 @@ export async function handleMergeRequestCodeReview(
       prTitle: mr.title,
       prAuthor: payload.user.username,
       baseRef: mr.target_branch,
-      headRef: checkoutRef,
+      headRef,
       headSha,
       platform: PLATFORM.GITLAB,
       platformProjectId: project.id,
@@ -463,6 +665,14 @@ export async function handleMergeRequestCodeReview(
 
         try {
           const detailsUrl = `${APP_URL}/code-reviews/${reviewId}`;
+          const ref = await resolveGitLabCommitStatusRef({
+            accessToken: pratToken,
+            projectId: project.id,
+            mergeRequestIid: mr.iid,
+            sha: headSha,
+            instanceUrl,
+            fallbackRef: headRef,
+          });
           await setCommitStatus(
             pratToken,
             project.id,
@@ -471,6 +681,7 @@ export async function handleMergeRequestCodeReview(
             {
               targetUrl: detailsUrl,
               description: 'Kilo Code Review queued',
+              ref,
             },
             instanceUrl
           );
@@ -494,29 +705,29 @@ export async function handleMergeRequestCodeReview(
       }
     }
 
-    // Review is created with status='pending' and dispatch will pick it up if slots available
-    try {
-      const dispatchResult = await tryDispatchPendingReviews(owner);
-
-      logExceptInTest(`Dispatch attempt for ${project.path_with_namespace}!${mr.iid}`, {
-        reviewId,
-        dispatched: dispatchResult.dispatched,
-        notDispatched: dispatchResult.notDispatched,
-        activeCount: dispatchResult.activeCount,
-      });
-    } catch (dispatchError) {
-      logExceptInTest('Error during dispatch:', dispatchError);
-      captureException(dispatchError, {
-        tags: { source: 'merge_request_webhook_dispatch' },
-        extra: {
+    await runAfterResponse(
+      async () => {
+        const dispatchResult = await tryDispatchPendingReviews(owner);
+        logExceptInTest(`Dispatch attempt for ${project.path_with_namespace}!${mr.iid}`, {
           reviewId,
-          project: project.path_with_namespace,
-          mrIid: mr.iid,
-          owner,
-        },
-      });
-      // Don't throw - review record created as pending, will be picked up later
-    }
+          dispatched: dispatchResult.dispatched,
+          notDispatched: dispatchResult.notDispatched,
+          activeCount: dispatchResult.activeCount,
+        });
+      },
+      dispatchError => {
+        logExceptInTest('Error during dispatch:', dispatchError);
+        captureException(dispatchError, {
+          tags: { source: 'merge_request_webhook_dispatch' },
+          extra: {
+            reviewId,
+            project: project.path_with_namespace,
+            mrIid: mr.iid,
+            owner,
+          },
+        });
+      }
+    );
 
     return NextResponse.json(
       {
@@ -594,7 +805,8 @@ async function interruptCancelledReviews(
           const response = await codeReviewWorkerClient.cancelReview(
             review.id,
             reason,
-            review.latestActiveAttemptId ?? undefined
+            review.latestActiveAttemptId ?? undefined,
+            'superseded'
           );
 
           if (!response.success) {
@@ -630,7 +842,14 @@ async function setCancelledGitLabStatuses(args: {
       review.platformProjectId != null &&
       review.headSha.length > 0
     ) {
-      return [{ headSha: review.headSha, platformProjectId: review.platformProjectId }];
+      return [
+        {
+          headSha: review.headSha,
+          platformProjectId: review.platformProjectId,
+          mergeRequestIid: review.prNumber,
+          ref: review.headRef,
+        },
+      ];
     }
 
     return [];
@@ -648,17 +867,24 @@ async function setCancelledGitLabStatuses(args: {
     }
     return token;
   };
-
   await Promise.allSettled(
     gitlabCancelledReviews.map(async review => {
       try {
         const pratToken = await getProjectAccessToken(review.platformProjectId);
+        const ref = await resolveGitLabCommitStatusRef({
+          accessToken: pratToken,
+          projectId: review.platformProjectId,
+          mergeRequestIid: review.mergeRequestIid,
+          sha: review.headSha,
+          instanceUrl: args.instanceUrl,
+          fallbackRef: review.ref,
+        });
         await setCommitStatus(
           pratToken,
           review.platformProjectId,
           review.headSha,
           'canceled',
-          { description: args.description },
+          { description: args.description, ref },
           args.instanceUrl
         );
       } catch (error) {
@@ -683,6 +909,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
   integrationId: string;
   projectId: number;
   newHeadSha: string;
+  headRef: string;
   reviewScope: ReviewScope;
   gitLabLegacyReview: GitLabLegacyReviewIdentity;
   credentialActor: GitLabCredentialActor;
@@ -764,6 +991,14 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         args.credentialActor
       );
       const detailsUrl = `${APP_URL}/code-reviews/${reviewIdToContinue}`;
+      const ref = await resolveGitLabCommitStatusRef({
+        accessToken: pratToken,
+        projectId: args.projectId,
+        mergeRequestIid: args.reviewScope.prNumber,
+        sha: args.newHeadSha,
+        instanceUrl,
+        fallbackRef: args.headRef,
+      });
       await setCommitStatus(
         pratToken,
         args.projectId,
@@ -772,6 +1007,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
         {
           targetUrl: detailsUrl,
           description: 'Kilo Code Review continuing from previous commit',
+          ref,
         },
         instanceUrl
       );

@@ -5,8 +5,18 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-02-26",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
+  // The deploy attaches the custom domain beside the script's `workers.dev` name. The sender and
+  // this Worker's STS resource origin still name the `workers.dev` address (vars below), so
+  // `workers_dev` stays on until every caller moves to this domain (IMP-20).
   "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "model-eval-ingest.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
   "dev": {
     "port": 8798,
     "local_protocol": "http",
@@ -21,8 +31,7 @@
       "persist": true,
       "invocation_logs": false,
     },
-    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
-    // (services/sts/test/repo/worker-configs.ts).
+    // Traces stay off: the ingest routes make no outbound call a trace would explain.
     "traces": { "enabled": false },
   },
   "logpush": true,
@@ -41,18 +50,11 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
-  // Keep the existing STS workload binding until its unused bundle grant is retired.
   "services": [
     {
       "binding": "BENCH_DASHBOARD",
       "service": "kilo-bench-dashboard",
       "entrypoint": "Dashboard",
-    },
-    {
-      "binding": "STS",
-      "service": "sts",
-      "entrypoint": "SecretsBroker",
-      "props": { "caller": "model-eval-ingest" },
     },
   ],
   "env": {

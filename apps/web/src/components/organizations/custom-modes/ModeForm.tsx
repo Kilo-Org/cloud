@@ -16,42 +16,38 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import type { OrganizationMode } from '@/lib/organizations/organization-modes';
-import type { EditGroupConfig } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  OrganizationModeConfigSchema,
+  OrganizationModeNameSchema,
+  OrganizationModeSlugSchema,
+  type EditGroupConfig,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { Save, FileText } from 'lucide-react';
 import { useModeTemplates } from './useModeTemplates';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
+import { isOrganizationAutoRouteEligible } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import {
-  isOrganizationAutoTargetModel,
-  isOrganizationCustomRouterTarget,
-} from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
-import { MODE_SLUG_MAX_LENGTH, modeSlugFromName } from '@kilocode/app-shared/organizations';
+  MODE_TOOL_GROUPS,
+  type ModeToolGroup,
+  modeSlugFromName,
+} from '@kilocode/app-shared/organizations';
 
-const availableGroups = [
-  { value: 'read', label: 'Read Files' },
-  { value: 'edit', label: 'Edit Files' },
-  { value: 'browser', label: 'Use Browser' },
-  { value: 'command', label: 'Run Commands' },
-  { value: 'mcp', label: 'Use MCP' },
-] as const;
+const GROUP_LABELS = {
+  read: 'Read Files',
+  edit: 'Edit Files',
+  browser: 'Use Browser',
+  command: 'Run Commands',
+  mcp: 'Use MCP',
+} as const satisfies Record<ModeToolGroup, string>;
+
+const availableGroups = MODE_TOOL_GROUPS.map(value => ({ value, label: GROUP_LABELS[value] }));
 
 const noDefaultModelValue = '__no-mode-specific-default__';
 
-const modeFormSchema = z.object({
-  name: z
-    .string()
-    .min(1, 'Mode name is required')
-    .max(100, 'Mode name must be 100 characters or fewer'),
-  slug: z
-    .string()
-    .min(1, 'Mode slug is required')
-    .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
-  roleDefinition: z.string().min(1, 'Role definition is required'),
-  description: z.string().optional(),
-  whenToUse: z.string().optional(),
-  groups: z.any(), // Will be validated separately
-  customInstructions: z.string().optional(),
+const modeFormSchema = OrganizationModeConfigSchema.extend({
+  name: OrganizationModeNameSchema,
+  slug: OrganizationModeSlugSchema,
   defaultModel: z.string().min(1, 'Default model cannot be empty').optional(),
 });
 
@@ -71,7 +67,6 @@ type ModeFormProps = {
   disableSlug?: boolean;
   existingModes?: OrganizationMode[];
   onCancel?: () => void;
-  renderButtons?: (props: { isDirty: boolean; isSubmitting: boolean }) => React.ReactNode;
 };
 
 // Helper to normalize groups from config to internal state
@@ -121,7 +116,6 @@ export function ModeForm({
   disableSlug = false,
   existingModes = [],
   onCancel,
-  renderButtons,
 }: ModeFormProps) {
   const [formData, setFormData] = useState({
     name: mode?.name || '',
@@ -171,18 +165,9 @@ export function ModeForm({
   } = useModelSelectorList(organizationId, isDefaultModelConfigEnabled && canSetDefaultModel);
   const modelOptions = useMemo(
     () =>
-      (modelsData?.data || []).filter(model => {
-        if (model.isCustomLlm) {
-          return false;
-        }
-        if (isOrganizationCustomRouterTarget(model.id)) {
-          return true;
-        }
-        if (model.id.startsWith('kilo-auto/')) {
-          return !hasActiveModelPolicy && isOrganizationAutoTargetModel(model.id);
-        }
-        return true;
-      }),
+      (modelsData?.data || []).filter(model =>
+        isOrganizationAutoRouteEligible(model, hasActiveModelPolicy)
+      ),
     [hasActiveModelPolicy, modelsData?.data]
   );
   const hasCurrentDefaultModelOption =
@@ -682,10 +667,7 @@ export function ModeForm({
         </div>
       </div>
 
-      {/* Render buttons if custom renderer provided, otherwise use default */}
-      {!renderButtons && (
-        <div className="mt-6 flex items-center justify-end gap-4">{defaultButtons}</div>
-      )}
+      <div className="mt-6 flex items-center justify-end gap-4">{defaultButtons}</div>
     </form>
   );
 }

@@ -18,11 +18,11 @@ import { layerExpoStore } from '@kilocode/harness-sdk/plugins/store/expo';
 import * as Crypto from 'expo-crypto';
 import { type SQLiteDatabase } from 'expo-sqlite';
 
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { gatewayAccessToken } from '@/lib/auth/uts-api';
 import { API_BASE_URL } from '@/lib/config';
 import { chatFetch, remoteChatFetch } from './fetch';
 import { backendHeaders } from './backend-request';
-import { rememberKiloImageModels } from './backend-capabilities';
+import { gatewayModelCapabilities } from './backend-capabilities';
 import { listChatBackends } from './backend-store';
 import { routedModelClient, targetModelFacts } from './backend-routing';
 import { assertBackendTransport } from './backend-transport';
@@ -54,9 +54,6 @@ import { chatToolsWithMcp } from './tools';
  */
 const RELAYED_SHAPE: ModelFacts = { apiKinds: ['chat_completions'] };
 
-/** What the app has been told about each model, replaced as the catalog loads. */
-let known: ReadonlyMap<string, ModelFacts> = new Map();
-
 /**
  * The facts for one gateway model: the shape above, and the window it names.
  *
@@ -73,18 +70,6 @@ export function modelFactsFor(model: {
     : { ...RELAYED_SHAPE, contextWindow: model.context_length };
 }
 
-/** Takes the gateway's model list as the facts a session needs, and which models read images. */
-export function rememberModelFacts(
-  models: readonly {
-    readonly id: string;
-    readonly context_length?: number | null;
-    readonly supportsImages?: boolean;
-  }[]
-): void {
-  known = new Map(models.map(model => [model.id, modelFactsFor(model)]));
-  rememberKiloImageModels(models);
-}
-
 /**
  * Randomness, which React Native has no global `crypto` for.
  *
@@ -98,13 +83,23 @@ const layerEntropy = Layer.succeed(EntropySource, {
 });
 
 /** One catalog instance, shared by the session and the gateway as it must be. */
-const layerCatalog = Layer.succeed(ModelCatalog, {
-  facts: (model: string) =>
-    Effect.try({
-      try: () => targetModelFacts(model, listChatBackends(), known.get(model) ?? RELAYED_SHAPE),
-      catch: cause => new CatalogError({ model, cause }),
-    }),
-});
+export function layerCatalogFor(organizationId: string | undefined) {
+  return Layer.succeed(ModelCatalog, {
+    facts: (model: string) =>
+      Effect.try({
+        try: () =>
+          targetModelFacts(
+            model,
+            listChatBackends(),
+            modelFactsFor({
+              id: model,
+              context_length: gatewayModelCapabilities(model, organizationId)?.contextWindow,
+            })
+          ),
+        catch: cause => new CatalogError({ model, cause }),
+      }),
+  });
+}
 
 /**
  * The signed-in credential, read for every call.
@@ -116,13 +111,7 @@ const layerCatalog = Layer.succeed(ModelCatalog, {
 const layerToken = Layer.succeed(TokenSource, {
   get: () =>
     Effect.tryPromise({
-      try: async () => {
-        const token = await getAuthTokenForRequest();
-        if (token === null) {
-          throw new Error('the app is signed out');
-        }
-        return token;
-      },
+      try: () => gatewayAccessToken(),
       catch: cause => new TokenError({ cause }),
     }),
 } satisfies TokenSourceService);
@@ -160,8 +149,10 @@ export function organizationIdOf(org: ChatOrg): string | undefined {
 }
 
 export function chatLayers(database: SQLiteDatabase, org: ChatOrg) {
+  const organizationId = organizationIdOf(org);
+  const catalog = layerCatalogFor(organizationId);
   const gateway = layerKiloGateway({ baseUrl: API_BASE_URL, org, fetch: chatFetch }).pipe(
-    Layer.provide(Layer.mergeAll(layerCatalog, layerToken, layerBackoff(2)))
+    Layer.provide(Layer.mergeAll(catalog, layerToken, layerBackoff(2)))
   );
   const routed = Layer.effect(
     ModelClient,
@@ -173,14 +164,15 @@ export function chatLayers(database: SQLiteDatabase, org: ChatOrg) {
         fetch: remoteChatFetch,
         headers: backendHeaders,
         validateTransport: assertBackendTransport,
+        organizationId,
       });
     })
   ).pipe(Layer.provide(Layer.merge(gateway, layerBackoff(2))));
   return Layer.mergeAll(
     layerAssembler,
     layerEntropy,
-    layerCatalog,
-    layerToolsFor(organizationIdOf(org)),
+    catalog,
+    layerToolsFor(organizationId),
     routed,
     layerExpoStore(database)
   );

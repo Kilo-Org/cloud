@@ -61,11 +61,14 @@ export type Client = {
 
 /** An HTTP client for one principal that sends every request through the Worker. */
 export function client(principal: Principal): Client {
-  async function send(method: string, path: string, init: RequestInit = {}): Promise<Response> {
+  return httpClient(async (method, path, init = {}) => {
     const headers = new Headers(init.headers);
     headers.set('authorization', `Bearer ${await grant(principal)}`);
     return SELF.fetch(`https://session-sync.test${path}`, { ...init, method, headers });
-  }
+  });
+}
+
+export function httpClient(send: Client['send']): Client {
   const json = (method: string, path: string, body: unknown) =>
     send(method, path, {
       body: JSON.stringify(body),

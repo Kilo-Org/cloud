@@ -1,4 +1,5 @@
 import type { Part } from '@kilocode/app-shared/opencode';
+import type { MessageInfo } from '../types';
 import { forgetPartUpdateTime, publishPartsChanged } from './helpers';
 import type {
   PartOrderingEvidence,
@@ -9,41 +10,23 @@ import type {
 import type { SessionStorage } from './types';
 import { forgetMessageVersions, forgetPartVersion, storageVersions } from './versions';
 
-/** Message rows a backend keeps: presence, the row itself, and the ordered id list. */
-type MessageRows = {
-  has(messageId: string): boolean;
-  remove(messageId: string): void;
-  clear(): void;
-  ids(): readonly string[];
-  setIds(ids: string[]): void;
-};
-
-/** Parts a backend keeps per message, plus their bulk removal. */
-type MessageParts = {
-  get(messageId: string): Part[] | undefined;
-  set(messageId: string, parts: Part[]): void;
-  has(messageId: string): boolean;
-  remove(messageId: string): void;
-  messageIds(): string[];
-  clear(): void;
-};
-
 /**
- * The containers and hooks a lifecycle step reads and writes. The step owns
- * the order in which state is forgotten, published and notified; the backend
- * owns how each container is stored (plain maps vs Jotai atoms) and supplies:
- * `beforeStructuralChange` (Jotai flushes its coalesced deltas; memory runs
- * nothing), `publishPartsRevision` (Jotai bumps its parts revision atom; memory
- * runs nothing), and `publishMessagesRevision` (Jotai bumps its messages
- * revision atom; memory runs nothing).
+ * The backing state and narrow hooks a lifecycle step reads and writes. The
+ * step owns the order in which state is forgotten, published and notified; the
+ * backend owns how message ids are derived and supplies:
+ * `beforeStructuralChange` (flush coalesced deltas), `publishPartsRevision`,
+ * and `publishMessagesRevision` (revision hooks that do nothing for memory).
  */
-type StorageContainers = {
-  messages: MessageRows;
-  parts: MessageParts;
+type StorageLifecycle = {
+  messages: Map<string, MessageInfo>;
+  parts: Map<string, Part[]>;
   snapshot: PartsSnapshot;
   views: PartViewCache;
   evidence: PartOrderingEvidence;
   subscribers: SubscriberRegistry;
+  messageIds(): readonly string[];
+  removeMessageId(messageId: string): void;
+  setMessageIds(ids: string[]): void;
   beforeStructuralChange(): void;
   publishPartsRevision(): void;
   publishMessagesRevision(): void;
@@ -52,81 +35,81 @@ type StorageContainers = {
 /** Drop one part and republish its parts channel. */
 function deletePartFromStorage(
   sessionStorage: SessionStorage,
-  containers: StorageContainers,
+  lifecycle: StorageLifecycle,
   messageId: string,
   partId: string
 ): void {
   forgetPartVersion(sessionStorage, messageId, partId);
-  containers.beforeStructuralChange();
-  const arr = containers.parts.get(messageId);
+  lifecycle.beforeStructuralChange();
+  const arr = lifecycle.parts.get(messageId);
   if (!arr) return;
-  containers.parts.set(
+  lifecycle.parts.set(
     messageId,
     arr.filter(p => p.id !== partId)
   );
-  forgetPartUpdateTime(containers.evidence, messageId, partId);
-  containers.publishPartsRevision();
-  publishPartsChanged(containers.snapshot, containers.subscribers, messageId);
+  forgetPartUpdateTime(lifecycle.evidence, messageId, partId);
+  lifecycle.publishPartsRevision();
+  publishPartsChanged(lifecycle.snapshot, lifecycle.subscribers, messageId);
 }
 
 /** Remove one message row, its parts, and notify every affected channel. */
 function deleteMessageFromStorage(
   sessionStorage: SessionStorage,
-  containers: StorageContainers,
+  lifecycle: StorageLifecycle,
   messageId: string
 ): void {
   forgetMessageVersions(sessionStorage, messageId);
-  containers.beforeStructuralChange();
+  lifecycle.beforeStructuralChange();
   // A part delta can create parts before the message row (see `applyPartDelta`),
   // so part state is dropped regardless of the row.
-  const hadMessage = containers.messages.has(messageId);
+  const hadMessage = lifecycle.messages.has(messageId);
   if (hadMessage) {
-    containers.messages.remove(messageId);
-    containers.publishMessagesRevision();
-    containers.messages.setIds(containers.messages.ids().filter(id => id !== messageId));
+    lifecycle.messages.delete(messageId);
+    lifecycle.publishMessagesRevision();
+    lifecycle.removeMessageId(messageId);
   }
 
-  const hadParts = containers.parts.has(messageId);
-  for (const part of containers.parts.get(messageId) ?? []) {
-    forgetPartUpdateTime(containers.evidence, messageId, part.id);
+  const hadParts = lifecycle.parts.has(messageId);
+  for (const part of lifecycle.parts.get(messageId) ?? []) {
+    forgetPartUpdateTime(lifecycle.evidence, messageId, part.id);
   }
-  containers.parts.remove(messageId);
-  containers.snapshot.delete(messageId);
-  containers.views.delete(messageId);
+  lifecycle.parts.delete(messageId);
+  lifecycle.snapshot.delete(messageId);
+  lifecycle.views.delete(messageId);
   if (hadParts) {
-    containers.publishPartsRevision();
-    containers.subscribers.notifyParts(messageId);
+    lifecycle.publishPartsRevision();
+    lifecycle.subscribers.notifyParts(messageId);
   }
 
   if (!hadMessage) return;
-  containers.subscribers.notifyMessage(messageId);
-  containers.subscribers.notifyMessageIds();
+  lifecycle.subscribers.notifyMessage(messageId);
+  lifecycle.subscribers.notifyMessageIds();
 }
 
 /** Drop the whole session and notify every affected channel. */
-function clearStorage(sessionStorage: SessionStorage, containers: StorageContainers): void {
+function clearStorage(sessionStorage: SessionStorage, lifecycle: StorageLifecycle): void {
   storageVersions.delete(sessionStorage);
-  containers.beforeStructuralChange();
-  const existingMessageIds = [...containers.messages.ids()];
-  const existingPartMessageIds = containers.parts.messageIds();
+  lifecycle.beforeStructuralChange();
+  const existingMessageIds = [...lifecycle.messageIds()];
+  const existingPartMessageIds = [...lifecycle.parts.keys()];
 
-  containers.messages.clear();
-  containers.publishMessagesRevision();
-  containers.messages.setIds([]);
-  containers.parts.clear();
-  containers.publishPartsRevision();
-  containers.snapshot.clear();
-  containers.views.clear();
-  containers.evidence.clear();
+  lifecycle.messages.clear();
+  lifecycle.publishMessagesRevision();
+  lifecycle.setMessageIds([]);
+  lifecycle.parts.clear();
+  lifecycle.publishPartsRevision();
+  lifecycle.snapshot.clear();
+  lifecycle.views.clear();
+  lifecycle.evidence.clear();
 
   for (const messageId of existingMessageIds) {
-    containers.subscribers.notifyMessage(messageId);
+    lifecycle.subscribers.notifyMessage(messageId);
   }
   for (const messageId of existingPartMessageIds) {
-    containers.subscribers.notifyParts(messageId);
+    lifecycle.subscribers.notifyParts(messageId);
   }
-  containers.subscribers.notifyMessageIds();
+  lifecycle.subscribers.notifyMessageIds();
 }
 
-export type { StorageContainers };
+export type { StorageLifecycle };
 export { deletePartFromStorage, deleteMessageFromStorage, clearStorage };

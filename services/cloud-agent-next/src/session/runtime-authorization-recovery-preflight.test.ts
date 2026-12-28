@@ -32,8 +32,10 @@ vi.mock('../sandbox-session/session-stub.js', () => ({
 }));
 
 const renewWorkspaceAuthority = vi.hoisted(() => vi.fn(async () => undefined));
+const invalidateWorkspaceAuthorityStatus = vi.hoisted(() => vi.fn());
 vi.mock('./workspace-authority-renewal.js', () => ({
   renewWorkspaceAuthorityForUserSend: renewWorkspaceAuthority,
+  invalidateWorkspaceAuthorityStatus,
 }));
 
 vi.mock('./metadata.js', () => ({
@@ -46,13 +48,6 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => 
   ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
   createRuntimeAuthorization: createRuntimeAuthorizationMock,
   sealRuntimeAuthorization: vi.fn(async () => 'runtime-seal'),
-}));
-
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ) => operation(getStub()),
 }));
 
 import { preflightRuntimeAuthorizationRecovery } from './queue-message.js';
@@ -98,6 +93,7 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
       env: ctx.env,
       userId: 'usr_1',
       authToken: delegatedToken,
+      decodedClaims: expect.objectContaining({ tokenPurpose: 'cloud-agent' }),
       workspaceSessionId: 'workspace_parent',
     });
   });
@@ -163,7 +159,7 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
     });
     await preflightRuntimeAuthorizationRecovery('workspace_a', ctx);
     expect(createRuntimeAuthorizationMock).toHaveBeenLastCalledWith(
-      expect.objectContaining({ audienceMode: 'combined' })
+      expect.objectContaining({ audienceMode: 'per-destination' })
     );
     expect(recoverExpiredRuntimeAuthorization).toHaveBeenCalledWith({
       ownerId: 'usr_1',

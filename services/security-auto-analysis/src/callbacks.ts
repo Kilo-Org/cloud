@@ -1,9 +1,25 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
-  CloudAgentCallbackFailureSchema,
+  ExecutionCallbackPayloadSchema,
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
+  hasSupersededFindingIgnoredReason,
+} from '@kilocode/worker-utils/security-finding-audit';
+import {
+  isSecretUnavailableReason,
+  legacyBindingNotConfiguredMessage,
+  SecretUnavailableError,
+  WORKER_SECRETS_CONFIG_ERROR_MESSAGES,
+  WorkerSecretsConfigError,
+} from '@kilocode/secrets-client';
+import {
+  BROKER_PROOF_CONFIG_ERROR_MESSAGES,
+  BrokerProofConfigError,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   getActiveAnalysisAttemptToken,
@@ -11,17 +27,26 @@ import {
   getSecurityFindingById,
   type SecurityFindingRecord,
 } from './db/queries.js';
-import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
-import { analysisAttemptState } from './callback-attempt.js';
-import { readSecurityAutoAnalysisSecret } from './secrets';
+import {
+  persistSandboxAnalysisForAttempt,
+  transitionAnalysisCallbackLifecycle,
+} from './analysis-start-lifecycle.js';
+import { hashToken, verifyAnalysisCallbackAttempt } from './callback-attempt.js';
+import { logger, sanitizedExceptionName } from './logger.js';
+import {
+  readSecurityAutoAnalysisSecret,
+  SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES,
+} from './secrets';
 import { generateTriageToken } from './token.js';
 import { extractSandboxAnalysis as runSandboxExtraction } from './extraction.js';
 import {
   fetchLatestAssistantText as fetchSessionAssistantText,
   fetchAnalysisResult,
+  UpstreamResponseValidationError,
   type AnalysisResultRead,
 } from './session-result.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
+import { classifyAnalysisFailureMessage } from './failure-classification.js';
 import { trackSecurityAnalysisCompleted } from './posthog.js';
 import {
   maybeAdmitAutoRemediationForCompletedAnalysis,
@@ -35,17 +60,7 @@ import type {
 
 type CallbackFailure = CloudAgentSafeFailure;
 
-export const SecurityAnalysisCallbackPayloadSchema = z.object({
-  sessionId: z.string().min(1),
-  cloudAgentSessionId: z.string().min(1),
-  executionId: z.string().min(1),
-  status: z.enum(['completed', 'failed', 'interrupted']),
-  errorMessage: z.string().optional(),
-  failure: CloudAgentCallbackFailureSchema,
-  kiloSessionId: z.string().optional(),
-  lastSeenBranch: z.string().optional(),
-  lastAssistantMessageText: z.string().optional(),
-});
+export const SecurityAnalysisCallbackPayloadSchema = ExecutionCallbackPayloadSchema;
 
 export type SecurityAnalysisCallbackPayload = z.infer<typeof SecurityAnalysisCallbackPayloadSchema>;
 
@@ -98,29 +113,11 @@ export function classifyAnalysisCallback(
       finding.cli_session_id &&
       payload.kiloSessionId !== finding.cli_session_id);
   if (sessionMismatch) return 'stale-session';
-  if (finding.ignored_reason?.startsWith('superseded:')) return 'superseded';
+  if (hasSupersededFindingIgnoredReason(finding.ignored_reason)) return 'superseded';
   if (finding.analysis_status === 'completed' || finding.analysis_status === 'failed') {
     return 'already-terminal';
   }
   return 'process';
-}
-
-function classifyAnalysisFailureText(message?: string): AutoAnalysisFailureCode | undefined {
-  const normalized = message?.toLowerCase();
-  if (!normalized) return undefined;
-  if (normalized.includes('timeout') || normalized.includes('timed out')) {
-    return 'NETWORK_TIMEOUT';
-  }
-  if (
-    normalized.includes('502') ||
-    normalized.includes('503') ||
-    normalized.includes('504') ||
-    normalized.includes('upstream') ||
-    normalized.includes('5xx')
-  ) {
-    return 'UPSTREAM_5XX';
-  }
-  return undefined;
 }
 
 function classifyStructuredAnalysisFailure(
@@ -133,7 +130,7 @@ function classifyStructuredAnalysisFailure(
   ) {
     return 'NETWORK_TIMEOUT';
   }
-  return classifyAnalysisFailureText(failure?.message);
+  return classifyAnalysisFailureMessage(failure?.message);
 }
 
 export function mapAnalysisCallbackFailure(params: {
@@ -151,9 +148,227 @@ export function mapAnalysisCallbackFailure(params: {
 
   const failureCode =
     classifyStructuredAnalysisFailure(params.failure) ??
-    classifyAnalysisFailureText(params.errorMessage) ??
+    classifyAnalysisFailureMessage(params.errorMessage) ??
     'START_CALL_AMBIGUOUS';
   return { errorMessage: errorMessage ?? 'Analysis failed', failureCode };
+}
+
+export type AnalysisCallbackStage = 'attempt_verification' | 'callback_finalization';
+
+export type AnalysisCallbackFailureReason =
+  | 'missing_triggered_by_user'
+  | 'analysis_actor_unavailable'
+  | 'secret_unavailable'
+  | 'validation_failed'
+  | 'database_rejected'
+  | 'database_transient'
+  | 'database_error'
+  | 'timeout'
+  | 'upstream_permanent'
+  | 'upstream_transient'
+  | 'configuration_error'
+  | 'audit_invariant_violation'
+  | 'network_error'
+  | 'unknown';
+
+/** A deterministic callback failure that retrying cannot resolve. */
+export class AnalysisCallbackFailureError extends Error {
+  readonly reason: 'missing_triggered_by_user' | 'analysis_actor_unavailable';
+  readonly retryable = false;
+
+  constructor(reason: 'missing_triggered_by_user' | 'analysis_actor_unavailable', message: string) {
+    super(message);
+    this.name = 'AnalysisCallbackFailureError';
+    this.reason = reason;
+  }
+}
+
+export type AnalysisCallbackErrorClassification = {
+  stage: AnalysisCallbackStage;
+  reason: AnalysisCallbackFailureReason;
+  retryable: boolean;
+  exceptionName: string;
+  errorCode?: string;
+  httpStatus?: number;
+};
+
+const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
+const BOUNDED_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,31}$/;
+const DETERMINISTIC_SQLSTATE_PATTERN = /^(?:22|23|42)/;
+const TRANSIENT_SQLSTATE_PATTERN = /^(?:08|40|53|57|58|XX)/;
+const DATABASE_NOT_CONFIGURED_MESSAGE = 'database_not_configured';
+const CONFIGURATION_ERROR_MESSAGES = new Set([
+  ...Object.values(BROKER_PROOF_CONFIG_ERROR_MESSAGES),
+  ...Object.values(WORKER_SECRETS_CONFIG_ERROR_MESSAGES),
+  ...Object.values(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES),
+  DATABASE_NOT_CONFIGURED_MESSAGE,
+  legacyBindingNotConfiguredMessage('NEXTAUTH_SECRET'),
+  legacyBindingNotConfiguredMessage('CALLBACK_TOKEN_SECRET'),
+  legacyBindingNotConfiguredMessage('INTERNAL_API_SECRET'),
+]);
+const AUDIT_INVARIANT_MESSAGES = new Set([
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
+  // Legacy messages from in-flight deployments predating the shared helper.
+  'Security analysis finding has no audit owner',
+  'Terminal Security Finding analysis has no completion time',
+  'Security remediation finding has no audit owner',
+  'Human remediation request requires an authoritative actor',
+]);
+
+function boundedErrorCode(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (isSecretUnavailableReason(value)) return value;
+  if (SQLSTATE_PATTERN.test(value) || BOUNDED_ERROR_CODE_PATTERN.test(value)) return value;
+  return undefined;
+}
+
+function errorChain(error: unknown): Array<Record<string, unknown>> {
+  const chain: Array<Record<string, unknown>> = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || typeof current !== 'object') break;
+    const record = current as Record<string, unknown>;
+    chain.push(record);
+    current = record.cause;
+  }
+  return chain;
+}
+
+function firstBoundedErrorCode(chain: Array<Record<string, unknown>>): string | undefined {
+  for (const entry of chain) {
+    const code = boundedErrorCode(entry.code);
+    if (code) return code;
+  }
+  return undefined;
+}
+
+function sqlstateCandidate(chain: Array<Record<string, unknown>>): string | undefined {
+  for (const entry of chain) {
+    if (typeof entry.code !== 'string') continue;
+    // SQLSTATE classes start with a digit or with "XX"; this excludes POSIX codes like EPERM.
+    if (SQLSTATE_PATTERN.test(entry.code) && /^(?:[0-9]|XX)/.test(entry.code)) return entry.code;
+  }
+  return undefined;
+}
+
+function httpStatusFromEntry(entry: Record<string, unknown>): number | undefined {
+  const candidates = [entry.httpStatus, entry.status, entry.statusCode];
+  const response = entry.response;
+  if (response && typeof response === 'object') {
+    candidates.push((response as Record<string, unknown>).status);
+  }
+  for (const candidate of candidates) {
+    if (
+      typeof candidate === 'number' &&
+      Number.isInteger(candidate) &&
+      candidate >= 400 &&
+      candidate <= 599
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function isConfigurationErrorMessage(message: unknown): boolean {
+  return typeof message === 'string' && CONFIGURATION_ERROR_MESSAGES.has(message);
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function isAuditInvariantMessage(message: unknown): boolean {
+  return typeof message === 'string' && AUDIT_INVARIANT_MESSAGES.has(message);
+}
+
+export function classifyAnalysisCallbackError(
+  error: unknown,
+  stage: AnalysisCallbackStage
+): AnalysisCallbackErrorClassification {
+  const exceptionName = sanitizedExceptionName(error);
+  const chain = errorChain(error);
+  const errorCode = firstBoundedErrorCode(chain);
+  const classified = {
+    stage,
+    exceptionName,
+    ...(errorCode ? { errorCode } : {}),
+  };
+
+  for (const entry of chain) {
+    if (entry instanceof AnalysisCallbackFailureError) {
+      return { ...classified, reason: entry.reason, retryable: entry.retryable };
+    }
+    if (entry instanceof SecretUnavailableError) {
+      return {
+        ...classified,
+        reason: 'secret_unavailable',
+        retryable: entry.retryable,
+        errorCode: isSecretUnavailableReason(entry.reason) ? entry.reason : errorCode,
+      };
+    }
+    if (entry instanceof BrokerProofConfigError || entry instanceof WorkerSecretsConfigError) {
+      return { ...classified, reason: 'configuration_error', retryable: false };
+    }
+    if (
+      entry instanceof UpstreamResponseValidationError ||
+      entry.name === 'UpstreamResponseValidationError'
+    ) {
+      return { ...classified, reason: 'upstream_transient', retryable: true };
+    }
+    if (entry instanceof z.ZodError || entry.name === 'ZodError') {
+      return { ...classified, reason: 'validation_failed', retryable: false };
+    }
+    if (entry.name === 'RetryableGitHubRepositoryError') {
+      return { ...classified, reason: 'upstream_transient', retryable: true };
+    }
+    if (entry.name === 'TimeoutError' || entry.name === 'AbortError') {
+      return { ...classified, reason: 'timeout', retryable: true };
+    }
+  }
+
+  const sqlstate = sqlstateCandidate(chain);
+  if (sqlstate) {
+    const withCode = { ...classified, errorCode: sqlstate };
+    if (sqlstate === '57014') return { ...withCode, reason: 'timeout', retryable: true };
+    if (DETERMINISTIC_SQLSTATE_PATTERN.test(sqlstate)) {
+      return { ...withCode, reason: 'database_rejected', retryable: false };
+    }
+    if (TRANSIENT_SQLSTATE_PATTERN.test(sqlstate)) {
+      return { ...withCode, reason: 'database_transient', retryable: true };
+    }
+    return { ...withCode, reason: 'database_error', retryable: true };
+  }
+
+  if (errorCode === 'ETIMEDOUT') {
+    return { ...classified, reason: 'timeout', retryable: true };
+  }
+
+  let httpStatus: number | undefined;
+  for (const entry of chain) {
+    httpStatus ??= httpStatusFromEntry(entry);
+  }
+  if (httpStatus !== undefined) {
+    const withStatus = { ...classified, httpStatus };
+    return isRetryableHttpStatus(httpStatus)
+      ? { ...withStatus, reason: 'upstream_transient', retryable: true }
+      : { ...withStatus, reason: 'upstream_permanent', retryable: false };
+  }
+
+  for (const entry of chain) {
+    if (isConfigurationErrorMessage(entry.message)) {
+      return { ...classified, reason: 'configuration_error', retryable: false };
+    }
+    if (isAuditInvariantMessage(entry.message)) {
+      return { ...classified, reason: 'audit_invariant_violation', retryable: false };
+    }
+  }
+
+  if (exceptionName === 'TypeError' || /^E[A-Z0-9_]+$/.test(errorCode ?? '')) {
+    return { ...classified, reason: 'network_error', retryable: true };
+  }
+
+  return { ...classified, reason: 'unknown', retryable: true };
 }
 
 type ExtractSandboxAnalysis = (params: {
@@ -206,6 +421,41 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function runBestEffort(params: {
+  findingId: string;
+  label: string;
+  fn: () => Promise<void>;
+}): Promise<void> {
+  return (async () => {
+    try {
+      await params.fn();
+    } catch (error) {
+      const errorCode = firstBoundedErrorCode(errorChain(error));
+      // Never log error.message: driver errors embed bound query parameters such
+      // as the attempt token and checkpoint JSON.
+      console.error(`Security analysis callback ${params.label} failed`, {
+        findingId: params.findingId,
+        exceptionName: sanitizedExceptionName(error),
+        ...(errorCode ? { errorCode } : {}),
+      });
+    }
+  })();
+}
+
+async function runDeferredOrInline(params: {
+  ctx: ExecutionContext | undefined;
+  findingId: string;
+  label: string;
+  fn: () => Promise<void>;
+}): Promise<void> {
+  const task = runBestEffort(params);
+  if (params.ctx) {
+    params.ctx.waitUntil(task);
+    return;
+  }
+  await task;
+}
+
 export async function resolveCompletedCallbackMarkdown(params: {
   payload: SecurityAnalysisCallbackPayload;
   fetchLatestAssistantText?: FetchLatestAssistantText;
@@ -231,27 +481,29 @@ export async function resolveCompletedCallbackMarkdown(params: {
   return null;
 }
 
-export async function finalizeCompletedAnalysisCallback(params: {
+export type PreloadedAnalysisCallbackState = {
+  finding: SecurityFindingRecord;
+  activeAttemptToken: string | null;
+};
+
+export type AnalysisCallbackPreludeResult =
+  | { status: 'missing' | Exclude<CallbackDisposition, 'process'> }
+  | { status: 'process'; finding: SecurityFindingRecord; attemptToken: string };
+
+export async function resolveAnalysisCallbackPrelude(params: {
   db: WorkerDb;
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
-  extractSandboxAnalysis: ExtractSandboxAnalysis;
-  maybeAutoDismissAnalysis?: MaybeAutoDismissAnalysis;
-  maybeAutoRemediateAnalysis?: MaybeAutoRemediateAnalysis;
-  trackCompletedAnalysis?: TrackCompletedAnalysis;
-  fetchLatestAssistantText?: (params: {
-    kiloSessionId: string;
-    claim: string;
-    analysis: SecurityFindingRecord['analysis'];
-  }) => Promise<AnalysisResultRead>;
-  sleep?: (ms: number) => Promise<void>;
-}): Promise<{
-  status: CompletedCallbackStatus;
-}> {
-  const finding = await getSecurityFindingById(params.db, params.findingId);
+  preloaded?: PreloadedAnalysisCallbackState;
+}): Promise<AnalysisCallbackPreludeResult> {
+  const finding = params.preloaded
+    ? params.preloaded.finding
+    : await getSecurityFindingById(params.db, params.findingId);
   if (!finding) return { status: 'missing' };
-  const activeAttemptToken = await getActiveAnalysisAttemptToken(params.db, params.findingId);
+  const activeAttemptToken = params.preloaded
+    ? params.preloaded.activeAttemptToken
+    : await getActiveAnalysisAttemptToken(params.db, params.findingId);
   const attemptToken = params.attemptToken ?? activeAttemptToken ?? undefined;
   if (
     !attemptToken &&
@@ -266,36 +518,55 @@ export async function finalizeCompletedAnalysisCallback(params: {
         active: activeAttemptToken,
       })
     : classifyAnalysisCallback(finding, params.payload);
-  if (disposition === 'stale-session') return { status: disposition };
-  if (disposition === 'stale-attempt') return { status: disposition };
+  if (disposition === 'stale-session' || disposition === 'stale-attempt') {
+    return { status: disposition };
+  }
   if (disposition === 'already-terminal') {
-    const findingStatus = finding.analysis_status === 'failed' ? 'failed' : 'completed';
-    if (!attemptToken) return { status: disposition };
-    await transitionAnalysisCallbackLifecycle(params.db, {
-      findingId: params.findingId,
-      attemptToken,
-      outcome: {
-        type: 'already-terminal',
-        findingStatus,
-        failureCode: findingStatus === 'failed' ? 'START_CALL_AMBIGUOUS' : null,
-        errorMessage:
-          findingStatus === 'failed'
-            ? 'Analysis completed but callback result text was missing'
-            : null,
-      },
-    });
     return { status: disposition };
   }
   if (disposition === 'superseded') {
-    if (!attemptToken) return { status: disposition };
-    await transitionAnalysisCallbackLifecycle(params.db, {
-      findingId: params.findingId,
-      attemptToken,
-      outcome: { type: 'superseded' },
-    });
+    if (attemptToken) {
+      await transitionAnalysisCallbackLifecycle(params.db, {
+        findingId: params.findingId,
+        attemptToken,
+        outcome: { type: 'superseded' },
+      });
+    }
     return { status: disposition };
   }
   if (!attemptToken) return { status: 'stale-attempt' };
+  return { status: 'process', finding, attemptToken };
+}
+
+export async function finalizeCompletedAnalysisCallback(params: {
+  db: WorkerDb;
+  findingId: string;
+  attemptToken?: string;
+  payload: SecurityAnalysisCallbackPayload;
+  ctx?: ExecutionContext;
+  preloaded?: PreloadedAnalysisCallbackState;
+  extractSandboxAnalysis: ExtractSandboxAnalysis;
+  maybeAutoDismissAnalysis?: MaybeAutoDismissAnalysis;
+  maybeAutoRemediateAnalysis?: MaybeAutoRemediateAnalysis;
+  trackCompletedAnalysis?: TrackCompletedAnalysis;
+  fetchLatestAssistantText?: (params: {
+    kiloSessionId: string;
+    claim: string;
+    analysis: SecurityFindingRecord['analysis'];
+  }) => Promise<AnalysisResultRead>;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<{
+  status: CompletedCallbackStatus;
+}> {
+  const prelude = await resolveAnalysisCallbackPrelude({
+    db: params.db,
+    findingId: params.findingId,
+    attemptToken: params.attemptToken,
+    payload: params.payload,
+    preloaded: params.preloaded,
+  });
+  if (prelude.status !== 'process') return { status: prelude.status };
+  const { finding, attemptToken } = prelude;
 
   const readResult = params.fetchLatestAssistantText;
   const rawMarkdown = await resolveCompletedCallbackMarkdown({
@@ -322,8 +593,39 @@ export async function finalizeCompletedAnalysisCallback(params: {
     return { status: failure.status };
   }
 
-  const sandboxAnalysis = await params.extractSandboxAnalysis({ finding, rawMarkdown });
-  const priorAnalysis = finding.analysis ?? undefined;
+  type CheckpointedAnalysis = SecurityFindingAnalysis & { extractionAttempt?: string };
+  const priorAnalysisWithCheckpoint = finding.analysis as CheckpointedAnalysis | null | undefined;
+  const priorAnalysis: SecurityFindingAnalysis | undefined = priorAnalysisWithCheckpoint
+    ? (({ extractionAttempt: _extractionAttempt, ...rest }) => rest)(priorAnalysisWithCheckpoint)
+    : undefined;
+  const extractionAttempt = await hashToken(attemptToken);
+  const cachedSandboxAnalysis =
+    priorAnalysisWithCheckpoint?.extractionAttempt === extractionAttempt &&
+    priorAnalysisWithCheckpoint.sandboxAnalysis?.extractionStatus === 'succeeded' &&
+    priorAnalysisWithCheckpoint.sandboxAnalysis.rawMarkdown === rawMarkdown
+      ? priorAnalysisWithCheckpoint.sandboxAnalysis
+      : undefined;
+  let sandboxAnalysis: SecurityFindingSandboxAnalysis;
+  if (cachedSandboxAnalysis) {
+    sandboxAnalysis = cachedSandboxAnalysis;
+  } else {
+    sandboxAnalysis = await params.extractSandboxAnalysis({ finding, rawMarkdown });
+    if (sandboxAnalysis.extractionStatus === 'succeeded') {
+      await runBestEffort({
+        findingId: params.findingId,
+        label: 'sandbox extraction checkpoint',
+        fn: async () => {
+          await persistSandboxAnalysisForAttempt(params.db, {
+            findingId: params.findingId,
+            attemptToken,
+            extractionAttempt,
+            sandboxAnalysis,
+            rawMarkdown,
+          });
+        },
+      });
+    }
+  }
   const completedAnalysis: SecurityFindingAnalysis = {
     ...priorAnalysis,
     sandboxAnalysis,
@@ -352,38 +654,51 @@ export async function finalizeCompletedAnalysisCallback(params: {
   // best-effort. A throw here must not fail the callback (a retry would hit the
   // already-terminal guard and never re-run them) and must not skip the
   // lifecycle push the FromEnv wrapper emits after this returns.
-  async function runBestEffortFollowUp(label: string, fn: () => Promise<void>): Promise<void> {
-    try {
-      await fn();
-    } catch (error) {
-      console.error(`Security analysis callback ${label} follow-up failed`, {
-        findingId: params.findingId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
+  const followUp = (label: string, fn: () => Promise<void>) =>
+    runBestEffort({
+      findingId: params.findingId,
+      label: `${label} follow-up`,
+      fn,
+    });
 
-  await runBestEffortFollowUp('auto-dismiss', async () => {
-    await params.maybeAutoDismissAnalysis?.({
-      findingId: params.findingId,
-      analysis: completedAnalysis,
-      finding,
+  const autoDismissFollowUp = () =>
+    followUp('auto-dismiss', async () => {
+      await params.maybeAutoDismissAnalysis?.({
+        findingId: params.findingId,
+        analysis: completedAnalysis,
+        finding,
+      });
     });
-  });
-  await runBestEffortFollowUp('auto-remediate', async () => {
-    await params.maybeAutoRemediateAnalysis?.({
-      findingId: params.findingId,
-      analysis: completedAnalysis,
-      finding,
+  const autoRemediateFollowUp = () =>
+    followUp('auto-remediate', async () => {
+      await params.maybeAutoRemediateAnalysis?.({
+        findingId: params.findingId,
+        analysis: completedAnalysis,
+        finding,
+      });
     });
-  });
-  await runBestEffortFollowUp('track-completed', async () => {
-    await params.trackCompletedAnalysis?.({
-      findingId: params.findingId,
-      analysis: completedAnalysis,
-      finding,
+  const trackCompletedFollowUp = () =>
+    followUp('track-completed', async () => {
+      await params.trackCompletedAnalysis?.({
+        findingId: params.findingId,
+        analysis: completedAnalysis,
+        finding,
+      });
     });
-  });
+
+  if (params.ctx) {
+    // Auto-dismiss must commit its durable dismissal before auto-remediate checks
+    // eligibility; completion tracking is independent and runs concurrently.
+    const autoDismissTask = autoDismissFollowUp();
+    const autoRemediateTask = autoDismissTask.then(autoRemediateFollowUp);
+    params.ctx.waitUntil(autoDismissTask);
+    params.ctx.waitUntil(autoRemediateTask);
+    params.ctx.waitUntil(trackCompletedFollowUp());
+  } else {
+    await autoDismissFollowUp();
+    await autoRemediateFollowUp();
+    await trackCompletedFollowUp();
+  }
   return { status: 'completed-finalized' };
 }
 
@@ -392,59 +707,17 @@ export async function finalizeFailedAnalysisCallback(params: {
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
+  preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{ status: 'missing' | CallbackDisposition | 'failed-finalized' }> {
-  const finding = await getSecurityFindingById(params.db, params.findingId);
-  if (!finding) return { status: 'missing' };
-  const activeAttemptToken = await getActiveAnalysisAttemptToken(params.db, params.findingId);
-  const attemptToken = params.attemptToken ?? activeAttemptToken ?? undefined;
-  if (
-    !attemptToken &&
-    (finding.analysis_status === 'pending' || finding.analysis_status === 'running')
-  ) {
-    return { status: 'stale-attempt' };
-  }
-
-  const disposition = attemptToken
-    ? classifyAnalysisCallback(finding, params.payload, {
-        expected: attemptToken,
-        active: activeAttemptToken,
-      })
-    : classifyAnalysisCallback(finding, params.payload);
-  if (disposition === 'stale-session') return { status: disposition };
-  if (disposition === 'stale-attempt') return { status: disposition };
-  if (disposition === 'already-terminal') {
-    const findingStatus = finding.analysis_status === 'completed' ? 'completed' : 'failed';
-    const failure =
-      findingStatus === 'failed'
-        ? mapAnalysisCallbackFailure({
-            status: params.payload.status === 'interrupted' ? 'interrupted' : 'failed',
-            errorMessage: params.payload.errorMessage,
-            failure: params.payload.failure,
-          })
-        : null;
-    if (!attemptToken) return { status: disposition };
-    await transitionAnalysisCallbackLifecycle(params.db, {
-      findingId: params.findingId,
-      attemptToken,
-      outcome: {
-        type: 'already-terminal',
-        findingStatus,
-        failureCode: failure?.failureCode ?? null,
-        errorMessage: failure?.errorMessage ?? null,
-      },
-    });
-    return { status: disposition };
-  }
-  if (disposition === 'superseded') {
-    if (!attemptToken) return { status: disposition };
-    await transitionAnalysisCallbackLifecycle(params.db, {
-      findingId: params.findingId,
-      attemptToken,
-      outcome: { type: 'superseded' },
-    });
-    return { status: disposition };
-  }
-  if (!attemptToken) return { status: 'stale-attempt' };
+  const prelude = await resolveAnalysisCallbackPrelude({
+    db: params.db,
+    findingId: params.findingId,
+    attemptToken: params.attemptToken,
+    payload: params.payload,
+    preloaded: params.preloaded,
+  });
+  if (prelude.status !== 'process') return { status: prelude.status };
+  const { attemptToken } = prelude;
 
   const failure = mapAnalysisCallbackFailure({
     status: params.payload.status === 'interrupted' ? 'interrupted' : 'failed',
@@ -471,21 +744,31 @@ export async function finalizeFailedAnalysisCallbackFromEnv(params: {
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
+  db?: WorkerDb;
+  preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{ status: 'missing' | CallbackDisposition | 'failed-finalized' }> {
-  const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
+  const db =
+    params.db ?? getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const result = await finalizeFailedAnalysisCallback({
     db,
     findingId: params.findingId,
     attemptToken: params.attemptToken,
     payload: params.payload,
+    preloaded: params.preloaded,
   });
   if (result.status === 'failed-finalized') {
-    await dispatchSecurityLifecycleEventForFinding({
-      env: params.env,
-      db,
-      findingId: params.findingId,
-      event: 'analysis_failed',
+    await runDeferredOrInline({
       ctx: params.ctx,
+      findingId: params.findingId,
+      label: 'lifecycle-push',
+      fn: () =>
+        dispatchSecurityLifecycleEventForFinding({
+          env: params.env,
+          db,
+          findingId: params.findingId,
+          event: 'analysis_failed',
+          ctx: params.ctx,
+        }),
     });
   }
   return result;
@@ -497,15 +780,20 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
+  db?: WorkerDb;
+  preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{
   status: CompletedCallbackStatus;
 }> {
-  const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
+  const db =
+    params.db ?? getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const result = await finalizeCompletedAnalysisCallback({
     db,
     findingId: params.findingId,
     attemptToken: params.attemptToken,
     payload: params.payload,
+    ctx: params.ctx,
+    preloaded: params.preloaded,
     fetchLatestAssistantText: ({ kiloSessionId, claim, analysis }) =>
       fetchAnalysisResult(
         params.env,
@@ -530,16 +818,23 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
             sessionIngestWorkerUrl: params.env.SESSION_INGEST_WORKER_URL,
             nextAuthSecret,
           });
-        }
+        },
+        params.ctx
       ),
     extractSandboxAnalysis: async ({ finding, rawMarkdown }) => {
       const triggeredByUserId = finding.analysis?.triggeredByUserId;
       if (!triggeredByUserId) {
-        throw new Error('Cannot extract completed security analysis without triggeredByUserId');
+        throw new AnalysisCallbackFailureError(
+          'missing_triggered_by_user',
+          'Cannot extract completed security analysis without triggeredByUserId'
+        );
       }
       const actor = await getAnalysisActorById(db, triggeredByUserId);
       if (!actor) {
-        throw new Error(`Analysis actor ${triggeredByUserId} is unavailable`);
+        throw new AnalysisCallbackFailureError(
+          'analysis_actor_unavailable',
+          'Analysis actor is unavailable'
+        );
       }
       const [nextAuthSecret] = await Promise.all([
         readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
@@ -548,7 +843,6 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
         actor,
         nextAuthSecret,
         resolveRuntimeEnvironment(params.env.ENVIRONMENT),
-        params.env.SHARED_RESOURCE_TOKENS_ENABLED,
         finding.owned_by_organization_id ?? undefined
       );
       return runSandboxExtraction({
@@ -558,7 +852,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
         model:
           finding.analysis?.analysisModel ??
           finding.analysis?.modelUsed ??
-          'anthropic/claude-opus-4.6',
+          DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         organizationId: finding.owned_by_organization_id ?? undefined,
       });
@@ -570,6 +864,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
         findingId,
         finding,
         analysis,
+        ctx: params.ctx,
       });
     },
     maybeAutoRemediateAnalysis: async ({ findingId }) => {
@@ -590,24 +885,36 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
     },
   });
   if (result.status === 'completed-finalized') {
-    await dispatchSecurityLifecycleEventForFinding({
-      env: params.env,
-      db,
-      findingId: params.findingId,
-      event: 'analysis_completed',
+    await runDeferredOrInline({
       ctx: params.ctx,
+      findingId: params.findingId,
+      label: 'lifecycle-push',
+      fn: () =>
+        dispatchSecurityLifecycleEventForFinding({
+          env: params.env,
+          db,
+          findingId: params.findingId,
+          event: 'analysis_completed',
+          ctx: params.ctx,
+        }),
     });
   } else if (
     result.status === 'result-missing' ||
     result.status === 'result-too-large' ||
     result.status === 'result-refused'
   ) {
-    await dispatchSecurityLifecycleEventForFinding({
-      env: params.env,
-      db,
-      findingId: params.findingId,
-      event: 'analysis_failed',
+    await runDeferredOrInline({
       ctx: params.ctx,
+      findingId: params.findingId,
+      label: 'lifecycle-push',
+      fn: () =>
+        dispatchSecurityLifecycleEventForFinding({
+          env: params.env,
+          db,
+          findingId: params.findingId,
+          event: 'analysis_failed',
+          ctx: params.ctx,
+        }),
     });
   }
   return result;
@@ -619,12 +926,70 @@ export async function finalizeAnalysisCallbackFromEnv(params: {
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
+  db?: WorkerDb;
+  preloaded?: PreloadedAnalysisCallbackState;
 }): Promise<{
   status: CompletedCallbackStatus | 'failed-finalized';
 }> {
   return params.payload.status === 'completed'
     ? finalizeCompletedAnalysisCallbackFromEnv(params)
     : finalizeFailedAnalysisCallbackFromEnv(params);
+}
+
+function callbackFailureCode(reason: AnalysisCallbackFailureReason): AutoAnalysisFailureCode {
+  switch (reason) {
+    case 'missing_triggered_by_user':
+      return 'MISSING_OWNERSHIP';
+    case 'analysis_actor_unavailable':
+      return 'ACTOR_RESOLUTION_FAILED';
+    case 'secret_unavailable':
+    case 'configuration_error':
+      return 'INVALID_CONFIG';
+    case 'upstream_permanent':
+      return 'PERMISSION_DENIED_PERMANENT';
+    default:
+      return 'STATE_GUARD_REJECTED';
+  }
+}
+
+async function settleDeterministicCallbackFailure(params: {
+  env: CloudflareEnv;
+  findingId: string;
+  attemptToken?: string;
+  classification: AnalysisCallbackErrorClassification;
+  ctx?: ExecutionContext;
+}): Promise<'settled' | 'no-active-attempt'> {
+  const connectionString = params.env.HYPERDRIVE?.connectionString;
+  if (!connectionString) throw new Error(DATABASE_NOT_CONFIGURED_MESSAGE);
+  const db = getWorkerDb(connectionString, { statement_timeout: 30_000 });
+  const attemptToken =
+    params.attemptToken ?? (await getActiveAnalysisAttemptToken(db, params.findingId)) ?? undefined;
+  if (!attemptToken) return 'no-active-attempt';
+  const transition = await transitionAnalysisCallbackLifecycle(db, {
+    findingId: params.findingId,
+    attemptToken,
+    outcome: {
+      type: 'failed',
+      errorMessage: `Security analysis callback failed: ${params.classification.reason}`,
+      failureCode: callbackFailureCode(params.classification.reason),
+    },
+  });
+  if (transition.status === 'failed') {
+    await runDeferredOrInline({
+      ctx: params.ctx,
+      findingId: params.findingId,
+      label: 'lifecycle-push',
+      fn: () =>
+        dispatchSecurityLifecycleEventForFinding({
+          env: params.env,
+          db,
+          findingId: params.findingId,
+          event: 'analysis_failed',
+          ctx: params.ctx,
+        }),
+    });
+  }
+  return transition.status === 'stale-attempt' ? 'no-active-attempt' : 'settled';
 }
 
 export async function consumeAnalysisCallbackBatch(
@@ -639,38 +1004,80 @@ export async function consumeAnalysisCallbackBatch(
       message.ack();
       continue;
     }
+    let stage: AnalysisCallbackStage = 'attempt_verification';
     try {
-      if (parsed.data.requireRunning) {
-        const state = parsed.data.attemptToken
-          ? await analysisAttemptState(env, parsed.data.findingId, parsed.data.attemptToken)
-          : 'inactive';
-        if (state !== 'running') {
+      let db: WorkerDb | undefined;
+      let preloaded: PreloadedAnalysisCallbackState | undefined;
+      const requireRunning =
+        env.ENVIRONMENT === 'production' || parsed.data.requireRunning === true;
+      if (requireRunning) {
+        const verified = parsed.data.attemptToken
+          ? await verifyAnalysisCallbackAttempt(
+              env,
+              parsed.data.findingId,
+              parsed.data.attemptToken
+            )
+          : { status: 'inactive' as const };
+        if (verified.status !== 'running') {
           console.warn('Security analysis binding callback dropped', {
             findingId: parsed.data.findingId,
-            state,
+            state: verified.status,
           });
           message.ack();
           continue;
         }
+        db = verified.db;
+        preloaded = {
+          finding: verified.finding,
+          activeAttemptToken: verified.activeAttemptToken,
+        };
       }
+      stage = 'callback_finalization';
       await finalizeCallback({
         env,
         findingId: parsed.data.findingId,
         attemptToken: parsed.data.attemptToken,
         payload: parsed.data.payload,
         ctx,
+        db,
+        preloaded,
       });
       message.ack();
     } catch (error) {
-      console.error('Security analysis callback finalization failed', {
+      const classification = classifyAnalysisCallbackError(error, stage);
+      let action: 'retry' | 'ack' = classification.retryable ? 'retry' : 'ack';
+      let settlement: 'settled' | 'no-active-attempt' | undefined;
+      if (!classification.retryable && stage === 'callback_finalization') {
+        try {
+          settlement = await settleDeterministicCallbackFailure({
+            env,
+            findingId: parsed.data.findingId,
+            attemptToken: parsed.data.attemptToken,
+            classification,
+            ctx,
+          });
+        } catch (settlementError) {
+          const settlementClassification = classifyAnalysisCallbackError(settlementError, stage);
+          const settlementAction = settlementClassification.retryable ? 'retry' : 'ack';
+          logger.error('Security analysis callback failure settlement failed', {
+            findingId: parsed.data.findingId,
+            ...settlementClassification,
+            action: settlementAction,
+          });
+          action = settlementAction;
+        }
+      }
+      logger.error('Security analysis callback failed', {
         findingId: parsed.data.findingId,
-        error: parsed.data.requireRunning
-          ? 'binding_callback_failed'
-          : error instanceof Error
-            ? error.message
-            : String(error),
+        ...classification,
+        action,
+        ...(settlement ? { settlement } : {}),
       });
-      message.retry();
+      if (action === 'retry') {
+        message.retry();
+      } else {
+        message.ack();
+      }
     }
   }
 }

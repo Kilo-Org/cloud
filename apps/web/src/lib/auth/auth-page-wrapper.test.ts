@@ -29,9 +29,9 @@ beforeEach(() => {
 
 type AuthResponse = Awaited<ReturnType<typeof getUserFromAuth>>;
 
-function signedInAs(email: string | null) {
+function signedInAs(email: string | null, id = 'kilo-user-b') {
   mockedGetUserFromAuth.mockResolvedValue({
-    user: email === null ? null : { google_user_email: email },
+    user: email === null ? null : { id, google_user_email: email },
   } as unknown as AuthResponse);
 }
 
@@ -55,6 +55,7 @@ describe('getAuthPageProps SSO account mismatch', () => {
     expect(result.accountMismatch).toEqual({
       expectedEmail: 'a@example.com',
       signedInEmail: 'b@example.com',
+      currentUserId: 'kilo-user-b',
     });
   });
 
@@ -97,6 +98,7 @@ describe('getAuthPageProps SSO account mismatch', () => {
     expect(result.accountMismatch).toEqual({
       expectedEmail: 'a@example.com',
       signedInEmail: 'b@example.com',
+      currentUserId: 'kilo-user-b',
     });
   });
 

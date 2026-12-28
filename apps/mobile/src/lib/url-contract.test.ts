@@ -3,6 +3,13 @@ import { readFileSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only guard, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
+import {
+  KILO_MCP_PUBLIC_ORIGIN,
+  LATENCY_INGEST_DEVELOPMENT_ORIGIN,
+  LATENCY_INGEST_DEVELOPMENT_PORT,
+  LATENCY_INGEST_PRODUCTION_HOST,
+  LATENCY_INGEST_PRODUCTION_ORIGIN,
+} from '@kilocode/uts-contracts';
 import { type ExpoConfig } from 'expo/config';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,7 +32,7 @@ describe('assertUrlScheme', () => {
     { key: 'sessionIngestWsUrl', value: 'wss://session-ingest.kilo.ai' },
     { key: 'eventServiceUrl', value: 'https://events.kilo.ai' },
     { key: 'latencyIngestUrl', value: 'https://latency.kiloapps.io' },
-    { key: 'kiloMcpUrl', value: 'https://mcp.kiloapps.io' },
+    { key: 'kiloMcpUrl', value: KILO_MCP_PUBLIC_ORIGIN },
   ];
 
   it('accepts each URL key with its production scheme', () => {
@@ -172,7 +179,7 @@ const committedEnv = parseEnv(envSource);
 /** The config key names in `map` that are URL keys. Every URL key is named in
  *  ENV_KEYS or OPTIONAL_ENV_KEYS; the required ones are committed in
  *  apps/mobile/.env, while an optional one falls back to its committed default
- *  (LATENCY_INGEST_URL_DEFAULT, or KILO_MCP_URL_PRODUCTION in lib/config.ts). */
+ *  (LATENCY_INGEST_URL_DEFAULT, or KILO_MCP_PUBLIC_ORIGIN in lib/config.ts). */
 const urlKeysIn = (map: object): (keyof typeof URL_SCHEMES)[] =>
   Object.keys(map).filter((key): key is keyof typeof URL_SCHEMES => key in URL_SCHEMES);
 
@@ -204,18 +211,31 @@ describe('committed production URL defaults (host contract)', () => {
     }
   });
 
-  it('accepts the committed latency ingest default for scheme and production host', () => {
-    expect(() => {
-      assertUrlScheme(
-        'latencyIngestUrl',
-        LATENCY_INGEST_URL_DEFAULT,
-        URL_SCHEMES.latencyIngestUrl,
-        { allowInsecure: false }
-      );
-    }).not.toThrow();
-    expect(() => {
-      assertProductionHost('latencyIngestUrl', LATENCY_INGEST_URL_DEFAULT, PRODUCTION_HOSTS);
-    }).not.toThrow();
+  it('keeps the mobile latency defaults and local templates aligned with the shared contract', () => {
+    expect(LATENCY_INGEST_URL_DEFAULT).toBe(LATENCY_INGEST_PRODUCTION_ORIGIN);
+    expect(PRODUCTION_HOSTS).toContain(LATENCY_INGEST_PRODUCTION_HOST);
+    expect(new URL(LATENCY_INGEST_PRODUCTION_ORIGIN).hostname).toBe(LATENCY_INGEST_PRODUCTION_HOST);
+    expect(new URL(LATENCY_INGEST_DEVELOPMENT_ORIGIN).port).toBe(
+      String(LATENCY_INGEST_DEVELOPMENT_PORT)
+    );
+
+    expect(PRODUCTION_HOSTS).toContain(new URL(KILO_MCP_PUBLIC_ORIGIN).hostname);
+    for (const [key, value] of [
+      ['latencyIngestUrl', LATENCY_INGEST_URL_DEFAULT],
+      ['kiloMcpUrl', KILO_MCP_PUBLIC_ORIGIN],
+    ] as const) {
+      expect(() => {
+        assertUrlScheme(key, value, URL_SCHEMES[key], { allowInsecure: false });
+      }).not.toThrow();
+      expect(() => {
+        assertProductionHost(key, value, PRODUCTION_HOSTS);
+      }).not.toThrow();
+    }
+
+    const localExample = parseEnv(
+      readFileSync(fileURLToPath(new URL('../../.env.local.example', import.meta.url)), 'utf8')
+    );
+    expect(localExample.LATENCY_INGEST_URL).toBe(LATENCY_INGEST_DEVELOPMENT_ORIGIN);
   });
 });
 

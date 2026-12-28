@@ -7,6 +7,7 @@ import {
   type TelemetryDescription,
 } from '@/lib/telemetry/error-sink';
 
+import { type CreditStorefront } from './storefront';
 import {
   type BackendStoreCreditProductsResponse,
   joinStoreCreditProducts,
@@ -31,9 +32,6 @@ export const STORE_FAILURE_PLAY_KEY = 'kiloPass.couldNotConnectToPlay';
 export const STORE_TIMEOUT_KEY = 'credits.storeTimedOut';
 export const STORE_TIMEOUT_PLAY_KEY = 'credits.storeTimedOutPlay';
 
-/** The storefront the loader asked, echoed in diagnostics and reports. */
-type Storefront = 'app_store' | 'play';
-
 /**
  * The catalog shape behind one failure: how many packs the backend offered,
  * how many listings the store answered with, and both sides' product ids. The
@@ -41,7 +39,7 @@ type Storefront = 'app_store' | 'play';
  * loader actually asked the store for.
  */
 export type StoreCreditProductsDiagnostics = {
-  storefront: Storefront;
+  storefront: CreditStorefront;
   backendPackCount: number;
   storeListingCount: number;
   matchedCount: number;
@@ -123,20 +121,22 @@ function storeFailureDetails(cause: unknown): StoreFailureDetails {
 /**
  * The environment Billing response code on one Play query failure, or
  * undefined when the failure is not one of the device/store conditions: Play
- * `BillingResponseCode` FEATURE_NOT_SUPPORTED (-2), BILLING_UNAVAILABLE (3)
- * and NETWORK_ERROR (12). A failed product-details query rejects through
+ * `BillingResponseCode` SERVICE_DISCONNECTED (-1), FEATURE_NOT_SUPPORTED (-2),
+ * BILLING_UNAVAILABLE (3) and NETWORK_ERROR (12) — a service disconnect is the
+ * teardown Play runs when the person navigates away mid-lookup. A failed
+ * product-details query rejects through
  * openiap's `QueryProduct.withDiagnostics`, so expo-iap carries the raw Billing
  * code on `PurchaseError.responseCode`. Reads the already-parsed code; the
  * caller reuses the result for the breadcrumb and the report.
  */
 function storeEnvironmentResponseCode(
-  storefront: Storefront,
+  storefront: CreditStorefront,
   responseCode: number | undefined
 ): number | undefined {
   if (storefront !== 'play') {
     return undefined;
   }
-  return responseCode === -2 || responseCode === 3 || responseCode === 12
+  return responseCode === -1 || responseCode === -2 || responseCode === 3 || responseCode === 12
     ? responseCode
     : undefined;
 }
@@ -148,14 +148,14 @@ function storeEnvironmentResponseCode(
  * catalog or the app to fix. The breadcrumb keeps the typed Billing code next
  * to whatever else the session reports.
  */
-function recordStoreEnvironmentBreadcrumb(storefront: Storefront, responseCode: number): void {
+function recordStoreEnvironmentBreadcrumb(storefront: CreditStorefront, code: number): void {
   addTelemetryBreadcrumb({
     category: 'credits.store-products',
     message: 'Store credit pack query failed for the store environment',
     level: 'warning',
     data: {
       'credits.storefront': storefront,
-      'credits.store-error-response-code': responseCode,
+      'credits.store-error-response-code': code,
     },
   });
 }
@@ -230,7 +230,9 @@ function storeProductsMessage(
  * file as warnings under their own outcome. Each carries
  * {@link StoreCreditProductsDiagnostics} so a report distinguishes a store-side
  * pricing gap from a catalog id mismatch, a store failure, or a hung SDK, and
- * the caught store error rides along as `cause`.
+ * a missed deadline rides along as `cause`. A store SDK error does not: a
+ * reporter serializes the cause chain, and the SDK's wording can name an account.
+ * Its name and code are already in the message and the telemetry.
  */
 export class StoreCreditProductsError extends Error {
   readonly key: string;
@@ -245,7 +247,10 @@ export class StoreCreditProductsError extends Error {
     const cause = options?.cause;
     const outcome = storeProductsOutcome(cause);
     const details = outcome === 'store-error' ? storeFailureDetails(cause) : undefined;
-    super(storeProductsMessage(outcome, details?.identity), options);
+    super(
+      storeProductsMessage(outcome, details?.identity),
+      outcome === 'store-timeout' ? { cause } : undefined
+    );
     this.name = 'StoreCreditProductsError';
     this.key = key;
     this.diagnostics = diagnostics;
@@ -349,10 +354,8 @@ export type StoreUnavailableCopyKeys = {
  * read as a catalog claim, and the failure copy is shared with the screen's
  * own connection bound, which means "the store did not answer" too.
  */
-export function getStoreUnavailableCopyKeys(
-  storefront: 'app_store' | 'play'
-): StoreUnavailableCopyKeys {
-  return storefront === 'play'
+export function getStoreUnavailableCopyKeys(store: CreditStorefront): StoreUnavailableCopyKeys {
+  return store === 'play'
     ? {
         titleKey: 'kiloPass.productsUnavailablePlay',
         bodyKey: NO_MATCHING_CREDIT_PRODUCTS_PLAY_KEY,
@@ -373,7 +376,7 @@ export function getStoreUnavailableCopyKeys(
  * failure gets the failure copy; neither is a catalog claim — only an answer
  * that priced no pack is, and that path never reaches here.
  */
-function storeCallFailureKey(storefront: Storefront, storeError: unknown): string {
+function storeCallFailureKey(storefront: CreditStorefront, storeError: unknown): string {
   const copy = getStoreUnavailableCopyKeys(storefront);
   return isStoreDeadlineError(storeError) ? copy.timeoutBodyKey : copy.failureBodyKey;
 }
@@ -384,7 +387,7 @@ export async function loadStoreCreditProducts(params: {
     options?: StoreProductFetchOptions
   ) => Promise<readonly StoreCreditProductListing[]>;
   loadBackendProducts: () => Promise<BackendStoreCreditProductsResponse>;
-  storefront: Storefront;
+  storefront: CreditStorefront;
 }): Promise<StoreCreditProduct[]> {
   const backendResponse = await params.loadBackendProducts();
   const backendProducts = backendResponse.products;
@@ -412,10 +415,11 @@ export async function loadStoreCreditProducts(params: {
     );
   } catch (storeError) {
     storeCall.abort();
-    // The store SDK's wording is not for the screen: surface a catalog key and
-    // keep the store failure as the cause so reporting can tell a store-side
-    // outage from a catalog mismatch. A deadline keeps its own copy and its own
-    // report outcome instead of reading as a catalog that priced nothing.
+    // The store SDK's wording is not for the screen or a report: surface a
+    // catalog key, and let the error read the failure's identity so reporting
+    // can tell a store-side outage from a catalog mismatch. A deadline keeps its
+    // own copy and its own report outcome instead of reading as a catalog that
+    // priced nothing.
     throw new StoreCreditProductsError(
       storeCallFailureKey(params.storefront, storeError),
       {

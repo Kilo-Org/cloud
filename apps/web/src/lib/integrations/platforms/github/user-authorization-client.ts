@@ -4,89 +4,66 @@ import {
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
 
-import { decodeJwt } from 'jose';
+import { STS_GIT_TOKEN_SERVICE_AUDIENCE } from '@kilocode/sts-contracts';
 import {
-  KILO_WEB_CLIENT_ID,
+  GITHUB_USER_DISCONNECT_SCOPE,
   resourceOriginOf,
-  UtsAccessTokenClaimsSchema,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { GIT_TOKEN_SERVICE_API_URL, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  browserSessionSetup,
-  decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { gitTokenServiceAuth } from '../git-token-service-auth';
 
 export type DisconnectBrowserSession = {
   headersList?: Headers;
   scopedUtsBrowserSession?: boolean;
   webSessionId?: string;
-  webSessionPepper?: string | null;
+  utsBrowserSession?: RequestSessionMintSession;
 };
-
-const scope = 'git-token-service:github-user-authorizations.disconnect';
 
 async function mintDisconnectBearer(
   userId: string,
   session: DisconnectBrowserSession,
   base: URL
 ): Promise<string> {
-  const { headersList, webSessionId, webSessionPepper } = session;
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const { webSessionId, utsBrowserSession } = session;
+  const setup = existingBrowserSessionSetup();
   if (
     !setup ||
-    base.origin !== resourceOriginOf(setup.environment, 'git-token-service') ||
+    base.origin !== resourceOriginOf(setup.environment, STS_GIT_TOKEN_SERVICE_AUDIENCE) ||
     base.username ||
     base.password ||
     base.pathname !== '/' ||
     base.search ||
     base.hash ||
-    !headersList ||
-    headersList.has('authorization') ||
     webSessionId === undefined ||
-    webSessionPepper === undefined
+    utsBrowserSession === undefined ||
+    session.headersList?.has('authorization')
   )
     throw new Error('GitHub disconnect browser authority unavailable');
 
-  const selected = await readBrowserAuthority(
-    headersList.get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
+  const mint = await mintFromRequestSession({
+    session: utsBrowserSession,
+    userId,
+    webSessionId,
+    target: { scope: GITHUB_USER_DISCONNECT_SCOPE },
+    setup,
+  });
+  if (mint.kind !== 'issued') throw new Error('GitHub disconnect token unavailable');
+  const { iat, exp } = mint.claims;
+  const maxLifetimeSeconds = utsScopeEntry(GITHUB_USER_DISCONNECT_SCOPE)?.maxLifetimeSeconds;
   if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    selected.authority.user_id !== userId
+    maxLifetimeSeconds === undefined ||
+    iat > Math.floor(Date.now() / 1000) + 30 ||
+    exp - iat > maxLifetimeSeconds
   ) {
-    throw new Error('GitHub disconnect browser authority unavailable');
-  }
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)) {
-    throw new Error('GitHub disconnect browser authority unavailable');
-  }
-  const mint = await setup.client.mintAccountToken(credential.handle, { scope });
-  if (mint.kind !== 'ok') throw new Error('GitHub disconnect token unavailable');
-  const claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(mint.value)).data;
-  const now = Math.floor(Date.now() / 1000);
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== 'git-token-service' ||
-    claims.scope !== scope ||
-    claims.sub !== userId ||
-    claims.sid !== webSessionId ||
-    claims.org !== undefined ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.iat > now + 30 ||
-    claims.exp <= now ||
-    claims.exp - claims.iat > 300
-  )
     throw new Error('GitHub disconnect token unavailable');
-  return mint.value;
+  }
+  return mint.token;
 }
 
 export async function disconnectStoredGitHubUserAuthorization(
@@ -102,9 +79,7 @@ export async function disconnectStoredGitHubUserAuthorization(
   const body = JSON.stringify(expected);
   let response: Response;
   try {
-    const useUts =
-      process.env.GITHUB_DISCONNECT_TOKEN_ISSUER === 'uts' &&
-      session?.scopedUtsBrowserSession === true;
+    const useUts = session?.scopedUtsBrowserSession === true;
     const bearer = useUts
       ? await mintDisconnectBearer(kiloUserId, session, new URL(GIT_TOKEN_SERVICE_API_URL))
       : undefined;

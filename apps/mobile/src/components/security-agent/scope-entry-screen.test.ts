@@ -56,7 +56,9 @@ vi.mock('@/lib/trpc', async () => {
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://settings.test' }));
 // The scope title reads the shared memberships hook, which reads the auth
 // token; mock it so this suite does not load the real auth module.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 // The hand-off helper imports the browser launcher and toast, which reach native
 // modules no test project loads; this suite reads the URL, not the launch.
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
@@ -218,6 +220,10 @@ beforeEach(() => {
       getPermissionStatus: permissionData,
       getConfig: configData,
       getRepositories: repositoriesData,
+      getRepositoryCount: {
+        count: repositoriesData.length,
+        hasRepositories: repositoriesData.length > 0,
+      },
       list: roles,
     };
     return Response.json({ result: { data: data[procedureFor(input)] } });
@@ -313,7 +319,7 @@ describe('ScopeEntryScreen names the scope it acts on', () => {
   });
 
   it('names the organization on the no-access view', async () => {
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('org_123');
     const denied = host(root, 'ScopeAccessDeniedScreen')[0];
     expect(denied?.props.title).toBe('Security Agent');
@@ -434,7 +440,7 @@ describe('ScopeEntryScreen organization access', () => {
     // The organization still appears in the cached membership list — the state
     // the old build rendered as the personal first-run setup.
     permissionData = { hasIntegration: false, hasPermissions: false, reauthorizeUrl: null };
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('org_123');
     expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(1);
     expect(host(root, 'ScopeAccessDeniedScreen')[0]?.props.kind).toBe('denied');
@@ -468,10 +474,21 @@ describe('ScopeEntryScreen organization access', () => {
     expect(host(root, 'PlatformErrorScreen')).toHaveLength(0);
   });
 
+  it('shows the no-access state when only the repository count query is denied', async () => {
+    configData.isEnabled = true;
+    deniedProcedures = new Set(['getRepositoryCount']);
+    const root = await mount('org_123');
+    expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(1);
+    expect(host(root, 'ScopeAccessDeniedScreen')[0]?.props.kind).toBe('denied');
+    expect(host(root, 'DashboardScreen')).toHaveLength(0);
+    expect(host(root, 'SecurityAgentSetup')).toHaveLength(0);
+    expect(host(root, 'PlatformErrorScreen')).toHaveLength(0);
+  });
+
   it('shows the organization landing again when Retry finds access restored', async () => {
     permissionData = { hasIntegration: true, hasPermissions: true, reauthorizeUrl: null };
     configData.isEnabled = true;
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('org_123');
     expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(1);
 
@@ -500,7 +517,7 @@ describe('ScopeEntryScreen organization access', () => {
   });
 
   it('keeps the load-error screen for the personal scope when its procedures fail', async () => {
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('personal');
     expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(0);
     expect(host(root, 'PlatformErrorScreen')).toHaveLength(1);
@@ -508,7 +525,7 @@ describe('ScopeEntryScreen organization access', () => {
 
   it('treats a session-level unauthorized response as a load failure, not as lost access', async () => {
     sessionAuthRequired = true;
-    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositories']);
+    deniedProcedures = new Set(['getPermissionStatus', 'getConfig', 'getRepositoryCount']);
     const root = await mount('org_123');
     expect(host(root, 'ScopeAccessDeniedScreen')).toHaveLength(0);
     expect(host(root, 'PlatformErrorScreen')).toHaveLength(1);

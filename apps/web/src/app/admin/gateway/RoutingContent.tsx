@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
@@ -14,28 +14,45 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { formatZodError } from '@/lib/zod/format-zod-error';
 
+type RoutingDraft = {
+  optOutModelsValue: string;
+  noteValue: string;
+};
+
 export function RoutingContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
   const { data, isLoading } = useQuery(trpc.admin.gatewayConfig.get.queryOptions());
 
-  const [optOutModelsValue, setOptOutModelsValue] = useState('');
-  const [noteValue, setNoteValue] = useState('');
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<RoutingDraft | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (data) {
-      setOptOutModelsValue(data.vercel_routing_opt_out_models.join('\n'));
-      setNoteValue(data.note ?? '');
-      setHasChanges(false);
-    }
-  }, [data]);
+  const savedOptOutModelsValue = data?.vercel_routing_opt_out_models.join('\n') ?? '';
+  const savedNoteValue = data?.note ?? '';
+  const optOutModelsValue = draft?.optOutModelsValue ?? savedOptOutModelsValue;
+  const noteValue = draft?.noteValue ?? savedNoteValue;
+  const hasChanges = optOutModelsValue !== savedOptOutModelsValue || noteValue !== savedNoteValue;
+
+  function updateDraft(patch: Partial<RoutingDraft>) {
+    setDraft(current => {
+      const next = {
+        optOutModelsValue: current?.optOutModelsValue ?? savedOptOutModelsValue,
+        noteValue: current?.noteValue ?? savedNoteValue,
+        ...patch,
+      };
+      return next.optOutModelsValue === savedOptOutModelsValue && next.noteValue === savedNoteValue
+        ? null
+        : next;
+    });
+  }
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.set.mutationOptions({
-      onSuccess: () => {
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(trpc.admin.gatewayConfig.get.queryKey(), savedConfig);
+        setDraft(null);
+        setValidationError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.get.queryKey(),
         });
@@ -75,17 +92,21 @@ export function RoutingContent() {
     <div className="flex w-full flex-col gap-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Vercel Routing</CardTitle>
+          <CardTitle>Vercel routing</CardTitle>
           <CardDescription>
-            Non-BYOK chat traffic for models in the Vercel AI Gateway catalog goes to Vercel;
-            otherwise it goes to OpenRouter. Requests with a spend ceiling and provider preferences
-            Vercel cannot satisfy always use OpenRouter. Opt-out models use OpenRouter unless the
-            provider preferences allow only providers that serve the model on Vercel alone.
+            Kilo uses Vercel by default for chat requests paid with Kilo credits. List models below
+            to prefer OpenRouter when the organization allows it and OpenRouter supports the model
+            and provider.
+          </CardDescription>
+          <CardDescription>
+            The same preference applies to audio input in Chat Completions and Responses, and to
+            video URLs in Chat Completions. OpenRouter is required for requests with a spend ceiling
+            and for models or providers Vercel can’t serve.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
-            <Label htmlFor="routing-opt-out-models">Opt-out models</Label>
+            <Label htmlFor="routing-opt-out-models">Prefer OpenRouter for these models</Label>
             <Textarea
               id="routing-opt-out-models"
               aria-describedby={
@@ -97,16 +118,15 @@ export function RoutingContent() {
               placeholder={'moonshotai/kimi-k3\nprovider/another-model'}
               value={optOutModelsValue}
               onChange={e => {
-                setOptOutModelsValue(e.target.value);
+                updateDraft({ optOutModelsValue: e.target.value });
                 setValidationError(null);
-                setHasChanges(true);
               }}
               rows={6}
               className="font-mono text-sm"
             />
             <p id="routing-opt-out-models-description" className="text-muted-foreground text-xs">
-              One model ID per line, matched exactly and case-insensitively. Changes apply within
-              about a minute.
+              Enter one full model ID per line. Capitalization doesn’t matter. Changes take effect
+              within about a minute.
             </p>
             {validationError && (
               <pre
@@ -127,8 +147,7 @@ export function RoutingContent() {
               maxLength={NOTE_MAX_LENGTH}
               value={noteValue}
               onChange={e => {
-                setNoteValue(e.target.value);
-                setHasChanges(true);
+                updateDraft({ noteValue: e.target.value });
               }}
               className="min-h-20"
             />

@@ -211,7 +211,8 @@
         "links": "Liên kết",
         "images": "Hình ảnh"
       }
-    }
+    },
+    "deleteTitle": "Xóa {{label}}?"
   },
   "language": {
     "restarting": "Đang khởi động lại để áp dụng ngôn ngữ",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Chào mừng",
-    "retrySignIn": "Thử đăng nhập lại",
+    "subtitle": "Đăng nhập để tiếp tục đến Kilo.",
     "logo": "Biểu trưng Kilo",
-    "continuingSignIn": "Đang tiếp tục quá trình đăng nhập.",
-    "signInCode": "Mã đăng nhập của bạn:",
-    "signInCodeAccessibility": "Mã đăng nhập: {{code}}",
-    "openSignInPageInBrowser": "Mở trang đăng nhập trong trình duyệt",
-    "copySignInLink": "Sao chép liên kết đăng nhập",
-    "cancelSignIn": "Hủy đăng nhập",
-    "startingSignIn": "Đang bắt đầu đăng nhập…",
     "organizationUsesSso": "Tổ chức của bạn sử dụng đăng nhập một lần.",
     "continueWithSso": "Tiếp tục với SSO",
     "useDifferentEmail": "Sử dụng email khác",
@@ -248,11 +242,6 @@
     "codeArrivalHint": "Nếu địa chỉ này đủ điều kiện, bạn sẽ nhận được mã trong vòng một phút.",
     "verifyCode": "Xác minh mã",
     "resendCode": "Gửi lại mã",
-    "termsPrefix": "Khi tiếp tục, bạn đồng ý với ",
-    "termsInSentence": "Điều khoản dịch vụ",
-    "terms": "Điều khoản",
-    "termsConnector": " và ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Thêm tùy chọn đăng nhập",
     "passkeyCancelled": "Đăng nhập bằng khóa truy cập đã bị hủy. Vui lòng thử lại.",
     "passkeyNotFound": "Không có khóa truy cập nào được lưu cho thiết bị này. Hãy đăng nhập bằng Apple, Google hoặc email của bạn.",
@@ -264,9 +253,9 @@
     "accessDenied": "Quyền truy cập đã bị từ chối.",
     "codeSent": "Đã gửi mã",
     "signInCodeField": "Mã đăng nhập",
-    "accountCreated": "Đã tạo tài khoản. Chào mừng đến với Kilo.",
     "pleaseEnterEmail": "Vui lòng nhập địa chỉ email của bạn.",
-    "or": "hoặc"
+    "or": "hoặc",
+    "termsLeadIn": "Khi tiếp tục, bạn đồng ý với:"
   },
   "pendingLink": {
     "description": "Đã có tài khoản sử dụng {{email}}. Hãy đăng nhập bằng một trong các phương thức của tài khoản đó để thêm {{provider}}.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Tiếp tục trong trình duyệt",
     "startAgain": "Bắt đầu lại",
     "expired": "Yêu cầu thêm {{provider}} này đã hết hạn.",
-    "noMethods": "Tài khoản này không có phương thức đăng nhập nào khác nên không thể thêm {{provider}}.",
-    "linked": "Đã thêm {{provider}} vào tài khoản của bạn.",
-    "failedExpired": "Chưa thêm {{provider}} vì yêu cầu đã hết hạn.",
-    "failedWrongAccount": "Chưa thêm {{provider}} vì bạn đã đăng nhập vào một tài khoản khác.",
-    "failedAccountAlreadyLinked": "Chưa thêm {{provider}} vì nó đã được liên kết với một tài khoản khác.",
-    "failedProviderAlreadyLinked": "Chưa thêm {{provider}} vì tài khoản của bạn đã có một phương thức đăng nhập {{provider}} khác.",
-    "failedLinking": "Không thể thêm {{provider}} vào tài khoản của bạn.",
-    "notAdded": "Bạn đã đăng nhập. Chưa thêm {{provider}} vào tài khoản của bạn."
+    "noMethods": "Tài khoản này không có phương thức đăng nhập nào khác nên không thể thêm {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Giao dịch mua, biên lai và hoạt động tín dụng",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Phương thức đăng nhập",
-      "unlink": "Xóa liên kết",
-      "unlinkProvider": "Hủy liên kết {{provider}}",
-      "unlinkTitle": "Hủy liên kết {{provider}}?",
-      "unlinkMessage": "Bạn sẽ không thể đăng nhập bằng {{provider}} nữa. Các phương thức khác của bạn vẫn giữ nguyên.",
-      "unlinked": "Đã hủy liên kết {{provider}}",
-      "lastMethod": "Bạn không thể hủy liên kết phương thức đăng nhập duy nhất của mình. Hãy liên kết một phương thức khác trước.",
-      "notLinked": "{{provider}} không còn được liên kết với tài khoản của bạn nữa.",
       "linkAnother": "Liên kết nhà cung cấp khác",
       "linkAnotherSubtitle": "Mở trang tài khoản đã kết nối trên kilo.ai",
       "emptyTitle": "Chưa có phương thức đăng nhập",
@@ -439,7 +414,6 @@
       "testIncomplete": "Nhà cung cấp đã kết thúc quá trình kiểm tra trước khi hoàn tất. Hãy thử lại.",
       "testUnsupportedProvider": "Nhà cung cấp này không còn được hỗ trợ. Hãy xóa khóa.",
       "testUnreadableKey": "Không thể đọc khóa đã lưu. Hãy thử lại sau.",
-      "testDeprecatedProvider": "Nhà cung cấp này đã ngừng hỗ trợ, vì vậy không thể kiểm tra khóa của nó.",
       "keyManagedByCodingPlan": "Gói lập trình của bạn quản lý khóa của nhà cung cấp này và khóa này ở chế độ chỉ đọc. Bạn cần hủy gói lập trình để thêm khóa của riêng mình.",
       "providerUnavailable": "Nhà cung cấp này chưa khả dụng nên bạn không thể thêm khóa cho nhà cung cấp này.",
       "testFailed": "Kiểm tra khóa thất bại. Hãy thử lại.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "Dán toàn bộ khối khóa, từ dòng BEGIN đến dòng END.",
       "privateKeyEncrypted": "Khối khóa này được bảo vệ bằng cụm mật khẩu. Dán khóa tài khoản dịch vụ không có cụm mật khẩu.",
       "names": {
-        "codestral": "Chỉ hỗ trợ Codestral cũ",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Đăng nhập bằng ChatGPT)",
         "xiaomi": "Xiaomi (trả theo mức sử dụng)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Slug mô hình gateway",
       "mappingCustomModel": "Tên deployment",
       "addMapping": "Thêm ánh xạ",
-      "removeMapping": "Xóa ánh xạ {{number}}"
+      "removeMapping": "Xóa ánh xạ {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Dự phòng bằng tín dụng Kilo",
+        "descriptionEnabled": "Các yêu cầu mà khóa BYOK của tổ chức, kết nối ChatGPT của thành viên hoặc liên kết Claude không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ tiếp tục bằng các nhà cung cấp riêng của Kilo và được tính vào tín dụng Kilo của tổ chức.",
+        "descriptionDisabled": "Các yêu cầu mà khóa BYOK của tổ chức, kết nối ChatGPT của thành viên hoặc liên kết Claude không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ báo lỗi thay vì tiếp tục. Tín dụng Kilo của tổ chức sẽ không bao giờ được dùng cho các yêu cầu này.",
+        "scopeNote": "Các yêu cầu đối với mô hình không có tuyến BYOK, hoặc có khóa và kết nối bị ngắt hoặc tắt hết, luôn dùng tín dụng Kilo. Mô hình tự động luôn dự phòng sang tín dụng Kilo.",
+        "readOnly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi cài đặt này.",
+        "loadFailed": "Không thể tải cài đặt này.",
+        "personalDescriptionEnabled": "Các yêu cầu mà khóa BYOK, kết nối ChatGPT hoặc liên kết Claude của bạn không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ tiếp tục trên các nhà cung cấp riêng của Kilo và được tính vào tín dụng Kilo của bạn.",
+        "personalDescriptionDisabled": "Các yêu cầu mà khóa BYOK, kết nối ChatGPT hoặc liên kết Claude của bạn không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ báo lỗi thay vì thế. Tín dụng Kilo của bạn không bao giờ được dùng cho các yêu cầu đó."
+      }
     },
     "dataExport": {
       "title": "Dữ liệu của bạn",
@@ -571,6 +554,10 @@
       "chat": "trò chuyện",
       "notifications": "thông báo",
       "integrations": "tích hợp"
+    },
+    "personalAccessTokens": {
+      "title": "Mã truy cập cá nhân",
+      "rowSubtitle": "Mở trang mã truy cập cá nhân trên kilo.ai"
     }
   },
   "preferences": {
@@ -679,6 +666,7 @@
       "replied": "Phản hồi đã được gửi",
       "empty": "Nhập câu trả lời rồi gửi.",
       "failed": "Không thể trả lời. Nhấn lại để thử lại.",
+      "locked": "Mở Kilo để mở khóa và trả lời.",
       "unavailable": "Yêu cầu này không còn chờ đợi nữa."
     }
   },
@@ -1827,9 +1815,6 @@
       "saveAsProfile": "Lưu làm hồ sơ",
       "saveProfileDescription": "Lưu các biến môi trường hiện tại và các lệnh thiết lập dưới dạng cấu hình có thể sử dụng lại.",
       "profileSaved": "Đã lưu hồ sơ \"{{name}}\"",
-      "organizationProfiles": "Hồ sơ tổ chức",
-      "personalProfiles": "Hồ sơ cá nhân",
-      "yourProfiles": "Hồ sơ của bạn",
       "nameTooLong": "Tên hồ sơ quá dài",
       "descriptionTooLong": "Mô tả quá dài",
       "secretsEncrypted": "Bí mật được mã hóa trước khi lưu trữ.",
@@ -2490,7 +2475,12 @@
       "discardReviewTitle": "Hủy bỏ đánh giá này?",
       "discardReviewMessage": "Các bình luận của bạn sẽ bị mất.",
       "readOnlyReason": "Phiên này không có Cloud Agent nên đã tắt bình luận đánh giá.",
-      "noAgentModelReason": "Phiên này không có agent và mô hình để nhận đánh giá."
+      "noAgentModelReason": "Phiên này không có agent và mô hình để nhận đánh giá.",
+      "commentVerifying": "Đang đối chiếu bình luận này với diff mới nhất…",
+      "commentUnapplied": "Bình luận này không còn khớp với diff mới nhất. Hãy xóa hoặc cập nhật bình luận trước khi gửi.",
+      "commentUnverified": "Không thể đối chiếu bình luận này với diff mới nhất.",
+      "commentsNotApplied": "Hãy xóa hoặc cập nhật những bình luận không còn khớp với diff mới nhất trước khi gửi.",
+      "commentsUnverified": "Không thể đối chiếu tất cả bình luận với diff mới nhất. Hãy thử lại trước khi gửi."
     },
     "autoApprove": {
       "title": "Tự động phê duyệt",
@@ -2536,6 +2526,9 @@
       "condensedLabel": "{{itemCount}} mục; {{last}}",
       "condensedLabel_one": "{{itemCount}} mục; {{last}}",
       "condensedLabel_other": "{{itemCount}} mục; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Kết quả đã bị cắt ngắn."
     }
   },
   "bootstrap": {
@@ -2751,7 +2744,8 @@
     "couldNotConnectToPlay": "Không thể kết nối với Google Play. Kiểm tra kết nối của bạn và thử lại.",
     "productsUnavailablePlay": "Sản phẩm Google Play không khả dụng",
     "purchaseDifferentAccountPlay": "Giao dịch mua Google Play này chưa được liên kết với tài khoản Kilo của bạn. Hãy đăng nhập bằng tài khoản Google đã dùng cho giao dịch mua, sau đó thử lại.",
-    "purchaseMissingPurchaseToken": "Giao dịch mua Google Play không bao gồm mã thông báo giao dịch mua."
+    "purchaseMissingPurchaseToken": "Giao dịch mua Google Play không bao gồm mã thông báo giao dịch mua.",
+    "shareReferral": "Chia sẻ giới thiệu"
   },
   "consent": {
     "kilo": "Kilo",
@@ -2783,11 +2777,9 @@
     "aiProvidersTitle": "Nhà cung cấp mô hình AI",
     "gatewayTitle": "Kilo Gateway (hệ thống máy chủ của chúng tôi)",
     "crashReportingTitle": "Báo cáo sự cố",
-    "crashReportingNote": "Báo cáo sự cố chỉ kèm ảnh chụp màn hình khi bạn bật tùy chọn chia sẻ tương ứng (xem bên dưới). Chúng tôi không bao giờ ghi lại cấu trúc phân cấp các thành phần trên màn hình của bạn.",
+    "crashReportingNote": "Báo cáo sự cố không bao giờ kèm ảnh chụp màn hình hoặc cấu trúc phân cấp các thành phần trên màn hình của bạn.",
     "productAnalyticsTitle": "Phân tích sản phẩm",
     "productAnalyticsNote": "Nội dung yêu cầu và cuộc trò chuyện không được gửi đến hệ thống phân tích sản phẩm.",
-    "errorScreenshotsTitle": "Ảnh chụp màn hình lỗi và phát lại phiên",
-    "errorScreenshotsNote": "Văn bản và hình ảnh được che ngay trên thiết bị trước khi gửi dữ liệu đi.",
     "installAttributionTitle": "Xác định nguồn cài đặt",
     "voiceTranscriptionTitle": "Chuyển giọng nói thành văn bản",
     "retentionPrefix": "Thông tin đầy đủ về thời hạn lưu giữ dữ liệu, quyền của bạn và cách liên hệ có trong",
@@ -2825,12 +2817,6 @@
     "productAnalyticsWhat": "Các sự kiện trong ứng dụng (mở ứng dụng, xem màn hình, dùng tính năng), loại thiết bị và phiên bản ứng dụng.",
     "productAnalyticsWhy": "Đo lường hiệu suất ứng dụng và hiểu cách các tính năng được sử dụng.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Ảnh chụp màn hình khi xảy ra lỗi và bản ghi của một số ít phiên được chọn làm mẫu, tất cả đều đã được che nội dung.",
-    "errorScreenshotsWhy": "Xem những gì ứng dụng hiển thị khi có sự cố.",
-    "performanceProfilingTitle": "Tạo hồ sơ hiệu năng",
-    "performanceProfilingWhat": "Hồ sơ CPU từ một số ít phiên được chọn làm mẫu, bao gồm tên hàm và ngăn xếp cuộc gọi.",
-    "performanceProfilingWhy": "Tìm và sửa mã khiến ứng dụng chậm.",
-    "performanceProfilingNote": "Hồ sơ chỉ ghi tên hàm và ngăn xếp cuộc gọi, không bao giờ ghi yêu cầu hay nội dung cuộc trò chuyện của bạn.",
     "installAttributionWhat": "Nguồn cài đặt và mã nhận diện chiến dịch.",
     "installAttributionWhy": "Hiểu kênh nào mang lại người dùng mới.",
     "installAttributionWho": "AppsFlyer.",
@@ -3546,7 +3532,7 @@
         "dataCollection": {
           "allowed": "Được phép",
           "denied": "Bị từ chối",
-          "followSetting": "Theo cài đặt của tiện ích"
+          "followSetting": "Mặc định của Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3691,7 +3677,8 @@
       "alreadyMember": "Người này đã là thành viên của tổ chức này.",
       "seatsFull": "Tất cả chỗ đã được sử dụng ({{used}}/{{total}}). Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên.",
       "seatsFullCanInviteBilling": "Tất cả chỗ đã được sử dụng ({{used}}/{{total}}). Bạn vẫn có thể mời người quản lý thanh toán vì họ không chiếm chỗ.",
-      "noSeatsAvailable": "Tất cả chỗ đã được sử dụng. Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên."
+      "noSeatsAvailable": "Tất cả chỗ đã được sử dụng. Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên.",
+      "oneTimeLinkNote": "Hãy chia sẻ hoặc sao chép liên kết lời mời này trước khi đóng."
     },
     "invoices": {
       "downloadA11y": "Tải xuống hóa đơn {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3767,7 +3754,8 @@
       "ownerAuthority": "Chỉ chủ sở hữu tổ chức mới có thể quản lý các chủ sở hữu.",
       "ownRoleChange": "Bạn không thể thay đổi vai trò của chính mình.",
       "inviteExpired": "Lời mời này đã hết hạn.",
-      "inviteAccepted": "Lời mời này đã được chấp nhận rồi."
+      "inviteAccepted": "Lời mời này đã được chấp nhận rồi.",
+      "childTeamsSummary": "Nhóm con: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Cài đặt tổ chức trên web",
@@ -3870,6 +3858,14 @@
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
       "retryHint": "Thử tải lại trạng thái Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Gán thành viên cha này cho các nhóm con.",
+      "emptyDescription": "Tổ chức này chưa có nhóm con nào.",
+      "emptyTitle": "Không có nhóm con",
+      "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
+      "roleInChildTeam": "{{role}} trong nhóm con",
+      "title": "Nhóm con"
     }
   },
   "feedback": {
@@ -3882,6 +3878,7 @@
   },
   "authErrors": {
     "differentOauth": "Đã có tài khoản với email này nhưng sử dụng phương thức đăng nhập khác. Hãy thử phương thức khác hoặc dùng '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Để hoàn tất việc chuyển tài khoản, hãy đăng nhập bằng email hoặc trong trình duyệt để xác nhận địa chỉ email của tài khoản.",
     "ssoError": "Tổ chức của bạn yêu cầu SSO. Dùng '$t(login.moreSignInOptions)'.",
     "blocked": "Tài khoản này đã bị chặn. Vui lòng liên hệ bộ phận hỗ trợ.",
     "signupRateLimited": "Quá nhiều lần thử. Vui lòng thử lại sau.",
@@ -3899,13 +3896,12 @@
     "admissionRequired": "Không thể xác minh thiết bị của bạn. Dùng '$t(login.moreSignInOptions)' để đăng nhập trên thiết bị khác hoặc qua web.",
     "default": "Đã xảy ra lỗi. Vui lòng thử lại.",
     "retryableAdmission": "Không thể xác minh thiết bị này. Hãy thử lại.",
-    "startSignInFailed": "Không thể bắt đầu đăng nhập. Vui lòng thử lại.",
     "couldNotOpenBrowser": "Không thể mở trình duyệt. Vui lòng thử lại.",
     "signInTimedOut": "Đã hết thời gian chờ đăng nhập. Vui lòng thử lại.",
-    "networkError": "Lỗi mạng. Vui lòng thử lại.",
-    "accessDeniedByUser": "Người dùng đã từ chối cấp quyền truy cập.",
-    "codeExpired": "Mã đã hết hạn.",
-    "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại."
+    "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại.",
+    "emailLinkSent": "Chúng tôi đã gửi liên kết đăng nhập đến email của bạn. Mở liên kết để đăng nhập, hoặc dùng '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Mã đăng nhập tạm thời không khả dụng cho email này. Hãy dùng liên kết đăng nhập trong hộp thư của bạn hoặc '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Quá nhiều phiên đăng nhập đang hoạt động. Hãy đăng xuất khỏi một thiết bị tại app.kilo.ai/account/sessions và thử lại sau khoảng 20 phút."
   },
   "models": {
     "auto": {
@@ -4986,7 +4982,74 @@
     "historyPartialNotice": "Chưa có mức sử dụng trước {{date}}, nên các tổng này có thể chưa đầy đủ.",
     "historyNotBuiltNotice": "Chưa có lịch sử mức sử dụng.",
     "viewDetails": "Xem chi tiết mức sử dụng",
-    "orgSelfEntryTitle": "Mức sử dụng của bạn"
+    "orgSelfEntryTitle": "Mức sử dụng của bạn",
+    "viewPicker": "Chế độ xem mức sử dụng",
+    "compute": {
+      "title": "Chi phí tính toán",
+      "groupPicker": "Nhóm chi phí tính toán",
+      "byDay": "Theo ngày",
+      "bySession": "Theo phiên",
+      "payerPersonal": "Tài khoản cá nhân",
+      "payerNotice": "Thanh toán bởi: {{payer}}. Chi phí mô hình được liệt kê riêng. Ngày sử dụng UTC.",
+      "emptyTitle": "Không có chi phí tính toán trong kỳ này.",
+      "truncated": "Còn có thêm chi phí. Chọn khoảng thời gian ngắn hơn để xem.",
+      "sharedSession": "Tính toán dùng chung hoặc chưa được gán",
+      "unassignedMember": "Chưa được gán",
+      "page": "Trang {{page}} · Tối đa 100 dòng",
+      "previous": "Trước",
+      "next": "Tiếp",
+      "selectOneOrg": "Chọn một tổ chức để xem chi phí tính toán của tổ chức đó."
+    },
+    "filters": {
+      "title": "Lọc mức sử dụng",
+      "open": "Thêm bộ lọc",
+      "dimensionPicker": "Chiều lọc",
+      "directionPicker": "Hướng lọc",
+      "exclude": "Loại trừ",
+      "searchPlaceholder": "Tìm giá trị",
+      "emptyTitle": "Không có giá trị phù hợp",
+      "emptyDescription": "Hãy thử tìm kiếm hoặc chiều khác.",
+      "activeFilters": "Bộ lọc đang áp dụng",
+      "removeFilter": "Xóa bộ lọc {{filter}}",
+      "chipInclude": "Bao gồm {{dimension}}: {{value}}",
+      "chipExclude": "Loại trừ {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Tính năng"
+      }
+    },
+    "breakdown": {
+      "title": "Phân tích chi tiết",
+      "entrySubtitle": "Bảng mức sử dụng có thể sắp xếp kèm xuất CSV",
+      "groupBy": "Nhóm theo",
+      "groupByNone": "Không nhóm",
+      "tableTitle": "Các dòng mức sử dụng",
+      "exportSuccess": "Đã xuất CSV",
+      "exportFailed": "Không thể xuất CSV. Hãy thử lại.",
+      "exportUnavailable": "Thiết bị này không hỗ trợ chia sẻ.",
+      "exportA11y": "Xuất bảng mức sử dụng dưới dạng CSV",
+      "sortBy": "Sắp xếp theo {{column}}",
+      "sortAscending": "Sắp xếp theo {{column}}, tăng dần",
+      "sortDescending": "Sắp xếp theo {{column}}, giảm dần",
+      "columnDate": "Ngày",
+      "columnHour": "Giờ",
+      "columnWeek": "Tuần",
+      "columnMonth": "Tháng",
+      "csvCost": "Chi phí (USD)",
+      "rowSummary": "{{requests}} yêu cầu · {{tokens}}",
+      "emptyTitle": "Không có dữ liệu mức sử dụng"
+    },
+    "scope": {
+      "title": "Phạm vi",
+      "allUsage": "Toàn bộ mức sử dụng",
+      "myUsage": "Mức sử dụng của tôi",
+      "allOrganizations": "Tất cả tổ chức",
+      "myUsageNotice": "Bạn đang xem Mức sử dụng của tôi trong {{organization}}.",
+      "thisOrganization": "tổ chức này",
+      "viewOrgWide": "Xem mức sử dụng toàn tổ chức"
+    },
+    "topProjects": "Dự án hàng đầu",
+    "topUsers": "Người dùng hàng đầu",
+    "unattributed": "Chưa được phân bổ"
   },
   "integrations": {
     "title": "Tích hợp",
@@ -5024,7 +5087,9 @@
       "largeSandbox": "Sandbox cỡ lớn",
       "earlierActivity": "Hoạt động trước đó",
       "now": "hiện tại",
-      "loadFailed": "Không thể tải phí Compute."
+      "loadFailed": "Không thể tải phí Compute.",
+      "noCharge": "Không tính phí",
+      "additionalUncharged": "Compute bổ sung đã chạy không tính phí."
     },
     "preview": {
       "title": "Mở bản xem trước",
@@ -5170,138 +5235,41 @@
     "statusFailed": "Không thể lưu.",
     "inputTitle": "Rào chắn đầu vào",
     "inputDescription": "Quét mọi đầu vào bằng Enkrypt AI, bao gồm cả kết quả công cụ. Khi Enkrypt không khả dụng, yêu cầu được gửi đi mà không quét thay vì bị từ chối.",
-    "outputTitle": "Rào chắn đầu ra",
-    "outputDescription": "Quét phản hồi bằng Enkrypt AI trước khi thành viên nhận được. Tắt trừ khi bạn bật.",
-    "outputUnavailable": "Kilo chưa bật quét đầu ra cho tổ chức này, nên phản hồi không được kiểm tra và không có gì để thiết lập ở đây. Liên hệ {{supportEmail}} để yêu cầu.",
     "detectorsHint": "Chặn sẽ từ chối yêu cầu bị gắn cờ. Chỉ ghi nhật ký sẽ ghi lại mà không làm chậm yêu cầu.",
-    "detectorsHintOutput": "Chặn sẽ làm phản hồi bị gắn cờ thất bại. Chỉ ghi nhật ký sẽ ghi lại mà không làm chậm phản hồi.",
+    "blockingDelayNotice": "Enkrypt có giới hạn về tốc độ và dung lượng, nên các lần quét có chặn có thể làm chậm yêu cầu có kích thước lớn hoặc được gửi vào giờ cao điểm.",
     "choiceLog": "Chỉ ghi nhật ký",
     "applyTo": "Áp dụng cho",
     "applyToAllMembers": "Tất cả thành viên",
-    "applyKiloDefault": "Áp dụng Mặc định của Kilo",
-    "applyKiloDefaultEnglishNote": "Văn bản chính sách mặc định của Kilo là tiếng Anh, vì Kilo Gateway áp dụng nó đúng như đã viết.",
-    "applyKiloDefaultReplaceMessage": "Chính sách mặc định của Kilo được viết bằng tiếng Anh và thay thế nội dung bạn đã đặt trong Vi phạm chính sách. Văn bản bạn đã nhập trong trường văn bản chính sách không thể khôi phục.",
     "invalidSavedTitle": "Không thể đọc cài đặt bộ phát hiện đầu vào đã lưu",
-    "invalidSavedBody": "Yêu cầu bị chặn cho đến khi các bộ phát hiện đầu vào được lưu lại. Các bộ phát hiện bên dưới bắt đầu từ Mặc định của Kilo.",
-    "invalidSavedOutputTitle": "Không thể đọc cài đặt bộ phát hiện đầu ra đã lưu",
-    "invalidSavedOutputBody": "Phản hồi bị giữ lại cho đến khi các bộ phát hiện đầu ra được lưu lại. Chọn bộ phát hiện đầu ra bên dưới.",
-    "blockingOutputNote": "Bộ phát hiện đầu ra ở chế độ chặn sẽ giữ phản hồi cho đến khi Enkrypt đã kiểm tra toàn bộ. Dùng Chỉ ghi nhật ký để tránh độ trễ.",
+    "invalidSavedBody": "Yêu cầu bị chặn cho đến khi các bộ phát hiện đầu vào được lưu lại.",
     "inputDetectorRequired": "Bật ít nhất một bộ phát hiện đầu vào.",
-    "outputDetectorRequired": "Bật ít nhất một bộ phát hiện đầu ra.",
-    "rulesTooMany": "Thêm tối đa {{max}} quy tắc.",
-    "ruleIdRequired": "Nhập ID quy tắc.",
-    "ruleIdInvalid": "ID quy tắc chỉ có thể dùng chữ cái, số, dấu chấm, dấu gạch ngang và dấu gạch dưới.",
-    "ruleTextRequired": "Mô tả điều mà quy tắc cấm hoặc yêu cầu.",
-    "keywordTooLong": "Mỗi từ khóa có thể dài tối đa {{max}} ký tự.",
-    "topicTooLong": "Mỗi chủ đề có thể dài tối đa {{max}} ký tự.",
-    "keywordsTooMany": "Thêm tối đa {{max}} từ khóa.",
-    "topicsTooMany": "Thêm tối đa {{max}} chủ đề.",
     "piiEntityRequired": "Chọn ít nhất một loại dữ liệu cần phát hiện.",
-    "keywordRequired": "Thêm ít nhất một từ khóa.",
-    "topicRequired": "Thêm ít nhất một chủ đề.",
-    "policyTextRequired": "Nhập văn bản chính sách.",
-    "ruleRequired": "Thêm ít nhất một quy tắc.",
-    "ruleIdDuplicate": "Mỗi quy tắc cần có ID quy tắc riêng.",
     "piiEntities": "Dữ liệu cần phát hiện",
-    "keywordsLabel": "Từ khóa",
-    "keywordsHint": "Mỗi dòng một từ khóa.",
-    "topicsHint": "Mỗi dòng một chủ đề.",
-    "policyFormat": "Định dạng chính sách",
-    "policyFormatRules": "Quy tắc có cấu trúc",
-    "policyFormatRulesDescription": "Mỗi yêu cầu một quy tắc, kèm danh mục và mức độ nghiêm trọng. Được khuyến nghị.",
-    "policyFormatText": "Văn bản chính sách",
-    "policyFormatTextDescription": "Dán chính sách hiện có dưới dạng văn bản thuần.",
-    "rulesEmpty": "Chưa có quy tắc nào. Mỗi quy tắc mô tả một điều mà đầu vào không được chứa hoặc không được yêu cầu.",
-    "addRule": "Thêm quy tắc",
-    "ruleNumber": "Quy tắc {{number}}",
-    "ruleRemove": "Xóa quy tắc {{number}}",
-    "ruleIdLabel": "ID quy tắc",
-    "ruleNameLabel": "Tên (không bắt buộc)",
-    "ruleTextLabel": "Quy tắc",
-    "ruleRiskCategory": "Danh mục rủi ro",
-    "ruleApplicability": "Phạm vi",
-    "ruleFrameworks": "Khung tuân thủ",
     "detector": {
       "promptInjection": {
         "label": "Chèn lệnh nhắc",
         "description": "Phát hiện các nỗ lực ghi đè hướng dẫn hoặc vượt qua rào chắn mô hình."
       },
-      "policyViolation": {
-        "label": "Vi phạm chính sách",
-        "description": "Gắn cờ các đầu vào vi phạm chính sách tổ chức của bạn, được viết dưới dạng văn bản hoặc quy tắc.",
-        "descriptionOutput": "Gắn cờ các phản hồi vi phạm chính sách tổ chức của bạn, được viết dưới dạng văn bản hoặc quy tắc."
-      },
       "pii": {
         "label": "PII và bí mật",
-        "description": "Phát hiện dữ liệu cá nhân, thông tin xác thực, địa chỉ IP và URL."
-      },
-      "keywords": {
-        "label": "Từ khóa bị cấm",
-        "descriptionOutput": "Phát hiện các phản hồi chứa bất kỳ từ khóa nào bạn liệt kê."
-      },
-      "topics": {
-        "label": "Chủ đề",
-        "descriptionOutput": "Gắn cờ các phản hồi về bất kỳ chủ đề nào bạn liệt kê."
-      },
-      "toxicity": {
-        "label": "Tính độc hại",
-        "description": "Phát hiện ngôn ngữ độc hại, xúc phạm, đe dọa hoặc thù địch."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Phát hiện nội dung khiêu dâm hoặc nội dung không an toàn cho nơi làm việc."
-      },
-      "bias": {
-        "label": "Thiên kiến",
-        "description": "Phát hiện ngôn ngữ thiên kiến hoặc phân biệt đối xử."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Khóa API",
+      "contactInformation": "Thông tin liên hệ",
       "personalData": {
         "label": "Dữ liệu cá nhân",
         "description": "Tên, địa chỉ thư điện tử, số điện thoại."
       },
       "secrets": {
         "label": "Bí mật",
-        "description": "Khóa API, mã thông báo, mật khẩu."
-      },
-      "ipAddress": {
-        "label": "Địa chỉ IP",
-        "description": "Địa chỉ IPv4 và IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Địa chỉ trang mạng."
+        "description": "Khóa API, mã thông báo."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bảo mật và gian lận",
-      "safetyHarm": "An toàn và tổn hại",
-      "privacyDataProtection": "Quyền riêng tư và bảo vệ dữ liệu",
-      "brandReputationTrust": "Thương hiệu và uy tín",
-      "biasFairnessEthical": "Thiên kiến và công bằng",
-      "legalIpLiability": "Trách nhiệm pháp lý và sở hữu trí tuệ",
-      "productMisuse": "Lạm dụng sản phẩm",
-      "performanceQuality": "Hiệu suất và chất lượng"
-    },
-    "applicability": {
-      "user": "Đầu vào của người dùng",
-      "userAssistant": "Đầu vào của người dùng và phản hồi"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Đạo luật AI EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Tính năng doanh nghiệp",
-    "enterpriseOnly": "Nhà cung cấp và mô hình có sẵn trên gói Enterprise.",
     "readOnly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi các cài đặt này.",
     "loadError": "Không thể tải nhà cung cấp và mô hình",
     "tabModels": "Mô hình",
@@ -5335,7 +5303,15 @@
       "eu": "Liên minh châu Âu",
       "au": "Úc",
       "jp": "Nhật Bản"
-    }
+    },
+    "autoRouting": "Định tuyến tự động",
+    "autoRoutingDescription": "Chọn cách Kilo chọn mô hình cho Efficient và Frontier, và quản lý bộ định tuyến tùy chỉnh cho tổ chức này.",
+    "autoRoutingReadOnly": "Chỉ chủ sở hữu, quản trị viên và người quản lý thanh toán của tổ chức mới có thể thay đổi cài đặt định tuyến tự động. Bạn có thể xem tại đây.",
+    "autoRoutingModeTitle": "Chế độ định tuyến của nền tảng",
+    "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
+    "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
+    "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
+    "openAutoRouting": "Mở Định tuyến tự động"
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",
@@ -5350,5 +5326,397 @@
       "notifications": "cảnh báo|thông báo đẩy",
       "privacy": "phân tích|theo dõi"
     }
+  },
+  "codingPlans": {
+    "title": "Gói lập trình",
+    "profileSubtitle": "Xem các gói lập trình bạn đã đăng ký",
+    "intro": "Các gói nhà cung cấp được thanh toán bằng Kilo Credits.",
+    "emptyTitle": "Không có gói lập trình nào",
+    "emptyDescription": "Các gói lập trình bạn đăng ký sẽ xuất hiện ở đây.",
+    "sectionLive": "Gói đang hoạt động",
+    "sectionEnded": "Gói đã kết thúc",
+    "statusCanceled": "Đã hủy",
+    "priceMonthly": "{{amount}} mỗi tháng",
+    "priceForDays": "{{amount}} mỗi {{days}} ngày",
+    "billingDateEndedAt": "Đã kết thúc vào",
+    "billingDateGraceExpires": "Hết thời gian ân hạn",
+    "billingDateAccessEnds": "Quyền truy cập kết thúc",
+    "billingDateRenewsAt": "Gia hạn vào",
+    "attentionPastDue": "Cần khôi phục thanh toán trước {{date}}.",
+    "attentionPendingCancellation": "Quyền truy cập vẫn hoạt động đến hết {{date}}.",
+    "staleRefresh": "Không thể làm mới các gói lập trình của bạn."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Kết nối tới máy chủ của bạn.",
+    "storage": {
+      "lockedTitle": "Mở khóa để dùng SSH",
+      "lockedMessage": "Mở khóa thiết bị, rồi thử lại.",
+      "unavailableTitle": "Bộ nhớ lưu trữ không khả dụng",
+      "unavailableMessage": "Không thể mở kho lưu trữ trên thiết bị của ứng dụng. Khởi động lại Kilo, rồi thử lại."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Tùy chọn SSH",
+      "emptyTitle": "Chưa có máy chủ nào",
+      "emptyDescription": "Host đã lưu sẽ mở một terminal trên máy chủ của bạn.",
+      "addHost": "Thêm máy chủ",
+      "importConfig": "Nhập từ cấu hình SSH",
+      "rowActions": "{{label}}, {{target}}. Mở một terminal; nhấn giữ để sửa và xóa.",
+      "viaJump": "qua {{label}}",
+      "deleteMessage": "Cấu hình và các chuyển tiếp cổng của nó cũng bị xóa theo. Không thể hoàn tác.",
+      "deleteFailed": "Không thể xóa máy chủ."
+    },
+    "editor": {
+      "newTitle": "Máy chủ mới",
+      "editTitle": "Sửa máy chủ",
+      "label": "Nhãn",
+      "labelPlaceholder": "Máy chủ tại nhà",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Cổng",
+      "username": "Tên người dùng",
+      "password": "Mật khẩu",
+      "key": "Khóa SSH",
+      "interactive": "Tương tác",
+      "passwordPlaceholder": "Nhập khi kết nối, trừ khi đã lưu",
+      "savePassword": "Lưu mật khẩu",
+      "savePasswordHint": "Được giữ trong kho mã hóa trên thiết bị này.",
+      "chooseKey": "Chọn khóa",
+      "privateKey": "Khóa riêng",
+      "noKeys": "Chưa có khóa nào",
+      "jumpHost": "Máy chủ trung chuyển",
+      "directConnection": "Kết nối trực tiếp",
+      "tmuxAttach": "Gắn tmux",
+      "tmuxSession": "Tên phiên tmux",
+      "saved": "Đã lưu máy chủ.",
+      "saveFailed": "Không thể lưu máy chủ.",
+      "fieldRequired": "Trường này là bắt buộc"
+    },
+    "errors": {
+      "outputLimit": "Lệnh tạo ra lượng đầu ra vượt quá giới hạn bộ nhớ của ứng dụng. Hãy chuyển hướng đầu ra vào một tệp hoặc thu hẹp phạm vi lệnh",
+      "bindTaken": "Địa chỉ đó đã được chuyển tiếp bởi một chuyển tiếp khác trên máy chủ này.",
+      "invalidPort": "Dùng cổng từ 1 đến 65535",
+      "invalidCharacters": "Trường này chứa các ký tự không thể sử dụng.",
+      "jumpCycle": "Máy chủ đó đã trung chuyển qua máy chủ này."
+    },
+    "import": {
+      "title": "Nhập cấu hình SSH",
+      "description": "Dán cấu hình SSH của bạn, hoặc chọn tệp.",
+      "sourceLabel": "Cấu hình SSH",
+      "chooseFile": "Chọn tệp",
+      "preview": "Xem trước",
+      "apply": "Nhập máy chủ",
+      "imported": "Đã nhập máy chủ.",
+      "importFailed": "Không có gì được nhập.",
+      "nothingDescription": "Cấu hình này không mô tả máy chủ nào mà ứng dụng có thể nhập.",
+      "notImported": "Không nhập",
+      "needsKey": "Cần khóa",
+      "warnNeedsKey": "Không thể nhập tệp khóa của nó. Chọn khóa trong phần chỉnh sửa.",
+      "warnJumpMissing": "{{target}} không có trong lần nhập này, nên máy chủ này sẽ kết nối trực tiếp.",
+      "warnJumpMultiHop": "Chỉ máy chủ trung chuyển đầu tiên được nhập.",
+      "warnJumpCycle": "{{target}} trung chuyển ngược lại qua máy chủ này, nên đã bỏ trung chuyển của nó.",
+      "warnForward": "Không thể đọc một dòng chuyển tiếp trong máy chủ này.",
+      "skippedNoUsername": "{{alias}} không có dòng User.",
+      "skippedInvalidPort": "{{alias}} có cổng không phải là số từ 1 đến 65535.",
+      "unreadableFile": "Không thể đọc tệp đó."
+    },
+    "knownHosts": {
+      "title": "Máy chủ đã biết",
+      "emptyTitle": "Chưa có máy chủ tin cậy nào",
+      "emptyDescription": "Khóa máy chủ được tin cậy ngay lần đầu bạn kết nối tới nó.",
+      "deleteTitle": "Quên {{pattern}}?",
+      "deleteMessage": "Lần kết nối tiếp theo sẽ yêu cầu bạn tin cậy khóa của nó lần nữa.",
+      "deleteFailed": "Không thể xóa khóa máy chủ.",
+      "deleteLabel": "Quên {{pattern}}",
+      "firstTrustedOn": "Đã tin cậy từ {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Mở khóa để dùng khóa SSH của bạn",
+      "connectingStage": "Đang kết nối tới {{target}}…",
+      "reconnectingStage": "Đang kết nối lại tới {{target}}, lần thử {{attempt}}…",
+      "reconnectingTitle": "Đang kết nối lại, lần thử {{attempt}}",
+      "retryNow": "Thử lại ngay",
+      "backToHosts": "Quay lại danh sách máy chủ",
+      "closedTitle": "Phiên đã kết thúc",
+      "closedDescription": "Shell này không còn mở nữa. Hãy bắt đầu một phiên mới từ danh sách máy chủ.",
+      "disconnect": "Ngắt kết nối",
+      "switcherTitle": "Phiên",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Dán",
+      "hideKeyboard": "Ẩn bàn phím",
+      "pasteTitle": "Dán nhiều dòng?",
+      "pasteMultiLine": "Đoạn văn bản này trải trên nhiều dòng và được gửi như một lệnh duy nhất.",
+      "hostKeyTitle": "Khóa máy chủ không xác định",
+      "hostKeyBody": "Kết nối lần đầu tới {{pattern}}. Hãy so sánh dấu vân tay này với dấu vân tay mà máy chủ của bạn báo trước khi tin cậy.",
+      "hostKeyChangedTitle": "Khóa máy chủ đã thay đổi",
+      "hostKeyChangedBody": "{{pattern}} cung cấp một khóa {{algorithm}} khác với khóa mà thiết bị này tin cậy. Máy chủ có thể đã được dựng lại, hoặc có thứ gì đó đang chặn giữa kết nối.",
+      "hostKeyTrusted": "Đã tin cậy",
+      "hostKeyOffered": "Đang cung cấp",
+      "openKnownHosts": "Mở máy chủ đã biết",
+      "passwordBody": "{{label}} không có mật khẩu đã lưu cho máy chủ này.",
+      "passphraseTitle": "Cụm mật khẩu của khóa",
+      "passphrase": "Cụm mật khẩu",
+      "passphraseBody": "Mở khóa {{label}} bằng cụm mật khẩu của nó.",
+      "unlock": "Mở khóa",
+      "promptsSubmit": "Gửi",
+      "promptLabel": "Câu trả lời {{index}}",
+      "promptTitle": "Đăng nhập vào máy chủ",
+      "state": {
+        "connecting": "Đang kết nối",
+        "hostKey": "Đang kiểm tra khóa máy chủ",
+        "reconnecting": "Đang kết nối lại",
+        "prompt": "Đang chờ bạn trả lời"
+      },
+      "reason": {
+        "network": "Không thể kết nối tới máy chủ.",
+        "timeout": "Máy chủ không phản hồi kịp thời.",
+        "channelClosed": "Máy chủ đã đóng phiên.",
+        "disconnected": "Kết nối đã bị ngắt.",
+        "authFailed": "Máy chủ đã từ chối đăng nhập.",
+        "authCancelled": "Đăng nhập đã bị hủy.",
+        "hostKeyRejected": "Khóa máy chủ không được tin cậy.",
+        "unsupportedAlgorithm": "Máy chủ và thiết bị này không có thuật toán chung nào được hỗ trợ.",
+        "keyParse": "Không thể đọc khóa riêng đó.",
+        "wrongPassphrase": "Cụm mật khẩu đó không mở được khóa.",
+        "protocol": "Kết nối thất bại trước khi shell mở.",
+        "keyGeneration": "Không thể tạo khóa.",
+        "notFound": "Máy chủ không có gì ở đường dẫn đó.",
+        "cancelled": "Phiên đã bị hủy.",
+        "forwarding": "Chuyển tiếp cổng thất bại nên phiên đã đóng.",
+        "localIo": "Thiết bị này không thể đọc hoặc ghi kết nối.",
+        "keyMissing": "Khóa mà máy chủ này dùng không còn được lưu nữa.",
+        "hostMissing": "Máy chủ này đã bị xóa.",
+        "unavailable": "Bản dựng này của ứng dụng không hỗ trợ SSH.",
+        "closed": "Shell đã thoát."
+      },
+      "trustOnce": "Tin cậy một lần",
+      "trustAndSave": "Tin cậy và lưu",
+      "menuTitle": "Thao tác với phiên",
+      "notifyWhenIdle": "Thông báo khi đầu ra dừng",
+      "notifyWhenIdleHint": "Gửi thông báo khi lệnh hoàn tất trong lúc ứng dụng chạy nền.",
+      "commandFinished": "Lệnh đã hoàn tất"
+    },
+    "keys": {
+      "generate": "Tạo khóa mới",
+      "name": "Tên khóa",
+      "import": "Nhập khóa",
+      "generateTitle": "Tạo khóa",
+      "generateDescription": "Khóa được tạo trên thiết bị này và không bao giờ rời khỏi thiết bị. Hãy thêm khóa công khai vào authorized keys của máy chủ.",
+      "importTitle": "Nhập khóa",
+      "importDescription": "Dán khóa riêng OpenSSH hoặc PEM, hoặc chọn tệp của nó.",
+      "fingerprint": "Dấu vân tay",
+      "publicKey": "Khóa công khai",
+      "share": "Chia sẻ khóa",
+      "copied": "Đã sao chép khóa công khai.",
+      "unreadable": "Không thể đọc khóa đó.",
+      "unsupported": "Thuật toán của khóa này không được hỗ trợ.",
+      "createdTitle": "Đã tạo khóa",
+      "createdDescription": "Thêm khóa công khai này vào authorized_keys của máy chủ, rồi kết nối bằng khóa này.",
+      "copyPublicKey": "Sao chép khóa"
+    },
+    "backup": {
+      "exportTitle": "Xuất bản sao lưu được mã hóa",
+      "importTitle": "Nhập bản sao lưu được mã hóa",
+      "exportDescription": "Mọi thứ bên dưới đều được mã hóa bằng cụm mật khẩu của bạn. Hãy giữ nó riêng; không thể khôi phục được.",
+      "importDescription": "Mở bản sao lưu SSH của Kilo để xem nội dung trước khi nhập.",
+      "noFile": "Chưa chọn tệp sao lưu nào",
+      "confirmPassphrase": "Xác nhận cụm mật khẩu",
+      "strengthShort": "Dùng ít nhất 8 ký tự",
+      "strengthGood": "Độ dài tốt · 12 ký tự trở lên sẽ an toàn hơn",
+      "strengthLong": "Cụm mật khẩu dài · hãy giữ nó ở nơi an toàn",
+      "mismatch": "Các cụm mật khẩu không khớp.",
+      "share": "Mã hóa và chia sẻ",
+      "unlock": "Mở khóa bản sao lưu",
+      "apply": "Nhập bản sao lưu",
+      "mergeStrategy": "Bỏ qua các mục trùng lặp",
+      "mergeDescription": "Giữ các máy chủ có cùng nhãn, tên máy chủ, cổng và người dùng, các khóa có cùng dấu vân tay, và các máy chủ đã biết có cùng mẫu và thuật toán khóa. Các đoạn lệnh và liên kết chuyển tiếp trùng khớp cũng được giữ lại.",
+      "conflicts": "Được giữ trên thiết bị này",
+      "outcomeTitle": "Kết quả nhập",
+      "toSkip": "Sẽ bỏ qua",
+      "counts": {
+        "hosts": "Máy chủ SSH",
+        "keys": "Khóa riêng",
+        "snippets": "Đoạn lệnh"
+      },
+      "wrongPassphrase": "Cụm mật khẩu đó không mở được bản sao lưu. Hãy thử lại.",
+      "invalidExport": "Tệp này không phải là bản sao lưu SSH của Kilo. Hãy chọn tệp khác.",
+      "fileError": "Không thể đọc tệp sao lưu.",
+      "storageError": "Không thể lưu bản sao lưu. Không có gì được nhập.",
+      "unavailable": "Thao tác sao lưu được mã hóa đã thất bại. Hãy thử lại.",
+      "empty": "Không có gì để sao lưu",
+      "previewTitle": "Nội dung bản sao lưu",
+      "imported": "Đã nhập bản sao lưu SSH.",
+      "nothingNew": "Mọi thứ trong bản sao lưu này đều đã có trên thiết bị."
+    },
+    "keyBar": {
+      "title": "Thanh khóa",
+      "subtitle": "Kéo một khóa để di chuyển, hoặc tắt nó để ẩn đi.",
+      "editHint": "Nhấn giữ để chọn và sắp xếp lại các khóa",
+      "restoreDefault": "Khôi phục mặc định",
+      "moveUp": "Di chuyển {{label}} lên",
+      "moveDown": "Di chuyển {{label}} xuống",
+      "show": "Hiện {{label}}",
+      "keepOne": "Ít nhất một khóa luôn ở trên thanh.",
+      "loadFailed": "Không thể tải thanh khóa."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Hộp cát đám mây",
+      "connectingTitle": "Đang mở terminal",
+      "connectingMessage": "Đang kết nối tới shell của hộp cát.",
+      "reconnectingMessage": "Kết nối terminal bị ngắt. Hộp cát vẫn đang chạy.",
+      "stoppedTitle": "Hộp cát đã dừng",
+      "stoppedMessage": "Gửi một tin nhắn trong phiên để đánh thức nó, rồi thử lại.",
+      "exitedMessage": "Shell đã kết thúc. Terminal mới sẽ khởi tạo một shell mới.",
+      "newTerminal": "Terminal mới",
+      "disconnectedTitle": "Terminal đã ngắt kết nối",
+      "disconnectedMessage": "Phiên đã đóng terminal. Mở lại từ phiên.",
+      "unavailableTitle": "Terminal không khả dụng",
+      "unavailableMessage": "Hộp cát không thể mở terminal. Thử lại từ phiên.",
+      "forbiddenMessage": "Phiên này không cho phép terminal tương tác.",
+      "notFoundMessage": "Phiên này không có hộp cát nào mà tài khoản này có thể mở."
+    },
+    "sandboxes": {
+      "title": "Hộp cát Kilo",
+      "unnamed": "Hộp cát chưa có tiêu đề",
+      "open": "{{title}}, mở terminal trong hộp cát của nó"
+    },
+    "snippets": {
+      "title": "Đoạn lệnh",
+      "subtitle": "Các lệnh chỉ cách một lần chạm trong terminal.",
+      "manage": "Quản lý đoạn lệnh",
+      "emptyTitle": "Chưa có đoạn lệnh nào",
+      "emptyDescription": "Lưu một lệnh một lần, rồi gửi nó từ bất kỳ terminal nào.",
+      "add": "Thêm đoạn lệnh",
+      "newTitle": "Đoạn lệnh mới",
+      "edit": "Sửa đoạn lệnh",
+      "name": "Tên đoạn lệnh",
+      "namePlaceholder": "Triển khai ứng dụng web",
+      "command": "Lệnh shell",
+      "commandPlaceholder": "ví dụ: docker compose up -d",
+      "host": "Khả dụng trên",
+      "everyHost": "Mọi máy chủ",
+      "appendNewline": "Chạy ngay",
+      "appendNewlineHint": "Gửi một ký tự xuống dòng sau lệnh, để lệnh chạy thay vì dừng ở dấu nhắc.",
+      "send": "{{label}}, gửi đoạn lệnh này",
+      "rowActions": "{{label}}, sửa đoạn lệnh",
+      "moveUp": "Di chuyển lên",
+      "moveDown": "Di chuyển xuống",
+      "deleteMessage": "Lệnh đã lưu sẽ bị xóa khỏi mọi terminal đã cung cấp nó."
+    },
+    "files": {
+      "title": "Tệp từ xa",
+      "openAction": "Duyệt tệp",
+      "openFolder": "Mở thư mục",
+      "kindFolder": "Thư mục",
+      "openFolderHint": "Mở thư mục này.",
+      "openFileHint": "Mở bản xem trước hoặc các thao tác của tệp.",
+      "currentFolder": "{{name}}, thư mục hiện tại",
+      "goUp": "Lên một thư mục",
+      "emptyTitle": "Thư mục này trống",
+      "emptyDescription": "Các tệp đã tải lên sẽ nằm ở đây.",
+      "errorTitle": "Không tải được thư mục này",
+      "waitingTitle": "Đang kết nối để tải tệp",
+      "waitingDescription": "Tệp sẽ mở ngay khi phiên kết nối.",
+      "newFolder": "Thư mục mới",
+      "upload": "Tải lên",
+      "fromFiles": "Chọn tệp",
+      "fromPhotos": "Chọn ảnh",
+      "invalidFileName": "Tên tệp không hợp lệ.",
+      "pickFailed": "Không thể mở trình chọn.",
+      "share": "Chia sẻ tệp",
+      "shareFailed": "Không thể chia sẻ tệp.",
+      "preview": "Xem trước tệp",
+      "previewLoading": "Đang tải bản xem trước…",
+      "renameTitle": "Đổi tên {{name}}",
+      "renameFailed": "Không thể đổi tên mục đó.",
+      "create": "Tạo",
+      "newNameLabel": "Tên mới",
+      "nameHasSlash": "Tên không được chứa dấu gạch chéo.",
+      "createFolderFailed": "Không thể tạo thư mục.",
+      "deleteTitle": "Xóa {{name}}?",
+      "deleteFolderMessage": "Thư mục và mọi thứ bên trong sẽ bị xóa khỏi máy chủ.",
+      "deleteFileMessage": "Tệp sẽ bị xóa khỏi máy chủ.",
+      "deleteFailed": "Không thể xóa mục đó.",
+      "transfers": {
+        "title": "Truyền tệp",
+        "clear": "Xóa mục đã xong",
+        "cancel": "Hủy {{name}}",
+        "retry": "Thử lại {{name}}",
+        "share": "Chia sẻ {{name}}",
+        "done": "Đã lưu ({{size}})",
+        "active": "{{percent}}% · {{transferred}} trên {{total}}",
+        "activeUnknown": "Đã truyền {{size}}"
+      },
+      "errors": {
+        "network": "Kết nối tới máy chủ đã bị ngắt.",
+        "permission": "Máy chủ không cho phép thao tác này.",
+        "notFound": "Tệp đó không còn trên máy chủ.",
+        "local": "Không thể đọc hoặc ghi tệp trên thiết bị này.",
+        "cancelled": "Quá trình truyền đã bị hủy.",
+        "other": "Quá trình truyền đã dừng trước khi hoàn tất."
+      }
+    },
+    "forwards": {
+      "title": "Chuyển tiếp cổng",
+      "add": "Thêm chuyển tiếp",
+      "addTitle": "Chuyển tiếp mới",
+      "editTitle": "Sửa chuyển tiếp",
+      "editAction": "{{name}}, sửa chuyển tiếp",
+      "direction": "Hướng",
+      "local": "Chuyển tiếp cục bộ",
+      "remote": "Chuyển tiếp từ xa",
+      "localHint": "Lắng nghe trên thiết bị này và kết nối tới mạng của máy chủ.",
+      "remoteHint": "Lắng nghe trên máy chủ và chuyển tới thiết bị này.",
+      "localLine": "Cục bộ",
+      "remoteLine": "Xa",
+      "bindHost": "Địa chỉ lắng nghe",
+      "bindPort": "Cổng lắng nghe",
+      "destinationHost": "Máy chủ đích",
+      "destinationPort": "Cổng đích",
+      "labelPlaceholder": "Ứng dụng web",
+      "autoStart": "Khởi động khi phiên kết nối",
+      "autoStartShort": "Tự khởi động",
+      "hostRequired": "Nhập địa chỉ.",
+      "deleteTitle": "Xóa {{name}}?",
+      "deleteMessage": "Chuyển tiếp sẽ bị xóa khỏi máy chủ này.",
+      "emptyTitle": "Chưa có chuyển tiếp nào",
+      "emptyDescription": "Chuyển tiếp giúp thiết bị này tới được một cổng trên máy chủ.",
+      "saveHostFirst": "Lưu máy chủ để thêm chuyển tiếp.",
+      "loadFailed": "Không thể tải các chuyển tiếp.",
+      "listening": "Đang lắng nghe trên cổng {{port}}",
+      "startAction": "Khởi động {{name}}",
+      "stopAction": "Dừng {{name}}",
+      "stopped": "Không chạy",
+      "openHint": "Mở chuyển tiếp này trong trình duyệt.",
+      "manage": "Quản lý chuyển tiếp",
+      "errors": {
+        "portUnavailable": "Máy chủ không cho phép cổng đó.",
+        "other": "Chuyển tiếp đã dừng."
+      }
+    },
+    "notification": {
+      "body": "Phiên đang mở: {{sessions}}",
+      "disconnectAll": "Ngắt kết nối tất cả",
+      "sessions": "Phiên SSH"
+    }
+  },
+  "support": {
+    "title": "Hỗ trợ",
+    "helpDescription": "Cần trợ giúp, có yêu cầu tính năng hoặc muốn trò chuyện? Hãy gửi email cho chúng tôi và chúng tôi sẽ phản hồi.",
+    "email": "Gửi email hỗ trợ",
+    "emailAddress": "Liên hệ với chúng tôi tại {{email}}",
+    "installTitle": "Cài đặt Kilo",
+    "desktop": "Tải xuống Kilo Desktop",
+    "desktopSubtitle": "Tải xuống miễn phí cho macOS, Windows và Linux.",
+    "vscode": "Tiện ích mở rộng VS Code",
+    "vscodeSubtitle": "Cài đặt tiện ích mở rộng Kilo Code từ marketplace.",
+    "jetbrains": "Các IDE JetBrains",
+    "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
+    "cliSubtitle": "Cài đặt Kilo CLI.",
+    "allOptions": "Xem tất cả tùy chọn cài đặt"
   }
 }

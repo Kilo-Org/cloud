@@ -2,6 +2,8 @@ import {
   getSettingsDirtyState,
   isPersonalSecurityScope,
   isValidDayCount,
+  SECURITY_SEVERITIES,
+  SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
 import { Bell, Clock3 } from '@/components/ui/icons';
 import { useEffect, useRef, useState } from 'react';
@@ -43,12 +45,17 @@ type NotificationSeverity = SecurityAgentConfig['newFindingNotificationMinSeveri
 // apps/web/src/components/security-agent/SecurityConfigSections.tsx — this
 // is a distinct 4-value enum from the auto-analysis/remediation severity
 // (no 'all' tier; 'low' is the catch-all instead).
-const NOTIFICATION_SEVERITY_OPTIONS = [
-  { value: 'critical', labelKey: 'common.critical' },
-  { value: 'high', labelKey: 'securityAgent.filter.severityHigh' },
-  { value: 'medium', labelKey: 'securityAgent.filter.severityMedium' },
-  { value: 'low', labelKey: 'securityAgent.filter.severityLow' },
-] as const satisfies readonly { value: NotificationSeverity; labelKey: string }[];
+const NOTIFICATION_SEVERITY_LABEL_KEYS = {
+  [SecuritySeverity.CRITICAL]: 'common.critical',
+  [SecuritySeverity.HIGH]: 'securityAgent.filter.severityHigh',
+  [SecuritySeverity.MEDIUM]: 'securityAgent.filter.severityMedium',
+  [SecuritySeverity.LOW]: 'securityAgent.filter.severityLow',
+} as const satisfies Record<SecuritySeverity, string>;
+
+const NOTIFICATION_SEVERITY_OPTIONS = SECURITY_SEVERITIES.map(value => ({
+  value,
+  labelKey: NOTIFICATION_SEVERITY_LABEL_KEYS[value],
+})) satisfies readonly { value: NotificationSeverity; labelKey: string }[];
 
 export function NotificationSettingsScreen({ scope }: Readonly<{ scope: string }>) {
   const { t } = useTranslation();

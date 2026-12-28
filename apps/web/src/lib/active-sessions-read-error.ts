@@ -1,5 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import type { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
+import {
+  isRetryableSummaryFailure,
+  type HostedSummaryFailureReason,
+} from '@/lib/cloud-agent/session-sync-summaries';
 
 export type ActiveSessionsReadFailure =
   | { reason: 'read_deadline'; stage: ServiceFetchTimeoutError['stage']; upstreamStatus?: number }
@@ -15,13 +19,50 @@ export type ActiveSessionsReadFailure =
       stage: 'fetch_headers' | 'response_body';
       upstreamStatus?: number;
     }
-  | { reason: 'credential_failure'; stage: 'operation' };
+  | { reason: 'credential_failure' | 'credential_unavailable'; stage: 'operation' };
 
 export class ActiveSessionsReadError extends TRPCError {
-  constructor(readonly failure: ActiveSessionsReadFailure) {
+  constructor(
+    readonly failure: ActiveSessionsReadFailure,
+    cause?: unknown
+  ) {
     super({
-      code: failure.reason === 'read_deadline' ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_SERVER_ERROR',
+      code:
+        failure.reason === 'read_deadline' || failure.reason === 'credential_unavailable'
+          ? 'SERVICE_UNAVAILABLE'
+          : 'INTERNAL_SERVER_ERROR',
       message: `Failed to fetch active sessions: ${failure.reason} (${failure.stage})`,
+      ...(cause === undefined ? {} : { cause }),
     });
   }
+}
+
+export type HostedCandidatesFailureReason = HostedSummaryFailureReason | 'summaries_unavailable';
+
+/** A hosted summary read that did not answer. The reason is a fixed code, never an error text. */
+export class HostedCandidatesReadError extends Error {
+  constructor(
+    readonly reason: HostedCandidatesFailureReason,
+    readonly status: number | null = null
+  ) {
+    super(reason);
+    this.name = 'HostedCandidatesReadError';
+  }
+
+  /** Transient dependency/upstream failures that a snapshot caller can retry on the next tick. */
+  get retryable(): boolean {
+    if (this.reason === 'summaries_unavailable') return true;
+    return isRetryableSummaryFailure({ reason: this.reason, status: this.status });
+  }
+}
+
+/** Walks the error cause chain (e.g. a TRPCError wrapper) to find a hosted summary failure. */
+export function unwrapHostedCandidatesReadError(error: unknown): HostedCandidatesReadError | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current !== undefined && current !== null; depth += 1) {
+    if (current instanceof HostedCandidatesReadError) return current;
+    if (typeof current !== 'object' || !('cause' in current)) return null;
+    current = current.cause;
+  }
+  return null;
 }

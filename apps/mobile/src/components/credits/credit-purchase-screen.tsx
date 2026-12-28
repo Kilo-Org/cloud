@@ -159,7 +159,6 @@ export function CreditPurchaseScreen() {
     // place for as long as the device reports itself offline.
     ...SETTLE_WHILE_OFFLINE,
   });
-  const refetchBalance = balanceQuery.refetch;
   const creditBlocksQuery = useQuery({
     ...trpc.user.getCreditBlocks.queryOptions({}),
     ...SETTLE_WHILE_OFFLINE,
@@ -187,8 +186,7 @@ export function CreditPurchaseScreen() {
     }
     completedPurchaseCountRef.current = completedPurchaseCount;
     toast.success(t('credits.purchased'));
-    void refetchBalance();
-  }, [completedPurchaseCount, refetchBalance, t]);
+  }, [completedPurchaseCount, t]);
 
   const purchasing = completingProductId !== null;
   const waitCopy = purchaseWait ? t(WAIT_COPY_KEYS[purchaseWait.kind]) : null;
@@ -296,7 +294,7 @@ export function CreditPurchaseScreen() {
           accessibilityRole="button"
           className={cn(BALANCE_RETRY_TARGET_CLASS, 'justify-center active:opacity-70')}
           onPress={() => {
-            void refetchBalance();
+            void balanceQuery.refetch();
           }}
         >
           <Text className="text-destructive">{t('profile.failedToLoadBalance')}</Text>

@@ -36,6 +36,7 @@ import { Button } from '@/components/ui/button';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { Text } from '@/components/ui/text';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
@@ -69,6 +70,7 @@ export function PrCommentEditSheet({
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
   const updateComment = useUpdatePrCommentMutation();
+  const { userId } = useCurrentUserId();
 
   // iOS uncontrolled: ref + defaultValue; no value+state.
   const bodyRef = useRef<string>(initialBody);
@@ -143,7 +145,7 @@ export function PrCommentEditSheet({
     }
     setAwaitingGate(true);
     gateAttemptRef.current = attempt;
-    const outcome = await ensureTermsAcceptedOutcome();
+    const outcome = await ensureTermsAcceptedOutcome({ userId });
     // A newer attempt may own the slot by now (the user cancelled this one and
     // started another while this gate was pending): only the owner clears it.
     if (gateAttemptRef.current === attempt) {
@@ -176,6 +178,7 @@ export function PrCommentEditSheet({
     } catch (error) {
       const classified = await classifyPrInlineFailure(error, {
         surface: 'edit-comment',
+        userId,
         announce: 'toast',
       });
       if (classified.kind === 'failure') {

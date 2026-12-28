@@ -1,5 +1,11 @@
+import {
+  STS_UTS_SANDBOX_GRANT_ISSUE,
+  STS_UTS_SANDBOX_TOKEN_MINT,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { UTS_RUNTIME_DELEGATION_MAX_SECONDS } from './exchange';
 import { SubjectSchema } from './subjects';
+import { SANDBOX_DESTINATION_SCOPES, orgMemberRoleAllowsScope, utsScopeEntry } from './scopes';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /**
@@ -38,44 +44,97 @@ export const UTS_SANDBOX_GRANT_PATH = '/internal/sandbox-grants';
 export const UTS_SANDBOX_TOKEN_PATH = '/internal/sandbox-tokens';
 
 /** The STS scope (audience `uts`) the issue route requires. */
-export const UTS_SANDBOX_GRANT_ISSUE_SCOPE = 'uts:sandbox-grant.issue';
+export const UTS_SANDBOX_GRANT_ISSUE_SCOPE = STS_UTS_SANDBOX_GRANT_ISSUE.scope;
 /** The STS scope (audience `uts`) the broker mint route requires. */
-export const UTS_SANDBOX_TOKEN_MINT_SCOPE = 'uts:sandbox-token.mint';
+export const UTS_SANDBOX_TOKEN_MINT_SCOPE = STS_UTS_SANDBOX_TOKEN_MINT.scope;
+
+/**
+ * Whether the sandbox broker may mint `scope` for an account acting in `role`'s organization
+ * membership (or no organization when `role` is null). Both the destination allowlist and the
+ * organization-role admission come from the canonical UTS scope registry.
+ */
+export function sandboxDestinationScopeAllowed(scope: string, role: string | null): boolean {
+  if (!SANDBOX_DESTINATION_SCOPES.has(scope)) return false;
+  const entry = utsScopeEntry(scope);
+  if (entry === null) return false;
+  if (entry.subjects.kind === 'any_user') return true;
+  if (entry.subjects.kind !== 'org_member') return false;
+  return orgMemberRoleAllowsScope(entry, role);
+}
 
 /** The one workload the routes admit, as the STS token names it. */
 export const UTS_SANDBOX_WORKLOAD = 'cloud-agent-next';
 
 /** A grant lives at most 24 hours, the runtime authorization's own maximum. */
-export const UTS_SANDBOX_GRANT_MAX_TTL_SECONDS = 24 * 60 * 60;
+export const UTS_SANDBOX_GRANT_MAX_TTL_SECONDS = UTS_RUNTIME_DELEGATION_MAX_SECONDS;
 export const UTS_SANDBOX_GRANT_MIN_TTL_SECONDS = 60;
+export const UTS_SANDBOX_GRANT_MAX_SCOPES = 64;
 
 /** A broker token lives at most 5 minutes; renewal mints again from the same grant. */
 export const UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS = 300;
 
 /** An opaque service-object id: the session, authorization or allocation it binds. */
-const ResourceIdSchema = z.string().min(1).max(256);
+const SANDBOX_RESOURCE_ID_MAX_CODE_POINTS = 256;
+export const SandboxResourceIdSchema = z
+  .string()
+  .min(1)
+  // A service-object id is capped at 256 Unicode code points, as the store's checks and the
+  // PostgreSQL `length` constraints count them. Counting UTF-16 code units would refuse a
+  // SQL-valid id containing non-BMP characters, so allow up to twice the code units and refine
+  // only when the short-circuit cannot prove the bound.
+  .max(SANDBOX_RESOURCE_ID_MAX_CODE_POINTS * 2)
+  .refine(
+    value =>
+      value.length <= SANDBOX_RESOURCE_ID_MAX_CODE_POINTS ||
+      Array.from(value).length <= SANDBOX_RESOURCE_ID_MAX_CODE_POINTS,
+    `exceeds ${SANDBOX_RESOURCE_ID_MAX_CODE_POINTS} code points`
+  );
+
+/** A sandbox scope pattern; the registry decides which destinations it may name. */
+export const SandboxScopeSchema = UtsScopeSchema;
+
+/** A grant's TTL: an integer within the contract's 60-second to 24-hour bounds. */
+export const SandboxGrantTtlSchema = z
+  .number()
+  .int()
+  .min(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)
+  .max(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS);
 
 /**
  * A reserved sandbox session key, `<sessionId>:<generation>`: the Cloud Agent routing session id
  * and the decimal generation of the reservation. Every grant is issued under one.
  */
-export const SandboxSessionKeySchema = ResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/);
+export const SandboxSessionKeySchema = SandboxResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/).refine(
+  key => Number.isSafeInteger(Number(key.slice(key.lastIndexOf(':') + 1)))
+);
+
+/** Formats the canonical `<sessionId>:<generation>` sandbox session key. */
+export function formatSandboxSessionKey(sessionId: string, generation: number): string {
+  return `${sessionId}:${generation}`;
+}
+
+/**
+ * Parses a sandbox session key through {@link SandboxSessionKeySchema}, splitting on the last
+ * colon so session ids may themselves contain colons. Returns null for any key the contract rejects.
+ */
+export function parseSandboxSessionKey(
+  key: string
+): { sessionId: string; generation: number } | null {
+  if (!SandboxSessionKeySchema.safeParse(key).success) return null;
+  const separator = key.lastIndexOf(':');
+  return { sessionId: key.slice(0, separator), generation: Number(key.slice(separator + 1)) };
+}
 
 export const SandboxGrantRequestSchema = z.strictObject({
   /** The account the sandbox acts for. */
   sub: SubjectSchema,
   session_id: SandboxSessionKeySchema,
-  authorization_id: ResourceIdSchema,
-  allocation_id: ResourceIdSchema,
+  authorization_id: SandboxResourceIdSchema,
+  allocation_id: SandboxResourceIdSchema,
   org: z.uuid().optional(),
-  scopes: z.array(UtsScopeSchema).min(1).max(64),
-  ttl: z
-    .number()
-    .int()
-    .min(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)
-    .max(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS),
+  scopes: z.array(SandboxScopeSchema).min(1).max(UTS_SANDBOX_GRANT_MAX_SCOPES),
+  ttl: SandboxGrantTtlSchema,
 });
-export type SandboxGrantRequest = z.infer<typeof SandboxGrantRequestSchema>;
 
 /** `expires_at` is the grant's persisted expiry in epoch seconds. */
 export const SandboxGrantResponseSchema = z.strictObject({
@@ -94,9 +153,8 @@ export type SandboxGrantEndRequest = z.infer<typeof SandboxGrantEndRequestSchema
 
 export const SandboxTokenRequestSchema = z.strictObject({
   grant_id: z.uuid(),
-  scope: UtsScopeSchema,
+  scope: SandboxScopeSchema,
 });
-export type SandboxTokenRequest = z.infer<typeof SandboxTokenRequestSchema>;
 
 /** The success answer. `expires_in` is the token's whole lifetime in seconds. */
 export const SandboxTokenResponseSchema = z.strictObject({
@@ -119,6 +177,8 @@ export type SandboxTokenResponse = z.infer<typeof SandboxTokenResponseSchema>;
  * * `subject_reset`: the account's tokens were reset after this request arrived, less a fixed
  *   10-second clock-skew bound; the launch it carries predates the reset. A launch within 10
  *   seconds after a reset is refused this way too, and a retry after the window succeeds.
+ * * `sso_required`: the organization requires SSO; sandbox grants carry no SSO proof, so the
+ *   request is unconditionally refused whenever the target organization requires SSO.
  *
  * A scope outside the sandbox destination allowlist, or one the organization role does not admit,
  * answers `400 invalid_scope`.
@@ -127,6 +187,7 @@ export const SANDBOX_GRANT_DENIALS = [
   'account_inactive',
   'membership_denied',
   'session_conflict',
+  'sso_required',
   'subject_reset',
 ] as const;
 export type SandboxGrantDenial = (typeof SANDBOX_GRANT_DENIALS)[number];
@@ -140,6 +201,8 @@ export type SandboxGrantDenial = (typeof SANDBOX_GRANT_DENIALS)[number];
  *   admits it for the account's current organization role.
  * * `account_inactive`: the grant's account is missing or blocked.
  * * `membership_denied`: the account is no longer an active member of the grant's organization.
+ * * `sso_required`: the grant's organization requires SSO; sandbox grants carry no SSO proof, so
+ *   the mint is unconditionally refused whenever the organization requires SSO.
  *
  * A mint in the same second as an account reset answers `503 temporarily_unavailable`; a retry
  * after that second succeeds when the grant still holds.
@@ -150,5 +213,6 @@ export const SANDBOX_TOKEN_DENIALS = [
   'scope_not_granted',
   'account_inactive',
   'membership_denied',
+  'sso_required',
 ] as const;
 export type SandboxTokenDenial = (typeof SANDBOX_TOKEN_DENIALS)[number];

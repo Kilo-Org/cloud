@@ -14,6 +14,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { BILLING_HEALTH_WINDOW_HOURS, STALE_OPEN_INTERVAL_MINUTES } from '@/lib/cloud-billing-sku';
 import { useTRPC } from '@/lib/trpc/utils';
 
 function seconds(value: number): string {
@@ -85,7 +86,8 @@ export default function BillingHealthContent() {
         <div>
           <h2 className="type-heading">Accounting health</h2>
           <p className="text-muted-foreground mt-1 type-body">
-            Metering-path indicators for the last 24 hours and current open intervals.
+            Metering-path indicators for the last {BILLING_HEALTH_WINDOW_HOURS} hours and current
+            open intervals.
           </p>
         </div>
         <Button
@@ -109,10 +111,11 @@ export default function BillingHealthContent() {
           <AlertTitle>Metering anomalies need attention</AlertTitle>
           <AlertDescription>
             {data.staleOpenIntervals} open interval
-            {data.staleOpenIntervals === 1 ? '' : 's'} have not reported for more than 15 minutes;{' '}
-            {data.unconfirmedIntervalsWithRecentActivity} unconfirmed interval
+            {data.staleOpenIntervals === 1 ? '' : 's'} have not reported for more than{' '}
+            {STALE_OPEN_INTERVAL_MINUTES} minutes; {data.unconfirmedIntervalsWithRecentActivity}{' '}
+            unconfirmed interval
             {data.unconfirmedIntervalsWithRecentActivity === 1 ? '' : 's'} had final activity in the
-            last 24 hours.
+            last {BILLING_HEALTH_WINDOW_HOURS} hours.
           </AlertDescription>
         </Alert>
       )}
@@ -133,22 +136,26 @@ export default function BillingHealthContent() {
         <Metric
           label="Intervals reported"
           value={data ? data.intervalsReported.toLocaleString() : '—'}
-          detail="Distinct intervals with segments in the last 24 hours"
+          detail={`Distinct intervals with segments in the last ${BILLING_HEALTH_WINDOW_HOURS} hours`}
         />
         <Metric
           label="Open now"
           value={data ? data.openIntervals.toLocaleString() : '—'}
-          detail={data ? `${data.staleOpenIntervals} stale beyond 15 minutes` : 'Loading…'}
+          detail={
+            data
+              ? `${data.staleOpenIntervals} stale beyond ${STALE_OPEN_INTERVAL_MINUTES} minutes`
+              : 'Loading…'
+          }
         />
         <Metric
           label="Closed after recent activity"
           value={data ? data.closedIntervalsWithRecentActivity.toLocaleString() : '—'}
-          detail="Final activity occurred in the last 24 hours"
+          detail={`Final activity occurred in the last ${BILLING_HEALTH_WINDOW_HOURS} hours`}
         />
         <Metric
           label="Unconfirmed"
           value={data ? data.unconfirmedIntervalsWithRecentActivity.toLocaleString() : '—'}
-          detail="Final activity occurred in the last 24 hours"
+          detail={`Final activity occurred in the last ${BILLING_HEALTH_WINDOW_HOURS} hours`}
           href="/admin/cloud-billing-skus?tab=usage-records&closeReason=unconfirmed"
           linkLabel={`View ${data?.unconfirmedIntervalsWithRecentActivity ?? 0} unconfirmed usage intervals`}
         />
@@ -168,7 +175,8 @@ export default function BillingHealthContent() {
         <CardHeader>
           <CardTitle>Closure outcomes</CardTitle>
           <CardDescription>
-            Closed intervals grouped by reason when final activity occurred in the last 24 hours.
+            Closed intervals grouped by reason when final activity occurred in the last{' '}
+            {BILLING_HEALTH_WINDOW_HOURS} hours.
           </CardDescription>
         </CardHeader>
         <CardContent>

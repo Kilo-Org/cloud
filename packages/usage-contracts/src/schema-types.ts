@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+/**
+ * The cap on a usage lookup dimension (`usage_model`, `usage_provider`, `usage_project`), so the
+ * unique index entry fits a B-tree page. Truncate usage lookup dimensions to this length.
+ */
+export const USAGE_DIMENSION_MAX_LENGTH = 256;
+
 // --- AbuseClassification ---
 
 export type AbuseClassification = (typeof ABUSE_CLASSIFICATION)[keyof typeof ABUSE_CLASSIFICATION];
@@ -19,6 +25,7 @@ export const GatewayApiKindSchema = z.enum([
   'edit_completions',
   'messages',
   'responses',
+  'generate_content',
   'audio_transcriptions',
   'systemone',
 ]);

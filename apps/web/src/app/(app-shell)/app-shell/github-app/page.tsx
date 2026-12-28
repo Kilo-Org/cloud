@@ -1,6 +1,9 @@
 import type { Metadata } from 'next';
 import { GitHubIntegrationDetails } from '@/components/integrations/GitHubIntegrationDetails';
-import { buildAppReturnOutcomeView } from '@/components/integrations/github-app-outcome';
+import {
+  buildAppReturnOutcomeView,
+  parseGitHubAppReturnOutcome,
+} from '@/components/integrations/github-app-outcome';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { requireAppShellUser } from '@/lib/app-shell/session';
 import { loadAppShellOrganization, readSearchParam } from '@/lib/app-shell/guards';
@@ -55,13 +58,8 @@ export default async function AppShellGitHubAppPage({ searchParams }: PageProps)
     );
   }
 
-  const success =
-    readSearchParam(search, 'github_install') === 'success' ||
-    readSearchParam(search, 'success') === 'installed';
-  const pendingApproval =
-    readSearchParam(search, 'github_pending_approval') === 'true' ||
-    readSearchParam(search, 'pending_approval') === 'true';
-  const error = readSearchParam(search, 'error');
+  const outcome = parseGitHubAppReturnOutcome(search);
+  const { success, pendingApproval, error } = outcome;
 
   if (success || pendingApproval || error) {
     const view = buildAppReturnOutcomeView({

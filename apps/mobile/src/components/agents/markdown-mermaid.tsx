@@ -1,6 +1,6 @@
 import { Asset } from 'expo-asset';
 import { Directory, File, Paths } from 'expo-file-system';
-import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentRef, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { z } from 'zod';
@@ -10,7 +10,7 @@ import { tokenSchemeForSurface } from '@/lib/pr-review/diff/syntax-colors';
 
 import { MarkdownCodeFence } from './markdown-code-fence';
 import { type MarkdownCopyCodeHandler } from './markdown-handlers';
-import { HOST_PAGE, MERMAID_VERSION, SCRIPT_FILE_NAME } from './markdown-mermaid-host';
+import { HOST_PAGE, PAGE_FILE_NAME, SCRIPT_FILE_NAME } from './markdown-mermaid-host';
 import { type MarkdownPalette } from './markdown-palette';
 import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-theme';
 
@@ -29,7 +29,6 @@ import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-the
  * page edit ships even when the Mermaid version stays the same.
  */
 const HOST_DIRECTORY_NAME = 'mermaid-host';
-const PAGE_FILE_NAME = `diagram-${MERMAID_VERSION}.html`;
 
 type MermaidHost = { pageUri: string; directoryUri: string };
 
@@ -100,6 +99,8 @@ export function __setMermaidHostClockForTests(clock: () => number): void {
 
 const MIN_HEIGHT = 48;
 
+const MERMAID_ORIGIN_WHITELIST = ['file://*'];
+
 type MarkdownMermaidProps = {
   source: string;
   palette: MarkdownPalette;
@@ -149,11 +150,50 @@ function parseDiagramMessage(data: string) {
   }
 }
 
+/** iOS reports the cache through its `/private` symlink alias, so at most one
+ * leading `/private` segment may differ between the page's two spellings. */
+function withoutPrivatePrefix(pathname: string): string {
+  return pathname.startsWith('/private/') ? pathname.slice('/private'.length) : pathname;
+}
+
+/** Only the prepared host page itself may load. Query strings and fragments are
+ * rejected outright because Android's file access resolves them against a local
+ * path (a suffix check lets an arbitrary file carry the page name as a query),
+ * and every other local path, host, or scheme is outside the page. */
+function parseLocalFileUrl(value: string): URL | null {
+  try {
+    const url = new URL(value);
+    const allowed =
+      url.protocol === 'file:' && url.host === '' && url.search === '' && url.hash === '';
+    return allowed ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedMermaidNavigation(requestUrl: string, pageUri: string): boolean {
+  if (requestUrl.includes('?') || requestUrl.includes('#')) {
+    return false;
+  }
+  const request = parseLocalFileUrl(requestUrl);
+  const page = parseLocalFileUrl(pageUri);
+  if (request === null || page === null) {
+    return false;
+  }
+  if (request.pathname === page.pathname) {
+    return true;
+  }
+  return (
+    Platform.OS === 'ios' &&
+    withoutPrivatePrefix(request.pathname) === withoutPrivatePrefix(page.pathname)
+  );
+}
+
 /**
  * A ```mermaid fence drawn as a diagram in a WebView. A load or parse failure
  * falls back to the fence's source as a code block, so the text never disappears.
  */
-export function MarkdownMermaid({
+export const MarkdownMermaid = memo(function MarkdownMermaid({
   source,
   palette,
   selectable,
@@ -241,6 +281,47 @@ export function MarkdownMermaid({
   const injectWantedRender = useCallback(() => {
     webViewRef.current?.injectJavaScript(renderCall(wantedRender.current));
   }, []);
+  const pageUri = host?.pageUri;
+  const handleShouldStartLoad = useCallback(
+    (request: { url: string }) =>
+      pageUri !== undefined && isAllowedMermaidNavigation(request.url, pageUri),
+    [pageUri]
+  );
+  const handleLoadStart = useCallback(() => {
+    loadedSource.current = null;
+  }, []);
+  const handleLoadEnd = useCallback(() => {
+    loadedSource.current = source;
+    injectWantedRender();
+  }, [source, injectWantedRender]);
+  const handleMessage = useCallback(
+    (event: WebViewMessageEvent): void => {
+      const message = parseDiagramMessage(event.nativeEvent.data);
+      if (message === undefined) {
+        // A malformed message keeps the source as a code block.
+        setFailure({ source });
+      } else if (message.source === source) {
+        if (message.kind === 'height') {
+          setHeight(Math.max(MIN_HEIGHT, message.height));
+        } else {
+          // A failed render keeps the source as a code block.
+          setFailure({ source });
+        }
+      }
+      // A message from a diagram that was replaced is ignored: it carries
+      // the source it belongs to, so its height or failure cannot speak
+      // for the diagram now in the page.
+    },
+    [source]
+  );
+  const handleError = useCallback(() => {
+    loadedSource.current = null;
+    setFailure({ source });
+  }, [source]);
+  const containerStyle = useMemo(
+    () => ({ height, backgroundColor: palette.diagramSurface }),
+    [height, palette.diagramSurface]
+  );
   // Redraw into the page already loaded when the surface or the palette
   // changes, instead of reloading it: the vendored script is then read once per
   // diagram rather than once per palette change.
@@ -267,10 +348,7 @@ export function MarkdownMermaid({
   }
 
   return (
-    <View
-      className="my-1 overflow-hidden rounded-lg"
-      style={{ height, backgroundColor: palette.diagramSurface }}
-    >
+    <View className="my-1 overflow-hidden rounded-lg" style={containerStyle}>
       {host === null || webSource === null ? null : (
         <WebView
           // The page is per diagram: a source change remounts it, while the
@@ -278,46 +356,18 @@ export function MarkdownMermaid({
           key={source}
           ref={webViewRef}
           source={webSource}
-          originWhitelist={['file://*']}
+          originWhitelist={MERMAID_ORIGIN_WHITELIST}
           // Android: let the file page load its sibling script. iOS: limit the
           // page's file reads to the host directory.
           allowFileAccess={Platform.OS === 'android'}
           allowingReadAccessToURL={host.directoryUri}
           scrollEnabled={false}
-          // Only the host page itself may load; every tap stays in the app. The
-          // page is matched by name because iOS can report the cache path
-          // through its `/private` alias.
-          onShouldStartLoadWithRequest={request =>
-            request.url.startsWith('file://') && request.url.endsWith(`/${PAGE_FILE_NAME}`)
-          }
-          onLoadStart={() => {
-            loadedSource.current = null;
-          }}
-          onLoadEnd={() => {
-            loadedSource.current = source;
-            injectWantedRender();
-          }}
-          onMessage={(event: WebViewMessageEvent): void => {
-            const message = parseDiagramMessage(event.nativeEvent.data);
-            if (message === undefined) {
-              // A malformed message keeps the source as a code block.
-              setFailure({ source });
-            } else if (message.source === source) {
-              if (message.kind === 'height') {
-                setHeight(Math.max(MIN_HEIGHT, message.height));
-              } else {
-                // A failed render keeps the source as a code block.
-                setFailure({ source });
-              }
-            }
-            // A message from a diagram that was replaced is ignored: it carries
-            // the source it belongs to, so its height or failure cannot speak
-            // for the diagram now in the page.
-          }}
-          onError={() => {
-            loadedSource.current = null;
-            setFailure({ source });
-          }}
+          // Only the host page itself may load; every tap stays in the app.
+          onShouldStartLoadWithRequest={handleShouldStartLoad}
+          onLoadStart={handleLoadStart}
+          onLoadEnd={handleLoadEnd}
+          onMessage={handleMessage}
+          onError={handleError}
           // The page paints the card surface itself, so the native view must not
           // flash its own white background before the diagram loads.
           style={webViewStyle}
@@ -325,4 +375,4 @@ export function MarkdownMermaid({
       )}
     </View>
   );
-}
+});

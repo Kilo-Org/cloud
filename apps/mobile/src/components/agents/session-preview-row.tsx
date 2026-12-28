@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils';
 
 import { SessionPageSheet } from './session-page-sheet';
 import {
+  previewOpenErrorMessage,
   type PreviewUnavailableStatus,
   selectPreviewState,
 } from './session-preview-services-state';
@@ -134,14 +135,14 @@ function SessionPreviewSheet({
   const personalPreview = useMutation(
     trpc.cloudAgentNext.createPreview.mutationOptions({
       onError: error => {
-        toast.error(error.message);
+        toast.error(previewOpenErrorMessage(error));
       },
     })
   );
   const organizationPreview = useMutation(
     trpc.organizations.cloudAgentNext.createPreview.mutationOptions({
       onError: error => {
-        toast.error(error.message);
+        toast.error(previewOpenErrorMessage(error));
       },
     })
   );

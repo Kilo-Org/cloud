@@ -1,7 +1,12 @@
+import {
+  type SessionShareDuration,
+  sessionShareDurationSchema,
+} from '@kilocode/session-ingest-contracts';
 import { act } from '@/test/renderer';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+
 import { holder } from './session-share-section.test-helpers';
 import {
   findByTestID,
@@ -14,6 +19,27 @@ import {
   setReadState,
   textContent,
 } from './session-share-section.test-utils';
+
+const contractOverride = vi.hoisted(() => ({
+  durations: null as readonly SessionShareDuration[] | null,
+  defaultDuration: null as SessionShareDuration | null,
+}));
+
+vi.mock('@kilocode/session-ingest-contracts', async importOriginal => {
+  const actual = await importOriginal<{
+    SESSION_SHARE_DURATIONS: readonly SessionShareDuration[];
+    DEFAULT_SESSION_SHARE_DURATION: SessionShareDuration;
+  }>();
+  return {
+    ...actual,
+    get SESSION_SHARE_DURATIONS() {
+      return contractOverride.durations ?? actual.SESSION_SHARE_DURATIONS;
+    },
+    get DEFAULT_SESSION_SHARE_DURATION() {
+      return contractOverride.defaultDuration ?? actual.DEFAULT_SESSION_SHARE_DURATION;
+    },
+  };
+});
 
 describe('SessionShareSection state gates', () => {
   it('shows a loading row and no create action while the session row is pending', () => {
@@ -53,11 +79,13 @@ describe('SessionShareSection state gates', () => {
     expect(textContent(renderer.root)).toContain(i18n.t('sessionShare.existingDescription'));
     // The replacement takes the person's choice, so the duration and scope
     // controls stay on screen beside the replace action.
-    expect(
-      renderer.root.findAll(
-        node => typeof node.type === 'string' && (node.type as string) === 'SegmentedControl'
-      )
-    ).toHaveLength(1);
+    const durationControl = renderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'SegmentedControl'
+    );
+    expect(durationControl).toHaveLength(1);
+    const durationOptions = durationControl[0]?.props.options as { value: string }[] | undefined;
+    expect(durationOptions?.map(o => o.value)).toEqual(sessionShareDurationSchema.options);
+    expect(durationControl[0]?.props.value).toBe('7d');
     expect(findByTestID(renderer.root, 'session-share-include-new').length).toBeGreaterThan(0);
     expect(findByTestID(renderer.root, 'session-share-rotate').length).toBeGreaterThan(0);
     expect(findByTestID(renderer.root, 'session-share-revoke').length).toBeGreaterThan(0);
@@ -115,6 +143,28 @@ describe('SessionShareSection state gates', () => {
       networkMode: 'always',
       refetchOnReconnect: true,
     });
+  });
+
+  it('sources its duration options and initial value from the shared contract', () => {
+    contractOverride.durations = ['1h', '1d'];
+    contractOverride.defaultDuration = '1d';
+    try {
+      setReadState({ data: { public_id: null }, isPending: false, dataUpdatedAt: 1 });
+      const renderer = renderSection();
+      const durationControl = renderer.root.findAll(
+        node => typeof node.type === 'string' && (node.type as string) === 'SegmentedControl'
+      )[0];
+      if (!durationControl) {
+        throw new Error('missing duration control');
+      }
+
+      const durationOptions = durationControl.props.options as { value: string }[];
+      expect(durationOptions.map(option => option.value)).toEqual(contractOverride.durations);
+      expect(durationControl.props.value).toBe(contractOverride.defaultDuration);
+    } finally {
+      contractOverride.durations = null;
+      contractOverride.defaultDuration = null;
+    }
   });
 });
 

@@ -19,7 +19,7 @@ This document owns service semantics, admission, storage, and rollout gates.
 
 - Local execution never waits for a cloud round trip.
 - Workspace synchronization uses the CLI's configured destination.
-- The service can decrypt stored content and enforces personal or organization access.
+- The service applies no encryption of its own to stored content: it stores and reads plaintext JSON and raw bytes, and enforces personal or organization access.
 - Native v2 supplies the live protocol; old sessions use a separate historical conversion path.
 - Retain current transcript and portable state until deletion or idle expiry, subject to explicit quotas.
 - Keep a bounded replay tail rather than permanent per-token revision history.
@@ -62,6 +62,7 @@ An unavailable authentication dependency produces a retryable service error, not
 | `service_overloaded` | 503 | Honor `Retry-After: 3` and epoch-ms `error.retryAt`, then add jitter before retrying. |
 | `tenant_unavailable` | 503 | Honor the tenant retry deadline; admission remains fail-closed. |
 | `rate_limited` | 429 | Honor the rate-limit retry deadline before another request. |
+| `organization_session_sync_policy_unavailable` | 503 | Honor `Retry-After: 3`; nothing was stored. |
 
 The Worker classifies the platform's `overloaded` flag and documented object-queue
 or account-stub-lookup overload messages at the RPC boundary. Overloaded calls
@@ -95,8 +96,8 @@ packet.
 empty configuration returns `auth_unavailable` (503) and logs a configuration error;
 a credential from another environment is rejected before account SQL.
 
-`USER_BEARER_ACCEPT` (`disabled`, `legacy-only` by default, `legacy-and-uts`, `uts-only`) decides
-whether the service accepts UTS credentials (`@kilocode/worker-uts-auth`). A UTS access token
+The service accepts both bearer families in code (`@kilocode/worker-uts-auth`), with no
+selector to narrow, widen or disable acceptance. A UTS access token
 must carry scope `session-sync:grants.exchange`, audience `session-sync`, a session (`sid`) and
 no `act`, from this environment's UTS issuer. For a personal target it must carry no `org`; for an
 organization target its `org` must equal `organizationID`, so a personal token never reaches an
@@ -106,16 +107,60 @@ the pepper and device-session reads and is re-read for every request, so a revok
 or account stops sync access at once. The IP and account limits, the account, block and
 membership checks stay the same.
 
-Direct UTS admission requires `UTS_SESSION_SYNC_ENABLED=true` as well as a `USER_BEARER_ACCEPT`
-mode that admits UTS. When enabled, the exchange verifies the account and tenant and returns the
-issuer-signed token unchanged with the issuer's expiry. Data routes check both the live revocation
-feed and current account and organization access on each UTS request. Otherwise the exchange
-continues issuing Worker-signed grants to admitted credentials. Until direct admission is enabled,
-existing signed grants and legacy socket tickets remain valid until expiry regardless of the
-exchange mode. The two bearer families never fall back into each other.
+The exchange verifies the account and tenant and returns the
+issuer-signed UTS token unchanged with the issuer's expiry. Data routes check both the live
+revocation feed and current account and organization access on each UTS request. Otherwise the
+exchange continues issuing Worker-signed grants to admitted legacy credentials. Existing signed
+grants and legacy socket tickets remain valid until expiry. The two bearer families never fall
+back into each other.
 
 The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`; production binds
 `uts-feed` as `session-sync`.
+
+### Organization local sync policy
+
+An organization owner or admin can set `organizations.settings.localSessionSync` to `deny`.
+Absent or `allow` keeps the current behavior and never forces a member's client to upload.
+The policy is scoped strictly per organization (matching `browserControl` and `data_collection`):
+turning sync off on a parent organization does not disable sync for child organizations; each
+organization manages its own setting.
+The policy applies only to local producers writing to that organization tenant:
+
+| Request | Gated |
+|---|---|
+| `PUT /v1/sessions/:id`, `POST .../batches`, `PUT .../status`, `PUT .../blobs/:hash` with a Worker grant or a direct UTS token for an organization tenant | Yes |
+| Personal tenants, other organizations, verified Cloud Agent uploads | No |
+| Exchange, state, entity and blob reads, deletion, live relay, notifications | No |
+
+The check runs after authentication and before the body is read, so a refused request reaches no
+Durable Object and no R2 object. The tenant comes from the verified grant or token, never from a
+body or header. Both credential paths read `organization_local_session_sync_policy` in the same
+SQL statement as their existing account and membership check, so neither adds a database round
+trip:
+
+- **Worker grants (`POST /v1/auth/exchange`):** exchange reads the policy once and stamps
+  `localSessionSync` (`allow`, `deny`, or `unavailable`) into the five-minute signed grant.
+  Exchange still succeeds when the policy is `deny` or `unavailable`, so reads and deletion keep
+  working. Normal `allow` and `deny` grants are verified in memory on write routes with zero
+  Postgres queries per upload packet. Only an `unavailable` grant re-checks the view live on write
+  retries, so repairing a malformed policy recovers on the next retry instead of waiting up to five
+  minutes.
+- **Direct UTS tokens:** each data request already runs the account query; write routes read and
+  enforce the live policy in that same statement.
+
+Hyperdrive caching must stay disabled so exchanges and direct UTS reads see committed changes.
+
+| Outcome | HTTP | `error.code` | Client action |
+|---|---|---|---|
+| Policy is `deny` | 403 | `organization_session_sync_disabled` | Stop syncing this session for the organization. Do not retry until the policy changes; keep local data. |
+| Policy cannot be read or is not a known value | 503 | `organization_session_sync_policy_unavailable` | Retry after `Retry-After`. Nothing was stored. |
+
+Responses use the usual `{"error": {"code", "message"}}` body. A write admitted before the policy
+change commits can finish, including a blob upload already streaming to R2. A Worker grant minted
+before an admin turns sync off (or back on) keeps its stamped claim until it expires and the client
+re-exchanges (at most five minutes, the same bound used for blocked accounts and removed
+memberships). Turning the policy off keeps existing cloud copies, which stay readable and
+deletable. Turning it back on admits future writes only from clients that still choose to sync.
 
 Registration supplies `{version, sourceID}`.
 The creator identity comes from the grant, not the registration body.
@@ -238,7 +283,14 @@ CLI v2 in Cloud Agent uses its existing native upload journal. Its opaque runtim
 handle exchanges through the binding-only `SessionSyncAuthorization` entrypoint in
 Cloud Agent. Each upload checks the current runtime grant and owned native session.
 Only registration, batch/blob uploads, and receipt inspection are permitted.
-Transcript/blob downloads, discovery, deletion, tickets, and commands remain denied.
+Transcript/blob downloads, discovery, deletion, relay tickets, and command initiation remain denied.
+A separate binding method permits only presence runner tickets. It requires a live grant and
+verified egress proof for the current sandbox allocation. The ticket expires no later than the
+runtime credential. It cannot open a viewer or controller connection.
+Hosted instances use a server-assigned `hosted-<allocation UUID>` ID for presence and routing.
+The CLI can keep its heartbeat label on its own socket. A reconnect or reauthorization must
+use a ticket for the same allocation. A runner can reply to commands routed to its active
+connection but cannot subscribe to instances or send commands.
 Human/device exchange and its account checks remain unchanged.
 Publish the Cloud Agent authorization entrypoint before deploying the Session Sync
 binding that references it. This requires no PostgreSQL migration.
@@ -292,7 +344,7 @@ The initial storage policy is explicit:
 | Inline entity bytes per session | 64 MiB |
 | Current entities per session | 100,000 |
 | Retained batch receipts | 256 |
-| Session idle retention | 90 days since the last accepted batch or blob commit |
+| Session idle retention | 90 days since the last accepted batch, blob commit, or status write that changes the status |
 
 Verified uploads without a current entity reference enter `unreferenced` for 15 minutes.
 Replacing or removing the last reference sets its cleanup deadline to the batch commit time.
@@ -441,13 +493,99 @@ anonymization. Its acceptance checkpoint prevents unnecessary requests during la
 ingest retries, while an unacknowledged request is retried at least once. Each user
 alarm handles only a bounded page and checkpoints individual successful sessions.
 
-An idle session expires 90 days after its latest successful batch or blob commit;
-registration anchors an empty session. Reads, repeated registration, and beginning
-or aborting an upload do not refresh that deadline. Retention shares the session's
+An idle session expires 90 days after its latest accepted batch, blob commit, or
+producer status write that changes the status; registration anchors an empty session.
+Reads, repeated registration, beginning or aborting an upload, and a replayed or
+unchanged status write do not refresh that deadline. Hosted sessions
+(`retention_policy = 'hosted_explicit'`) have no idle expiry, and hosted metadata
+status updates do not refresh an idle deadline. Retention shares the session's
 single alarm scheduler with blob sweeping and lease reconciliation, and uses the
 same permanent tombstone and quota-release path as explicit deletion. The service
 had no stored sessions before this retention-enabled cutover, so every session is
 created with its own retention alarm.
+
+### Hosted session lifecycle
+
+A hosted Cloud Agent session is created before its sandbox exists. The Cloud Agent
+control plane call to `POST /internal/sessions/:id/precreate` reserves the tenant
+quota and the creator's summary index entry first, then writes the session with
+`source_id = null`, `producer_epoch` 0 or 1, `retention_policy = 'hosted_explicit'`,
+and its Cloud Agent binding. An identical replay is a no-op. A different tenant
+routes to a different session object and never sees this row. For the same tenant,
+visibility is checked first: another creator fails with `creator_mismatch`, a
+tombstone returns `session_deleted`, and a visible live non-identical row fails with
+`source_conflict` unless it is adoptable.
+
+A precreate with `adoptExisting: true` upgrades an eligible live local session in
+place when it has the same creator and tenant, no Cloud Agent session ID, no hosted
+allocation, and `producer_epoch` 0. Adoption preserves transcript entities, blobs,
+revision, lifetime batch count, and creation time. It changes retention to
+`hosted_explicit` and applies the Cloud Agent binding and metadata. A supplied
+`allocationID` becomes the lease owner at epoch 1; otherwise the row stays fenced
+until `advance-lease`. An existing title override is not replaced, and the response
+reports `created: false` with `adopted: true`. Without `adoptExisting`, or when the
+row is not adoptable, a non-identical precreate on a visible live row still fails
+with `source_conflict`.
+
+Hosted write authority is the authenticated runtime allocation, never a null
+`source_id`. The Cloud Agent upload credential carries an optional `allocationID`
+and `producerEpoch`; the Worker keeps them beside the principal. Every hosted
+mutation (`PUT /v1/sessions/:id`, batches, status, blob begin/abort/commit) requires
+`hosted_allocation_id` to equal that allocation and, when supplied, `producer_epoch`
+to equal the committed epoch. A human or local CLI credential never authors one, and
+a hosted allocation never creates its own session. The first runner registration
+binds `source_id` only after that check; an identical retry is a no-op.
+
+A sandbox replacement is a compare-and-set transition:
+`POST /internal/sessions/:id/advance-lease` with `{expectedEpoch, transitionId,
+nextAllocationID}` advances the epoch by one, installs the next allocation, clears
+`source_id`, clears the receipt tail, and restarts the capture position at zero. The
+monotonic revision, the entities, and the lifetime batch count survive. The
+persisted `transitionId` replays the committed epoch after a lost reply; a
+mismatched expected epoch fails with `epoch_conflict`. A stale allocation is
+rejected on its next write, before any token expiry. A blob attempt records its
+producer epoch, and `commitBlob` revalidates the lease and epoch inside SQLite after
+the R2 `HEAD`; a fenced attempt is refused with `producer_fenced` and only that
+attempt's object is deleted.
+
+Hosted retention never auto-expires: `retention_policy = 'hosted_explicit'`
+schedules no idle deadline and the alarm never tombstones it. Explicit hosted
+deletion (`DELETE /internal/sessions/:id`) and account erasure still tombstone it,
+fence the epoch, purge the relay, release tenant admission, and clean up R2.
+
+Hosted metadata (`PATCH /internal/sessions/:id/metadata`) owns a user rename, a
+hosted status, and an activity mark. `title_override` wins over the CLI's
+auto-generated `session` entity title, and `null` or an empty title clears it. The
+session object writes the tenant summary index only on create, rename, status
+transition, a coalesced activity mark (at most once per 30 seconds), or delete; it
+never writes one per streamed part.
+
+The internal hosted routes admit only STS service tokens, on their own contracts:
+`session-sync:hosted-lifecycle.write` admits `cloud-agent-next` for precreate,
+advance-lease, metadata, and delete, and `session-ingest` for metadata (`PATCH`) and
+delete only; `session-ingest` is refused with `403 insufficient_scope` on precreate
+and advance-lease. `session-sync:summaries.read` admits `web` and `cloud-agent-next`
+for summaries, list, and lookup, and `session-ingest` for lookup only. A mixed
+credential is refused, and there is no legacy arm.
+
+### Per-user summary index
+
+The personal `SessionSyncTenantDO` of each creator stores one compact summary row
+per created session in any tenant: title, status and status time, updated and last
+activity times, Cloud Agent session ID, creating platform, and deletion time. Three
+reads are internal STS routes, all tenant-checked where they return a tenant-scoped
+result:
+
+| Method | Path | Result |
+|---|---|---|
+| POST | `/internal/users/:userID/sessions/summaries` | Up to 200 named sessions, in input order, scoped to `tenant`. |
+| POST | `/internal/users/:userID/sessions/list` | Activity-ordered page filtered by `activeOrRecentSince`, case-insensitive title `search`, `createdOnPlatform`, and `cloudAgentOnly`; `limit` 50 by default, 200 maximum; opaque `nextCursor`. |
+| POST | `/internal/users/:userID/sessions/lookup` | The summary for a `sessionID` or `cloudAgentSessionId`, or JSON `null`. |
+
+A summary update applies only when its `updated_at` is at least the stored value, so
+an out-of-order delivery cannot regress a newer summary. An erased account reads
+empty summaries, and the saved responses never include transcript or credential
+data.
 
 
 ### Request admission
@@ -462,7 +600,7 @@ Wrangler rate-limit bindings are tunable per deployment and apply per Cloudflare
 | `USER_BLOB_LIMITER` | Authenticated user, blob PUT | 300 |
 | `USER_DATA_BLOCK_LIMITER` | Authenticated user, prepaid read/batch blocks | 120 blocks |
 
-Each binding uses a distinct namespace, including staging and tests.
+Each binding uses a distinct namespace, including tests.
 Denial returns retryable `rate_limited` (429), `Retry-After: 60`, and an epoch-ms
 `error.retryAt`. Clients honor both header and JSON deadlines before adding jitter.
 
@@ -477,7 +615,11 @@ request. The per-user ceiling remains at most ten times successful block charges
 within a limiter period/location; it is not a globally coordinated quota.
 Set the block limit to one tenth of the desired read/batch request ceiling.
 The session token bucket resets on object eviction; prepaid credits are never
-persisted or carried to a new instance. Purchases are serialized within an instance.
+persisted or carried to a new instance. Purchases are coalesced per user: concurrent
+requests for one user share one limiter call, while different users purchase
+concurrently. Each admission waits within a bounded purchase timeout (2 seconds by
+default) across all limiter calls, including a repurchase after crossing an aligned
+minute boundary, and fails closed with `service_overloaded` when it times out.
 
 Failed R2 cleanup persists a one-minute retry floor. Later writes cannot pull that alarm
 forward. A retry that encounters an expired, in-flight cleanup claim waits five seconds.
@@ -492,7 +634,7 @@ backup retention. Restoring SQLite requires reapplying deletion fences before ac
 ### Request metrics
 
 `SESSION_SYNC_METRICS` writes one Analytics Engine datapoint per response to
-`session_sync_metrics` (`session_sync_staging_metrics` in staging).
+`session_sync_metrics`.
 The index is the normalized method/route; blobs are route, HTTP status, error code,
 and tenant type. Doubles are total ms, DO RPC ms, R2 ms, exchange SQL ms, request
 bytes, and response bytes, in that order. Valid Content-Length values supply byte
@@ -660,11 +802,11 @@ in Logpush-visible URLs. Never log authorization or subprotocol headers.
 
 | Method | Path | Input / result |
 |---|---|---|
-| POST | `/v1/sessions/:id/live-ticket` | `{role:"runner"|"viewer"|"controller"}` → `{ticket,expiresAt}` |
+| POST | `/v1/sessions/:id/live-ticket` | `{role:"runner" | "viewer" | "controller"}` → `{ticket,expiresAt}` |
 | GET | `/v1/sessions/:id/live` | WebSocket upgrade, session-relay ticket |
 | POST | `/v1/sessions/:id/commands` | Same command frame as the controller socket |
 | GET | `/v1/sessions/:id/commands/:commandID` | Command delivery status, never payload |
-| POST | `/v1/presence/ticket` | `{role:"runner"|"viewer"|"controller"}` → `{ticket,expiresAt}` |
+| POST | `/v1/presence/ticket` | `{role:"runner" | "viewer" | "controller"}` → `{ticket,expiresAt}` |
 | GET | `/v1/presence` | WebSocket upgrade, session-presence ticket |
 | POST | `/v1/presence/instances/:instanceID/commands` | Opaque live-only instance command, awaiting reply up to ten seconds |
 | GET | `/v1/sessions?limit=50&cursor=…` | Creator-index page `{version:1,items,cursor}` |
@@ -812,8 +954,8 @@ The development web preview is available at `/native-remote` for personal presen
 and `/organizations/:id/native-remote` for organization presence. Both routes remain
 server-gated to development. Mobile waits for its existing organization selection to
 restore before connecting presence; changing scope closes old presence/session
-connections and resets selections and drafts. Creator-index session discovery still
-spans all tenants and is not an organization authorization check.
+connections and resets selections and drafts. Creator-index session discovery is
+scoped strictly to the authenticated sync grant's tenant.
 
 Runner reply `{type:"reply",commandID,body?}` routes only to the originating
 controller as control `reply {commandID,instanceID,payload}`. Routing metadata
@@ -833,11 +975,14 @@ claiming execution failed. Timeout/transport loss does not prove non-execution.
 Late runner `command_not_found` replies are informational: routing has expired
 or the controller left; do not retry the reply. Live request/reply needs no fake/control session.
 
-Session discovery pages the user's personal creator index across all tenants,
+Session discovery pages the user's creator index filtered strictly to the
+authenticated sync grant's tenant (personal or the grant's active organization),
 newest registration first with stable cursor ties, and merges matching presence
-into `live`. It may show a creator's session IDs after leaving an organization,
-but opening still requires a current grant and session ACL. The index is discovery,
-never authorization. Deletion removes entries and durably retries relay purge:
+from that same tenant into `live`. A former organization member cannot obtain an
+organization grant and therefore cannot enumerate former organization session
+IDs, creation timestamps, or live presence through a personal or other-tenant
+grant. Opening a session still requires a current grant and session ACL.
+Deletion removes entries and durably retries relay purge:
 live sockets, mailbox payloads/statuses, replay state, and presence watches are
 cleared, and a permanent fence prevents old tickets from reopening the relay.
 DELETE/account erasure returns `503 tenant_unavailable` while relay purge is
@@ -925,137 +1070,6 @@ reconnect bursts, large output, imports, catch-up, and archive failure.
 Measure source-commit-to-client-apply and emission-to-client-apply separately.
 Report tail latency, failures, and missed deadlines alongside the main percentile.
 Accept the measured cost envelope before production-scale load.
-
-## Isolated staging configuration
-
-The top level of `wrangler.jsonc` is production and `env.local` is local development.
-Staging uses a separately rendered `.wrangler/wrangler.staging.json`, following the
-config-rendering pattern in `cloud-agent-next/test/e2e/deploy/render-e2e-worker-config.mjs`.
-The renderer copies only service code and runtime settings, never the production bindings.
-Neither rendering nor the dry-run command creates resources or deploys.
-
-### Missing live prerequisites
-
-The 2026-10-28 read-only account inventory authenticated to the Kilo Code Cloudflare
-account, but found **no dedicated session-sync staging Hyperdrive/auth database**
-and **no session-sync staging R2 bucket**. Existing Hyperdrives serve customer
-support, production, its replica, and Snowflake export; none is a substitute.
-In particular, `session-ingest`'s bucket containing `staging` in its name is not an
-isolated test stack: that service binds production authentication data and secrets.
-No production database query is needed or permitted to prepare this configuration.
-
-Before rendering, an operator must obtain and review all of the following:
-
-1. A dedicated nonproduction PostgreSQL database with the repository auth schema,
-   **synthetic accounts only**, and a dedicated least-privilege read-only database
-   user. Confirm the actual origin host, database, user, and data provenance, not
-   just the resource's name. Exchange reads account pepper/block status, active
-   device sessions, and organization membership; seed synthetic rows for the
-   positive and denial cases. Do not clone production data.
-2. A dedicated Hyperdrive in the verified account pointing to that database.
-   Record its real ID and reviewed origin metadata; do not reuse an existing
-   production/replica Hyperdrive or local connection string.
-   Its query cache must be disabled (`wrangler hyperdrive update <id> --caching-disabled`).
-   Review `caching.disabled: true` in the actual Hyperdrive configuration metadata.
-   Set `verification.hyperdriveCachingDisabled` only after recording this evidence.
-3. A dedicated bucket named `session-sync-staging`, in the same verified account.
-   Verify that its public development URL is disabled, it has no public custom
-   domains, and it is not exposed by another Worker or public gateway. Only this
-   service may access its synthetic session blobs.
-4. Independently generated signing secrets, each at least 32 random bytes,
-   recorded in the shared engineering vault and installed as Workers-scoped Secrets
-   Store entries `session-sync-staging-nextauth` and `session-sync-staging-grants`,
-   plus a separate `session-sync-staging-internal` secret shared only with the isolated
-   web account-deletion caller.
-   Record only the store ID and entry names in configuration. Never copy a
-   production auth secret, share the two values, print values, or put them in the
-   resource manifest. The first signs synthetic Kilo credentials; the second
-   signs only this staging deployment's five-minute sync grants.
-5. Confirm that `session-sync-staging` is a dedicated Worker identity, with no
-   existing production deployment or production routes. Its SQLite namespace is
-   created by the eventual separately authorized deployment's `v1` and `v2` migrations;
-   the renderer does not bind another Worker's Durable Objects.
-6. To include the optional UTS feed binding, verify that `uts-feed-staging` in the same
-   Cloudflare account exposes `FeedReader` and reads only the staging issuer and feed data.
-   Record that evidence and set `verification.utsFeedIsolated` to `true`. Omit it or set it to
-   `false` to render staging without the binding. The renderer leaves `USER_BEARER_ACCEPT`
-   unset either way; activation also needs a registered, verified staging resource origin.
-
-Store a nonsecret resource manifest outside tracked source, for example
-`.wrangler/staging-resources.json`. The null IDs and false required assertions below are
-intentionally **rejected**, not deployable placeholders. `utsFeedIsolated` is optional:
-
-```json
-{
-  "accountID": null,
-  "hyperdriveID": null,
-  "bucketName": "session-sync-staging",
-  "secretsStoreID": null,
-  "verification": {
-    "hyperdriveDedicatedNonproduction": false,
-    "databaseSyntheticOnly": false,
-    "hyperdriveCachingDisabled": false,
-    "r2DedicatedAndPrivate": false,
-    "independentSigningSecrets": false,
-    "utsFeedIsolated": false,
-    "evidence": ""
-  }
-}
-```
-
-Replace IDs with real metadata and set assertions to true **only after** reviewing
-the prerequisites above. `evidence` must reference a nonsecret verification record
-containing the reviewed account/resource IDs, Hyperdrive origin host/database/user,
-synthetic-data provenance, bucket access settings, secret entry names and independent
-generation provenance. Do not include connection passwords, token values, peppers,
-secret values, or personal data. Assertions are operator attestations, not automatic
-proof: this offline renderer validates their presence and configuration shape, but
-does not contact Cloudflare, inspect a database, or verify secret contents.
-
-### Commands for the work VM
-
-From `services/session-sync`, use read-only inventory commands when prerequisites
-are available; review only nonsecret metadata:
-
-```sh
-pnpm exec wrangler whoami
-pnpm exec wrangler hyperdrive list
-pnpm exec wrangler r2 bucket list
-```
-
-After installing the package's declared dependencies and completing the manifest:
-
-```sh
-export SESSION_SYNC_STAGING_RESOURCES="$PWD/.wrangler/staging-resources.json"
-pnpm run staging:config
-pnpm run staging:dry-run
-```
-
-`staging:dry-run` renders again and invokes
-`wrangler deploy --config .wrangler/wrangler.staging.json --dry-run --outdir .wrangler/staging-dry-run`
-only if validation succeeds. Missing/invalid IDs or unverified assertions stop the
-command; there is no fallback to local IDs or production configuration. Do not use
-an older rendered file after changing resource verification.
-
-The rendered Worker is `session-sync-staging`, has no custom-domain routes, disables
-version preview URLs, and uses its own workers.dev endpoint. It sets
-`ENVIRONMENT=staging`: synthetic Kilo credentials must carry `env: "staging"`,
-match the isolated database's user pepper, and use an eligible human/device
-credential policy. Production/development credentials must not exchange successfully.
-All secrets use the service's existing Secrets Store `get()` support; absent
-bindings fail auth closed. No auth bypass or production secret binding is added.
-
-The dry run only bundles and validates configuration; it does **not** establish
-live isolation, resolve remote secrets, or exercise authentication/storage.
-After a separately authorized staging deployment, the required live acceptance
-proof must cover synthetic personal and organization exchange, wrong signing
-secret/environment, blocked/revoked accounts and devices, cross-tenant denial,
-private blob upload/read, durable replay and restart recovery, and deletion.
-Neither a live deployment nor provisioning is part of these commands.
-
-References:
-[Secrets Store bindings](https://developers.cloudflare.com/secrets-store/integrations/workers/),
-[Wrangler deploy](https://developers.cloudflare.com/workers/wrangler/commands/deploy/).
 
 ## Performance qualification
 
@@ -1440,24 +1454,39 @@ URL tickets are rejected.
 Production is provisioned and deploys automatically at `https://session-sync.kiloapps.io`.
 The top level of `wrangler.jsonc` holds the production bindings; `pnpm dev` uses `env.local`.
 Production uses the private R2 bucket `session-sync`, the Hyperdrive configuration
-`session-sync-production`, and the Secrets Store entries `NEXTAUTH_SECRET_PROD`,
-`SESSION_SYNC_SECRET_PROD`, and `INTERNAL_API_SECRET_PROD`. Shared secrets live in
-the shared engineering vault.
-`SECRETS_SOURCE` selects where every runtime secret read goes: `secrets-store` (those entries) or
-`sts` (the bundle over the `STS` SecretsBroker binding, granted by
-`services/sts/policy/session-sync.yaml`). An unrecognised value refuses every read, and the `sts`
-source never falls back to the legacy bindings.
+`session-sync-production`, and the STS secret bundle over the `STS` SecretsBroker binding, granted by
+`services/sts/policy/session-sync.yaml`. Shared secrets live in the shared engineering vault.
+Every runtime secret read uses that STS bundle; there is no source selector and no fallback to
+legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
-column grants on only the account, device-session, and membership columns that exchange reads.
+column grants on only the account, device-session, membership, and service-account columns that
+exchange reads. It also reads `public.organization_local_session_sync_policy`, which exposes only
+`organization_id` and the effective `policy`, never `organizations.settings`. Migration 0474
+creates the view and grants `session_sync_reader` SELECT if the role already exists. Migration 0566
+grants the service-account columns the membership lookup reads. Migration 0523 revokes all
+privileges on the view from `PUBLIC` and, where those roles exist, from `anon`, `authenticated`,
+and `service_role`. A migration that drops and recreates the view must re-apply these
+revocations and the conditional `session_sync_reader` SELECT grant, because dropping the view
+discards its privileges and the already-applied 0474 and 0523 do not run again.
+A missing grant must be fixed on the view, not by exposing `organizations.settings`.
+Without it, organization credential exchanges return `503 auth_unavailable`, and direct UTS
+organization writes return `503 organization_session_sync_policy_unavailable`.
+
+The dashboard setting defaults to on in production and the control is unavailable outside the
+production Vercel target. Web promotion and Worker deployment are independent, so a saved opt-out
+is enforced only once the updated Worker is live and previously issued grants have expired (up to
+five minutes). After the first organization opts out, use only Worker versions that still enforce
+`deny` and web versions that preserve the key on settings updates; hiding the control does not make
+an older version a safe rollback.
+
 Set `ENVIRONMENT=production` explicitly; exchange fails closed if it is absent or
 empty and never accepts a credential from a different environment.
 Do not copy production credentials into local examples or test fixtures.
 Configure a deployment-specific secret for sync grants.
-The `HYPERDRIVE` binding must point to a configuration with `caching.disabled: true`,
-in production as well as staging. Account, device-session, and membership reads all
+The `HYPERDRIVE` binding must point to a configuration with `caching.disabled: true`.
+Account, device-session, and membership reads all
 use `getWorkerDb(env.HYPERDRIVE.connectionString)`; the database client does not
-disable Hyperdrive caching itself. The staging renderer requires an explicit
-cache-disabled attestation, not just a resource name. Local PostgreSQL tests cannot
+disable Hyperdrive caching itself. Local PostgreSQL tests cannot
 prove remote cache settings. Cloudflare documents that writes do not invalidate
 cached reads and recommends a cache-disabled binding for authentication and permissions:
 [Hyperdrive query caching](https://developers.cloudflare.com/hyperdrive/concepts/query-caching/).

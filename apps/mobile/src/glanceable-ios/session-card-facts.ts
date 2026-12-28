@@ -6,39 +6,39 @@
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
 import {
-  SESSION_CARD_QUIET_AFTER_MS,
+  SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS,
+  sessionCardStaleAtMs,
   type SessionLiveActivityContentState,
   type SessionLiveActivityRow,
 } from '@kilocode/notifications/schemas';
 
+import { areStructuredValuesEqual } from '@/lib/structural-equality';
+
 import { SESSION_CARD_STALE_AFTER_SECONDS } from './session-card-press';
 import { type SessionLiveActivityProps } from './session-live-activity';
+
+/**
+ * The content fields the card draws: everything in the shared schema except
+ * the local update stamp, which moves on every rebuild even when nothing drawn
+ * changed.
+ */
+const DRAWN_CONTENT_FIELDS = SESSION_LIVE_ACTIVITY_CONTENT_STATE_FIELDS.filter(
+  field => field !== 'updatedAt'
+);
+
+function sameContentField(a: unknown, b: unknown): boolean {
+  return areStructuredValuesEqual(a ?? null, b ?? null);
+}
 
 /** The facts the card draws; a change in anything else is not an update (spec "Updates" rule 2). */
 export function drawsSame(
   a: SessionLiveActivityProps | null,
   b: SessionLiveActivityProps
 ): boolean {
-  return (
-    a !== null &&
-    a.title === b.title &&
-    a.statusKind === b.statusKind &&
-    a.statusSince === b.statusSince &&
-    a.scheduledAt === b.scheduledAt &&
-    a.awaitingPermission === b.awaitingPermission &&
-    a.approvalKey === b.approvalKey &&
-    // The richer facts and the times move on a push; a local rebuild that
-    // changed one of them is still a change the card must show.
-    JSON.stringify(a.currentStep ?? null) === JSON.stringify(b.currentStep ?? null) &&
-    JSON.stringify(a.plan ?? null) === JSON.stringify(b.plan ?? null) &&
-    JSON.stringify(a.changes ?? null) === JSON.stringify(b.changes ?? null) &&
-    JSON.stringify(a.outcome ?? null) === JSON.stringify(b.outcome ?? null) &&
-    JSON.stringify(a.failure ?? null) === JSON.stringify(b.failure ?? null) &&
-    a.permissionCommand === b.permissionCommand &&
-    a.lastActivityAt === b.lastActivityAt &&
-    a.costMicrodollars === b.costMicrodollars &&
-    a.startedAt === b.startedAt
-  );
+  if (a === null) {
+    return false;
+  }
+  return DRAWN_CONTENT_FIELDS.every(field => sameContentField(a[field], b[field]));
 }
 
 /**
@@ -52,15 +52,9 @@ export function sessionCardStaleAfterSeconds(
   content: SessionLiveActivityContentState | SessionLiveActivityProps,
   nowMs: number = Date.now()
 ): number {
-  if (content.statusKind !== 'running') {
-    return SESSION_CARD_STALE_AFTER_SECONDS;
-  }
-  const at = content.lastActivityAt == null ? Number.NaN : Date.parse(content.lastActivityAt);
-  if (!Number.isFinite(at)) {
-    return SESSION_CARD_STALE_AFTER_SECONDS;
-  }
-  const quietRemaining = Math.max(0, Math.floor((at + SESSION_CARD_QUIET_AFTER_MS - nowMs) / 1000));
-  return Math.min(SESSION_CARD_STALE_AFTER_SECONDS, quietRemaining);
+  const defaultStaleAtMs = nowMs + SESSION_CARD_STALE_AFTER_SECONDS * 1000;
+  const staleAtMs = sessionCardStaleAtMs(content, defaultStaleAtMs);
+  return Math.max(0, Math.floor((staleAtMs - nowMs) / 1000));
 }
 
 /**

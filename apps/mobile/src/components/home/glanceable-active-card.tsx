@@ -3,8 +3,10 @@ import { View } from 'react-native';
 
 import {
   countGlanceableSessions,
+  GLANCEABLE_STATUS_KIND_RANK,
   glanceableStatusKind,
   type GlanceableStatusKind,
+  primaryGlanceableStatusKind,
   soonestScheduledAt,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
@@ -12,10 +14,6 @@ import {
   namedSessionTitle,
   useUserSessionTitlesRevision,
 } from '@/components/agents/session-detail-rename-state';
-import {
-  STATUS_FILTER_ORDER,
-  statusFilterLabelKey,
-} from '@/components/agents/live-session-status-filter';
 import { formatScheduledWake } from '@/components/agents/session-list-helpers';
 import { EmptyState } from '@/components/empty-state';
 import { CardControl } from '@/components/home/adaptive-home-card-frame';
@@ -24,6 +22,7 @@ import { Bot } from '@/components/ui/icons';
 import { SessionStatusIcon } from '@/components/ui/session-status-icon';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import { glanceableStatusLabelKey } from '@/lib/glanceable/presentation';
 import { pickNewestSession } from '@/lib/glanceable/newest-session';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
 import { useNowTicker } from '@/lib/hooks/use-now-ticker';
@@ -65,7 +64,7 @@ export function GlanceableActiveCard({
   // cold start; subscribing re-renders the block once it lands.
   useUserSessionTitlesRevision();
   const counts = countGlanceableSessions(sessions);
-  const primaryKind = STATUS_FILTER_ORDER.find(line => counts[line.kind] > 0)?.kind ?? null;
+  const primaryKind = primaryGlanceableStatusKind(counts);
   const scheduledAt = soonestScheduledAt(sessions);
   const scheduledWake = scheduledAt === null ? null : formatScheduledWake(scheduledAt);
   // The widgets name the same session (`pickNewestSession`), and any live
@@ -79,7 +78,7 @@ export function GlanceableActiveCard({
       ? null
       : (namedSessionTitle(newestSession.title, newestSession.id) ??
         t('agents.sessionRow.untitled'));
-  const stateLabel = newestKind === null ? null : t(statusFilterLabelKey(newestKind));
+  const stateLabel = newestKind === null ? null : t(glanceableStatusLabelKey(newestKind));
   const newestAt = newest?.at ?? null;
   const newestAge = newestAt === null ? null : timeAgo(parseTimestamp(newestAt), undefined, now);
   const newestLabel = [newestTitle, stateLabel, newestAge].filter(Boolean).join(', ');
@@ -100,28 +99,28 @@ export function GlanceableActiveCard({
       {empty ? null : (
         <>
           <View className={COUNTS_CLASS}>
-            {STATUS_FILTER_ORDER.map(line => {
-              const isPrimary = line.kind === primaryKind;
+            {GLANCEABLE_STATUS_KIND_RANK.map(kind => {
+              const isPrimary = kind === primaryKind;
               // Counts read as one column, so the rows keep the dense row
               // rhythm; hitSlop lifts each touch target past 44 dp. Rows
               // render through CardControl so the reserved layer stays inert.
               return (
                 <CardControl
-                  key={line.kind}
+                  key={kind}
                   onPress={
                     onPressStatus === undefined
                       ? undefined
                       : () => {
-                          onPressStatus(line.kind);
+                          onPressStatus(kind);
                         }
                   }
                   accessibilityRole={onPressStatus === undefined ? undefined : 'button'}
-                  testID={`home-status-${line.kind}`}
+                  testID={`home-status-${kind}`}
                   hitSlop={onPressStatus === undefined ? undefined : DENSE_ROW_HIT_SLOP}
                   className={COUNT_ROW_CLASS}
                 >
-                  <SessionStatusIcon kind={line.kind} />
-                  <Text className="text-sm font-semibold text-foreground">{counts[line.kind]}</Text>
+                  <SessionStatusIcon kind={kind} />
+                  <Text className="text-sm font-semibold text-foreground">{counts[kind]}</Text>
                   <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-2 gap-y-1">
                     <Text
                       className={cn(
@@ -129,9 +128,9 @@ export function GlanceableActiveCard({
                         isPrimary ? 'text-foreground' : 'text-muted-foreground'
                       )}
                     >
-                      {t(line.labelKey)}
+                      {t(glanceableStatusLabelKey(kind))}
                     </Text>
-                    {line.kind === 'scheduled' && scheduledWake !== null ? (
+                    {kind === 'scheduled' && scheduledWake !== null ? (
                       <Text className="max-w-full text-xs text-muted-foreground">
                         {scheduledWake}
                       </Text>
@@ -199,8 +198,8 @@ export function GlanceableActiveCardSkeleton() {
       importantForAccessibility="no-hide-descendants"
     >
       <View className={COUNTS_CLASS}>
-        {STATUS_FILTER_ORDER.map(line => (
-          <View key={line.kind} className={COUNT_ROW_CLASS}>
+        {GLANCEABLE_STATUS_KIND_RANK.map(kind => (
+          <View key={kind} className={COUNT_ROW_CLASS}>
             <Skeleton className="size-3 rounded-full bg-muted-soft" />
             <Skeleton className="h-3 w-6 rounded bg-muted-soft" />
             <Skeleton className="h-3 w-24 rounded bg-muted-soft" />

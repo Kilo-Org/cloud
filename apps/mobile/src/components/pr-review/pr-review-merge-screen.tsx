@@ -11,21 +11,21 @@ import { QueryError } from '@/components/query-error';
 import { PrMergeSheet } from '@/components/pr-review/merge/pr-merge-sheet';
 import { providerPrMergeTitles } from '@/components/pr-review/merge/pr-merge-titles';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { type PrMergeMethod } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import {
+  isAllowedMergeMethod,
+  type PrMergeMethod,
+} from '@/lib/pr-review/merge/merge-blocked-reasons';
 import { parseParam } from '@/lib/route-params';
 import {
   buildPrMergeStateQueryOptions,
-  buildPrOverviewQueryOptions,
   providerCapabilitiesIdentity,
   selectProviderCapabilitiesData,
 } from '@/lib/pr-review/provider-pr-queries';
+import { isProviderScopeReady } from '@/lib/pr-review/provider-pr-ref';
 import {
-  isProviderScopeReady,
-  parseProviderPrRoute,
-  providerPrRefLabel,
-  providerPrTriple,
-  useProviderPrScope,
-} from '@/lib/pr-review/provider-pr-ref';
+  useProviderPrSheetOverview,
+  useProviderPrSheetRoute,
+} from '@/lib/pr-review/provider-pr-sheet-route';
 import { useTRPC } from '@/lib/trpc';
 
 type Params = {
@@ -39,8 +39,6 @@ type Params = {
   identity?: string[] | string;
   instance?: string;
 };
-
-const MERGE_METHODS = new Set<PrMergeMethod>(['merge', 'squash', 'rebase']);
 
 /**
  * Merge formSheet route. Reads the PR + mode/method from params, fetches the
@@ -59,55 +57,22 @@ export function PrReviewMergeScreen() {
   // The provider route carries the identity segments; the GitHub route the
   // plain triple. Exactly one parses — the provider layout redirects a
   // hand-built `/pr-review/github/...` link to the GitHub route.
-  const providerRef = useMemo(
-    () =>
-      parseProviderPrRoute({
-        platform: params.platform,
-        identity: params.identity,
-        instance: params.instance,
-      }),
-    [params.platform, params.identity, params.instance]
-  );
-  const providerTriple = providerRef ? providerPrTriple(providerRef) : null;
-  const owner = providerTriple ? providerTriple.owner : (parseParam(params.owner) ?? '');
-  const repo = providerTriple ? providerTriple.repo : (parseParam(params.repo) ?? '');
-  const rawNumber = providerTriple
-    ? String(providerTriple.number)
-    : (parseParam(params.number) ?? '');
-  const number = Number.parseInt(rawNumber, 10);
+  const route = useProviderPrSheetRoute(params);
+  const { providerRef, owner, repo, number, eyebrow } = route;
+  const { scope, overviewQuery: pr } = useProviderPrSheetOverview(route);
 
   const mode = params.mode === 'enable-auto-merge' ? 'enable-auto-merge' : 'merge';
-  const method: PrMergeMethod = MERGE_METHODS.has(params.method as PrMergeMethod)
-    ? (params.method as PrMergeMethod)
-    : 'merge';
+  const requestedMethod = parseParam(params.method) ?? '';
+  const method: PrMergeMethod = isAllowedMergeMethod(requestedMethod) ? requestedMethod : 'merge';
   const sheetTitle =
     mode === 'enable-auto-merge'
       ? t('prReview.merge.enableAutoMerge')
       : providerPrMergeTitles(t, providerRef ? providerRef.platform : 'github').title;
-  const paramsValid = Boolean(owner) && Boolean(repo) && Number.isInteger(number) && number > 0;
-  // A route that names no request has no reference to show: an empty
-  // `owner/repo#number` would paint as "/#" under the title.
-  const githubEyebrow = paramsValid ? `${owner}/${repo}#${rawNumber}` : undefined;
-  const eyebrow = providerRef ? providerPrRefLabel(providerRef) : githubEyebrow;
   const dismiss = () => {
     router.back();
   };
 
-  // The scope the reads run under: the layout publishes the provider scope in
-  // context; the GitHub route falls back to the parsed triple, so the GitHub
-  // query key is byte-identical to the pre-s6 one.
-  const scope = useProviderPrScope(
-    owner && repo && Number.isInteger(number) && number > 0
-      ? { owner, repo, number }
-      : { owner: '', repo: '', number: 0 }
-  );
-
   const trpc = useTRPC();
-  const overviewOptions = useMemo(() => buildPrOverviewQueryOptions(trpc, scope), [trpc, scope]);
-  const pr = useQuery({
-    ...overviewOptions,
-    enabled: paramsValid && isProviderScopeReady(scope),
-  });
 
   // The auto-merge capability, provider auto-merge arms only: a
   // `supported: false` answer (Bitbucket) renders the capability banner.
@@ -180,9 +145,6 @@ export function PrReviewMergeScreen() {
             void mergeStateQuery.refetch();
           },
           isRetrying: mergeStateQuery.isFetching,
-        }}
-        onRefetch={async () => {
-          await pr.refetch();
         }}
         onDismiss={dismiss}
       />

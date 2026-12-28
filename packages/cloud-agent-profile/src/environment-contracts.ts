@@ -1,7 +1,14 @@
+import {
+  isReservedEnvironmentKey,
+  MAX_ENVIRONMENT_KEY_LENGTH,
+  MAX_PROFILE_VARS,
+} from '@kilocode/app-shared/agent-profile';
+export { isReservedEnvironmentKey };
+
 import { SETUP_SCRIPT_LIMITS } from './setup-script';
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
-import type { EncryptedEnvelope } from '@kilocode/encryption';
+import type { AadBoundEnvelope } from '@kilocode/encryption';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import type {
   NetworkSecretInput,
@@ -48,57 +55,20 @@ export type EnvironmentRepositoryEntry = z.infer<typeof environmentRepositoryEnt
  */
 export const ENVIRONMENT_LIMITS = {
   MAX_NAME_LENGTH: 100,
-  MAX_KEY_LENGTH: 128,
+  MAX_KEY_LENGTH: MAX_ENVIRONMENT_KEY_LENGTH,
   MAX_PLAINTEXT_VALUE_LENGTH: 256,
   MAX_SECRET_VALUE_LENGTH: 8192,
-  MAX_VARS: 50,
+  MAX_VARS: MAX_PROFILE_VARS,
   MAX_COMMANDS: 1,
   MAX_COMMAND_LENGTH: SETUP_SCRIPT_LIMITS.MAX_LENGTH,
+  MAX_REPOSITORIES: 100,
 } as const;
 
 export const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export const encryptedEnvelopeSchema = z.object({
-  encryptedData: z.string(),
-  encryptedDEK: z.string(),
-  algorithm: z.literal('rsa-aes-256-gcm'),
-  version: z.literal(1),
-});
-
-/**
- * Keys the sandbox runtime owns. Mirrors `RESERVED_ENV_VARS` and
- * `CONTROL_RUNTIME_RESERVED_ENV_VARS` in
- * `services/cloud-agent-next/src/shared/runtime-environment.ts`, plus the
- * runtime-owned prefixes there. The profile package must not import from the
- * service, so the list is mirrored here; `environment-contracts.test.ts`
- * guards the documented contents.
- */
-const RESERVED_ENV_VAR_NAMES: ReadonlySet<string> = new Set([
-  'HOME',
-  'SESSION_ID',
-  'SESSION_HOME',
-  'pnpm_config_store_dir',
-  'SANDBOX_CONTROL_CREDENTIAL',
-  'SANDBOX_CONTROL_URL',
-  'PROVIDER_INSTANCE_ID',
-  'CONTROL_LOG_UPLOAD_URL',
-  'CONTROL_LOG_UPLOAD_GRANT',
-  'CONTROL_WRAPPER_INSTANCE_ID',
-  'CLOUD_AGENT_SENTRY_DSN',
-  'CLOUD_AGENT_SENTRY_ENVIRONMENT',
-  'SANDBOX_TRANSFER_URL',
-  'SANDBOX_TRANSFER_GRANT',
-  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
-]);
-
-const RESERVED_ENV_VAR_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
-
-export function isReservedEnvironmentKey(key: string): boolean {
-  return (
-    RESERVED_ENV_VAR_NAMES.has(key) ||
-    RESERVED_ENV_VAR_PREFIXES.some(prefix => key.startsWith(prefix))
-  );
-}
+// The reserved environment-key predicate is owned by
+// `@kilocode/app-shared/agent-profile` and re-exported above; this package
+// consumes the same canonical declaration as the web, mobile, and Worker code.
 
 export type EnvironmentRepositoryIdentity =
   | { platform: 'github'; repoFullName: string }
@@ -135,6 +105,8 @@ export type EnvironmentIdentityColumns = {
 };
 
 type EnvironmentCreateInputBase = {
+  /** A caller that must make a retry recoverable preallocates the stored id. */
+  id?: string;
   owner: EnvironmentOwner;
   createdByUserId: string;
   name: string;
@@ -200,7 +172,8 @@ export type EnvironmentUpdateInput = {
 /** The primitives a repository environment contributes to a session. */
 export type EnvironmentSessionLayer = {
   envVars?: Record<string, string>;
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  /** Legacy RSA envelopes, or KMS envelopes bound to their row AAD. */
+  encryptedSecrets?: Record<string, AadBoundEnvelope>;
   networkSecrets?: NetworkSecrets;
   setupCommands?: string[];
   /**
@@ -244,21 +217,24 @@ export type EnvironmentForSession = {
 };
 
 type EnvironmentBuildInputBase = {
+  /**
+   * The environment's saved network policy. Build admission reads it so the
+   * build target skips the same saved defaults as a session of this environment.
+   * Present on current readers; old persisted build inputs omit the network policy.
+   */
+  egressMode?: EgressMode | null;
+  egressAllowlist?: string[] | null;
   reference: EnvironmentReference;
   commands: string[];
   plainVars: Record<string, string>;
-  encryptedSecrets: Record<string, EncryptedEnvelope>;
+  /** Legacy RSA envelopes, or KMS envelopes bound to their row AAD. */
+  encryptedSecrets: Record<string, AadBoundEnvelope>;
   networkSecrets?: NetworkSecrets;
   /**
    * The environment's saved allocation key, unvalidated. Build admission
    * resolves it with the repository and context settings to pin one target.
    */
   sandboxAllocation: string | null;
-  /**
-   * The environment's saved network policy. Build admission reads it so the
-   * build target skips the same saved defaults as a session of this environment.
-   */
-  egressMode: EgressMode | null;
 };
 
 /**

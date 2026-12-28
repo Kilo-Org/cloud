@@ -1,35 +1,15 @@
-import {
-  type Part,
-  type ReasoningPart,
-  type TextPart,
-  type ToolPart,
-} from '@kilocode/cloud-agent-sdk';
+import { isSnapshotProgressPart, type Part, type ToolPart } from '@kilocode/cloud-agent-sdk';
 
 import { i18n } from '@/i18n';
 
-import { humanTextParts } from './part-types';
+import { humanTextParts, isReasoningPart, isTextPart, isToolPart } from './part-types';
+import { toolPartInput } from './tool-part-input';
 
 type CopyableMessage = {
   parts: readonly Part[];
 };
 
-function isTextPart(part: Part): part is TextPart {
-  return part.type === 'text';
-}
-
-function isReasoningPart(part: Part): part is ReasoningPart {
-  return part.type === 'reasoning';
-}
-
-function isToolPart(part: Part): part is ToolPart {
-  return part.type === 'tool';
-}
-
-function isSnapshotProgressText(part: TextPart): boolean {
-  return part.synthetic === true && part.text.includes('Initializing snapshot');
-}
-
-function formatToolInput(input: Record<string, unknown>): string {
+function formatToolInput(input: Readonly<Record<string, unknown>>): string {
   const keys = Object.keys(input);
   if (keys.length === 0) {
     return '';
@@ -43,7 +23,7 @@ function formatToolInput(input: Record<string, unknown>): string {
 
 function collectToolPartText(part: ToolPart): string {
   const payload: string[] = [];
-  const inputText = formatToolInput(part.state.input);
+  const inputText = formatToolInput(toolPartInput(part));
   if (inputText) {
     payload.push(inputText);
   }
@@ -81,7 +61,7 @@ export function collectCopyableText(message: CopyableMessage): string {
   return message.parts
     .map(part => {
       if (isTextPart(part)) {
-        return isSnapshotProgressText(part) ? '' : part.text;
+        return isSnapshotProgressPart(part) ? '' : part.text;
       }
       if (isReasoningPart(part)) {
         return part.text;
@@ -107,14 +87,14 @@ export function collectCopyableText(message: CopyableMessage): string {
 export function hasCopyableText(message: CopyableMessage): boolean {
   return message.parts.some(part => {
     if (isTextPart(part)) {
-      return !isSnapshotProgressText(part) && part.text.length > 0;
+      return !isSnapshotProgressPart(part) && part.text.length > 0;
     }
     if (isReasoningPart(part)) {
       return part.text.length > 0;
     }
     if (isToolPart(part)) {
       return (
-        Object.keys(part.state.input).length > 0 ||
+        Object.keys(toolPartInput(part)).length > 0 ||
         (part.state.status === 'completed' && Boolean(part.state.output)) ||
         (part.state.status === 'error' && Boolean(part.state.error))
       );

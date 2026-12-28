@@ -39,6 +39,7 @@ const controls = vi.hoisted(() => ({
   renameSession: vi.fn(),
   leftInset: 0,
   rightInset: 0,
+  cellRenders: 0,
 }));
 // Mutable so a case can put the tree on Android: the platform decides whether
 // the floating pull-to-refresh indicator is safe (device defect uxs1) or the
@@ -51,6 +52,7 @@ vi.mock('@shopify/flash-list', async () => {
   // Virtualized cells reuse their renderer until its identity changes. This
   // catches a stale live-set closure even when the list itself re-renders.
   const Cell = React.memo(function SessionCell({ item, index, renderItem }: CellProps) {
+    controls.cellRenders += 1;
     return renderItem({ item, index, target: 'Cell' });
   });
   return {
@@ -260,6 +262,7 @@ describe('AgentSessionListContent liveness', () => {
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     controls.scrollResets = 0;
+    controls.cellRenders = 0;
     platform.OS = 'ios';
     vi.clearAllMocks();
   });
@@ -332,6 +335,39 @@ describe('AgentSessionListContent liveness', () => {
       ]);
     }
   );
+
+  it('keeps cell renders stable when active ids are re-delivered unchanged', () => {
+    const first = session('first');
+    const props = contentProps({
+      sections: [{ title: 'Today', timeZone: 'UTC', data: [first] }],
+      activeSessionIds: new Set(['first']),
+    });
+    const renderer = mount(props);
+    expect(rows(renderer)).toEqual([{ id: 'first', live: true, metaWhileLive: true }]);
+    const renders = controls.cellRenders;
+
+    act(() => {
+      renderer.update(
+        createElement(AgentSessionListContent, {
+          ...props,
+          activeSessionIds: new Set(['first']),
+        })
+      );
+    });
+    expect(controls.cellRenders).toBe(renders);
+    expect(rows(renderer)).toEqual([{ id: 'first', live: true, metaWhileLive: true }]);
+
+    act(() => {
+      renderer.update(
+        createElement(AgentSessionListContent, {
+          ...props,
+          activeSessionIds: new Set(['other']),
+        })
+      );
+    });
+    expect(controls.cellRenders).toBeGreaterThan(renders);
+    expect(rows(renderer)).toEqual([{ id: 'first', live: false, metaWhileLive: true }]);
+  });
 
   it('parks pagination after a programmatic page-one reset and replays the end-reach on the user drag', () => {
     const onEndReached = vi.fn<() => void>();
@@ -666,6 +702,48 @@ describe('AgentSessionListContent liveness', () => {
         );
       });
       expect(rows(renderer).map(item => item.id)).toEqual(['cached']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a retrying full-screen error held through a pull and its failure', async () => {
+    const pullResult = Promise.withResolvers<undefined>();
+    vi.useFakeTimers();
+    try {
+      const props = contentProps({
+        isError: false,
+        isRetrying: true,
+        hasFreshHistory: false,
+        sections: [{ title: 'Today', timeZone: 'UTC', data: [session('cached')] }],
+        refetch: () => pullResult.promise,
+      });
+      const renderer = mount(props);
+      expect(hosts(renderer, 'FlashList')).toHaveLength(0);
+      const refreshControl = hosts(renderer, 'CenteredState')[0]?.props.refreshControl as
+        | { props: { onRefresh: () => void } }
+        | undefined;
+      expect(refreshControl).toBeDefined();
+      act(() => {
+        refreshControl?.props.onRefresh();
+        renderer.update(createElement(AgentSessionListContent, { ...props, isRetrying: false }));
+      });
+      expect(hosts(renderer, 'StoredSessionRow')).toHaveLength(0);
+      expect(hosts(renderer, 'CenteredState')).toHaveLength(1);
+      expect(busy(hosts(renderer, 'Button')[0])).toBe(true);
+
+      await act(async () => {
+        pullResult.reject(new Error('Local refresh failure'));
+        await Promise.resolve();
+      });
+      act(() => {
+        vi.advanceTimersByTime(PULL_FEEDBACK_MIN_BEAT_MS);
+      });
+      expect(hosts(renderer, 'StoredSessionRow')).toHaveLength(0);
+      expect(hosts(renderer, 'CenteredState')).toHaveLength(1);
+      expect(hosts(renderer, 'AccessibleStatus').map(node => node.props.message)).toContain(
+        i18n.t('common.couldNotLoadSessions')
+      );
     } finally {
       vi.useRealTimers();
     }

@@ -197,6 +197,40 @@ describe('useRestoredAccountId', () => {
     expect(probe.latest()).toBe('user-b');
   });
 
+  it('never answers with the previous account in the render that moves the auth epoch', async () => {
+    getItemAsync.mockResolvedValueOnce('user-a');
+    const answers: (string | null)[] = [];
+    const probe = (fence: number) =>
+      createElement(Probe, {
+        fence,
+        restoredFromStorage: true,
+        onValue: value => {
+          answers.push(value);
+        },
+      });
+    const ref: { renderer: TestRenderer.ReactTestRenderer | undefined } = { renderer: undefined };
+    act(() => {
+      ref.renderer = TestRenderer.create(probe(1));
+    });
+    onTestFinished(() => {
+      act(() => {
+        ref.renderer?.unmount();
+      });
+    });
+    await settle();
+    expect(answers.at(-1)).toBe('user-a');
+
+    answers.length = 0;
+    getItemAsync.mockResolvedValue('user-b');
+    act(() => {
+      ref.renderer?.update(probe(2));
+    });
+    await settle();
+
+    expect(answers).not.toContain('user-a');
+    expect(answers.at(-1)).toBe('user-b');
+  });
+
   it('ignores a hint read that settles after the auth epoch moves', async () => {
     const first = deferred<string | null>();
     const second = deferred<string | null>();

@@ -1,3 +1,5 @@
+import { REVIEW_SIDES } from '@kilocode/app-shared/pr-review';
+
 import {
   buildChecksResult,
   buildFilesPage,
@@ -5,7 +7,17 @@ import {
   buildReviewThreadsResult,
   sliceFileLines,
 } from './mappers';
-import { FILE_LINES_MAX, FILES_MAX_PAGES } from './dtos';
+import {
+  FILE_LINES_MAX,
+  FILES_MAX_PAGES,
+  GITHUB_PR_REVIEW_OVERVIEW_STATES,
+  GITHUB_PR_REVIEW_REVIEWER_STATES,
+  GITHUB_PR_REVIEW_REVIEW_DECISIONS,
+  GitHubPrReviewOverviewStateSchema,
+  GitHubPrReviewReviewDecisionSchema,
+  GitHubPrReviewReviewThreadSchema,
+  GitHubPrReviewReviewerStateSchema,
+} from './dtos';
 
 describe('buildOverviewDto', () => {
   const basePr = {
@@ -190,6 +202,66 @@ describe('buildOverviewDto', () => {
     ]);
   });
 
+  it('maps every exported reviewer state and rejects unrecognized values in both schema and mapper', () => {
+    const dto = buildOverviewDto({
+      pr: basePr,
+      repo: {},
+      graphQl: {
+        repository: {
+          pullRequest: {
+            reviewDecision: null,
+            latestReviews: {
+              nodes: GITHUB_PR_REVIEW_REVIEWER_STATES.map((state, index) => ({
+                state,
+                author: { login: `reviewer-${index}`, avatarUrl: null },
+              })),
+            },
+          },
+        },
+        viewer: null,
+      },
+      viewer: null,
+    });
+    expect(dto.reviewers.map(reviewer => reviewer.state)).toEqual([
+      ...GITHUB_PR_REVIEW_REVIEWER_STATES,
+    ]);
+    for (const state of GITHUB_PR_REVIEW_REVIEWER_STATES) {
+      expect(GitHubPrReviewReviewerStateSchema.safeParse(state).success).toBe(true);
+    }
+    expect(GitHubPrReviewReviewerStateSchema.safeParse('UNRECOGNIZED').success).toBe(false);
+    for (const state of GITHUB_PR_REVIEW_OVERVIEW_STATES) {
+      expect(GitHubPrReviewOverviewStateSchema.safeParse(state).success).toBe(true);
+    }
+  });
+
+  it('normalizes every exported review decision and returns null for unrecognized or empty input', () => {
+    for (const reviewDecision of GITHUB_PR_REVIEW_REVIEW_DECISIONS) {
+      expect(GitHubPrReviewReviewDecisionSchema.safeParse(reviewDecision).success).toBe(true);
+      const dto = buildOverviewDto({
+        pr: basePr,
+        repo: {},
+        graphQl: {
+          repository: { pullRequest: { reviewDecision } },
+          viewer: null,
+        },
+        viewer: null,
+      });
+      expect(dto.reviewDecision).toBe(reviewDecision);
+    }
+    for (const reviewDecision of ['UNRECOGNIZED', '', null]) {
+      const dto = buildOverviewDto({
+        pr: basePr,
+        repo: {},
+        graphQl: {
+          repository: { pullRequest: { reviewDecision } },
+          viewer: null,
+        },
+        viewer: null,
+      });
+      expect(dto.reviewDecision).toBeNull();
+    }
+  });
+
   it('maps the issues the PR closes', () => {
     const dto = buildOverviewDto({
       pr: basePr,
@@ -282,6 +354,32 @@ describe('buildChecksResult', () => {
     expect(result.rollup.skipped).toBe(0);
     // build(in_progress) + lint(completed/null) + deploy(pending) = 3
     expect(result.rollup.pending).toBe(3);
+    expect(
+      result.rollup.success + result.rollup.failure + result.rollup.pending + result.rollup.skipped
+    ).toBe(result.rollup.total);
+  });
+
+  it('buckets every completed conclusion once, including cancelled as failure', () => {
+    const result = buildChecksResult({
+      checkRuns: [
+        { name: 'passed', status: 'completed', conclusion: 'success' },
+        { name: 'cancelled', status: 'completed', conclusion: 'cancelled' },
+        { name: 'stale', status: 'completed', conclusion: 'stale' },
+        { name: 'skipped', status: 'completed', conclusion: 'skipped' },
+        { name: 'neutral', status: 'completed', conclusion: 'neutral' },
+        { name: 'unmapped', status: 'completed', conclusion: 'something-else' },
+        { name: 'no-conclusion', status: 'completed', conclusion: null },
+        { name: 'running', status: 'in_progress', conclusion: null },
+      ],
+      commitStatuses: [],
+    });
+    expect(result.rollup).toEqual({
+      total: 8,
+      success: 1,
+      failure: 2,
+      pending: 3,
+      skipped: 2,
+    });
     expect(
       result.rollup.success + result.rollup.failure + result.rollup.pending + result.rollup.skipped
     ).toBe(result.rollup.total);
@@ -476,6 +574,37 @@ describe('sliceFileLines', () => {
   });
 });
 
+describe('GitHubPrReviewReviewThreadSchema diffSide contract', () => {
+  const baseThread = {
+    threadId: 'thread-1',
+    isResolved: false,
+    isOutdated: false,
+    subjectType: 'LINE',
+    path: 'src/file.ts',
+    line: 1,
+    startLine: null,
+    originalLine: null,
+    originalStartLine: null,
+    diffHunk: null,
+    comments: [],
+  };
+
+  it.each(REVIEW_SIDES)('accepts canonical diff side %s', side => {
+    expect(
+      GitHubPrReviewReviewThreadSchema.safeParse({ ...baseThread, diffSide: side }).success
+    ).toBe(true);
+  });
+
+  it('rejects non-canonical diff side values', () => {
+    expect(
+      GitHubPrReviewReviewThreadSchema.safeParse({ ...baseThread, diffSide: 'right' }).success
+    ).toBe(false);
+    expect(
+      GitHubPrReviewReviewThreadSchema.safeParse({ ...baseThread, diffSide: null }).success
+    ).toBe(true);
+  });
+});
+
 describe('buildReviewThreadsResult', () => {
   it('maps a thread with file-level subject and null line', () => {
     const result = buildReviewThreadsResult({
@@ -507,6 +636,7 @@ describe('buildReviewThreadsResult', () => {
     expect(result.threads[0]?.subjectType).toBe('FILE');
     expect(result.threads[0]?.line).toBeNull();
     expect(result.threads[0]?.path).toBe('src/file.ts');
+    expect(result.threads[0]?.diffSide).toBe('RIGHT');
     expect(result.threads[0]?.comments[0]?.reactions[0]?.count).toBe(2);
     expect(result.conversation).toEqual([]);
     expect(result.nextCursor).toBeNull();
@@ -686,7 +816,7 @@ describe('buildReviewThreadsResult', () => {
     ]);
   });
 
-  it('carries conversationTruncated onto the result only when true', () => {
+  it('carries conversationTruncated onto truncated only when true', () => {
     const args = {
       page: 1,
       hasNextPage: false,
@@ -697,11 +827,49 @@ describe('buildReviewThreadsResult', () => {
 
     const truncated = buildReviewThreadsResult({ ...args, conversationTruncated: true });
     expect(truncated.truncated).toBe(true);
+    expect(truncated).not.toHaveProperty('threadCommentsTruncated');
 
     // A complete listing keeps the shape it has always had: no key at all.
     expect(Object.hasOwn(buildReviewThreadsResult(args), 'truncated')).toBe(false);
     expect(buildReviewThreadsResult({ ...args, conversationTruncated: false })).not.toHaveProperty(
       'truncated'
     );
+  });
+
+  it('carries threadCommentsTruncated separately from the conversation truncated flag', () => {
+    const args = {
+      page: 1,
+      hasNextPage: false,
+      endCursor: null,
+      threads: [],
+      conversation: [],
+    };
+
+    const truncated = buildReviewThreadsResult({ ...args, threadCommentsTruncated: true });
+    expect(truncated.threadCommentsTruncated).toBe(true);
+    // A cut review thread must not report the conversation as truncated.
+    expect(truncated).not.toHaveProperty('truncated');
+
+    const complete = buildReviewThreadsResult({ ...args, threadCommentsTruncated: false });
+    expect(complete).not.toHaveProperty('threadCommentsTruncated');
+    expect(complete).not.toHaveProperty('truncated');
+  });
+
+  it('carries threadsTruncated separately from comment and conversation truncation', () => {
+    const args = {
+      page: 1,
+      hasNextPage: false,
+      endCursor: null,
+      threads: [],
+      conversation: [],
+    };
+
+    const truncated = buildReviewThreadsResult({ ...args, threadsTruncated: true });
+    expect(truncated.threadsTruncated).toBe(true);
+    expect(truncated).not.toHaveProperty('threadCommentsTruncated');
+    expect(truncated).not.toHaveProperty('truncated');
+
+    const complete = buildReviewThreadsResult({ ...args, threadsTruncated: false });
+    expect(complete).not.toHaveProperty('threadsTruncated');
   });
 });

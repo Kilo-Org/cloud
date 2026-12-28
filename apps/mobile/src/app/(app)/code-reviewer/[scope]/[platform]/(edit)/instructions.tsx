@@ -23,7 +23,10 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
 import { type ReviewerPlatform } from '@/lib/code-reviewer-config';
-import { instructionsFieldOverflows } from '@/lib/code-reviewer-instructions-field';
+import {
+  INSTRUCTIONS_FIELD_CLASS,
+  instructionsFieldOverflows,
+} from '@/lib/code-reviewer-instructions-field';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useReviewConfig, useSaveReviewConfig } from '@/lib/hooks/use-code-reviewer';
 import { queryBodyFailure, useQueryBodyState } from '@/lib/hooks/use-query-body-state';
@@ -172,7 +175,7 @@ function InstructionsEditor({
             contentHeightRef.current = event.nativeEvent.contentSize.height;
             alignFirstLineIfOverflowing();
           }}
-          className="min-h-32 max-h-56 p-3 text-sm text-foreground"
+          className={INSTRUCTIONS_FIELD_CLASS}
           accessibilityLabel={t('codeReviewer.instructions.title')}
           multiline
           textAlignVertical="top"
@@ -213,7 +216,13 @@ export default function InstructionsRoute() {
   if (!params) {
     return <InvalidRouteState backTo={'/(app)/code-reviewer' as Href} />;
   }
-  return <InstructionsScreen scope={params.scope} platform={params.platform} />;
+  return (
+    <InstructionsScreen
+      key={`${params.scope}:${params.platform}`}
+      scope={params.scope}
+      platform={params.platform}
+    />
+  );
 }
 
 function InstructionsScreen({

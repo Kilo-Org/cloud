@@ -1,7 +1,5 @@
+import { AGENT_SYS } from '../decider-system-prompts';
 import type { DeciderCase } from '../decider-cases';
-
-const AGENT_SYS =
-  'You are a precise coding agent with file and terminal tools available. Complete the task exactly as specified, then answer with only what is asked, no explanations.';
 
 export const AGENTIC_EXECUTION_V2_CASES: readonly DeciderCase[] = [
   {

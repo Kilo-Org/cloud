@@ -214,7 +214,8 @@
         "links": "Ħoloq",
         "images": "Immaġnijiet"
       }
-    }
+    },
+    "deleteTitle": "Ħassar {{label}}?"
   },
   "language": {
     "restarting": "L-app qed terġa' tibda biex tapplika l-lingwa",
@@ -229,15 +230,8 @@
   },
   "login": {
     "welcome": "Merħba",
-    "retrySignIn": "Erġa' idħol",
+    "subtitle": "Idħol biex tkompli għal Kilo.",
     "logo": "Logo ta' Kilo",
-    "continuingSignIn": "Il-proċess tad-dħul tiegħek qed ikompli.",
-    "signInCode": "Il-kodiċi tad-dħul tiegħek:",
-    "signInCodeAccessibility": "Kodiċi tad-dħul: {{code}}",
-    "openSignInPageInBrowser": "Iftaħ il-paġna tad-dħul fil-browser",
-    "copySignInLink": "Ikkopja l-link tad-dħul",
-    "cancelSignIn": "Ikkanċella d-dħul",
-    "startingSignIn": "Qed jibda d-dħul…",
     "organizationUsesSso": "L-organizzazzjoni tiegħek tuża awtentikazzjoni unika.",
     "continueWithSso": "Kompli bis-SSO",
     "useDifferentEmail": "Uża indirizz tal-email ieħor",
@@ -251,11 +245,6 @@
     "codeArrivalHint": "Jekk dan l-indirizz ikun eliġibbli, il-kodiċi jasal fi żmien minuta.",
     "verifyCode": "Ivverifika l-kodiċi",
     "resendCode": "Erġa' ibgħat il-kodiċi",
-    "termsPrefix": "Billi tkompli, taċċetta d-dokumenti tagħna: ",
-    "termsInSentence": "Termini tas-servizz",
-    "terms": "Termini",
-    "termsConnector": " u ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Aktar għażliet ta' dħul",
     "passkeyCancelled": "Il-login b'ċavetta tal-aċċess ġie kkanċellat. Erġa' pprova.",
     "passkeyNotFound": "L-ebda ċavetta tal-aċċess mhi salvata għal dan l-apparat. Idħol minflok b'Apple, Google jew bl-email tiegħek.",
@@ -266,10 +255,10 @@
     "signInCodeExpired": "Il-kodiċi tad-dħul tiegħek skada. Jekk jogħġbok erġa' pprova.",
     "accessDenied": "L-aċċess ġie miċħud.",
     "codeSent": "Kodiċi mibgħut",
-    "accountCreated": "Kont maħluq. Merħba f'Kilo.",
     "pleaseEnterEmail": "Jekk jogħġbok daħħal l-indirizz tal-email tiegħek.",
     "signInCodeField": "Kodiċi tad-dħul",
-    "or": "jew"
+    "or": "jew",
+    "termsLeadIn": "Billi tkompli, taċċetta dan li ġej:"
   },
   "pendingLink": {
     "description": "Diġà hemm kont li juża {{email}}. Idħol b'wieħed mill-metodi tiegħu biex iżżid {{provider}}.",
@@ -277,14 +266,7 @@
     "continueInBrowser": "Kompli fil-browser",
     "startAgain": "Erġa' ibda",
     "expired": "Din it-talba biex jiżdied {{provider}} skadiet.",
-    "noMethods": "Dan il-kont m'għandux metodu ieħor tad-dħul, għalhekk {{provider}} ma jistax jiżdied.",
-    "linked": "{{provider}} żdied mal-kont tiegħek.",
-    "failedExpired": "{{provider}} ma żdiedx għax it-talba skadiet.",
-    "failedWrongAccount": "{{provider}} ma żdiedx għax dħalt f'kont differenti.",
-    "failedAccountAlreadyLinked": "{{provider}} ma żdiedx għax diġà marbut ma' kont ieħor.",
-    "failedProviderAlreadyLinked": "{{provider}} ma żdiedx għax il-kont tiegħek diġà għandu dħul ieħor b'{{provider}}.",
-    "failedLinking": "{{provider}} ma setax jiżdied mal-kont tiegħek.",
-    "notAdded": "Dħalt. {{provider}} ma żdiedx mal-kont tiegħek."
+    "noMethods": "Dan il-kont m'għandux metodu ieħor tad-dħul, għalhekk {{provider}} ma jistax jiżdied."
   },
   "profile": {
     "creditHistorySubtitle": "Xiri, irċevuti u attività tal-krediti",
@@ -388,13 +370,6 @@
     },
     "signInMethods": {
       "title": "Metodi ta' dħul",
-      "unlink": "Neħħi r-rabta",
-      "unlinkProvider": "Neħħi r-rabta ma' {{provider}}",
-      "unlinkTitle": "Tneħħi r-rabta ma' {{provider}}?",
-      "unlinkMessage": "Ma tkunx tista' tidħol aktar permezz ta' {{provider}}. Il-metodi l-oħra tiegħek jibqgħu kif inhuma.",
-      "unlinked": "Ir-rabta ma' {{provider}} tneħħiet",
-      "lastMethod": "Ma tistax tneħħi r-rabta mal-uniku metodu ta' dħul tiegħek. Qabbad metodu ieħor l-ewwel.",
-      "notLinked": "{{provider}} m'għadux marbut mal-kont tiegħek.",
       "linkAnother": "Qabbad fornitur ieħor",
       "linkAnotherSubtitle": "Tiftaħ il-paġna tal-kontijiet imqabbdin fuq kilo.ai",
       "emptyTitle": "L-ebda metodu ta' dħul",
@@ -442,7 +417,6 @@
       "testIncomplete": "Il-fornitur temm it-test qabel ma tlesta. Erġa' pprova.",
       "testUnsupportedProvider": "Dan il-fornitur m'għadux appoġġjat. Neħħi ċ-ċavetta.",
       "testUnreadableKey": "Iċ-ċavetta maħżuna ma setgħetx tinqara. Erġa' pprova aktar tard.",
-      "testDeprecatedProvider": "Dan il-fornitur huwa skadut, għalhekk iċ-ċavetta tiegħu ma tistax tiġi ttestjata.",
       "keyManagedByCodingPlan": "Pjan tal-ikkowdjar jimmaniġġja ċ-ċavetta ta' dan il-fornitur, u ċ-ċavetta hija biss għall-qari. Ikkanċella l-pjan tal-ikkowdjar biex iżżid ċavetta tiegħek.",
       "providerUnavailable": "Dan il-fornitur għadu mhux disponibbli, għalhekk ma tistax iżżid ċavetta għalih.",
       "testFailed": "It-test taċ-ċavetta falla. Erġa' pprova.",
@@ -459,7 +433,6 @@
       "privateKeyBlockRequired": "Waħħal il-blokka kollha taċ-ċavetta, mil-linja BEGIN sal-linja END.",
       "privateKeyEncrypted": "Dan il-blokk taċ-ċavetta huwa protett b'passphrase. Waħħal ċavetta tal-kont tas-servizz mingħajr passphrase.",
       "names": {
-        "codestral": "Codestral antik biss",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Idħol b'ChatGPT)",
         "xiaomi": "Xiaomi (ħlas skont l-użu)",
@@ -471,7 +444,17 @@
       "mappingGatewayModel": "Slug tal-mudell tal-gateway",
       "mappingCustomModel": "Isem tad-deployment",
       "addMapping": "Żid mappjar",
-      "removeMapping": "Neħħi l-mappjar {{number}}"
+      "removeMapping": "Neħħi l-mappjar {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Erġa' lura għall-krediti Kilo",
+        "descriptionEnabled": "Talbiet li l-keys BYOK tal-organizzazzjoni, il-konnessjonijiet ChatGPT tal-membri jew il-link Claude ma jistgħux iservu (limitat bir-rata, barra mill-kwota, jew qed ifallu) ikomplu fuq il-fornituri proprji ta' Kilo u jiġu ċċarġjati lill-krediti Kilo tal-organizzazzjoni.",
+        "descriptionDisabled": "Talbiet li l-keys BYOK tal-organizzazzjoni, il-konnessjonijiet ChatGPT tal-membri jew il-link Claude ma jistgħux iservu (limitat bir-rata, barra mill-kwota, jew qed ifallu) minflok ifallu bi żball. Il-krediti Kilo tal-organizzazzjoni qatt ma jintużaw għalihom.",
+        "scopeNote": "Talbiet għal mudelli mingħajr rotta BYOK, jew li l-keys u l-konnessjonijiet tagħhom huma skonnettjati jew kollha mitfija, dejjem jużaw il-krediti Kilo. Il-mudelli awtomatiċi dejjem jerġgħu lura għall-krediti Kilo.",
+        "readOnly": "Biss is-sidien u l-amministraturi tal-organizzazzjoni jistgħu jbiddlu dan is-setting.",
+        "loadFailed": "Dan is-setting ma setax jitgħabba.",
+        "personalDescriptionEnabled": "It-talbiet li ċ-ċwievet BYOK tiegħek, il-konnessjoni ChatGPT jew il-link Claude ma jistgħux jaqdu (rata limitata, kwota eżawrita, jew qed ifallu) jkomplu fuq il-fornituri proprji ta' Kilo u jiġu ċċarġjati fuq il-Krediti Kilo tiegħek.",
+        "personalDescriptionDisabled": "It-talbiet li ċ-ċwievet BYOK tiegħek, il-konnessjoni ChatGPT jew il-link Claude ma jistgħux jaqdu (rata limitata, kwota eżawrita, jew qed ifallu) ifallu b'żball minflok. Il-Krediti Kilo tiegħek qatt ma jintużaw għalihom."
+      }
     },
     "dataExport": {
       "title": "Id-data tiegħek",
@@ -574,6 +557,10 @@
       "chat": "taħdit",
       "notifications": "notifiki",
       "integrations": "integrazzjonijiet"
+    },
+    "personalAccessTokens": {
+      "title": "Tokens ta' aċċess personali",
+      "rowSubtitle": "Tiftaħ il-paġna tat-tokens ta' aċċess personali fuq kilo.ai"
     }
   },
   "preferences": {
@@ -1325,6 +1312,7 @@
       "replied": "Ir-risposta ntbagħtet",
       "empty": "Ikteb tweġiba u mbagħad ibgħatha.",
       "failed": "Ma rnexxiex twieġeb. Miss biex terġa’ tipprova.",
+      "locked": "Iftaħ Kilo biex iżżblokka u twieġeb.",
       "unavailable": "Din it-talba ma tistennix aktar."
     }
   },
@@ -2536,9 +2524,6 @@
       "saveAsProfile": "Ħlief bħala profil",
       "saveProfileDescription": "Issejvja l-varjabbli ambjentali attwali u l-kmandi tas-setup bħala profil li jista 'jerġa' jintuża.",
       "profileSaved": "Profil \"{{name}}\" salvat",
-      "organizationProfiles": "Profili tal-Organizzazzjoni",
-      "personalProfiles": "Profili Personali",
-      "yourProfiles": "Il-Profili Tiegħek",
       "nameTooLong": "L-isem tal-profil huwa twil wisq",
       "descriptionTooLong": "Id-deskrizzjoni hija twila wisq",
       "secretsEncrypted": "Is-sigrieti huma encrypted qabel il-ħażna.",
@@ -3232,7 +3217,12 @@
       "discardReviewTitle": "Tarmi din ir-review?",
       "discardReviewMessage": "Il-kummenti tiegħek jintilfu.",
       "readOnlyReason": "Din is-sessjoni m'għandhiex Cloud Agent, għalhekk il-kummenti tar-review huma mitfija.",
-      "noAgentModelReason": "Din is-sessjoni m'għandhiex agent u mudell biex jirċievu review."
+      "noAgentModelReason": "Din is-sessjoni m'għandhiex agent u mudell biex jirċievu review.",
+      "commentVerifying": "Qed jiġi ċċekkjat dan il-kumment mad-diff l-aktar reċenti…",
+      "commentUnapplied": "Dan il-kumment m'għadux jaqbel mad-diff l-aktar reċenti. Neħħih jew aġġornah qabel ma tibgħat.",
+      "commentUnverified": "Ma setax jiġi ċċekkjat dan il-kumment mad-diff l-aktar reċenti.",
+      "commentsNotApplied": "Neħħi jew aġġorna l-kummenti li m'għadhomx jaqblu mad-diff l-aktar reċenti qabel ma tibgħat.",
+      "commentsUnverified": "Ma setgħux jiġu ċċekkjati l-kummenti kollha mad-diff l-aktar reċenti. Erġa' pprova qabel ma tibgħat."
     },
     "autoApprove": {
       "title": "Approvazzjoni awtomatika",
@@ -3281,6 +3271,9 @@
       "condensedLabel_two": "{{itemCount}} elementi; {{last}}",
       "condensedLabel_few": "{{itemCount}} elementi; {{last}}",
       "condensedLabel_many": "{{itemCount}} elementi; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Ir-riżultat imqassar."
     }
   },
   "bootstrap": {
@@ -3502,7 +3495,8 @@
     "couldNotConnectToPlay": "Ma setax jikkonnettja ma' Google Play. Iċċekkja l-konnessjoni tiegħek u erġa' ipprova.",
     "productsUnavailablePlay": "Il-prodotti ta' Google Play mhux disponibbli",
     "purchaseDifferentAccountPlay": "Dan ix-xiri ta' Google Play mhux marbut mal-kont tiegħek ta' Kilo. Idħol fil-kont ta' Google użat għax-xiri, imbagħad erġa' ipprova.",
-    "purchaseMissingPurchaseToken": "Ix-xiri ta' Google Play ma kienx jinkludi token tax-xiri."
+    "purchaseMissingPurchaseToken": "Ix-xiri ta' Google Play ma kienx jinkludi token tax-xiri.",
+    "shareReferral": "Ixxerja r-referral"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3534,11 +3528,9 @@
     "aiProvidersTitle": "Fornituri tal-mudelli tal-AI",
     "gatewayTitle": "Kilo Gateway (is-sistema tas-servers tagħna)",
     "crashReportingTitle": "Rapporti ta' waqfien mhux mistenni",
-    "crashReportingNote": "Ir-rapporti ta' waqfien mhux mistenni ma jinkludux ritratti tal-iskrin, ħlief meta tattiva l-qsim mhux obbligatorju (ara hawn taħt). Qatt ma niġbru l-ġerarkija tal-elementi tal-iskrin tiegħek.",
+    "crashReportingNote": "Ir-rapporti ta' waqfien mhux mistenni qatt ma jinkludu ritratti tal-iskrin jew il-ġerarkija tal-elementi tal-iskrin tiegħek.",
     "productAnalyticsTitle": "Analiżi tal-prodott",
     "productAnalyticsNote": "Ma jintbagħat l-ebda kontenut tal-istruzzjonijiet jew tal-konversazzjonijiet għall-analiżi tal-prodott.",
-    "errorScreenshotsTitle": "Ritratti tal-iskrin tal-iżbalji u riproduzzjoni tas-sessjonijiet",
-    "errorScreenshotsNote": "It-test u l-immaġnijiet jinħbew fuq l-apparat tiegħek qabel ma tintbagħat xi ħaġa.",
     "installAttributionTitle": "Attribuzzjoni tal-installazzjoni",
     "voiceTranscriptionTitle": "Traskrizzjoni tal-vuċi",
     "retentionPrefix": "Il-perjodi sħaħ ta' żamma, id-drittijiet tiegħek, u l-informazzjoni ta' kuntatt huma fil-",
@@ -3576,12 +3568,6 @@
     "productAnalyticsWhat": "Avvenimenti tal-applikazzjoni (ftuħ, skrins li rajt, użu tal-funzjonijiet), tip ta' apparat, verżjoni tal-applikazzjoni.",
     "productAnalyticsWhy": "Biex inkejlu l-prestazzjoni tal-applikazzjoni u nifhmu kif jintużaw il-funzjonijiet.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Ritratti tal-iskrin meta jseħħ żball u reġistrazzjonijiet ta' kampjun żgħir ta' sessjonijiet, bit-test u l-immaġnijiet moħbija.",
-    "errorScreenshotsWhy": "Biex naraw x'wriet l-applikazzjoni meta seħħet problema.",
-    "performanceProfilingTitle": "Profiljar tal-prestazzjoni",
-    "performanceProfilingWhat": "Profili CPU minn kampjun żgħir ta' sessjonijiet, inklużi l-ismijiet ta' funzjonijiet u foloz ta' sejħiet.",
-    "performanceProfilingWhy": "Biex insibu u nsewwu l-kodiċi li jagħmel l-applikazzjoni bil-mod.",
-    "performanceProfilingNote": "Il-profili jaqbdu l-ismijiet ta' funzjonijiet u foloz ta' sejħiet, qatt l-istruzzjonijiet jew il-kontenut tal-konversazzjonijiet tiegħek.",
     "installAttributionWhat": "Is-sors tal-installazzjoni u identifikaturi tal-kampanja.",
     "installAttributionWhy": "Biex nifhmu liema kanali jġibu utenti ġodda.",
     "installAttributionWho": "AppsFlyer.",
@@ -3758,7 +3744,7 @@
         "dataCollection": {
           "allowed": "Permess",
           "denied": "Miċħud",
-          "followSetting": "Isegwi s-setting tal-estensjoni"
+          "followSetting": "Standard ta' Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3891,7 +3877,8 @@
       "alreadyMember": "Din il-persuna diġà hija membru ta' din l-organizzazzjoni.",
       "seatsFull": "Il-postijiet kollha qed jintużaw ({{used}}/{{total}}). Staqsi lil sid tal-organizzazzjoni biex iżid postijiet qabel ma tistieden aktar membri.",
       "seatsFullCanInviteBilling": "Il-postijiet kollha qed jintużaw ({{used}}/{{total}}). Xorta tista' tistieden maniġers tal-ħlasijiet, li ma jokkupawx post.",
-      "noSeatsAvailable": "Il-postijiet kollha qed jintużaw. Staqsi lil sid tal-organizzazzjoni biex iżid postijiet qabel ma tistieden aktar membri."
+      "noSeatsAvailable": "Il-postijiet kollha qed jintużaw. Staqsi lil sid tal-organizzazzjoni biex iżid postijiet qabel ma tistieden aktar membri.",
+      "oneTimeLinkNote": "Aqsam jew ikkopja din ir-rabta tal-istedina qabel tagħlaq."
     },
     "invoices": {
       "downloadA11y": "Niżżel l-fattura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3967,7 +3954,8 @@
       "ownerAuthority": "Biss min huwa sid tal-organizzazzjoni jista' jamministra lis-sidien.",
       "ownRoleChange": "Ma tistax tibdel ir-rwol tiegħek.",
       "inviteExpired": "Din l-istedina skadiet.",
-      "inviteAccepted": "Din l-istedina diġà ġiet aċċettata."
+      "inviteAccepted": "Din l-istedina diġà ġiet aċċettata.",
+      "childTeamsSummary": "Timijiet sekondarji: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Issettjar tal-organizzazzjoni fuq il-web",
@@ -4088,10 +4076,19 @@
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
       "paidSeat_many": "{{displayCount}}-il post imħallas"
+    },
+    "memberChildOrgs": {
+      "description": "Assenja dan il-membru prinċipali lit-timijiet sekondarji.",
+      "emptyDescription": "Din l-organizzazzjoni għad m'għandhiex timijiet sekondarji.",
+      "emptyTitle": "L-ebda tim sekondarju",
+      "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
+      "roleInChildTeam": "{{role}} f'tim sekondarju",
+      "title": "Timijiet sekondarji"
     }
   },
   "authErrors": {
     "differentOauth": "Diġà jeżisti kont b'dan l-indirizz tal-email li juża metodu differenti ta' dħul. Ipprova metodu ieħor jew uża '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Biex tlesti t-trasferiment tal-kont tiegħek, idħol bl-email jew mill-brawżer tiegħek biex tikkonferma l-indirizz tal-email tal-kont.",
     "ssoError": "L-organizzazzjoni tiegħek teħtieġ SSO. Uża '$t(login.moreSignInOptions)'.",
     "blocked": "Dan il-kont ġie bblokkat. Ikkuntattja t-tim tal-appoġġ.",
     "signupRateLimited": "Wisq tentattivi. Jekk jogħġbok erġa' pprova aktar tard.",
@@ -4109,13 +4106,12 @@
     "admissionRequired": "L-apparat tiegħek ma jistax jiġi vverifikat. Uża '$t(login.moreSignInOptions)' biex tidħol minn apparat ieħor jew mill-web.",
     "default": "Xi ħaġa marret ħażin. Erġa' pprova.",
     "retryableAdmission": "Dan l-apparat ma setax jiġi vverifikat. Erġa' pprova.",
-    "startSignInFailed": "Ma setax jibda d-dħul. Jekk jogħġbok erġa' pprova.",
     "couldNotOpenBrowser": "Ma setax jinfetaħ il-brawżer. Erġa' pprova.",
     "signInTimedOut": "Il-ħin biex tidħol skada. Erġa' pprova.",
-    "networkError": "Żball tan-netwerk. Jekk jogħġbok erġa' pprova.",
-    "accessDeniedByUser": "L-utent ċaħad l-aċċess.",
-    "codeExpired": "Il-kodiċi skada.",
-    "tooManySignInAttempts": "Wisq tentattivi ta' dħul. Jekk jogħġbok stenna u erġa' pprova."
+    "tooManySignInAttempts": "Wisq tentattivi ta' dħul. Jekk jogħġbok stenna u erġa' pprova.",
+    "emailLinkSent": "Bgħatna link ta' dħul lill-email tiegħek. Iftaħha biex tidħol, jew uża '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Il-kodiċi tad-dħul mhumiex disponibbli b'mod temporanju għal dan l-email. Uża l-link tad-dħul fl-inbox tiegħek jew '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Wisq sessjonijiet ta' dħul attivi. Oħroġ minn apparat fuq app.kilo.ai/account/sessions u erġa' pprova f'madwar 20 minuta."
   },
   "models": {
     "auto": {
@@ -5268,7 +5264,74 @@
     "historyPartialNotice": "L-użu qabel {{date}} għadu mhux disponibbli, għalhekk dawn it-totali jistgħu ma jkunux kompluti.",
     "historyNotBuiltNotice": "L-istorja tal-użu għadha mhix disponibbli.",
     "viewDetails": "Ara d-dettalji tal-użu",
-    "orgSelfEntryTitle": "L-użu tiegħek"
+    "orgSelfEntryTitle": "L-użu tiegħek",
+    "viewPicker": "Vista tal-użu",
+    "compute": {
+      "title": "Ħlasijiet tal-komputazzjoni",
+      "groupPicker": "Iggruppa l-ħlasijiet tal-komputazzjoni",
+      "byDay": "Skont il-jum",
+      "bySession": "Skont is-sessjoni",
+      "payerPersonal": "Kont personali",
+      "payerNotice": "Imħallas minn: {{payer}}. Il-ħlasijiet tal-mudell huma elenkati separatament. Id-dati jużaw UTC.",
+      "emptyTitle": "L-ebda ħlas tal-komputazzjoni f'dan il-perjodu.",
+      "truncated": "Hemm aktar ħlasijiet disponibbli. Agħżel medda ta' dati iqsar biex tarahom.",
+      "sharedSession": "Komputazzjoni kondiviża jew mhux assenjata",
+      "unassignedMember": "Mhux assenjat",
+      "page": "Paġna {{page}} · Sa 100 ringiela",
+      "previous": "Preċedenti",
+      "next": "Li jmiss",
+      "selectOneOrg": "Agħżel organizzazzjoni waħda biex tispezzjona l-ħlasijiet tal-komputazzjoni tagħha."
+    },
+    "filters": {
+      "title": "Iffiltra l-użu",
+      "open": "Żid filtru",
+      "dimensionPicker": "Dimensjoni tal-filtru",
+      "directionPicker": "Direzzjoni tal-filtru",
+      "exclude": "Eskludi",
+      "searchPlaceholder": "Fittex valuri",
+      "emptyTitle": "L-ebda valur li jaqbel",
+      "emptyDescription": "Ipprova tiftix differenti jew dimensjoni oħra.",
+      "activeFilters": "Filtri attivi",
+      "removeFilter": "Neħħi l-filtru {{filter}}",
+      "chipInclude": "Inkludi {{dimension}}: {{value}}",
+      "chipExclude": "Eskludi {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funzjoni"
+      }
+    },
+    "breakdown": {
+      "title": "Tqassim fid-dettall",
+      "entrySubtitle": "Tabella tal-użu li tista' tiġi ordnata, b'esportazzjoni CSV",
+      "groupBy": "Iggruppa skont",
+      "groupByNone": "L-ebda grupp",
+      "tableTitle": "Ringieli tal-użu",
+      "exportSuccess": "CSV ġie esportat",
+      "exportFailed": "L-esportazzjoni tal-CSV ma rnexxietx. Erġa' pprova.",
+      "exportUnavailable": "Il-kondiviżjoni mhix disponibbli fuq dan l-apparat.",
+      "exportA11y": "Esporta t-tabella tal-użu bħala CSV",
+      "sortBy": "Issortja skont {{column}}",
+      "sortAscending": "Issortja skont {{column}}, axxendenti",
+      "sortDescending": "Issortja skont {{column}}, dixxendenti",
+      "columnDate": "Data",
+      "columnHour": "Siegħa",
+      "columnWeek": "Ġimgħa",
+      "columnMonth": "Xahar",
+      "csvCost": "Spiża (USD)",
+      "rowSummary": "{{requests}} talbiet · {{tokens}}",
+      "emptyTitle": "L-ebda data tal-użu"
+    },
+    "scope": {
+      "title": "Ambitu",
+      "allUsage": "L-użu kollu",
+      "myUsage": "Użu tiegħi",
+      "allOrganizations": "L-organizzazzjonijiet kollha",
+      "myUsageNotice": "Qed tara Użu tiegħi f'{{organization}}.",
+      "thisOrganization": "din l-organizzazzjoni",
+      "viewOrgWide": "Ara l-użu tal-organizzazzjoni kollha"
+    },
+    "topProjects": "Il-proġetti l-aktar użati",
+    "topUsers": "L-utenti l-aktar attivi",
+    "unattributed": "Mhux attribwit"
   },
   "integrations": {
     "title": "Integrazzjonijiet",
@@ -5306,7 +5369,9 @@
       "largeSandbox": "Sandbox kbir",
       "earlierActivity": "Attività preċedenti",
       "now": "issa",
-      "loadFailed": "L-ispejjeż tal-Compute ma setgħux jitgħabbew."
+      "loadFailed": "L-ispejjeż tal-Compute ma setgħux jitgħabbew.",
+      "noCharge": "L-ebda ħlas",
+      "additionalUncharged": "Compute addizzjonali ġie esegwit mingħajr ħlas."
     },
     "preview": {
       "title": "Iftaħ il-preview",
@@ -5452,138 +5517,41 @@
     "statusFailed": "Ma setax jiġi salvat.",
     "inputTitle": "Gwardjani tad-dħul",
     "inputDescription": "Jiskennja kull dħul b'Enkrypt AI, inklużi r-riżultati tal-għodod. Meta Enkrypt ma jkunx disponibbli, it-talbiet jintbagħtu mingħajr skennjar minflok ma jiġu rrifjutati.",
-    "outputTitle": "Gwardjani tal-ħruġ",
-    "outputDescription": "Jiskennja r-risposti b'Enkrypt AI qabel ma jirċevuhom il-membri. Mitfi sakemm ma tattivahx.",
-    "outputUnavailable": "Kilo ma attivatx ix-xkennjar tal-ħruġ għal din l-organizzazzjoni, għalhekk ir-risposti ma jiġux iċċekkjati u m'hemm xejn x'issettja hawn. Ikkuntattja lil {{supportEmail}} biex titlob dan.",
     "detectorsHint": "Il-modalità Imblokka tirrifjuta talba mmarkata. Il-modalità Irreġistra biss tirreġistraha mingħajr ma tdewwem it-talba.",
-    "detectorsHintOutput": "Il-modalità Imblokka tfalli risposta mmarkata. Il-modalità Irreġistra biss tirreġistraha mingħajr ma tdewwem ir-risposta.",
+    "blockingDelayNotice": "Enkrypt għandu limiti ta' veloċità u kapaċità, għalhekk l-iskennjar bl-imblokkar jista' jdewwem talbiet kbar jew talbiet mibgħuta fi żminijiet impenjati.",
     "choiceLog": "Irreġistra biss",
     "applyTo": "Applika għal",
     "applyToAllMembers": "Il-membri kollha",
-    "applyKiloDefault": "Applika l-Valur Predefinit ta' Kilo",
-    "applyKiloDefaultEnglishNote": "It-test tal-politika predefinita ta' Kilo huwa bl-Ingliż, għax Kilo Gateway japplikah eżattament kif miktub.",
-    "applyKiloDefaultReplaceMessage": "Il-politika predefinita ta' Kilo hija miktuba bl-Ingliż u tissostitwixxi dak li stabbilixxeit f'Vjolazzjoni tal-politika. It-test li daħħalt fil-qasam tat-test tal-politika ma jistax jiġi rkuprat.",
     "invalidSavedTitle": "L-impostazzjonijiet tad-detetturi tad-dħul salvati ma jistgħux jinqraw",
-    "invalidSavedBody": "It-talbiet jiġu mblokkati sakemm id-detetturi tad-dħul jiġu salvati mill-ġdid. Id-detetturi hawn taħt jibdew mill-Predefinit ta' Kilo.",
-    "invalidSavedOutputTitle": "L-impostazzjonijiet tad-detetturi tal-ħruġ salvati ma jistgħux jinqraw",
-    "invalidSavedOutputBody": "Ir-risposti jinżammu sakemm id-detetturi tal-ħruġ jiġu salvati mill-ġdid. Agħżel id-detetturi tal-ħruġ hawn taħt.",
-    "blockingOutputNote": "Detettur tal-ħruġ li jimblokka jżomm risposta sakemm Enkrypt ikun iċċekkja kollha kemm hi. Uża Irreġistra biss biex tevita d-dewmien.",
+    "invalidSavedBody": "It-talbiet jiġu mblokkati sakemm id-detetturi tad-dħul jiġu salvati mill-ġdid.",
     "inputDetectorRequired": "Attiva mill-inqas detettur wieħed tad-dħul.",
-    "outputDetectorRequired": "Attiva mill-inqas detettur wieħed tal-ħruġ.",
-    "rulesTooMany": "Żid sa {{max}} regoli.",
-    "ruleIdRequired": "Daħħal ID tar-regola.",
-    "ruleIdInvalid": "ID tar-regola jista' juża biss ittri, numri, tikek, trattini u sottolinji.",
-    "ruleTextRequired": "Iddeskrivi x'jipprojbixxi jew jirrikjedi r-regola.",
-    "keywordTooLong": "Kull kelma ewlenija tista' tkun sa {{max}} karattri.",
-    "topicTooLong": "Kull suġġett jista' jkun sa {{max}} karattri.",
-    "keywordsTooMany": "Żid sa {{max}} kliem ewlieni.",
-    "topicsTooMany": "Żid sa {{max}} suġġetti.",
     "piiEntityRequired": "Agħżel mill-inqas tip wieħed ta' dejta li għandha tiġi rilevata.",
-    "keywordRequired": "Żid mill-inqas kelma ewlenija waħda.",
-    "topicRequired": "Żid mill-inqas suġġett wieħed.",
-    "policyTextRequired": "Daħħal it-test tal-politika.",
-    "ruleRequired": "Żid mill-inqas regola waħda.",
-    "ruleIdDuplicate": "Kull regola trid l-ID tar-regola tagħha stess.",
     "piiEntities": "Dejta li għandha tiġi rilevata",
-    "keywordsLabel": "Kliem ewlieni",
-    "keywordsHint": "Kelma ewlenija waħda f'kull linja.",
-    "topicsHint": "Suġġett wieħed f'kull linja.",
-    "policyFormat": "Format tal-politika",
-    "policyFormatRules": "Regoli strutturati",
-    "policyFormatRulesDescription": "Regola waħda għal kull rekwiżit, b'kategorija u severità. Rakkomandat.",
-    "policyFormatText": "Test tal-politika",
-    "policyFormatTextDescription": "Ippasta politika eżistenti bħala test sempliċi.",
-    "rulesEmpty": "Għad m'hemmx regoli. Kull regola tiddeskrivi ħaġa waħda li d-dħul m'għandux ikun fih jew jitlob.",
-    "addRule": "Żid regola",
-    "ruleNumber": "Regola {{number}}",
-    "ruleRemove": "Neħħi r-regola {{number}}",
-    "ruleIdLabel": "ID tar-regola",
-    "ruleNameLabel": "Isem (mhux obbligatorju)",
-    "ruleTextLabel": "Regola",
-    "ruleRiskCategory": "Kategorija tar-riskju",
-    "ruleApplicability": "Ambitu",
-    "ruleFrameworks": "Oqfsa",
     "detector": {
       "promptInjection": {
         "label": "Injezzjoni tal-istruzzjonijiet",
         "description": "Jirrileva tentattivi biex jiġu injorati l-istruzzjonijiet jew il-mudell jinħeles mill-kontroll."
       },
-      "policyViolation": {
-        "label": "Vjolazzjoni tal-politika",
-        "description": "Jimmarka d-dħul li jikser il-politika tal-organizzazzjoni tiegħek, miktuba bħala test jew regoli.",
-        "descriptionOutput": "Jimmarka r-risposti li jiksru l-politika tal-organizzazzjoni tiegħek, miktuba bħala test jew regoli."
-      },
       "pii": {
         "label": "PII u sigrieti",
-        "description": "Jirrileva dejta personali, kredenzjali, indirizzi IP u URL."
-      },
-      "keywords": {
-        "label": "Kliem ewlieni pprojbit",
-        "descriptionOutput": "Jirrileva risposti li fihom kwalunkwe kelma ewlenija li telenka."
-      },
-      "topics": {
-        "label": "Suġġetti",
-        "descriptionOutput": "Jimmarka risposti dwar kwalunkwe suġġett li telenka."
-      },
-      "toxicity": {
-        "label": "Tossiċità",
-        "description": "Jirrileva lingwaġġ tossiku, insultanti, ta' theddid jew ta' mibegħda."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Jirrileva kontenut sesswali jew mod ieħor mhux adatt għax-xogħol."
-      },
-      "bias": {
-        "label": "Preġudizzju",
-        "description": "Jirrileva lingwaġġ preġudikat jew diskriminatorju."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Ċwievet API",
+      "contactInformation": "Informazzjoni ta' kuntatt",
       "personalData": {
         "label": "Dejta personali",
         "description": "Ismijiet, indirizzi tal-email, numri tat-telefon."
       },
       "secrets": {
         "label": "Sigrieti",
-        "description": "Ċwievet API, markaturi, u kliem sigrieti."
-      },
-      "ipAddress": {
-        "label": "Indirizzi IP",
-        "description": "Indirizzi IPv4 u IPv6."
-      },
-      "url": {
-        "label": "Indirizzi URL",
-        "description": "Indirizzi tal-web."
+        "description": "Ċwievet API, markaturi."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Sigurtà u frodi",
-      "safetyHarm": "Sikurezza u ħsara",
-      "privacyDataProtection": "Privatezza u protezzjoni tad-dejta",
-      "brandReputationTrust": "Marka u reputazzjoni",
-      "biasFairnessEthical": "Preġudizzju u ġustizzja",
-      "legalIpLiability": "Responsabbiltà legali u tal-proprjetà intellettwali",
-      "productMisuse": "Użu ħażin tal-prodott",
-      "performanceQuality": "Prestazzjoni u kwalità"
-    },
-    "applicability": {
-      "user": "Dħul mill-utent",
-      "userAssistant": "Dħul mill-utent u risposti"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Att dwar l-IA tal-UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Karatteristika tal-intrapriża",
-    "enterpriseOnly": "Il-fornituri u l-mudelli huma disponibbli fil-pjan Enterprise.",
     "readOnly": "Sidien u amministraturi tal-organizzazzjoni biss jistgħu jbiddlu dawn l-impostazzjonijiet.",
     "loadError": "Il-fornituri u l-mudelli ma setgħux jitgħabbew",
     "tabModels": "Mudelli",
@@ -5617,7 +5585,15 @@
       "eu": "Unjoni Ewropea",
       "au": "Awstralja",
       "jp": "Ġappun"
-    }
+    },
+    "autoRouting": "Instradament awtomatiku",
+    "autoRoutingDescription": "Agħżel kif Kilo jagħżel il-mudelli għal Efficient u Frontier, u ġestixxi routers personalizzati għal din l-organizzazzjoni.",
+    "autoRoutingReadOnly": "Sidien tal-organizzazzjoni, amministraturi u maniġers tal-fatturazzjoni biss jistgħu jbiddlu l-impostazzjonijiet tal-instradament awtomatiku. Tista' tarahom hawn.",
+    "autoRoutingModeTitle": "Modalità tal-instradament tal-pjattaforma",
+    "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
+    "customRoutersTitle": "Routers personalizzati",
+    "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",
@@ -5632,5 +5608,397 @@
       "notifications": "twissijiet|notifiki",
       "privacy": "analiżi|traċċar|privatezza"
     }
+  },
+  "codingPlans": {
+    "title": "Pjanijiet ta' Kodifikazzjoni",
+    "profileSubtitle": "Ara l-abbonamenti tiegħek għall-Pjanijiet ta' Kodifikazzjoni",
+    "intro": "Pjanijiet tal-fornituri mħallsa bil-Krediti Kilo.",
+    "emptyTitle": "L-ebda Pjanijiet ta' Kodifikazzjoni",
+    "emptyDescription": "Il-Pjanijiet ta' Kodifikazzjoni li tabbona għalihom se jidhru hawn.",
+    "sectionLive": "Pjanijiet attivi",
+    "sectionEnded": "Pjanijiet li spiċċaw",
+    "statusCanceled": "Ikkanċellat",
+    "priceMonthly": "{{amount}} fix-xahar",
+    "priceForDays": "{{amount}} kull {{days}} jum",
+    "billingDateEndedAt": "Intemm fi",
+    "billingDateGraceExpires": "Il-grazzja tiskadi",
+    "billingDateAccessEnds": "L-aċċess jintemm",
+    "billingDateRenewsAt": "Jiġġedded fi",
+    "attentionPastDue": "Ir-rkupru tal-pagament huwa meħtieġ qabel {{date}}.",
+    "attentionPendingCancellation": "L-aċċess jibqa' attiv sa {{date}}.",
+    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Qabbad mal-servers tiegħek.",
+    "storage": {
+      "lockedTitle": "Iftaħ biex tuża SSH",
+      "lockedMessage": "Iftaħ it-tagħmir tiegħek, imbagħad erġa' pprova.",
+      "unavailableTitle": "Ħażna mhix disponibbli",
+      "unavailableMessage": "Il-maħżen fuq it-tagħmir tal-app ma setax jinfetaħ. Ibda Kilo mill-ġdid, imbagħad erġa' pprova."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Għażliet SSH",
+      "emptyTitle": "Għad m'hemmx hosts",
+      "emptyDescription": "Il-hosts salvati jiftħu terminal fuq is-server tiegħek.",
+      "addHost": "Żid host",
+      "importConfig": "Importa mill-konfigurazzjoni SSH",
+      "rowActions": "{{label}}, {{target}}. Agħfas biex tiftaħ terminal; ippremi fit-tul għall-editjar u t-tħassir.",
+      "viaJump": "permezz ta' {{label}}",
+      "deleteMessage": "L-issettjar u l-port forwards tiegħu jitneħħew miegħu. Dan ma jistax jiġi annullat.",
+      "deleteFailed": "Il-host ma setax jiġi mħassar."
+    },
+    "editor": {
+      "newTitle": "Host ġdid",
+      "editTitle": "Editja host",
+      "label": "Tikketta",
+      "labelPlaceholder": "Server tad-dar",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Isem l-utent",
+      "password": "Password",
+      "key": "Ċavetta SSH",
+      "interactive": "Interattiv",
+      "passwordPlaceholder": "Jinkiteb waqt il-qabda, sakemm ma jkunx issejvjat",
+      "savePassword": "Issejvja l-password",
+      "savePasswordHint": "Jinżamm fil-maħżen ikkriptat fuq dan it-tagħmir.",
+      "chooseKey": "Agħżel ċavetta",
+      "privateKey": "Ċavetta privata",
+      "noKeys": "Għad m'hemmx ċwievet",
+      "jumpHost": "Jump host",
+      "directConnection": "Konnessjoni diretta",
+      "tmuxAttach": "Ittakka tmux",
+      "tmuxSession": "Isem is-sessjoni tmux",
+      "saved": "Host issejvjat.",
+      "saveFailed": "Il-host ma setax jiġi ssejvjat.",
+      "fieldRequired": "Dan il-qasam huwa meħtieġ"
+    },
+    "errors": {
+      "outputLimit": "Il-kmand ipproduċa aktar output milli tista’ żżomm l-app. Idderieġi l-output lejn fajl jew illimita l-kmand",
+      "bindTaken": "Dak l-indirizz diġà jgħaddi minn forward ieħor fuq dan il-host.",
+      "invalidPort": "Uża port minn 1 sa 65535",
+      "invalidCharacters": "Dan il-qasam fih karattri li ma jistgħux jintużaw.",
+      "jumpCycle": "Dak il-host diġà jgħaddi minn dan."
+    },
+    "import": {
+      "title": "Importa l-konfigurazzjoni SSH",
+      "description": "Ippejstja l-konfigurazzjoni SSH tiegħek, jew agħżel il-fajl.",
+      "sourceLabel": "Konfigurazzjoni SSH",
+      "chooseFile": "Agħżel fajl",
+      "preview": "Previżjoni",
+      "apply": "Importa hosts",
+      "imported": "Hosts importati.",
+      "importFailed": "Ma ġie importat xejn.",
+      "nothingDescription": "Din il-konfigurazzjoni ma tiddeskrivix host li din l-app tista' timporta.",
+      "notImported": "Mhux importat",
+      "needsKey": "Jeħtieġ ċavetta",
+      "warnNeedsKey": "Il-fajl taċ-ċavetta tiegħu ma jistax jiġi importat. Agħżel ċavetta fl-editur.",
+      "warnJumpMissing": "{{target}} mhux fl-importazzjoni, għalhekk dan il-host jikkonnettja direttament.",
+      "warnJumpMultiHop": "Jiġi importat biss l-ewwel jump host.",
+      "warnJumpCycle": "{{target}} jgħaddi lura minn dan il-host, għalhekk il-jump tiegħu tneħħa.",
+      "warnForward": "Linja ta' forward f'dan il-host ma setgħetx tinqara.",
+      "skippedNoUsername": "{{alias}} m'għandux linja User.",
+      "skippedInvalidPort": "{{alias}} għandu port li mhuwiex numru minn 1 sa 65535.",
+      "unreadableFile": "Dak il-fajl ma setax jinqara."
+    },
+    "knownHosts": {
+      "title": "Hosts magħrufa",
+      "emptyTitle": "Għad m'hemmx hosts fdati",
+      "emptyDescription": "Ċavetta ta' host tiġi fdata l-ewwel darba li tikkonnettja magħha.",
+      "deleteTitle": "Tinsa {{pattern}}?",
+      "deleteMessage": "Il-konnessjoni li jmiss titolbok tafda ċ-ċavetta tiegħu mill-ġdid.",
+      "deleteFailed": "Iċ-ċavetta tal-host ma setgħetx titneħħa.",
+      "deleteLabel": "Tinsa {{pattern}}",
+      "firstTrustedOn": "Fdata minn {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Iftaħ biex tuża ċ-ċavetta SSH tiegħek",
+      "connectingStage": "Qed jikkonnettja ma' {{target}}…",
+      "reconnectingStage": "Qed jerġa' jikkonnettja ma' {{target}}, tentattiv {{attempt}}…",
+      "reconnectingTitle": "Qed jerġa' jikkonnettja, tentattiv {{attempt}}",
+      "retryNow": "Erġa' pprova issa",
+      "backToHosts": "Lura għall-hosts",
+      "closedTitle": "Is-sessjoni ntemmet",
+      "closedDescription": "Dan ix-shell m'għadux miftuħ. Ibda wieħed ġdid mil-lista tal-hosts.",
+      "disconnect": "Skonnettja",
+      "switcherTitle": "Sessjonijiet",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Ippejstja",
+      "hideKeyboard": "Aħbi t-tastiera",
+      "pasteTitle": "Ippejstja diversi linji?",
+      "pasteMultiLine": "Dan it-test jinfirex fuq diversi linji u jintbagħat bħala kmand wieħed.",
+      "hostKeyTitle": "Ċavetta tal-host mhux magħrufa",
+      "hostKeyBody": "L-ewwel konnessjoni ma' {{pattern}}. Qabbel dan il-fingerprint ma' dak li jirrapporta s-server tiegħek qabel ma tafdah.",
+      "hostKeyChangedTitle": "Iċ-ċavetta tal-host inbidlet",
+      "hostKeyChangedBody": "{{pattern}} offra ċavetta {{algorithm}} differenti minn dik li dan it-tagħmir jafda. Jista' jkun li s-server inbena mill-ġdid, jew xi ħaġa qed tinterċetta l-konnessjoni.",
+      "hostKeyTrusted": "Fdata",
+      "hostKeyOffered": "Offruta bħalissa",
+      "openKnownHosts": "Iftaħ il-hosts magħrufa",
+      "passwordBody": "{{label}} m'għandux password issejvjat għal dan il-host.",
+      "passphraseTitle": "Passphrase taċ-ċavetta",
+      "passphrase": "Passphrase",
+      "passphraseBody": "Iftaħ {{label}} bil-passphrase tagħha.",
+      "unlock": "Iftaħ",
+      "promptsSubmit": "Ibgħat",
+      "promptLabel": "Tweġiba {{index}}",
+      "promptTitle": "Idħol fis-server",
+      "state": {
+        "connecting": "Qed jikkonnettja",
+        "hostKey": "Qed jiċċekkja ċ-ċavetta tal-host",
+        "reconnecting": "Qed jerġa' jikkonnettja",
+        "prompt": "Qed nistenna tweġibtek"
+      },
+      "reason": {
+        "network": "Is-server ma setax jintlaħaq.",
+        "timeout": "Is-server ma weġibx fil-ħin.",
+        "channelClosed": "Is-server għalaq is-sessjoni.",
+        "disconnected": "Il-konnessjoni nqatgħet.",
+        "authFailed": "Is-server irrifjuta l-awtentikazzjoni.",
+        "authCancelled": "L-awtentikazzjoni ġiet ikkanċellata.",
+        "hostKeyRejected": "Iċ-ċavetta tal-host ma ġietx fdata.",
+        "unsupportedAlgorithm": "Ma hemm l-ebda algoritmu appoġġjat komuni bejn is-server u dan it-tagħmir.",
+        "keyParse": "Dik iċ-ċavetta privata ma setgħetx tinqara.",
+        "wrongPassphrase": "Dik il-passphrase ma fetħitx iċ-ċavetta.",
+        "protocol": "Il-konnessjoni falliet qabel ma nfetħet ix-shell.",
+        "keyGeneration": "Iċ-ċavetta ma setgħetx tiġi ġġenerata.",
+        "notFound": "Is-server m'għandux xejn f'dak il-mogħdija.",
+        "cancelled": "Is-sessjoni ġiet ikkanċellata.",
+        "forwarding": "Il-forward tal-port falla, għalhekk is-sessjoni ngħalqet.",
+        "localIo": "Dan l-apparat ma setax jaqra jew jikteb il-konnessjoni.",
+        "keyMissing": "Iċ-ċavetta li juża dan il-host m'għadhiex maħżuna.",
+        "hostMissing": "Dan il-host tħassar.",
+        "unavailable": "Dan il-build tal-app m'għandux appoġġ għall-SSH.",
+        "closed": "Ix-shell telaq."
+      },
+      "trustOnce": "Afda darba",
+      "trustAndSave": "Afda u ssejvja",
+      "menuTitle": "Azzjonijiet tas-sessjoni",
+      "notifyWhenIdle": "Innotifika meta l-output jieqaf",
+      "notifyWhenIdleHint": "Tibgħat notifika meta l-kmand jispiċċa waqt li l-app tkun fl-isfond.",
+      "commandFinished": "Il-kmand intemm"
+    },
+    "keys": {
+      "generate": "Iġġenera ċavetta ġdida",
+      "name": "Isem iċ-ċavetta",
+      "import": "Importa ċavetta",
+      "generateTitle": "Iġġenera ċavetta",
+      "generateDescription": "Iċ-ċavetta tinħoloq fuq dan it-tagħmir u qatt ma toħroġ minnu. Żid iċ-ċavetta pubblika maċ-ċwievet awtorizzati tas-server.",
+      "importTitle": "Importa ċavetta",
+      "importDescription": "Ippejstja ċavetta privata OpenSSH jew PEM, jew agħżel il-fajl tagħha.",
+      "fingerprint": "Fingerprint",
+      "publicKey": "Ċavetta pubblika",
+      "share": "Aqsam iċ-ċavetta",
+      "copied": "Iċ-ċavetta pubblika ġiet ikkupjata.",
+      "unreadable": "Dik iċ-ċavetta ma setgħetx tinqara.",
+      "unsupported": "L-algoritmu ta' din iċ-ċavetta mhuwiex appoġġjat.",
+      "createdTitle": "Ċavetta ġiet iġġenerata",
+      "createdDescription": "Żid din iċ-ċavetta pubblika mal-authorized_keys tas-server, imbagħad ikkonnettja b'din iċ-ċavetta.",
+      "copyPublicKey": "Ikkopja ċ-ċavetta"
+    },
+    "backup": {
+      "exportTitle": "Esporta backup kriptat",
+      "importTitle": "Importa backup kriptat",
+      "exportDescription": "Kollox hawn taħt huwa kriptat bil-passphrase tiegħek. Żommha separatament; ma tistax tiġi rkuprata.",
+      "importDescription": "Iftaħ backup SSH ta' Kilo biex tirrevedi l-kontenut tiegħu qabel ma timporta.",
+      "noFile": "L-ebda fajl tal-backup ma ntgħażel",
+      "confirmPassphrase": "Ikkonferma l-passphrase",
+      "strengthShort": "Uża mill-inqas 8 karattri",
+      "strengthGood": "Tul tajjeb · 12-il karattru jew aktar huwa aktar sigur",
+      "strengthLong": "Passphrase twila · żommha f'post sigur",
+      "mismatch": "Il-passphrases ma jaqblux.",
+      "share": "Ikkripta u aqsam",
+      "unlock": "Iftaħ il-backup",
+      "apply": "Importa l-backup",
+      "mergeStrategy": "Aqbeż id-duplikati",
+      "mergeDescription": "Żomm il-hosts bl-istess label, hostname, port u user, iċ-ċwievet bl-istess fingerprint, u l-hosts magħrufa bl-istess pattern u algoritmu taċ-ċavetta. Is-siltiet u l-bindings tal-forwards li jaqblu jinżammu wkoll.",
+      "conflicts": "Miżmuma fuq dan l-apparat",
+      "outcomeTitle": "Riżultat tal-import",
+      "toSkip": "Li jinqabżu",
+      "counts": {
+        "hosts": "Hosts SSH",
+        "keys": "Ċwievet privati",
+        "snippets": "Siltiet ta' komandi"
+      },
+      "wrongPassphrase": "Dik il-passphrase ma fetħitx il-backup. Erġa' pprova.",
+      "invalidExport": "Dan il-fajl mhuwiex backup SSH ta' Kilo. Agħżel fajl ieħor.",
+      "fileError": "Il-fajl tal-backup ma setax jinqara.",
+      "storageError": "Il-backup ma setax jiġi ssejvjat. Ma ġie importat xejn.",
+      "unavailable": "L-operazzjoni tal-backup kriptat falliet. Erġa' pprova.",
+      "empty": "Xejn x'jiġi backupjat",
+      "previewTitle": "Kontenut tal-backup",
+      "imported": "Backup SSH importat.",
+      "nothingNew": "Kollox f'dan il-backup diġà jinsab fuq dan l-apparat."
+    },
+    "keyBar": {
+      "title": "Bar taċ-ċwievet",
+      "subtitle": "Iġbed ċavetta biex tmexxiha, jew itfiha biex taħbiha.",
+      "editHint": "Agħfas fit-tul biex tagħżel u terġa' tordna ċ-ċwievet",
+      "restoreDefault": "Irrestawra l-default",
+      "moveUp": "Mexxi {{label}} 'l fuq",
+      "moveDown": "Mexxi {{label}} 'l isfel",
+      "show": "Uri {{label}}",
+      "keepOne": "Mill-inqas ċavetta waħda tibqa' fuq il-bar.",
+      "loadFailed": "Il-bar taċ-ċwievet ma setax jiġi mgħobbi."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Ambjent iżolat fis-sħaba",
+      "connectingTitle": "Qed jinfetaħ terminal",
+      "connectingMessage": "Qed jikkonnettja mal-shell tal-ambjent iżolat.",
+      "reconnectingMessage": "Il-konnessjoni tat-terminal inqatgħet. L-ambjent iżolat jibqa' jaħdem.",
+      "stoppedTitle": "L-ambjent iżolat huwa mwaqqaf",
+      "stoppedMessage": "Ibgħat messaġġ fis-sessjoni biex tqajjem l-ambjent iżolat, imbagħad erġa' pprova.",
+      "exitedMessage": "Is-shell spiċċa. Terminal ġdid jibda shell ġdid.",
+      "newTerminal": "Terminal ġdid",
+      "disconnectedTitle": "It-terminal skonnetta",
+      "disconnectedMessage": "Is-sessjoni għalqet it-terminal. Iftaħh mill-ġdid mis-sessjoni.",
+      "unavailableTitle": "It-terminal mhux disponibbli",
+      "unavailableMessage": "L-ambjent iżolat ma setax jiftaħ terminal. Erġa' pprova mis-sessjoni.",
+      "forbiddenMessage": "Din is-sessjoni ma tippermettix terminal interattiv.",
+      "notFoundMessage": "Din is-sessjoni m'għandhiex ambjent iżolat li dan il-kont jista' jiftaħ."
+    },
+    "sandboxes": {
+      "title": "L-ambjenti iżolati ta' Kilo",
+      "unnamed": "Ambjent iżolat mingħajr titlu",
+      "open": "{{title}}, jiftaħ terminal fl-ambjent iżolat tiegħu"
+    },
+    "snippets": {
+      "title": "Siltiet",
+      "subtitle": "Komandi b'tap wieħed fit-terminal.",
+      "manage": "Immaniġġja s-siltiet",
+      "emptyTitle": "Għad m'hemmx siltiet",
+      "emptyDescription": "Issejvja kmand darba, imbagħad ibgħatu minn kwalunkwe terminal.",
+      "add": "Żid silta",
+      "newTitle": "Silta ġdida",
+      "edit": "Editja s-silta",
+      "name": "Isem is-silta",
+      "namePlaceholder": "Iddeploja l-web app",
+      "command": "Kmand tas-shell",
+      "commandPlaceholder": "eż. docker compose up -d",
+      "host": "Disponibbli fuq",
+      "everyHost": "Kull host",
+      "appendNewline": "Ħaddmu mill-ewwel",
+      "appendNewlineHint": "Jibgħat newline wara l-kmand, biex dan jiġi eżegwit minflok ma jibqa' jistenna fil-prompt.",
+      "send": "{{label}}, jibgħat din is-silta",
+      "rowActions": "{{label}}, editja s-silta",
+      "moveUp": "Ċaqlaq 'il fuq",
+      "moveDown": "Ċaqlaq 'l isfel",
+      "deleteMessage": "Il-kmand maħżun jitneħħa minn kull terminal li kien joffrih."
+    },
+    "files": {
+      "title": "Fajls remoti",
+      "openAction": "Ibbrawżja l-fajls",
+      "openFolder": "Iftaħ folder",
+      "kindFolder": "Folder",
+      "openFolderHint": "Tiftaħ dan il-folder.",
+      "openFileHint": "Tiftaħ previżjoni, jew l-azzjonijiet tagħha.",
+      "currentFolder": "{{name}}, folder attwali",
+      "goUp": "Mur folder 'il fuq",
+      "emptyTitle": "Dan il-folder huwa vojt",
+      "emptyDescription": "Il-fajls imtella' jispiċċaw hawn.",
+      "errorTitle": "Dan il-folder ma tgħabbiex",
+      "waitingTitle": "Qed jikkonnettja għall-fajls",
+      "waitingDescription": "Il-fajls jinfetħu hekk kif is-sessjoni tikkonnettja.",
+      "newFolder": "Folder ġdid",
+      "upload": "Ittella'",
+      "fromFiles": "Agħżel fajls",
+      "fromPhotos": "Agħżel ritratti",
+      "invalidFileName": "Isem tal-fajl mhux validu.",
+      "pickFailed": "Il-picker ma setax jinfetaħ.",
+      "share": "Aqsam il-fajl",
+      "shareFailed": "Il-fajl ma setax jinqasam.",
+      "preview": "Previżjoni tal-fajl",
+      "previewLoading": "Qed tgħabba l-previżjoni…",
+      "renameTitle": "Semmi {{name}} mill-ġdid",
+      "renameFailed": "Dak l-element ma setax jissemma mill-ġdid.",
+      "create": "Oħloq",
+      "newNameLabel": "Isem ġdid",
+      "nameHasSlash": "Isem ma jistax ikun fih slash.",
+      "createFolderFailed": "Il-folder ma setax jinħoloq.",
+      "deleteTitle": "Tħassar {{name}}?",
+      "deleteFolderMessage": "Il-folder u kull ma hemm fih jitneħħa mis-server.",
+      "deleteFileMessage": "Il-fajl jitneħħa mis-server.",
+      "deleteFailed": "Dak l-element ma setax jitħassar.",
+      "transfers": {
+        "title": "Trasferimenti",
+        "clear": "Neħħi l-lesti",
+        "cancel": "Ikkanċella {{name}}",
+        "retry": "Erġa' pprova {{name}}",
+        "share": "Aqsam {{name}}",
+        "done": "Issejvjat ({{size}})",
+        "active": "{{percent}}% · {{transferred}} minn {{total}}",
+        "activeUnknown": "{{size}} trasferiti"
+      },
+      "errors": {
+        "network": "Il-konnessjoni mas-server inqatgħet.",
+        "permission": "Is-server ma ppermettiex dan.",
+        "notFound": "Dak il-fajl m'għadux fis-server.",
+        "local": "Il-fajl ma setax jinqara jew jinkiteb fuq dan l-apparat.",
+        "cancelled": "It-trasferiment ġie kkanċellat.",
+        "other": "It-trasferiment waqaf qabel ma ntemm."
+      }
+    },
+    "forwards": {
+      "title": "Port forwards",
+      "add": "Żid forward",
+      "addTitle": "Forward ġdid",
+      "editTitle": "Editja forward",
+      "editAction": "{{name}}, editja forward",
+      "direction": "Direzzjoni",
+      "local": "Local forward",
+      "remote": "Remote forward",
+      "localHint": "Jisma' fuq dan l-apparat u jasal għan-netwerk tas-server.",
+      "remoteHint": "Jisma' fuq is-server u jwassal għal dan l-apparat.",
+      "localLine": "Lokali",
+      "remoteLine": "Mill-bogħod",
+      "bindHost": "Indirizz tas-smigħ",
+      "bindPort": "Port tas-smigħ",
+      "destinationHost": "Host tad-destinazzjoni",
+      "destinationPort": "Port tad-destinazzjoni",
+      "labelPlaceholder": "Web app",
+      "autoStart": "Ibda meta s-sessjoni tikkonnettja",
+      "autoStartShort": "Awto-bidu",
+      "hostRequired": "Daħħal indirizz.",
+      "deleteTitle": "Neħħi {{name}}?",
+      "deleteMessage": "Il-forward jitneħħa minn dan il-host.",
+      "emptyTitle": "Għad m'hemmx forwards",
+      "emptyDescription": "Forward jasal għal port fuq is-server minn dan l-apparat.",
+      "saveHostFirst": "Issejvja l-host biex iżżid forwards.",
+      "loadFailed": "Il-forwards ma setgħux jiġu mgħobbija.",
+      "listening": "Qed jisma' fuq il-port {{port}}",
+      "startAction": "Ibda {{name}}",
+      "stopAction": "Ieqaf {{name}}",
+      "stopped": "Mhux qed jaħdem",
+      "openHint": "Tiftaħ dan il-forward fil-browser.",
+      "manage": "Immaniġġja l-forwards",
+      "errors": {
+        "portUnavailable": "Is-server ma ppermettiex dak il-port.",
+        "other": "Il-forward waqaf."
+      }
+    },
+    "notification": {
+      "body": "Sessjonijiet miftuħa: {{sessions}}",
+      "disconnectAll": "Skonnettja kollha",
+      "sessions": "Sessjonijiet SSH"
+    }
+  },
+  "support": {
+    "title": "Appoġġ",
+    "helpDescription": "Għandek bżonn għajnuna, għandek talba għal karatteristika, jew tixtieq tpaċpaċ? Ibgħatilna email u se nerġgħu nikkuntattjawk.",
+    "email": "Ibgħat email lill-appoġġ",
+    "emailAddress": "Ikkuntattjana fuq {{email}}",
+    "installTitle": "Installa Kilo",
+    "desktop": "Niżżel Kilo Desktop",
+    "desktopSubtitle": "B'xejn biex tniżżel għal macOS, Windows, u Linux.",
+    "vscode": "Estensjoni VS Code",
+    "vscodeSubtitle": "Installa l-estensjoni Kilo Code mill-marketplace.",
+    "jetbrains": "IDEs ta' JetBrains",
+    "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
+    "cliSubtitle": "Installa l-Kilo CLI.",
+    "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
   }
 }

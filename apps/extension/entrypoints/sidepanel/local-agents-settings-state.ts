@@ -1,5 +1,5 @@
 /* eslint-disable typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type over interface */
-import type { LocalAgentConnectedAgent } from '@/src/shared/local-agents/registry';
+import type { LocalAgentController } from '@/src/shared/local-agents/registry';
 import type { LocalAgentEndpointStatus } from '@/src/shared/local-agents/status';
 
 /*
@@ -19,12 +19,6 @@ export type LocalAgentsEmptyState =
   | 'host_missing_permission'
   | 'waiting';
 
-export type LocalAgentsControllerGroup = {
-  controllerId: string;
-  transport: LocalAgentConnectedAgent['transport'];
-  agents: LocalAgentConnectedAgent[];
-};
-
 export type LocalAgentsLoopbackReachability = 'connected' | 'reconnecting' | 'unreachable';
 
 export type LocalAgentsLoopbackEndpoint = {
@@ -34,32 +28,10 @@ export type LocalAgentsLoopbackEndpoint = {
 };
 
 export type LocalAgentsSettingsView = {
-  controllerGroups: LocalAgentsControllerGroup[];
+  controllers: LocalAgentController[];
   emptyState: LocalAgentsEmptyState;
   enabled: boolean | undefined;
   loopbackEndpoints: LocalAgentsLoopbackEndpoint[];
-};
-
-export const groupAgentsByController = (
-  agents: LocalAgentConnectedAgent[]
-): LocalAgentsControllerGroup[] => {
-  const groups = new Map<string, LocalAgentsControllerGroup>();
-
-  for (const agent of agents) {
-    const existing = groups.get(agent.controllerId);
-
-    if (existing === undefined) {
-      groups.set(agent.controllerId, {
-        agents: [agent],
-        controllerId: agent.controllerId,
-        transport: agent.transport,
-      });
-    } else {
-      existing.agents.push(agent);
-    }
-  }
-
-  return [...groups.values()];
 };
 
 /** A hub seen within the grace period is still coming back; one never seen, or seen long ago, is not. */
@@ -78,20 +50,20 @@ const reachabilityOf = (
 };
 
 export const deriveLocalAgentsSettingsView = ({
-  agents,
+  controllers,
   enabled,
   now,
   status,
 }: {
-  agents: LocalAgentConnectedAgent[];
+  controllers: LocalAgentController[];
   enabled: boolean | undefined;
   now: number;
   status: LocalAgentEndpointStatus[];
 }): LocalAgentsSettingsView => {
-  const controllerGroups = groupAgentsByController(agents);
+  const activeControllers = controllers.filter(controller => controller.sessions.length > 0);
 
   if (enabled !== true) {
-    return { controllerGroups, emptyState: 'none', enabled, loopbackEndpoints: [] };
+    return { controllers: activeControllers, emptyState: 'none', enabled, loopbackEndpoints: [] };
   }
 
   const loopbackEndpoints = status.flatMap(endpoint =>
@@ -105,9 +77,9 @@ export const deriveLocalAgentsSettingsView = ({
         ]
       : []
   );
-  const view = { controllerGroups, enabled, loopbackEndpoints };
+  const view = { controllers: activeControllers, enabled, loopbackEndpoints };
 
-  if (controllerGroups.length > 0) {
+  if (activeControllers.length > 0) {
     return { ...view, emptyState: 'none' };
   }
 

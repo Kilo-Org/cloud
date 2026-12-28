@@ -18,11 +18,10 @@ export function UsageDataPendingState({ reducedMotion = false }: UsageDataPendin
   return (
     <Card>
       <CardContent className="flex min-h-128 flex-col items-center justify-center gap-4 p-6 text-center sm:p-10">
-        <h2 className="type-heading">Usage data is catching up</h2>
+        <h2 className="type-heading">No usage recorded yet today</h2>
         <UsageDataPendingAnimation reducedMotion={reducedMotion} />
         <p className="type-body text-muted-foreground max-w-md">
-          <span className="block">Recent Kilo Gateway activity is still being processed.</span>
-          <span className="block">Come back soon to see the latest usage.</span>
+          Recent Kilo Gateway requests may take a few minutes to appear.
         </p>
       </CardContent>
     </Card>

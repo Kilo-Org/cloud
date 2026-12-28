@@ -1,12 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateAlerts } from '../src/alerting/evaluate';
-import { MONITORED_QUEUE_ID } from '../src/alerting/queue-backlog';
-import { DEAD_LETTER_QUEUE_NAME } from '../src/alerting/dead-letter-queue';
+import { MONITORED_QUEUE_NAME } from '../src/alerting/queue-backlog';
+import { DEAD_LETTER_QUEUE_NAME, DEAD_LETTER_QUEUE_NAMES } from '../src/alerting/dead-letter-queue';
 import { stsBundle } from './sts-bundle-fixture';
 
 const NAME = 'usage-ingest-processing-eu';
 const ID = 'a'.repeat(32);
+const SESSION_ID = 'b'.repeat(32);
 const DLQ_ID = 'd'.repeat(32);
+const DLQ_IDS = new Map(
+  DEAD_LETTER_QUEUE_NAMES.map((name, index) => [
+    name,
+    name === DEAD_LETTER_QUEUE_NAME ? DLQ_ID : (index + 1).toString(16).padStart(32, '0'),
+  ])
+);
 const KEY = `o11y:queue_backlog:${ID}`;
 
 function harness() {
@@ -27,23 +34,30 @@ function harness() {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       calls.push(url);
-      if (url.includes(`/queues?name=${NAME}&`)) {
+      if (url.includes('/queues?per_page=100&')) {
         if (failure === 'lookup-http') return new Response(null, { status: 403 });
         if (failure === 'lookup-api') return Response.json({ success: false });
         if (failure === 'schema') return Response.json({ success: true, result: [] });
         const page = new URL(url).searchParams.get('page');
         const queue = { queue_name: NAME, queue_id: failure === 'id' ? '../bad' : ID };
+        const sessionQueue = { queue_name: MONITORED_QUEUE_NAME, queue_id: SESSION_ID };
+        const dlqQueues = [...DLQ_IDS.entries()].map(([queue_name, queue_id]) => ({
+          queue_name,
+          queue_id,
+        }));
         return Response.json({
           success: true,
           result:
-            failure === 'missing'
-              ? []
-              : failure === 'ambiguous'
-                ? [queue, queue]
-                : page === '1'
-                  ? [{ queue_name: `${NAME}-other`, queue_id: ID }]
+            page === '1'
+              ? failure === 'missing'
+                ? [sessionQueue, ...dlqQueues]
+                : [{ queue_name: `${NAME}-other`, queue_id: ID }, sessionQueue, ...dlqQueues]
+              : failure === 'missing'
+                ? []
+                : failure === 'ambiguous'
+                  ? [queue, queue]
                   : [queue],
           result_info: {
             total_pages: failure === 'pagination' ? 21 : failure === 'fraction' ? 1.5 : 2,
@@ -56,16 +70,12 @@ function harness() {
         if (failure === 'metrics-schema') return Response.json({ success: true, result: {} });
         return metrics(count);
       }
-      if (url.includes(`/queues/${MONITORED_QUEUE_ID}/metrics`)) return metrics(50000);
-      if (url.includes(`/queues?name=${DEAD_LETTER_QUEUE_NAME}&`))
-        return Response.json({
-          success: true,
-          result: [{ queue_name: DEAD_LETTER_QUEUE_NAME, queue_id: DLQ_ID }],
-          result_info: { total_pages: 1 },
-        });
+      if (url.includes(`/queues/${SESSION_ID}/metrics`)) return metrics(50000);
       if (url.includes(`/queues/${DLQ_ID}/metrics`)) return metrics(1);
+      const dlqMetrics = /\/queues\/([a-f0-9]{32})\/metrics$/.exec(url);
+      if (dlqMetrics && [...DLQ_IDS.values()].includes(dlqMetrics[1])) return metrics(0);
       if (url.startsWith('https://hooks.slack.com/')) {
-        const body = String(init?.body);
+        const body = typeof init?.body === 'string' ? init.body : '';
         if (failure === 'notify' && body.includes(NAME)) return new Response(null, { status: 503 });
         sent.push({ url, body });
         return new Response(null, { status: 200 });
@@ -80,6 +90,7 @@ function harness() {
     })
   );
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ALERT_CONFIG_DO: {
       idFromName: () => 'global',
       get: () => {
@@ -139,9 +150,11 @@ describe('scheduled main usage queue backlog alert', () => {
       'services/usage-ingest/README.md#main-queue-backlog-alert',
     ])
       expect(body).toContain(value);
-    expect(h.calls.some(url => url.includes(`name=${NAME}&page=2`))).toBe(true);
+    expect(h.calls.some(url => url.includes('/queues?per_page=100&page=2'))).toBe(true);
+    expect(h.calls.filter(url => url.includes('/queues?per_page=100&page=1'))).toHaveLength(8);
+    expect(h.calls.some(url => url.includes('/queues?name='))).toBe(false);
     expect(h.store.has(KEY)).toBe(true);
-    expect(h.store.has(`o11y:queue_backlog:${MONITORED_QUEUE_ID}`)).toBe(true);
+    expect(h.store.has(`o11y:queue_backlog:${SESSION_ID}`)).toBe(true);
     expect(h.sent.some(item => item.body.includes('Dead-Letter Queue Alert'))).toBe(true);
   });
 
@@ -178,7 +191,10 @@ describe('scheduled main usage queue backlog alert', () => {
     );
     await h.tick(250000);
     expect(h.usage()).toHaveLength(0);
-    expect(JSON.parse(h.store.get(KEY) ?? '').page.consecutiveBelowCount).toBe(0);
+    const persisted = JSON.parse(h.store.get(KEY) ?? '') as {
+      page: { consecutiveBelowCount: number };
+    };
+    expect(persisted.page.consecutiveBelowCount).toBe(0);
     for (const n of [49999, 49999]) await h.tick(n);
     expect(h.usage()).toHaveLength(0);
     await h.tick(50000);
@@ -217,10 +233,28 @@ describe('scheduled main usage queue backlog alert', () => {
     'metrics-schema',
   ])('surfaces %s without healthy state or blocking other queue checks', async failure => {
     const h = harness();
-    expect(await h.tick(50000, failure)).toContain('usage_queue_backlog evaluation');
+    const sharedInventoryFailure = [
+      'lookup-http',
+      'lookup-api',
+      'schema',
+      'pagination',
+      'fraction',
+    ].includes(failure);
+    const message = await h.tick(50000, failure);
+    expect(message).toContain('usage_queue_backlog evaluation');
+    if (sharedInventoryFailure) {
+      expect(message).toContain('queue_backlog evaluation');
+      expect(message).toContain('dead_letter_queue evaluation');
+    }
+    expect(h.calls.filter(url => url.includes('/queues?per_page=100&page=1'))).toHaveLength(1);
+    if (sharedInventoryFailure)
+      expect(h.calls.filter(url => url.includes('/queues?per_page=100&'))).toHaveLength(1);
+    expect(h.calls.some(url => url.includes('/queues?name='))).toBe(false);
     expect(h.store.has(KEY)).toBe(false);
     expect(h.usage()).toHaveLength(0);
-    expect(h.store.has(`o11y:queue_backlog:${MONITORED_QUEUE_ID}`)).toBe(true);
-    expect(h.sent.some(item => item.body.includes('Dead-Letter Queue Alert'))).toBe(true);
+    expect(h.store.has(`o11y:queue_backlog:${SESSION_ID}`)).toBe(!sharedInventoryFailure);
+    expect(h.sent.some(item => item.body.includes('Dead-Letter Queue Alert'))).toBe(
+      !sharedInventoryFailure
+    );
   });
 });

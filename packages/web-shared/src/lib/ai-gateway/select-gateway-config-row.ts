@@ -6,11 +6,11 @@ import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 export type GatewayConfigRowDb = Pick<typeof db | DrizzleTransaction, 'select'>;
 
 /**
- * The read for the organization features and the preferred models, so those two readers share one
- * selection, primary-key match and `limit(1)` instead of two copies.
+ * The shared read for single-column readers of the `ai_gateway_config` singleton row, so they share
+ * one selection, primary-key match and `limit(1)` instead of duplicating it.
  *
- * Other readers of this singleton row still query it directly, each for the column it owns. They
- * are outside this change's scope, so this helper is not yet the only copy of the read.
+ * Divergent readers still query the row directly: some omit `limit(1)` or join another table, and
+ * `providers/ai-gateway-config-row.ts` returns hand-typed per-column values.
  *
  * Two absences reach the caller, and a reader decides what each one means. An absent row returns
  * `undefined`. A stored NULL in a nullable column returns `null`, which is why the result is

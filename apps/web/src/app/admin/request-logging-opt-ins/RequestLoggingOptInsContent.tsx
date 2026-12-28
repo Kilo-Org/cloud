@@ -24,35 +24,52 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import { useTRPC } from '@/lib/trpc/utils';
+import * as optInRules from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins.shared';
 
 export default function RequestLoggingOptInsContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const { canExportApiRequestLogs, isPermissionResolved, isError, refetch } = useAdminPermissions();
   const listOptions = trpc.admin.requestLoggingOptIns.list.queryOptions();
-  const { data: optIns, isLoading } = useQuery(listOptions);
+  const { data: optIns, isLoading } = useQuery({
+    ...listOptions,
+    enabled: isPermissionResolved && canExportApiRequestLogs,
+  });
   const [targetType, setTargetType] = useState<'account' | 'organization'>('account');
   const [targetId, setTargetId] = useState('');
   const [scope, setScope] = useState<'all' | 'errors_only'>('all');
   const [reason, setReason] = useState('');
+  const [startsAt, setStartsAt] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
+  const [expiryTouched, setExpiryTouched] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const now = useNowTicker(10_000);
   const optInCount = optIns?.length ?? 0;
-  const isOverCapacity = optInCount > 10;
+  const isOverCapacity = optInRules.exceedsRequestLoggingOptInLimit(optIns ?? []);
   const activeOptInCount =
-    optIns?.filter(entry => !entry.expires_at || new Date(entry.expires_at).getTime() > now)
-      .length ?? 0;
-  const isAtLimit = activeOptInCount >= 10;
+    optIns?.filter(entry => !optInRules.isOptInExpired(entry, now)).length ?? 0;
+  const isAtLimit = activeOptInCount >= optInRules.MAX_REQUEST_LOGGING_OPT_INS;
+  const expiryError = optInRules.getOptInExpiryError(expiresAt, now);
+  const isExpiryInvalid = expiryError !== null;
+  const showExpiryError = expiryTouched && isExpiryInvalid;
+  const isStartAfterEnd = !optInRules.isStartBeforeExpiry(startsAt, expiresAt);
 
   const invalidateList = () => queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
   const createMutation = useMutation(
     trpc.admin.requestLoggingOptIns.create.mutationOptions({
-      onSuccess: () => {
-        toast.success('Request logging enabled');
+      onSuccess: entry => {
+        toast.success(
+          entry.starts_at && Date.parse(entry.starts_at) > Date.now()
+            ? 'Request logging scheduled'
+            : 'Request logging enabled'
+        );
         setTargetId('');
         setReason('');
+        setStartsAt('');
         setExpiresAt('');
+        setExpiryTouched(false);
         void invalidateList();
       },
       onError: error => toast.error(error.message || 'Request logging could not be enabled.'),
@@ -72,7 +89,8 @@ export default function RequestLoggingOptInsContent() {
 
   function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (isLoading || isAtLimit || createMutation.isPending) {
+    setExpiryTouched(true);
+    if (isLoading || isAtLimit || isExpiryInvalid || isStartAfterEnd || createMutation.isPending) {
       return;
     }
     createMutation.mutate({
@@ -80,7 +98,8 @@ export default function RequestLoggingOptInsContent() {
       target_id: targetId,
       reason,
       errors_only: scope === 'errors_only',
-      expires_at: expiresAt ? new Date(expiresAt).toISOString() : undefined,
+      starts_at: startsAt ? new Date(startsAt).toISOString() : undefined,
+      expires_at: new Date(expiresAt).toISOString(),
     });
   }
 
@@ -94,6 +113,50 @@ export default function RequestLoggingOptInsContent() {
     if (value === 'all' || value === 'errors_only') {
       setScope(value);
     }
+  }
+
+  if (isError) {
+    return (
+      <Card className="w-full max-w-xl">
+        <CardHeader>
+          <CardTitle>Could not check API request log export access</CardTitle>
+          <CardDescription>The permission check request failed.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button
+            variant="outline"
+            onClick={() => {
+              void refetch();
+            }}
+          >
+            Retry
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!isPermissionResolved) {
+    return (
+      <Card className="w-full max-w-xl">
+        <CardContent className="text-muted-foreground py-8 text-center text-sm">
+          Checking API request log export access...
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!canExportApiRequestLogs) {
+    return (
+      <Card className="w-full max-w-xl">
+        <CardHeader>
+          <CardTitle>API request log export access required</CardTitle>
+          <CardDescription>
+            Ask a superadmin to grant API request log exporter permission on the Admins page.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+    );
   }
 
   return (
@@ -131,7 +194,7 @@ export default function RequestLoggingOptInsContent() {
                 value={targetId}
                 onChange={event => setTargetId(event.target.value)}
                 required
-                maxLength={255}
+                maxLength={optInRules.MAX_REQUEST_LOGGING_OPT_IN_TARGET_ID_LENGTH}
               />
             </div>
             <div className="grid gap-2">
@@ -153,21 +216,51 @@ export default function RequestLoggingOptInsContent() {
                 value={reason}
                 onChange={event => setReason(event.target.value)}
                 required
-                maxLength={1000}
+                maxLength={optInRules.MAX_REQUEST_LOGGING_OPT_IN_REASON_LENGTH}
                 className="min-h-9"
               />
             </div>
             <div className="grid gap-2">
-              <Label htmlFor="expires-at">End date (optional, local time)</Label>
+              <Label htmlFor="starts-at">Start date (optional, local time)</Label>
+              <Input
+                id="starts-at"
+                type="datetime-local"
+                value={startsAt}
+                onChange={event => setStartsAt(event.target.value)}
+                aria-describedby="starts-at-help"
+                aria-invalid={isStartAfterEnd}
+              />
+              <p
+                id="starts-at-help"
+                className={
+                  isStartAfterEnd ? 'text-destructive text-sm' : 'text-muted-foreground text-sm'
+                }
+              >
+                {isStartAfterEnd
+                  ? optInRules.REQUEST_LOGGING_OPT_IN_MESSAGES.startNotBeforeExpiry
+                  : 'Leave blank to start immediately.'}
+              </p>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="expires-at">End date (required, local time)</Label>
               <Input
                 id="expires-at"
                 type="datetime-local"
                 value={expiresAt}
                 onChange={event => setExpiresAt(event.target.value)}
+                onBlur={() => setExpiryTouched(true)}
                 aria-describedby="expires-at-help"
+                aria-invalid={showExpiryError}
               />
-              <p id="expires-at-help" className="text-muted-foreground text-sm">
-                Leave blank for no expiration.
+              <p
+                id="expires-at-help"
+                className={
+                  showExpiryError ? 'text-destructive text-sm' : 'text-muted-foreground text-sm'
+                }
+              >
+                {showExpiryError
+                  ? expiryError
+                  : `Logs stop automatically. Maximum ${optInRules.MAX_REQUEST_LOGGING_OPT_IN_DURATION_DAYS} days.`}
               </p>
             </div>
             <Button
@@ -175,6 +268,8 @@ export default function RequestLoggingOptInsContent() {
               disabled={
                 isLoading ||
                 isAtLimit ||
+                isExpiryInvalid ||
+                isStartAfterEnd ||
                 createMutation.isPending ||
                 !targetId.trim() ||
                 !reason.trim()
@@ -185,15 +280,17 @@ export default function RequestLoggingOptInsContent() {
             </Button>
           </form>
           <p id="opt-in-limit" className="text-muted-foreground mt-4 text-sm" role="status">
-            {isLoading ? 'Loading active opt-ins…' : `${activeOptInCount} of 10 active opt-ins.`}{' '}
+            {isLoading
+              ? 'Loading opt-ins…'
+              : `${activeOptInCount} of ${optInRules.MAX_REQUEST_LOGGING_OPT_INS} active or scheduled opt-ins.`}{' '}
             {isAtLimit
-              ? 'Delete an active opt-in or wait for one to expire to enable logging.'
-              : 'Expired opt-ins do not count toward this limit.'}
+              ? 'Delete an active or scheduled opt-in, or wait for one to expire, to enable logging.'
+              : 'Scheduled opt-ins count toward this limit; expired opt-ins do not.'}
           </p>
           {isOverCapacity && (
             <p className="text-destructive mt-2 text-sm" role="status">
               Request logging is disabled while {optInCount} opt-ins are stored. Delete opt-ins
-              until 10 or fewer remain.
+              until {optInRules.MAX_REQUEST_LOGGING_OPT_INS} or fewer remain.
             </p>
           )}
         </CardContent>
@@ -218,6 +315,7 @@ export default function RequestLoggingOptInsContent() {
                 <TableHead>Reason</TableHead>
                 <TableHead>Added by</TableHead>
                 <TableHead>Added</TableHead>
+                <TableHead>Starts (local time)</TableHead>
                 <TableHead>Expires (local time)</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
@@ -225,14 +323,14 @@ export default function RequestLoggingOptInsContent() {
             <TableBody>
               {isLoading && (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-muted-foreground">
+                  <TableCell colSpan={9} className="text-muted-foreground">
                     Loading opt-ins…
                   </TableCell>
                 </TableRow>
               )}
               {!isLoading && optIns?.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-muted-foreground">
+                  <TableCell colSpan={9} className="text-muted-foreground">
                     No request logging opt-ins.
                   </TableCell>
                 </TableRow>
@@ -252,6 +350,9 @@ export default function RequestLoggingOptInsContent() {
                   <TableCell>{entry.added_by_email}</TableCell>
                   <TableCell className="whitespace-nowrap">
                     {new Date(entry.added_at).toLocaleString()}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap">
+                    {entry.starts_at ? new Date(entry.starts_at).toLocaleString() : 'Immediately'}
                   </TableCell>
                   <TableCell className="whitespace-nowrap">
                     {entry.expires_at

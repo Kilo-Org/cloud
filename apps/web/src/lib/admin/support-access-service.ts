@@ -1,10 +1,11 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organizations,
+  OPEN_SUPPORT_ACCESS_GRANT_STATUSES,
   support_access_grant_events,
   support_access_grants,
   type SupportAccessActionClass,
@@ -15,19 +16,17 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
-  SUPPORT_READ_MAX_DURATION_SECONDS,
-  SUPPORT_WRITE_MAX_DURATION_SECONDS,
+  SUPPORT_REASON_MAX_LENGTH,
+  SUPPORT_REASON_MIN_LENGTH,
   SUPPORT_WRITE_REQUEST_TTL_SECONDS,
-  isSupportAccessEnabled,
+  clampSupportDuration,
+  validateSupportReason,
 } from '@kilocode/web-shared/lib/admin/support-access';
+
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 
-const OPEN_STATUSES: SupportAccessGrantStatus[] = ['pending', 'active'];
-
 type GrantActorRow = typeof kilocode_users.$inferSelect;
-
-const EMAIL_SHAPED = /[\w.+-]+@[\w-]+\.[\w.-]+/;
 
 function badRequest(message: string): TRPCError {
   return new TRPCError({ code: 'BAD_REQUEST', message });
@@ -38,14 +37,16 @@ function forbidden(message: string, cause?: unknown): TRPCError {
 }
 
 function assertReason(reason: string): string {
-  const trimmed = reason.trim();
-  if (trimmed.length < 10 || trimmed.length > 2000) {
-    throw badRequest('Reason must be between 10 and 2000 characters');
+  const result = validateSupportReason(reason);
+  if (!result.valid) {
+    if (result.error === 'email') {
+      throw badRequest('Reason must not contain email addresses');
+    }
+    throw badRequest(
+      `Reason must be between ${SUPPORT_REASON_MIN_LENGTH} and ${SUPPORT_REASON_MAX_LENGTH} characters`
+    );
   }
-  if (EMAIL_SHAPED.test(trimmed)) {
-    throw badRequest('Reason must not contain email addresses');
-  }
-  return trimmed;
+  return result.trimmed;
 }
 
 function assertTicketReference(ticketReference: string | null | undefined): string | null {
@@ -60,14 +61,9 @@ function clampDuration(
   actionClass: SupportAccessActionClass,
   requested: number | undefined
 ): number {
-  const maximum =
-    actionClass === 'support_read'
-      ? SUPPORT_READ_MAX_DURATION_SECONDS
-      : SUPPORT_WRITE_MAX_DURATION_SECONDS;
-  const value = requested ?? maximum;
-  if (!Number.isInteger(value) || value <= 0)
+  if (requested !== undefined && (!Number.isInteger(requested) || requested <= 0))
     throw badRequest('Duration must be a positive integer');
-  return Math.min(value, maximum);
+  return clampSupportDuration(actionClass, requested);
 }
 
 async function lockGrantScope(
@@ -188,7 +184,7 @@ async function expireStaleGrants(
   scope: { actorKiloUserId?: string; organizationId?: string }
 ): Promise<void> {
   const conditions = [
-    inArray(support_access_grants.status, OPEN_STATUSES),
+    inArray(support_access_grants.status, [...OPEN_SUPPORT_ACCESS_GRANT_STATUSES]),
     sql`(
       (${support_access_grants.status} = 'active' AND ${support_access_grants.expires_at} <= now())
       OR (${support_access_grants.status} = 'pending' AND ${support_access_grants.request_expires_at} <= now())
@@ -209,14 +205,16 @@ async function expireStaleGrants(
       organizationId: support_access_grants.organization_id,
       actionClass: support_access_grants.action_class,
     });
-  for (const grant of expired) {
-    await tx.insert(support_access_grant_events).values({
-      grant_id: grant.id,
-      event_type: 'expired',
-      organization_id: grant.organizationId,
-      action_class: grant.actionClass,
-      metadata: { cause: 'time_elapsed' },
-    });
+  if (expired.length > 0) {
+    await tx.insert(support_access_grant_events).values(
+      expired.map(grant => ({
+        grant_id: grant.id,
+        event_type: 'expired' as const,
+        organization_id: grant.organizationId,
+        action_class: grant.actionClass,
+        metadata: { cause: 'time_elapsed' },
+      }))
+    );
   }
 }
 
@@ -571,7 +569,7 @@ export async function revokeSupportGrant(params: {
       .where(
         and(
           eq(support_access_grants.id, existing.id),
-          inArray(support_access_grants.status, OPEN_STATUSES)
+          inArray(support_access_grants.status, [...OPEN_SUPPORT_ACCESS_GRANT_STATUSES])
         )
       )
       .returning();
@@ -687,7 +685,7 @@ export async function listMySupportGrants(actorKiloUserId: string): Promise<Supp
     .where(
       and(
         eq(support_access_grants.actor_kilo_user_id, actorKiloUserId),
-        inArray(support_access_grants.status, OPEN_STATUSES)
+        inArray(support_access_grants.status, [...OPEN_SUPPORT_ACCESS_GRANT_STATUSES])
       )
     )
     .orderBy(desc(support_access_grants.requested_at));
@@ -769,31 +767,23 @@ export async function listUnreviewedEmergencyGrants(): Promise<SupportAccessGran
 export async function getActiveSupportGrantsForOrganization(
   organizationId: string
 ): Promise<SupportAccessGrant[]> {
-  const organizationIds = [organizationId];
-  if (isSupportAccessEnabled()) {
-    const [target] = await db
-      .select({ parentOrganizationId: organizations.parent_organization_id })
-      .from(organizations)
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-      .limit(1);
-    if (target?.parentOrganizationId) {
-      const [liveParent] = await db
-        .select({ id: organizations.id })
-        .from(organizations)
-        .where(
-          and(eq(organizations.id, target.parentOrganizationId), isNull(organizations.deleted_at))
-        )
-        .limit(1);
-      if (liveParent) organizationIds.push(target.parentOrganizationId);
-    }
-  }
-
   return db
     .select()
     .from(support_access_grants)
     .where(
       and(
-        inArray(support_access_grants.organization_id, organizationIds),
+        or(
+          eq(support_access_grants.organization_id, organizationId),
+          sql`exists (
+            select 1
+            from organizations target
+            join organizations parent on parent.id = target.parent_organization_id
+            where target.id = ${organizationId}
+              and target.deleted_at is null
+              and parent.deleted_at is null
+              and parent.id = ${support_access_grants.organization_id}
+          )`
+        ),
         eq(support_access_grants.status, 'active'),
         sql`${support_access_grants.expires_at} > now()`
       )

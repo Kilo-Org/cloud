@@ -1,29 +1,26 @@
 /* eslint-disable max-lines -- the section owns every CHECKS state in one file: the card shell, the tone/rollup helpers and the rows share one surface, and splitting the visible-loading fix away from the states it must match scatters it across callers. */
+import { providerPrCheckRollupStatus } from '@kilocode/app-shared/provider-review';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Circle,
-  ExternalLink,
-  Loader2,
-  MinusCircle,
-  XCircle,
-} from '@/components/ui/icons';
+import { ExternalLink } from '@/components/ui/icons';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import {
   type PrReviewChecksStatus,
   PrReviewChecksStatusRow,
+  STATUS_COLOR,
+  STATUS_ICON,
 } from '@/components/pr-review/pr-review-checks-status-row';
 import { PrReviewReconnectNotice } from '@/components/pr-review/pr-review-reconnect-notice';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
+import { Skeleton } from '@/components/ui/skeleton';
 import { SpinningIcon } from '@/components/ui/spinning-icon';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { formatNumber } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { classifyPrReviewQueryState } from '@/lib/pr-review/classify-pr-review-query-state';
@@ -44,121 +41,39 @@ type PrReviewChecksSectionProps = {
   readonly repo: string;
   readonly number: number;
   /**
-   * The checks read, owned by the screen. It is passed in already settled
-   * (`isLoading` false), because the card's height depends on the answer: the
-   * screen holds the body until this read answers, so the card's first painted
-   * frame is its final one and the review and merge actions below it never
-   * move. Only the fields the section renders from are named here.
+   * The checks read, owned by the screen. The section renders its own loading
+   * card while the read is in flight, so the overview body can paint as soon
+   * as the PR/MR read answers. Only the fields the section renders from are
+   * named here.
    */
   readonly checks: PrReviewChecksRead;
 };
 
-/** The settled `listChecks` read as the section consumes it. */
+/** The `listChecks` read as the section consumes it. */
 type PrReviewChecksRead = {
   readonly data: PrChecksModel | undefined;
   readonly error: unknown;
   readonly isError: boolean;
   readonly isFetching: boolean;
+  /** True while TanStack Query has no answer yet, including a paused fetch. */
+  readonly isPending?: boolean;
   readonly refetch: VoidFunction;
 };
-
-type CheckTone = 'success' | 'failure' | 'pending' | 'skipped' | 'neutral' | 'warning';
-
-function classifyCheckTone(status: string, conclusion: string | null): CheckTone {
-  // GitHub's CheckRun.status: queued | in_progress | completed | pending | waiting | requested.
-  // conclusion is null unless status === 'completed'.
-  if (status !== 'completed') {
-    return 'pending';
-  }
-  switch (conclusion) {
-    case 'success': {
-      return 'success';
-    }
-    // GitHub's commit-status `error` state is a real API conclusion the
-    // server already counts as failure (mappers.ts rollupState).
-    case 'failure':
-    case 'startup_failure':
-    case 'error': {
-      return 'failure';
-    }
-    case 'skipped':
-    case 'cancelled':
-    case 'stale': {
-      return 'skipped';
-    }
-    case 'timed_out':
-    case 'action_required': {
-      return 'warning';
-    }
-    case 'neutral':
-    case null: {
-      return 'neutral';
-    }
-    default: {
-      return 'neutral';
-    }
-  }
-}
-
-/**
- * Which collapsed row counts a run. The tone above picks the detail row's
- * icon; this picks the bucket, and the two answer different questions — a
- * cancelled run keeps its muted circle while it counts as a failure.
- *
- * It mirrors the server's `rollupState` (apps/web/src/lib/github-pr-review/
- * mappers.ts), which is the count the rows replaced: `cancelled`/`stale` are
- * failures there, and a completed run with a null or unmapped conclusion is
- * pending, never skipped. The provider read layer agrees (`canceled` blocks a
- * GitLab merge as a failed pipeline), so the rows cannot contradict the
- * rollup on either arm.
- */
-function classifyCheckStatus(status: string, conclusion: string | null): PrReviewChecksStatus {
-  if (status !== 'completed') {
-    return 'pending';
-  }
-  const value = conclusion ?? '';
-  if (/^success$/i.test(value)) {
-    return 'success';
-  }
-  if (/failure|error|cancelled|timed_out|action_required|stale/i.test(value)) {
-    return 'failure';
-  }
-  if (/skipped|neutral/i.test(value)) {
-    return 'skipped';
-  }
-  return 'pending';
-}
-
-const TONE_COLOR = {
-  success: 'good',
-  failure: 'destructive',
-  pending: 'mutedForeground',
-  skipped: 'mutedForeground',
-  neutral: 'mutedForeground',
-  warning: 'warn',
-} satisfies Record<CheckTone, keyof ReturnType<typeof useThemeColors>>;
-
-const TONE_ICON = {
-  success: CheckCircle2,
-  failure: XCircle,
-  pending: Loader2,
-  skipped: MinusCircle,
-  neutral: Circle,
-  warning: AlertTriangle,
-} satisfies Record<CheckTone, typeof CheckCircle2>;
 
 function CheckRow({ run }: Readonly<{ run: CheckRun }>) {
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const tone = classifyCheckTone(run.status, run.conclusion);
-  const Icon = TONE_ICON[tone];
-  const iconColor = colors[TONE_COLOR[tone]];
+  // A row reads the same rollup status its group header counts, so its icon,
+  // color and spinner always match the group it sits under.
+  const status = providerPrCheckRollupStatus(run.status, run.conclusion);
+  const Icon = STATUS_ICON[status];
+  const iconColor = colors[STATUS_COLOR[status]];
 
   const subtitle = run.appName ?? '';
 
   const body = (
     <View className={cn('flex-row items-center gap-3 px-4 py-3', 'min-h-11')}>
-      <SpinningIcon icon={Icon} size={16} color={iconColor} spinning={tone === 'pending'} />
+      <SpinningIcon icon={Icon} size={16} color={iconColor} spinning={status === 'pending'} />
       <View className="flex-1 gap-0.5">
         <Text className="text-sm font-medium" numberOfLines={1}>
           {run.name}
@@ -198,11 +113,13 @@ const STATUS_ORDER = ['success', 'failure', 'pending', 'skipped'] as const;
 // React Native on Android keeps a View's contentDescription when a later
 // render drops its `accessibilityLabel` (a loaded card once inherited the
 // placeholder's "Loading…" and a screen reader announced it over the loaded
-// rows, e2-scene.xml). No card here carries a label any more — the card is
-// only ever built from a settled read — so a state switch cannot leave one
-// behind. Every card keeps one stable key so a re-render of the same state
-// does not re-mount it and drop the expanded rows' state.
+// rows, e2-scene.xml). The loading card and every settled card use distinct
+// keys, so switching between them mounts a fresh native view instead of
+// carrying the loading label onto the settled rows. Every card keeps one
+// stable key per state so a re-render of the same state does not re-mount it
+// and drop the expanded rows' state.
 const CONTENT_CARD_KEY = 'checks-card';
+const LOADING_CARD_KEY = 'checks-loading-card';
 
 type CheckRunGroup = {
   status: PrReviewChecksStatus;
@@ -218,7 +135,7 @@ type CheckRunGroup = {
 function groupRunsByStatus(runList: readonly CheckRun[]): CheckRunGroup[] {
   const byStatus = new Map<PrReviewChecksStatus, CheckRun[]>();
   for (const run of runList) {
-    const status = classifyCheckStatus(run.status, run.conclusion);
+    const status = providerPrCheckRollupStatus(run.status, run.conclusion);
     const bucket = byStatus.get(status);
     if (bucket) {
       bucket.push(run);
@@ -240,6 +157,37 @@ export function PrReviewChecksSection({ owner, repo, number, checks }: PrReviewC
   // answers (and always the fixed host on GitHub), so the section renders no
   // link until it has one.
   const prUrl = useProviderPrWebUrl();
+
+  // A read with no answer and no error is waiting for one, even when TanStack
+  // Query is fetching nothing: offline with no cached checks parks the fetch as
+  // paused (`isPending: true`, `isFetching: false`), so `isLoading` would be
+  // false and the card would claim "No checks reported" before any answer.
+  // Settled data — including placeholder data kept across a head change —
+  // answers immediately, and a failed read falls through to its error arm.
+  const awaitingAnswer =
+    !checks.isError && (checks.isPending === true || checks.data === undefined);
+  if (awaitingAnswer) {
+    return (
+      <Section label={t('prReview.checks.title')}>
+        <Card
+          key={LOADING_CARD_KEY}
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel={t('common.loading')}
+          accessibilityState={{ busy: true }}
+        >
+          {/* The no-checks card's own text line (`text-sm` = 17.5pt) and button
+              floor (44pt) frames, so the placeholder owns that settled
+              geometry. The taller row-group shapes depend on the answer and
+              cannot be known from a pending read; the overview explicitly
+              accepts that one-time settle shift in exchange for painting the
+              body before listChecks answers. */}
+          <Skeleton className="h-5 w-24" />
+          <Skeleton className={cn(TOUCH_TARGET_CLASS, 'w-full')} />
+        </Card>
+      </Section>
+    );
+  }
 
   if (checks.isError) {
     const state = classifyPrReviewQueryState(checks.error);

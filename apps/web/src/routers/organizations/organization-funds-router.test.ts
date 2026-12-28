@@ -1,5 +1,5 @@
 import { createCallerForUser } from '@/routers/test-utils';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, Client } from '@kilocode/web-shared/lib/drizzle';
 import {
   organizations,
   credit_transactions,
@@ -49,6 +49,27 @@ async function setBalance(organizationId: string, acquired: number, used: number
 
 function balanceOf(org: { total_microdollars_acquired: number; microdollars_used: number }) {
   return org.total_microdollars_acquired - org.microdollars_used;
+}
+
+function capturedQueryText(call: unknown[]) {
+  const first = call[0];
+  if (typeof first === 'string') return first;
+  if (first && typeof first === 'object' && 'text' in first) {
+    return String((first as { text?: unknown }).text ?? '');
+  }
+  return '';
+}
+
+async function measureQueryCount<T>(action: () => Promise<T>) {
+  const querySpy = jest.spyOn(Client.prototype, 'query');
+  try {
+    querySpy.mockClear();
+    const result = await action();
+    const statements = (querySpy.mock.calls as unknown as unknown[][]).map(capturedQueryText);
+    return { result, queryCount: querySpy.mock.calls.length, statements };
+  } finally {
+    querySpy.mockRestore();
+  }
 }
 
 async function getOrg(organizationId: string) {
@@ -195,15 +216,15 @@ describe('organization funds router', () => {
         expiry_date: past,
         expiration_baseline_microdollars_used: 0,
       });
-      const reconcile = creditExpiration.processOrganizationExpirations;
+      const reconcileBatch = creditExpiration.processOrganizationExpirationsBatch;
       const interception = jest
-        .spyOn(creditExpiration, 'processOrganizationExpirations')
-        .mockImplementationOnce(async (organizationId, now) => {
+        .spyOn(creditExpiration, 'processOrganizationExpirationsBatch')
+        .mockImplementationOnce(async (snapshots, now, remainingConflictRetries) => {
           await db
             .update(organizations)
             .set({ microdollars_used: 800_000, microdollars_balance: 1_200_000 })
             .where(eq(organizations.id, childA.id));
-          return reconcile(organizationId, now);
+          return reconcileBatch(snapshots, now, remainingConflictRetries);
         });
       try {
         const caller = await createCallerForUser(ownerUser.id);
@@ -264,6 +285,59 @@ describe('organization funds router', () => {
 
       expect(result.parentBalanceMicrodollars).toBe(3_000_000);
       expect(result.hasExpiringCredits).toBe(false);
+    });
+
+    it('keeps query count constant as due children grow', async () => {
+      const past = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const caller = await createCallerForUser(ownerUser.id);
+      const prepareDueChildren = async (childIds: string[]) => {
+        await setBalance(parentOrg.id, 5_000_000, 0);
+        await setBalance(childA.id, 0, 0);
+        await setBalance(childB.id, 0, 0);
+        await db
+          .delete(credit_transactions)
+          .where(
+            inArray(credit_transactions.organization_id, [parentOrg.id, childA.id, childB.id])
+          );
+        for (const childId of childIds) {
+          await db
+            .update(organizations)
+            .set({
+              total_microdollars_acquired: 2_000_000,
+              microdollars_used: 0,
+              microdollars_balance: 2_000_000,
+              next_credit_expiration_at: past,
+            })
+            .where(eq(organizations.id, childId));
+          await db.insert(credit_transactions).values({
+            kilo_user_id: 'system',
+            is_free: true,
+            amount_microdollars: 2_000_000,
+            description: 'Expiring grant',
+            credit_category: 'organization_custom',
+            expiry_date: past,
+            organization_id: childId,
+            original_baseline_microdollars_used: 0,
+            expiration_baseline_microdollars_used: 0,
+          });
+        }
+      };
+
+      await prepareDueChildren([childA.id]);
+      const oneDueChild = await measureQueryCount(() =>
+        caller.organizations.funds.childBalances({ organizationId: parentOrg.id })
+      );
+
+      await prepareDueChildren([childA.id, childB.id]);
+      const twoDueChildren = await measureQueryCount(() =>
+        caller.organizations.funds.childBalances({ organizationId: parentOrg.id })
+      );
+
+      expect(
+        twoDueChildren.result.children.find(child => child.id === childB.id)?.balanceMicrodollars
+      ).toBe(0);
+      expect(oneDueChild.queryCount).toBeGreaterThan(0);
+      expect(twoDueChildren.queryCount).toBe(oneDueChild.queryCount);
     });
   });
 
@@ -387,6 +461,20 @@ describe('organization funds router', () => {
       expect(balanceOf(await getOrg(parentOrg.id))).toBe(5_000_000);
     });
 
+    it('rejects an uppercase recipient UUID as a bad request instead of a missing owner error', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      await expect(
+        caller.organizations.funds.distribute({
+          organizationId: parentOrg.id,
+          allocations: [
+            { childOrganizationId: childA.id.toUpperCase(), amountMicrodollars: 1_000_000 },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(balanceOf(await getOrg(parentOrg.id))).toBe(5_000_000);
+    });
+
     it('rejects a foreign recipient while another transaction holds its row lock', async () => {
       const caller = await createCallerForUser(ownerUser.id);
 
@@ -447,6 +535,78 @@ describe('organization funds router', () => {
         credit_source: 'stripe',
         is_free: true,
       });
+    });
+
+    it('keeps query count constant as allocations grow', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const reset = async () => {
+        await setBalance(parentOrg.id, 5_000_000, 0);
+        await setBalance(childA.id, 0, 0);
+        await setBalance(childB.id, 0, 0);
+        await db
+          .delete(credit_transactions)
+          .where(
+            inArray(credit_transactions.organization_id, [parentOrg.id, childA.id, childB.id])
+          );
+        await db
+          .delete(organization_audit_logs)
+          .where(
+            inArray(organization_audit_logs.organization_id, [parentOrg.id, childA.id, childB.id])
+          );
+      };
+
+      await reset();
+      const oneAllocation = await measureQueryCount(() =>
+        caller.organizations.funds.distribute({
+          organizationId: parentOrg.id,
+          allocations: [{ childOrganizationId: childA.id, amountMicrodollars: 1_000_000 }],
+        })
+      );
+
+      await reset();
+      const twoAllocations = await measureQueryCount(() =>
+        caller.organizations.funds.distribute({
+          organizationId: parentOrg.id,
+          allocations: [
+            { childOrganizationId: childA.id, amountMicrodollars: 1_000_000 },
+            { childOrganizationId: childB.id, amountMicrodollars: 1_000_000 },
+          ],
+        })
+      );
+
+      expect(twoAllocations.result.childCount).toBe(2);
+      expect(oneAllocation.queryCount).toBeGreaterThan(0);
+      expect(twoAllocations.queryCount).toBe(oneAllocation.queryCount);
+    });
+
+    it('locks organizations and scans expiring lots once per distribution', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      const { result, statements } = await measureQueryCount(() =>
+        caller.organizations.funds.distribute({
+          organizationId: parentOrg.id,
+          allocations: [
+            { childOrganizationId: childA.id, amountMicrodollars: 1_000_000 },
+            { childOrganizationId: childB.id, amountMicrodollars: 1_000_000 },
+          ],
+        })
+      );
+
+      expect(result.childCount).toBe(2);
+      const ownerLocks = statements.filter(
+        statement =>
+          /select\b/i.test(statement) &&
+          /from\s+"organizations"/i.test(statement) &&
+          /for no key update/i.test(statement)
+      );
+      expect(ownerLocks).toHaveLength(1);
+      const expiringLotScans = statements.filter(
+        statement =>
+          /from\s+"credit_transactions"/i.test(statement) &&
+          /"reconcile_expiration_closures"/i.test(statement) &&
+          /"credit_transactions"\."expiry_date"\s+is not null/i.test(statement)
+      );
+      expect(expiringLotScans).toHaveLength(1);
     });
   });
 

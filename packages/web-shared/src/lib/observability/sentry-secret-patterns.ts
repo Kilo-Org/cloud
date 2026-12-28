@@ -73,18 +73,28 @@ const SECRET_VALUE_PATTERNS = [
   /\bsntryu_[A-Fa-f0-9]{64}\b/g,
 ];
 
-// A `name=value` pair in a query, a form body, a cookie or a log line, also in
-// its percent-encoded form inside another URL. The value stops at `?` and `%3F`,
-// so a nested URL in an allowed value is read as its own query. The two value
-// alternatives never match the same character, so no character is read twice.
+// A `name=value` pair in a query, a URL fragment, a form body, a cookie or a log
+// line, also in its percent-encoded form inside another URL. The value stops at
+// `?` and `%3F`, so a nested URL in an allowed value is read as its own query. The
+// two value alternatives never match the same character, so no character is read
+// twice.
 const PARAMETER_PATTERN =
-  /(^|[?&;,\s]|%3[Ff]|%26)([A-Za-z0-9_.[\]-]{1,64})(=|%3[Dd])((?:[^&#\s"'<>%?;,]|%(?!26|3[Ff]))*)/g;
+  /(^|[?&#;,\s]|%3[Ff]|%26|%23)([A-Za-z0-9_.[\]-]{1,64})(=|%3[Dd])((?:[^&#\s"'<>%?;,]|%(?!26|3[Ff]))*)/g;
+// The start of a pair in a percent-encoded URL fragment inside such a value. A
+// `%23` can also belong to the value itself, so only an allowed value is split here.
+const ENCODED_FRAGMENT_PAIR = /%23([A-Za-z0-9_.[\]-]{1,64})(?:=|%3[Dd])/g;
 
 // A `"name": "value"` or `"name": 123` pair of serialized JSON. The two string
 // value alternatives never match the same character, so no character is read
 // twice, and the scan of a string value stops at the next quote.
 const JSON_PAIR_PATTERN =
   /"([A-Za-z0-9_.-]{1,64})"([ \t]{0,8}:[ \t]{0,8})(?:"((?:[^"\\]|\\.)*)"|(\d{1,20}))/g;
+
+// The same pair inside a JSON-escaped string, such as an upstream JSON error
+// embedded in another JSON value: `\"name\":\"value\"` or `\"name\":123`. The
+// value alternatives are disjoint, so no character is read twice.
+const ESCAPED_JSON_PAIR_PATTERN =
+  /\\"([A-Za-z0-9_.-]{1,64})\\"([ \t]{0,8}:[ \t]{0,8})(?:\\"((?:[^"\\]|\\\\(?:\\"|\\\\|[^"\\]))*)\\"|(\d{1,20}))/g;
 
 // The same pair in Node's `util.inspect` form: `{ access_token: 'abc' }`, also
 // with a quoted name: `{ 'x-api-key': 'abc' }`.
@@ -116,22 +126,13 @@ const CODE_SUFFIX = /code$/i;
 const DIAGNOSTIC_CODE_QUALIFIERS = new Set(['error', 'status', 'exit']);
 
 // Names that carry a credential only as a parameter, matched whole: `key` is a
-// Google API key, `code` an OAuth or one-time code, `sig` a signed-URL signature.
-const SENSITIVE_PARAMETER_NAMES = new Set([
-  'code',
-  'hmac',
-  'key',
-  'otp',
-  'sig',
-  'signature',
-  'ticket',
-  'x-amz-signature',
-]);
+// Google API key, `code` an OAuth or one-time code.
+const SENSITIVE_PARAMETER_NAMES = new Set(['code', 'key']);
 
 // Every sensitive key word and pair contains one of these, so a name without one
 // skips the word split. A long query has many pairs, and most of them are plain.
 const SENSITIVE_NAME_HINT =
-  /auth|bearer|cookie|credential|device.?code|jwt|key|otp|pass|pem|pepper|pin|secret|session|token|user.?code/i;
+  /auth|bearer|cookie|credential|device.?code|hmac|jwt|key|otp|pass|pem|pepper|pin|secret|session|sig|ticket|token|user.?code/i;
 
 const SENSITIVE_KEY_WORDS = new Set([
   'apikey',
@@ -142,6 +143,7 @@ const SENSITIVE_KEY_WORDS = new Set([
   'cookies',
   'credential',
   'credentials',
+  'hmac',
   'jwt',
   'otp',
   'passphrase',
@@ -152,6 +154,10 @@ const SENSITIVE_KEY_WORDS = new Set([
   'pin',
   'secret',
   'session',
+  // A signed URL or webhook signature, such as `X-Amz-Signature`.
+  'sig',
+  'signature',
+  'ticket',
   'token',
 ]);
 
@@ -212,10 +218,27 @@ export function redactSecretValues(text: string, maxLength = MAX_REDACTED_TEXT_L
   }
   redacted = redacted
     .replace(PARAMETER_PATTERN, redactSensitiveParameter)
+    // Run before JSON_PAIR_PATTERN, which consumes the whole outer string value.
+    .replace(ESCAPED_JSON_PAIR_PATTERN, redactSensitiveEscapedJsonPair)
     .replace(JSON_PAIR_PATTERN, redactSensitiveJsonPair)
     .replace(INSPECT_PAIR_PATTERN, redactSensitiveInspectPair)
     .replace(HEADER_LINE_PATTERN, redactSensitiveHeaderLine);
   return truncated ? `${redacted}${TRUNCATED_MARKER}` : redacted;
+}
+
+export function isSensitiveParameter(name: string, value: string): boolean {
+  if (value.length === 0) {
+    return false;
+  }
+  if (SENSITIVE_PARAMETER_NAMES.has(name.toLowerCase()) || isSensitiveEntry(name, value)) {
+    return true;
+  }
+  // Opaque *code tokens can arrive percent-encoded in query strings.
+  return (
+    CODE_SUFFIX.test(name) &&
+    value.includes('%') &&
+    isSensitiveEntry(name, decodePercentEncoded(value))
+  );
 }
 
 function redactSensitiveParameter(
@@ -225,10 +248,19 @@ function redactSensitiveParameter(
   separator: string,
   value: string
 ): string {
-  const sensitive =
-    value.length > 0 &&
-    (SENSITIVE_PARAMETER_NAMES.has(name.toLowerCase()) || isSensitiveName(name));
-  return sensitive ? `${prefix}${name}${separator}${FILTERED_VALUE}` : match;
+  const filteredFrom = (kept: number) =>
+    `${prefix}${name}${separator}${value.slice(0, kept)}${FILTERED_VALUE}`;
+  if (isSensitiveParameter(name, value)) return filteredFrom(0);
+  let pairName = name;
+  let pairStart = 0;
+  for (const pair of value.matchAll(ENCODED_FRAGMENT_PAIR)) {
+    if (isSensitiveParameter(pairName, value.slice(pairStart, pair.index))) {
+      return filteredFrom(pairStart);
+    }
+    pairName = pair[1];
+    pairStart = pair.index + pair[0].length;
+  }
+  return isSensitiveParameter(pairName, value.slice(pairStart)) ? filteredFrom(pairStart) : match;
 }
 
 function redactSensitiveJsonPair(
@@ -241,6 +273,19 @@ function redactSensitiveJsonPair(
   const value = text ?? number ?? '';
   return value.length > 0 && isSensitiveEntry(name, value)
     ? `"${name}"${separator}"${FILTERED_VALUE}"`
+    : match;
+}
+
+function redactSensitiveEscapedJsonPair(
+  match: string,
+  name: string,
+  separator: string,
+  text: string | undefined,
+  number: string | undefined
+): string {
+  const value = text ?? number ?? '';
+  return value.length > 0 && isSensitiveEntry(name, value)
+    ? `\\"${name}\\"${separator}\\"${FILTERED_VALUE}\\"`
     : match;
 }
 
@@ -274,7 +319,8 @@ function redactSensitiveHeaderLine(
   name: string | undefined,
   separator: string | undefined,
   scheme: string | undefined,
-  quoted: string | undefined
+  quoted: string | undefined,
+  unquoted: string | undefined
 ): string {
   if (lineName !== undefined) {
     if (!lineValue) {
@@ -287,15 +333,19 @@ function redactSensitiveHeaderLine(
     const keptScheme = AUTHORIZATION_SCHEME.exec(authScheme ?? '')?.[0] ?? '';
     return `${prefix}${authName}${authSeparator}${keptScheme}${FILTERED_VALUE}`;
   }
-  if (name === undefined || !isSensitiveName(name)) {
+  if (name === undefined || !isSensitiveEntry(name, quoted ?? unquoted ?? '')) {
     return match;
   }
   const filtered = quoted === undefined ? FILTERED_VALUE : `"${FILTERED_VALUE}"`;
   return `${prefix}${name}${separator}${scheme ?? ''}${filtered}`;
 }
 
-function isSensitiveName(name: string): boolean {
-  return SENSITIVE_NAME_HINT.test(name) && isSensitiveWords(keyWords(name));
+function decodePercentEncoded(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }
 
 function looksLikeCode(value: unknown): boolean {

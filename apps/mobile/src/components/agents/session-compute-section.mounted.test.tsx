@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { formatDuration } from '@/lib/format';
 import { type SessionComputeCharges, type SessionComputeRate } from '@/lib/session-compute-total';
 
@@ -30,10 +31,13 @@ vi.mock('@/components/ui/text', async () => {
 });
 
 const RATE_CENTS_PER_SECOND = 0.2;
-const RATE = i18n.t('cloudAgent.compute.perHour', { rate: '$7.20' });
+const RATE = isolateLtrBidiText(
+  i18n.t('cloudAgent.compute.perHour', { rate: '$7.20' }).replaceAll('/', '/\u200E')
+);
 
-function chargesFor(seconds: number): SessionComputeCharges {
+function chargesFor(seconds: number, hasUnchargedUsage?: boolean): SessionComputeCharges {
   return {
+    ...(hasUnchargedUsage === undefined ? {} : { hasUnchargedUsage }),
     amountMicrodollars: 720_000,
     seconds,
     scope: 'session',
@@ -52,12 +56,23 @@ function chargesFor(seconds: number): SessionComputeCharges {
   };
 }
 
-function renderSection(seconds: number): TestRenderer.ReactTestRenderer {
+function emptyCharges(hasUnchargedUsage?: boolean): SessionComputeCharges {
+  return {
+    ...(hasUnchargedUsage === undefined ? {} : { hasUnchargedUsage }),
+    amountMicrodollars: 0,
+    seconds: 0,
+    scope: 'session',
+    earlierRuns: null,
+    runs: [],
+  };
+}
+
+function renderCharges(charges: SessionComputeCharges): TestRenderer.ReactTestRenderer {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
   act(() => {
     ref.current = TestRenderer.create(
       createElement(SessionComputeSection, {
-        charges: chargesFor(seconds),
+        charges,
         isError: false,
         onRetry: vi.fn<() => void>(),
       })
@@ -68,6 +83,13 @@ function renderSection(seconds: number): TestRenderer.ReactTestRenderer {
     throw new Error('renderer was not created');
   }
   return renderer;
+}
+
+function renderSection(
+  seconds: number,
+  hasUnchargedUsage?: boolean
+): TestRenderer.ReactTestRenderer {
+  return renderCharges(chargesFor(seconds, hasUnchargedUsage));
 }
 
 function measureLine(renderer: TestRenderer.ReactTestRenderer): string {
@@ -112,7 +134,72 @@ describe('SessionComputeSection run rows', () => {
   });
 });
 
+describe('SessionComputeSection uncharged usage', () => {
+  it('shows no charge when charged runs are empty but uncharged usage ran', () => {
+    const renderer = renderCharges(emptyCharges(true));
+
+    expect(texts(renderer)).toContain(i18n.t('cloudAgent.compute.noCharge'));
+    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.noUsage'));
+
+    renderer.unmount();
+  });
+
+  it('keeps no usage yet when charged runs are empty and uncharged usage is absent', () => {
+    const renderer = renderCharges(emptyCharges());
+
+    expect(texts(renderer)).toContain(i18n.t('cloudAgent.compute.noUsage'));
+    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.noCharge'));
+
+    renderer.unmount();
+  });
+
+  it('keeps no usage yet when charged runs are empty and uncharged usage is false', () => {
+    const renderer = renderCharges(emptyCharges(false));
+
+    expect(texts(renderer)).toContain(i18n.t('cloudAgent.compute.noUsage'));
+    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.noCharge'));
+
+    renderer.unmount();
+  });
+
+  it('shows the additional uncharged compute note beside charged runs', () => {
+    const renderer = renderSection(120, true);
+
+    expect(texts(renderer)).toContain(i18n.t('cloudAgent.compute.additionalUncharged'));
+
+    renderer.unmount();
+  });
+
+  it('omits the additional uncharged compute note when only charged runs exist', () => {
+    const renderer = renderSection(120);
+
+    expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.additionalUncharged'));
+
+    renderer.unmount();
+  });
+});
+
 describe('SessionComputeSection current rates', () => {
+  it('renders the full per-hour rate without single-line truncation', () => {
+    holder.rates = [
+      {
+        instance: 'standard-3',
+        skuId: 'cloud-agent-containers-standard-3-2026-09',
+        hourlyUsd: 7.2,
+        available: true,
+      },
+    ];
+    const renderer = renderSection(60);
+    const rateNode = renderer.root
+      .findAll(node => node.type === Text)
+      .find(node => node.props.children === RATE);
+
+    expect(rateNode).toBeDefined();
+    expect(rateNode?.props.numberOfLines).toBeUndefined();
+
+    renderer.unmount();
+  });
+
   it('names only the sandbox sizes the catalogue still sells', () => {
     holder.rates = [
       {

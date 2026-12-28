@@ -1,5 +1,4 @@
 import type { Env } from '../env';
-import { withDORetry } from '@kilocode/worker-utils';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { encodeIngestQueueMessage, type IngestQueueMessage } from './queue-message';
 import type { SessionIngestDO } from '../dos/SessionIngestDO';
@@ -67,24 +66,17 @@ export async function stageAndEnqueue(
 ): Promise<boolean> {
   try {
     const rpcBody = await toRpcBody(body, declaredBytes);
-    const result = await withDORetry<StagingStub, boolean | 'too_large'>(
-      () => getSessionIngestDO(env, params),
-      stub =>
-        maxBytes === undefined
-          ? stub.stageR2Object(
-              { kiloUserId: params.kiloUserId, sessionId: params.sessionId, key: params.r2Key },
-              rpcBody
-            )
-          : stub.stageBoundedR2Object(
-              { kiloUserId: params.kiloUserId, sessionId: params.sessionId, key: params.r2Key },
-              rpcBody,
-              maxBytes
-            ),
+    const identity = {
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      key: params.r2Key,
+    };
+    const stub: StagingStub = getSessionIngestDO(env, params);
+    // Staging writes an R2 object, so no native retry can redeliver it: one attempt.
+    const result: boolean | 'too_large' =
       maxBytes === undefined
-        ? 'SessionIngestDO.stageR2Object'
-        : 'SessionIngestDO.stageBoundedR2Object',
-      { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+        ? await stub.stageR2Object(identity, rpcBody)
+        : await stub.stageBoundedR2Object(identity, rpcBody, maxBytes);
     if (result === 'too_large') throw new StagingOverflowError();
     if (!result) return false;
   } catch (error) {

@@ -6,7 +6,6 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { EmptyState, StateAction } from '@/components/empty-state';
-import { toast } from 'sonner-native';
 
 import { PrReviewContextLine } from '@/components/pr-review/pr-review-context-line';
 import { PrReviewGateActionGroup } from '@/components/pr-review/pr-review-gate-action-group';
@@ -17,6 +16,7 @@ import { PrReviewGateSurface } from '@/components/pr-review/pr-review-gate-surfa
 import { OrgOnlyDescription } from '@/components/pr-review/pr-review-org-only-description';
 import { QueryError } from '@/components/query-error';
 import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { appShellHandoffUrl } from '@/lib/app-shell-handoff';
 import { PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
@@ -108,21 +108,11 @@ export function ProviderConnectGate({
   const organization = useOrganization();
   // The restore reports a failure through `error` without ever reporting
   // `isLoaded`, so its failure is the other settled signal — otherwise the gate
-  // would wait for a selection that will never arrive. And a restore re-runs on
-  // a token change, briefly reporting the selection as unrestored again, so
-  // once it has landed this keeps that answer: the review subtree must not be
-  // replaced by the spinner under a reader who is already reviewing.
-  //
-  // The latch is state, adjusted synchronously during render (React's "adjust
-  // state when props change" pattern, as in `agents/markdown-image.tsx`): a
-  // render React discards drops the adjustment with it, and the re-render it
-  // schedules happens before the selector below runs, so no frame shows the
-  // spinner for a selection that has already landed.
-  const selectionSettledNow = organization.isLoaded || organization.error !== null;
-  const [selectionSettled, setSelectionSettled] = useState(selectionSettledNow);
-  if (selectionSettledNow && !selectionSettled) {
-    setSelectionSettled(true);
-  }
+  // would wait for a selection that will never arrive. Derive this from the
+  // canonical provider on every render: an account switch clears the previous
+  // selection and reports the new one as unrestored, and the gate must wait for
+  // it rather than keep rendering the previous account's resolved scope.
+  const organizationSelectionLoaded = organization.isLoaded || organization.error !== null;
 
   // The providers — and the two GitLab scopes, whose payloads now differ by
   // the personal reconnect marker — answer with different status shapes, so
@@ -173,7 +163,7 @@ export function ProviderConnectGate({
         }),
         {
           signal: controller.signal,
-          onOpenFailure: () => void toast.error(t('authErrors.couldNotOpenBrowser')),
+          onOpenFailure: () => void announcingToast.error(t('authErrors.couldNotOpenBrowser')),
           onReturn: () => {
             // Detached on purpose: the browser closing is the user's edge, so the
             // CTA returns to idle as soon as it happens. A status read that stays
@@ -191,7 +181,7 @@ export function ProviderConnectGate({
       // it. `launchConnectGateBrowser` reports a failed launch through
       // `onOpenFailure`; the status read's own states carry the rest.
       if (!controller.signal.aborted) {
-        void toast.error(t('authErrors.couldNotOpenBrowser'));
+        void announcingToast.error(t('authErrors.couldNotOpenBrowser'));
       }
     } finally {
       if (!controller.signal.aborted) {
@@ -237,7 +227,7 @@ export function ProviderConnectGate({
     // on when the stored selection has landed. Reading it here too keeps the
     // gate from asking the personal scope for an organization reader's first
     // answer.
-    organizationSelectionLoaded: selectionSettled,
+    organizationSelectionLoaded,
   });
 
   // The arms render into the keeper below instead of replacing the review

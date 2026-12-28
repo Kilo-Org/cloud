@@ -32,9 +32,9 @@ git lfs install --skip-repo
 
 The `--skip-repo` flag avoids conflicts with the project's Husky hooks. Git LFS is used for large binary files (videos).
 
-### Node.js 24.22.1 (via nvm)
+### Node.js 24.24.0 (via nvm)
 
-The project requires Node.js 24.22.1 locally (see `.nvmrc`) and accepts any Node.js 24.x runtime in `package.json` `engines`.
+The project requires Node.js 24.24.0 locally (see `.nvmrc`) and accepts any Node.js 24.x runtime in `package.json` `engines`.
 
 ```bash
 brew install nvm
@@ -93,7 +93,7 @@ brew install --cask docker
 
 ### Stripe CLI (optional, for payment testing)
 
-Install it to enable local Stripe webhook forwarding. `pnpm dev:start` skips the Stripe forwarder when the CLI is not installed.
+Install it only to [test Stripe webhooks](#stripe-webhook-testing). The default local stack does not run the forwarder.
 
 ```bash
 brew install stripe/stripe-cli/stripe
@@ -119,33 +119,34 @@ git lfs pull
 
 ### 3. Set up environment variables
 
-Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
+#### a. Generate local configuration
 
-#### a. Set up manually
-
-Run the interactive setup CLI to bootstrap `.env.local`:
+Run the setup command from the repository root:
 
 ```bash
 pnpm dev:setup-env
 ```
 
-This prompts for the 8 required env vars only, generates secrets automatically, and writes `.env.local`. It warns if `.env.local` already exists before making changes.
+This writes `.env.local` from `.env.local.example` without prompts, a Vercel account,
+or `vercel env pull`. It uses loopback Postgres and Redis, and derives stable
+signing and encryption keys from a private seed generated for this worktree.
+The command leaves an existing file untouched.
+To replace a legacy file, move it aside first. Keep both files out of Git.
 
-After it completes, run:
-
-```bash
-pnpm dev:env
-```
-
-The setup covers: `NEXTAUTH_SECRET`, `NEXTAUTH_URL`, `POSTGRES_URL`, `CALLBACK_TOKEN_SECRET`, `BYOK_ENCRYPTION_KEY`, `INTERNAL_API_SECRET`, `STRIPE_SECRET_KEY`, and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`.
+Use [fake login](#fake-login-local-authentication) without provider credentials.
+Start `pnpm dev:start fake-llm` when you also need a local model.
+For an integration such as GitHub OAuth, OpenAI, Stripe, or
+Mailgun, add only that integration's sandbox credentials to your `.env.local`. Obtain them
+from the provider or an approved Infisical entry. Never use production credentials
+in the local stack. After editing the file, run `pnpm dev:env -y` for the services that need the
+changes and restart them. For a custom web origin, set `NEXTAUTH_URL` and `APP_URL_OVERRIDE`
+to the same origin in `.env.local`.
 
 The local stack generates its own credential-envelope keypairs. The Web app
 receives only the public keys and key IDs. Git Token Service reads the private
 keys from its local STS bundle, not from `.env.local` or the local Secrets Store.
 Existing credentials encrypted with keys from the old setup need to be
 reconnected in the local stack.
-
-These changes will allow you to do local testing with a fake account.
 
 #### b. Add or rotate a production secret
 
@@ -156,7 +157,7 @@ own: add it to the target environment's `secrets:` in `services/sts/policy/<work
 it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
 in `apps/web/src/production-secret-names.ts`), and use
 an STS-backed read path. A credential that has not been migrated
-stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
+stays where its reader reads it; non-secret environment variables belong in `config/env/` (`vercel.yaml`, `workers.yaml`, `github.yaml`, `eas.yaml`, `local.yaml`, reconciled by `.github/workflows/reconcile-env-vars.yml` via `@kilocode/env-config`), not set ad hoc on the Vercel project.
 Never commit a secret value to a dotenv file. See
 [`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
 
@@ -207,7 +208,7 @@ pnpm dev:start
 This generates the local environment files and launches the Next.js app and local infrastructure in tmux. It prepares and migrates the separate local UTS identity database; run `pnpm test:db` separately for the application database.
 It also starts `git-token-service`, because every code-review read and write resolves the caller's GitHub, GitLab or Bitbucket credential through that Worker; without it the web app reports a connected provider while the review inbox and overview fail as a service outage.
 Port offset selection is automatic by default, keeping secondary worktrees from colliding with the root checkout. This setup order assumes no port conflicts; if startup selects a different offset, run `pnpm test:db` again in another terminal in the same worktree.
-When the Stripe CLI is installed, the command also starts the Stripe webhook forwarder. Run `pnpm dev:status` to get the web app's port.
+Run `pnpm dev:status` to get the web app's port.
 
 #### Local identity stack
 
@@ -223,6 +224,7 @@ profiles bind the exact workload name and use the local feeds instead of hosted
 keys or legacy bearer credentials. Their synthetic secret values and the file-based
 local workload identities stay in the worktree's private `.wrangler/dev-auth`
 directory. Do not copy values from a hosted secret store into this directory.
+
 
 For an isolated identity smoke test, bring up the local stack with offset zero
 and Event Service selected, and migrate the application database. Seed the same
@@ -240,6 +242,124 @@ scoped STS account read, an OAuth code and device-proof exchange, and the result
 Event Service ticket. It also checks that the local stack refuses a hosted issuer,
 the old test bearer and the raw-signing route. Run the smoke test on an isolated
 machine with outbound network access blocked.
+
+#### Production-mode web server for server Sentry QA
+
+`next dev` returns from `initServerSentry` before it registers `beforeSend`, so the
+server Sentry policy can only be exercised by a production-mode server
+(`next build` and `next start`). The same local stack then serves the interactive
+UTS browser session when the server opts in with `STS_LOCAL_IDENTITY_ENABLED=true`:
+the flag lets a non-development process present the loopback workload identity in
+`.wrangler/dev-auth`, and it never applies with `VERCEL` set or for another issuer.
+Point `NEXT_PUBLIC_SENTRY_DSN` at a local envelope sink to read the envelopes that
+`beforeSend` keeps; a dropped event sends none.
+
+1. Start the local stack (UTS browser sign-in is always enabled on the local
+   development server). The UTS browser cookies belong to `localhost` and work on
+   every `localhost` port later:
+
+   ```bash
+   printf 'EMAIL_SIGNUPS_ENABLED=true\n' >> apps/web/.env.development.local
+   pnpm dev:start
+   ```
+
+   `EMAIL_SIGNUPS_ENABLED=true` is needed only for a new address; local email
+   sign-up is off by default.
+
+   Open `http://localhost:<web port>/users/sign_in?uts=1&callbackPath=/` and sign
+   in at the local UTS. A new address gets the create card, which makes the local
+   account. The local UTS records the sign-in email instead of sending it; read the
+   newest message with its link and code:
+
+   ```bash
+   curl -H "Authorization: Bearer $(cat .wrangler/dev-auth/uts.fixture-handoff)" \
+     'http://localhost:8800/__dev/mail?to=<address>'
+   ```
+
+   After the redirect, `GET /api/auth/uts/session` on the development server answers
+   `{"status":"signed_in","family":"uts",...}`.
+
+   The local UTS resolves the Web sign-in at `http://localhost:3000`. A worktree
+   whose web port is different needs that loopback origin; forward it while the
+   development stack signs in, for example `127.0.0.1:3000` to the reported web
+   port.
+
+2. Start an envelope sink in another terminal. It answers every Sentry request and
+   prints the envelope body:
+
+   ```js
+   // sentry-envelope-sink.mjs
+   import { createServer } from 'node:http';
+
+   createServer((request, response) => {
+     const chunks = [];
+     request.on('data', chunk => chunks.push(chunk));
+     request.on('end', () => {
+       console.log(`--- ${request.method} ${request.url}\n${Buffer.concat(chunks).toString('utf8')}`);
+       response.writeHead(200, { 'content-type': 'application/json' });
+       response.end('{"id":"local-envelope"}');
+     });
+   }).listen(9000, '127.0.0.1');
+   ```
+
+   ```bash
+   node sentry-envelope-sink.mjs
+   ```
+
+3. Stop the development stack, then build with the sink's DSN. Next inlines
+   `NEXT_PUBLIC_SENTRY_DSN` at build time, so the build must carry it. A production
+   build also needs a non-empty `NEXT_PUBLIC_POSTHOG_KEY`, because the PostHog
+   client is constructed outside development, and the two client service URLs from
+   `apps/web/.env.development.local`, which development loads but a production
+   build does not. Copy those two values from the file; the example below shows a
+   zero-offset stack:
+
+   ```bash
+   pnpm dev:stop
+   NEXT_PUBLIC_SENTRY_DSN=http://local@127.0.0.1:9000/1 \
+     NEXT_PUBLIC_POSTHOG_KEY=phc_local_qa_build \
+     NEXT_PUBLIC_KILO_CHAT_URL=http://localhost:8808 \
+     NEXT_PUBLIC_EVENT_SERVICE_URL=ws://localhost:8809 \
+     pnpm --filter web build
+   ```
+
+4. Start only the identity stack and the app's infrastructure, then the production
+   server. `pnpm dev:start` created the `.env.local` symlink in `apps/web` that
+   `next start` loads. Keep the PostHog placeholder, which the server also reads
+   when it builds that client:
+
+   ```bash
+   KILO_PORT_OFFSET=auto pnpm dev:start local-auth postgres redis redis-http
+   cd apps/web
+   env STS_URL=http://localhost:8825 \
+     STS_LOCAL_IDENTITY_ENABLED=true \
+     STS_LOCAL_IDENTITY_FILE=../../.wrangler/dev-auth/web.identity \
+     STS_LOCAL_WORKLOAD=web \
+     NEXT_PUBLIC_POSTHOG_KEY=phc_local_qa_build \
+     APP_URL_OVERRIDE=http://localhost:3001 \
+     pnpm exec next start -p 3001
+   ```
+
+   `APP_URL_OVERRIDE` names this local origin. Without it a production process
+   takes the hosted app URL, selects the `__Host-` cookie names, and refuses the
+   development server's unprefixed browser cookies.
+
+5. Send the cookies from step 1 to the production server and read the session:
+
+   ```bash
+   curl -s -b '<cookie header from the development browser>' \
+     http://localhost:3001/api/auth/uts/session
+   ```
+
+   The answer is `{"status":"signed_in","family":"uts",...}`. Without the flag the
+   same request answers 503 `{"status":"unavailable"}` before any UTS or STS
+   request, and the STS and UTS logs receive none.
+
+6. Exercise the flow and read the sink. An event kept by `beforeSend` prints its
+   envelope; a dropped event prints nothing.
+
+Restore the development server with `pnpm dev:stop` and `pnpm dev:start` when the
+production server is no longer needed.
 
 To stop all services:
 
@@ -310,7 +430,6 @@ pnpm --filter web exec env NODE_ENV=test jest --runInBand \
   ../../packages/web-shared/src/lib/creditAdjustments.test.ts \
   ../../packages/web-shared/src/lib/organizations/organization-usage.test.ts \
   src/tests/profile-balance.test.ts \
-  src/lib/recomputeNextCreditExpiration.test.ts \
   src/routers/organizations/organization-router.test.ts
 ```
 
@@ -379,7 +498,8 @@ An empty credit block list shows no expiring credits, not an error.
 | Command | Description |
 |---|---|
 | `KILO_PORT_OFFSET=auto pnpm dev:start` | Start all local services in a tmux dashboard with worktree-safe ports |
-| `pnpm dev:start agents cloud-agent-public-tunnels` | Same as `dev:start agents`, plus Cloudflare quick tunnels for sandbox-facing Worker/Next/session-ingest URLs |
+| `pnpm dev:start agents cloud-agent-public-tunnels` | Same as `dev:start agents`, plus Cloudflare quick tunnels for sandbox-facing Worker/Next/session-ingest/MCP URLs |
+| `pnpm dev:check:cloud-agent` | With the `cloud-agent` stack running, complete a fake-model cold and warm turn, load the transcript in a browser, and check the browser relay in two browsers. Screenshots go to `.e2e-evidence/cloud-agent-check` |
 | `pnpm dev:restart ai-gateway` | Restart the AI gateway app (`apps/ai-gateway`, port 3010 plus the port offset). Every `dev:start` runs it, because the web app rewrites its AI gateway routes to it |
 | `pnpm dev:stop` | Stop the tmux session and all services |
 | `pnpm dev:env` | Sync `.dev.vars` files from `.env.local` (see [Worker `.dev.vars` setup](#worker-dev-vars-setup)) |
@@ -397,6 +517,10 @@ An empty credit block list shows no expiring credits, not an error.
 | `pnpm --filter web stripe` | Start Stripe webhook forwarding to localhost |
 | `pnpm test:e2e` | Run Playwright end-to-end tests |
 | `pnpm dev:pixel-diff --before <png> --after <png> --out <new-dir>` | Compare existing proof screenshots without uploading them |
+
+The local secret manager and STS read `dev/local/auth/workloads.json` when they start. After that
+file changes on a running stack, run `pnpm dev:stop` and `pnpm dev:start` again; restarting one
+consumer worker alone keeps the old secret inventory.
 
 ## Browser pixel proof
 
@@ -450,9 +574,10 @@ This captures the extension document, not browser-owned dialogs or other browser
 
 To test Stripe integration locally:
 
-1. Install and log in to Stripe CLI: `stripe login`
-2. Start local development: `pnpm dev:start`
-3. The dev launcher starts the webhook forwarder and writes `STRIPE_WEBHOOK_SECRET` to `apps/web/.env.development.local`.
+1. Set `STRIPE_SECRET_KEY` and `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` to Stripe test keys and set `SKIP_STRIPE_API=false` in `.env.local`.
+2. Install the Stripe CLI and run `stripe login` for the test account.
+3. Start local development: `pnpm dev:start`
+4. The dev launcher starts the webhook forwarder and writes `STRIPE_WEBHOOK_SECRET` to `apps/web/.env.development.local`.
 
 If the Stripe CLI is not installed, `pnpm dev:start` skips webhook forwarding. To run only the webhook forwarder manually, use `pnpm --filter web stripe`.
 
@@ -563,7 +688,9 @@ The application consists of the Next.js app plus several Cloudflare Worker servi
 
 ### AI / model inference
 
-AI inference works locally without any extra services. The Next.js app includes an OpenRouter proxy route (`/api/openrouter/[...path]`) that calls real AI providers using API keys from `.env.local`. There are no mocks or local stubs — all inference hits real APIs (OpenRouter, OpenAI, Anthropic, Mistral, etc.).
+AI inference is served by the separate AI gateway app (`apps/ai-gateway`) under `/api/v1`. It listens on port 3010 plus the port offset, and every `pnpm dev:start` starts it. The web app has no gateway route of its own; it rewrites legacy paths such as `/api/openrouter/*` and `/api/gateway/*` to the gateway. `apps/web/ai-gateway-rewrites.mjs` owns the list, and `AI_GATEWAY_URL` overrides the target origin.
+
+Real-model inference still needs the relevant provider API key in `.env.local`. To use the local fake LLM instead, start it with `pnpm dev:start fake-llm`. The local environment sync derives `FAKE_LLM_URL` from the `fake-llm` service port (8811 plus the port offset) and writes it to `apps/web/.env.development.local`, which the gateway reads, so starting the service is sufficient. To override that URL, export `FAKE_LLM_URL` in the shell; exported variables take precedence over `.env.local` and the generated `.env.development.local`. The fake applies in development only, and routes the `kilo/fake-deterministic` chat model plus the `fake-transcribe` and `fake-transcribe-broken` transcription models.
 
 ### Sign in with ChatGPT usage limits
 
@@ -579,7 +706,7 @@ The personal, organization-member, and shared-services settings cards show the r
 
 ### Running workers locally
 
-Each worker in the workspace can be started individually with `wrangler dev` (or `pnpm dev`) from its directory. Workers communicate with Next.js over HTTP using env vars like `CLOUD_AGENT_NEXT_API_URL`, `CODE_REVIEW_WORKER_URL`, etc. Dev ports are defined in each worker's `wrangler.jsonc`.
+Each worker in the workspace can be started individually with `pnpm dev` from its directory (which renders local `.dev.vars`/config; bare `wrangler dev` bypasses the local launcher and requires copying `.dev.vars.example` to `.dev.vars`, e.g., `SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT=legacy-and-sts` for `session-ingest`). Workers communicate with Next.js over HTTP using env vars like `CLOUD_AGENT_NEXT_API_URL`, `CODE_REVIEW_WORKER_URL`, etc. Dev ports are defined in each worker's `wrangler.jsonc`.
 
 The easiest way to run workers is with `pnpm dev:start` (see [Common Development Commands](#common-development-commands)), which starts groups of related services in a tmux dashboard.
 
@@ -671,9 +798,13 @@ If `CF_AE_TOKEN` is missing, Grafana will still boot — only dashboard queries 
 
 ### What works without running any workers
 
-The core Next.js app handles profiles, organizations, usage tracking, billing, and the OpenRouter inference proxy without any workers. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
+The web app handles profiles, organizations, usage tracking, and billing without any workers, and the AI gateway app (`apps/ai-gateway`) handles inference. Features that require a specific worker (e.g., Cloud Agent sessions, code reviews) will fail gracefully or show connection errors if that worker isn't running.
 
 ### Multi-worktree support
+
+Run `pnpm dev:worktree:prepare` in a new worktree to install dependencies and
+generate its local environment. It does not copy environment files from another
+checkout. Set any optional integration overrides in the new worktree explicitly.
 
 If you use `git worktree` to run multiple checkouts simultaneously, set the `KILO_PORT_OFFSET` environment variable to avoid port collisions between worktrees:
 
@@ -737,7 +868,7 @@ If you see errors about unsupported Node.js versions, ensure you're using the pi
 
 ```bash
 nvm use
-node --version  # Should output v24.22.1
+node --version  # Should output v24.24.0
 ```
 
 ### Database connection errors
@@ -753,7 +884,7 @@ The connection string used by the app is `postgres://postgres:postgres@localhost
 
 ### Missing `.env.local`
 
-The dev server won't start without environment variables. Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
+The dev server won't start without environment variables. Set the needed values in `.env.local` by hand.
 
 ### `pnpm install` fails with engine mismatch
 

@@ -1,44 +1,29 @@
 import * as z from 'zod';
 import {
   PRIVILEGED_ACTION_CLASSES,
+  STEP_UP_ERROR_CODES,
+  STEP_UP_PURPOSES,
   type PrivilegedActionClass,
   type PrivilegedTargetKind,
   type StepUpErrorCode,
   type StepUpOperationBinding,
+  type StepUpProofPurpose,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { stepUpOperationSchema } from '@kilocode/web-shared/lib/admin/step-up-binding';
 
 export type StepUpRequirement = {
   code: StepUpErrorCode;
   actionClass?: PrivilegedActionClass;
-  purpose?: 'session' | 'operation';
+  purpose?: StepUpProofPurpose;
   maxAgeSeconds?: number;
   /** The operation an operation-class proof must be minted for. */
   binding?: StepUpOperationBinding;
 };
 
-export class StepUpCancelledError extends Error {
-  constructor(requirement: StepUpRequirement) {
-    super('Step-up cancelled');
-    this.name = 'StepUpCancelledError';
-    this.data = { stepUp: requirement };
-  }
-
-  readonly data: { stepUp: StepUpRequirement };
-}
-
 const stepUpRequirementSchema = z.object({
-  code: z.enum([
-    'MFA_REQUIRED',
-    'MFA_EXPIRED',
-    'NOT_ENROLLED',
-    'SESSION_UNBOUND',
-    'BEARER_NOT_ALLOWED',
-    'REAUTH_REQUIRED',
-    'STEP_UP_UNAVAILABLE',
-  ]),
+  code: z.enum(STEP_UP_ERROR_CODES),
   actionClass: z.enum(PRIVILEGED_ACTION_CLASSES).optional(),
-  purpose: z.enum(['session', 'operation']).optional(),
+  purpose: z.enum(STEP_UP_PURPOSES).optional(),
   maxAgeSeconds: z.number().optional(),
   binding: stepUpOperationSchema.nullish(),
 });
@@ -117,7 +102,7 @@ export function stepUpDialogDescription(requirement: StepUpRequirement): string 
     case 'BEARER_NOT_ALLOWED':
       return 'API tokens cannot complete MFA. Use the Kilo web console with a browser session.';
     case 'REAUTH_REQUIRED':
-      return 'Sign in again before adding another passkey. Signing out signs you out of every browser.';
+      return 'Sign in again before adding another passkey.';
     case 'STEP_UP_UNAVAILABLE':
       return 'MFA verification could not be checked. Try again in a moment. If it keeps failing, contact support.';
     case 'MFA_EXPIRED':
@@ -128,15 +113,6 @@ export function stepUpDialogDescription(requirement: StepUpRequirement): string 
       return `${prompt} ${stepUpOperationSentence(binding)}`;
     }
   }
-}
-
-/** Human-readable time left on a fresh proof, rounded down to whole minutes. */
-export function formatStepUpRemaining(expiresAt: string, now: number = Date.now()): string {
-  const remainingMs = new Date(expiresAt).getTime() - now;
-  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 'expired';
-  const minutes = Math.floor(remainingMs / 60_000);
-  if (minutes < 1) return 'less than a minute left';
-  return `${minutes} min left`;
 }
 
 /**

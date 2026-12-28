@@ -1,5 +1,8 @@
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
-import { type Href, useLocalSearchParams } from 'expo-router';
+import {
+  canManageOrganization,
+  isOrganizationGroupsEnabled,
+} from '@kilocode/app-shared/organizations';
+import { type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { Lock } from '@/components/ui/icons';
@@ -34,13 +37,12 @@ const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups';
  * the manager shape to an owner or billing manager only and an admin may still
  * edit the group.
  */
-export function OrganizationGroupFormScreen() {
-  const { groupId } = useLocalSearchParams<{ groupId?: string }>();
+export function OrganizationGroupFormScreen({ groupId }: Readonly<{ groupId: string | null }>) {
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
-  const enterprise = org?.plan === 'enterprise';
+  const enterprise = isOrganizationGroupsEnabled(org?.plan);
   const canManage = canManageOrganization(role);
-  const groupQuery = useOrgGroup(organizationId, groupId ?? null, enterprise && canManage);
+  const groupQuery = useOrgGroup(organizationId, groupId, enterprise && canManage);
 
   if (isResolving || organizationId == null || org == null) {
     return <OrganizationBoundary title={t('organization.settingsOnWeb.groups')} />;
@@ -71,7 +73,7 @@ export function OrganizationGroupFormScreen() {
     );
   }
 
-  if (groupId !== undefined && groupQuery.isPending) {
+  if (groupId !== null && groupQuery.isPending) {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t('organization.settingsOnWeb.groups')} />
@@ -105,9 +107,9 @@ export function OrganizationGroupFormScreen() {
     );
   }
 
-  const group = groupId === undefined ? undefined : groupQuery.data?.group;
+  const group = groupId === null ? undefined : groupQuery.data?.group;
 
-  if (groupId !== undefined && group === undefined) {
+  if (groupId !== null && group === undefined) {
     return <GroupNotFound />;
   }
 

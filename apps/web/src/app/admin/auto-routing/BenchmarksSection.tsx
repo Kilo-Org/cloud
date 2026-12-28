@@ -1,6 +1,7 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import type { ModelVariantSource } from '@kilocode/app-shared/model-variants';
 
 import {
   BENCHMARK_CONTAINER_BUDGET,
@@ -15,7 +16,10 @@ import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
   DEFAULT_BENCHMARK_DECIDER_MODEL_IDS,
+  benchmarkEffortsForVariantKeys,
   getReasoningVariantKeys,
+  modelTotalsFromSummaries,
+  resolveConcreteCatalogModel,
   RequeueBenchmarkRegistryResponseSchema,
   StartBenchmarkRunResponseSchema,
   type BenchmarkConfig,
@@ -36,6 +40,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminRetryDelay } from './admin-fetch';
 import { toast } from 'sonner';
 import { ChevronDown, ChevronRight, Play, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
@@ -76,7 +81,7 @@ import { entryMentionsModel, runMentionsModel } from './admin-time';
 import { AdminTimeLabel } from './AdminTimeLabel';
 import { SchedulerConfigCard } from './SchedulerConfigCard';
 import { BenchmarkRequestsSection } from './BenchmarkRequestsSection';
-import { FailedModels } from './FailedModelsTable';
+import { FailedModels, countRetryablePlatformFailedEntries } from './FailedModelsTable';
 import {
   formatAccuracy,
   formatRunProgress,
@@ -136,6 +141,27 @@ function parseTurnOverride(text: string): number | null {
   return Number.isFinite(turns) && turns >= 1 ? turns : null;
 }
 
+function parseOptionalNumber(text: string): number | null {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+
+// Both blank clears the profile; a single blank side counts as zero tokens.
+function parseTokenProfile(state: {
+  uncachedInputTokens: string;
+  cachedInputTokens: string;
+}): BenchmarkConfig['productionTokenProfile'] {
+  const uncachedInputTokens = parseOptionalNumber(state.uncachedInputTokens);
+  const cachedInputTokens = parseOptionalNumber(state.cachedInputTokens);
+  if (uncachedInputTokens === null && cachedInputTokens === null) return null;
+  return {
+    uncachedInputTokens: uncachedInputTokens ?? 0,
+    cachedInputTokens: cachedInputTokens ?? 0,
+  };
+}
+
 export function policyOverridesFromForm(
   form: PolicyOverrideForm
 ): BenchmarkConfig['policyOverrides'] {
@@ -146,13 +172,9 @@ export function policyOverridesFromForm(
   if (accuracyNoiseBand !== null) overrides.accuracyNoiseBand = accuracyNoiseBand;
   const switchHorizonTurns = parseTurnOverride(form.switchHorizonTurns);
   if (switchHorizonTurns !== null) overrides.switchHorizonTurns = switchHorizonTurns;
-  const uncached = parseOptionalNumber(form.uncachedInputTokens);
-  const cached = parseOptionalNumber(form.cachedInputTokens);
-  if (uncached !== null || cached !== null) {
-    overrides.productionTokenProfile = {
-      uncachedInputTokens: uncached ?? 0,
-      cachedInputTokens: cached ?? 0,
-    };
+  const productionTokenProfile = parseTokenProfile(form);
+  if (productionTokenProfile !== null) {
+    overrides.productionTokenProfile = productionTokenProfile;
   }
   return Object.keys(overrides).length > 0 ? overrides : null;
 }
@@ -167,21 +189,21 @@ export type BenchmarkModelOption = ModelOption & { measuredModelId?: string };
 
 type BenchmarkCatalogModel = Parameters<typeof toEligibleModelOptions>[0][number] & {
   alias_target?: string;
-  opencode?: { variants?: Parameters<typeof getReasoningVariantKeys>[0] } | null;
+  opencode?: ModelVariantSource<
+    NonNullable<Parameters<typeof getReasoningVariantKeys>[0]>[string]
+  > | null;
 };
 
 /** Mirrors `platformRegistryEntries`: an alias counts only through a concrete catalog target. */
 export function toBenchmarkModelOptions(models: BenchmarkCatalogModel[]): BenchmarkModelOption[] {
   const byId = new Map(models.map(model => [model.id, model]));
   return toEligibleModelOptions(models).map(option => {
-    const measured = option.id.startsWith('~')
-      ? byId.get(byId.get(option.id)?.alias_target ?? '')
-      : byId.get(option.id);
-    if (measured === undefined || measured.id.startsWith('~')) return option;
+    const measured = resolveConcreteCatalogModel(option.id, byId);
+    if (measured === undefined) return option;
     return {
       ...option,
       measuredModelId: measured.id,
-      reasoningVariants: getReasoningVariantKeys(measured.opencode?.variants),
+      reasoningVariants: getReasoningVariantKeys(measured.opencode?.variants ?? undefined),
     };
   });
 }
@@ -192,11 +214,11 @@ export function effortCoverageForModel(
 ): string {
   if (model?.reasoningVariants === undefined) return 'Effort coverage unavailable';
   const measuredModelId = model.measuredModelId ?? model.id;
-  const efforts: (string | null)[] =
-    model.reasoningVariants.length > 0 ? model.reasoningVariants : [null];
+  const variantKeys = model.reasoningVariants.filter(key => key.trim().length > 0);
+  const efforts = benchmarkEffortsForVariantKeys(variantKeys);
   const supported =
-    model.reasoningVariants.length > 0
-      ? `All ${efforts.length} efforts: ${model.reasoningVariants.join(', ')}`
+    variantKeys.length > 0
+      ? `All ${variantKeys.length} efforts: ${variantKeys.join(', ')}`
       : 'Default (no configurable effort)';
   if (entries === undefined) return `${supported} · Measurement status unavailable`;
   const statuses = efforts.map(variant => ({
@@ -307,11 +329,15 @@ async function fetchBenchmarkRegistry(router: AutoRouter) {
   return parseAdminResponse(response, BenchmarkRegistryResponseSchema);
 }
 
-async function requeueBenchmarkRegistry(scope: BenchmarkQueueSelector, router: AutoRouter) {
+async function requeueBenchmarkRegistry(
+  scope: BenchmarkQueueSelector,
+  router: AutoRouter,
+  options?: { ignoreBackoff?: boolean }
+) {
   const response = await adminFetch('/admin/api/auto-routing/benchmark-registry', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ scope, router }),
+    body: JSON.stringify({ scope, router, ignoreBackoff: options?.ignoreBackoff ?? false }),
   });
   return parseAdminResponse(response, RequeueBenchmarkRegistryResponseSchema);
 }
@@ -330,27 +356,6 @@ type DeciderModelRow = BenchmarkPlatformModel;
 
 function optionalNumberText(value: number | null | undefined): string {
   return value == null ? '' : String(value);
-}
-
-function parseOptionalNumber(text: string): number | null {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return null;
-  const value = Number(trimmed);
-  return Number.isFinite(value) ? value : null;
-}
-
-// Both blank clears the profile; a single blank side counts as zero tokens.
-function parseTokenProfile(state: {
-  uncachedInputTokens: string;
-  cachedInputTokens: string;
-}): BenchmarkConfig['productionTokenProfile'] {
-  const uncachedInputTokens = parseOptionalNumber(state.uncachedInputTokens);
-  const cachedInputTokens = parseOptionalNumber(state.cachedInputTokens);
-  if (uncachedInputTokens === null && cachedInputTokens === null) return null;
-  return {
-    uncachedInputTokens: uncachedInputTokens ?? 0,
-    cachedInputTokens: cachedInputTokens ?? 0,
-  };
 }
 
 export type BenchmarkConfigFormState = {
@@ -1018,7 +1023,13 @@ export function BenchmarkConfigEditor({
           </div>
         </div>
 
-        <div className="grid gap-4 md:grid-cols-2">
+        <div
+          // Non-default benchmarkUserId/benchmarkOrgId overrides can be saved here, but
+          // runtime UTS bot-token minting (mintBotToken and UTS BOT_TOKEN_POLICIES)
+          // rejects any identity pair other than DEFAULT_BENCHMARK_USER_ID and
+          // DEFAULT_BENCHMARK_ORG_ID.
+          className="grid gap-4 md:grid-cols-2"
+        >
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="benchmark-user-id" className="text-sm font-medium">
               Benchmark user override
@@ -1111,75 +1122,7 @@ export function ConfigSaveWarnings({ warnings }: { warnings: BenchmarkConfigSave
 }
 
 /** Totals for one pair, recomputed from route rows when an older worker sends none. */
-export function modelTotalsFromSummaries(
-  summaries: readonly BenchmarkModelSummary[]
-): BenchmarkModelTotals[] {
-  const groups = new Map<
-    string,
-    BenchmarkModelTotals & {
-      scoreSum: number;
-      costSum: number;
-      costedCases: number;
-      costedKnown: boolean;
-    }
-  >();
-  for (const summary of summaries) {
-    const key = JSON.stringify([summary.model, summary.variant ?? null]);
-    const group = groups.get(key);
-    // `avgCostUsd` is the route's mean over the cases that reported a cost, so
-    // the route's total is that mean times its costed count — never times
-    // `cases`, which also counts the errored and timed-out rows it left out.
-    // A route whose own count is unknown (a row written before the count was
-    // captured) has no denominator, so the pair's cost stays unknown rather
-    // than being charged at the route's mean. A route that reported no cost at
-    // all has a known count of zero: it contributes nothing and its cases are
-    // counted as uncosted.
-    const routeCosted = summary.costedCases ?? null;
-    // A count of zero is known (nothing was priced); a positive count needs the
-    // mean it belongs to. Anything else is a row older than the count.
-    const costKnown = routeCosted === 0 || (routeCosted !== null && summary.avgCostUsd !== null);
-    const costed = costKnown ? (summary.avgCostUsd ?? 0) * (routeCosted ?? 0) : 0;
-    if (group) {
-      group.scoreSum += summary.accuracy * summary.cases;
-      group.costSum += costed;
-      group.costedCases += costKnown ? (routeCosted ?? 0) : 0;
-      group.costedKnown = group.costedKnown && costKnown;
-      group.cases += summary.cases;
-      group.errors += summary.errors;
-      group.timeouts += summary.timeouts;
-    } else {
-      groups.set(key, {
-        model: summary.model,
-        variant: summary.variant,
-        accuracy: 0,
-        routeAccuracy: null,
-        costPerCaseUsd: null,
-        totalCostUsd: null,
-        uncostedCases: 0,
-        cases: summary.cases,
-        errors: summary.errors,
-        timeouts: summary.timeouts,
-        scoreSum: summary.accuracy * summary.cases,
-        costSum: costed,
-        costedCases: costKnown ? (routeCosted ?? 0) : 0,
-        costedKnown: costKnown,
-      });
-    }
-  }
-  return [...groups.values()]
-    .map(({ scoreSum, costSum, costedCases, costedKnown, ...totals }) => ({
-      ...totals,
-      // A pair with no known cost leaves every case unpriced; a priced pair
-      // names just the cases its routes left out. A genuine $0 stays $0, and a
-      // pair whose cases all reported no cost at all has no total to state.
-      uncostedCases: costedKnown ? totals.cases - costedCases : totals.cases,
-      accuracy: totals.cases > 0 ? Number((scoreSum / totals.cases).toFixed(4)) : 0,
-      costPerCaseUsd:
-        costedKnown && costedCases > 0 ? Number((costSum / costedCases).toFixed(8)) : null,
-      totalCostUsd: costedKnown && costedCases > 0 ? Number(costSum.toFixed(8)) : null,
-    }))
-    .toSorted((a, b) => b.accuracy - a.accuracy || a.model.localeCompare(b.model));
-}
+export { modelTotalsFromSummaries };
 
 /**
  * Totals for the Models table. The worker's aggregate wins, but an empty array
@@ -1217,6 +1160,7 @@ export function RunSummariesPanel({ run, router }: { run: BenchmarkRun; router: 
     queryFn: () => fetchBenchmarkRunSummaries(run.id, router),
     staleTime: running ? 0 : Infinity,
     refetchInterval: running ? RUNS_POLL_INTERVAL_MS : false,
+    retryDelay: adminRetryDelay,
   });
   const summaries = summariesQuery.data?.summaries ?? [];
   const modelTotals = resolveModelTotals(summaries, summariesQuery.data?.modelTotals);
@@ -1851,6 +1795,7 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
   const configQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-config', router],
     queryFn: () => fetchBenchmarkConfig(router),
+    retryDelay: adminRetryDelay,
   });
 
   // One request per poll: the worker reports whether any run of this router is
@@ -1862,16 +1807,19 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
       query.state.data && responseRunningRunIds(query.state.data).length > 0
         ? RUNS_POLL_INTERVAL_MS
         : false,
+    retryDelay: adminRetryDelay,
   });
 
   const registryQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-registry', router],
     queryFn: () => fetchBenchmarkRegistry(router),
+    retryDelay: adminRetryDelay,
   });
 
   const routingTableQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-routing-table', router],
     queryFn: () => fetchBenchmarkRoutingTable(router),
+    retryDelay: adminRetryDelay,
   });
 
   // Undefined while a newly selected filter loads, so switching filters is not
@@ -1958,20 +1906,24 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
     },
   });
 
+  const retryablePlatformFailedCount = registryQuery.data
+    ? countRetryablePlatformFailedEntries(registryQuery.data)
+    : 0;
+
   const requeueMutation = useMutation({
-    mutationFn: (scope: BenchmarkQueueSelector) => requeueBenchmarkRegistry(scope, router),
+    mutationFn: () => requeueBenchmarkRegistry('platform', router, { ignoreBackoff: true }),
     onSuccess: data => {
       toast.success(
         data.requeued === 0
-          ? 'No retryable entries are due for a retry'
-          : `${data.requeued} retryable ${data.requeued === 1 ? 'entry' : 'entries'} requeued`
+          ? 'No models requeued'
+          : `${data.requeued} failed platform ${data.requeued === 1 ? 'model' : 'models'} requeued`
       );
       void queryClient.invalidateQueries({
         queryKey: ['auto-routing', 'benchmark-registry', router],
       });
     },
     onError: (error: unknown) => {
-      toast.error(error instanceof Error ? error.message : 'Failed to requeue entries');
+      toast.error(error instanceof Error ? error.message : 'Failed to requeue failed models');
     },
   });
 
@@ -2084,16 +2036,43 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
             {registryQuery.isLoading ? (
               <Skeleton className="h-20 w-full" />
             ) : registryQuery.error ? (
-              <div className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm">
-                {registryQuery.error instanceof Error
-                  ? registryQuery.error.message
-                  : 'Failed to load registry'}
+              <div className="border-destructive/40 bg-destructive/10 text-destructive flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                <span>
+                  {registryQuery.error instanceof Error
+                    ? registryQuery.error.message
+                    : 'Failed to load registry'}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={registryQuery.isFetching}
+                  onClick={() => void registryQuery.refetch()}
+                >
+                  Retry
+                </Button>
               </div>
             ) : registryQuery.data ? (
               <>
                 <RegistrySummary data={registryQuery.data} router={router} />
                 <div className="flex flex-col gap-2">
-                  <h3 className="text-sm font-medium">Failed models</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium">Failed models</h3>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={requeueMutation.isPending || retryablePlatformFailedCount === 0}
+                      onClick={() => requeueMutation.mutate()}
+                    >
+                      <RotateCcw className="size-4" />
+                      {requeueMutation.isPending
+                        ? 'Requeuing…'
+                        : retryablePlatformFailedCount > 0
+                          ? `Requeue failed models (${retryablePlatformFailedCount})`
+                          : 'Requeue failed models'}
+                    </Button>
+                  </div>
                   <FailedModels router={router} entries={filteredFailedEntries} />
                 </div>
               </>
@@ -2110,19 +2089,10 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
                 <Play className="size-4" />
                 Run platform queue
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={requeueMutation.isPending}
-                onClick={() => requeueMutation.mutate('platform')}
-              >
-                <RotateCcw className="size-4" />
-                Requeue retryable
-              </Button>
             </div>
             <p className="text-muted-foreground text-xs">
               This button starts the platform queue, which is the only queue this console can start;
-              it also drains on a timer and holds up to 4 active runs. User work is not started
+              it also drains on a timer and holds 1 active run at a time. User work is not started
               here: a user starts their own pool benchmark from the pool, and it appears in
               Benchmark requests above once they confirm it.
             </p>

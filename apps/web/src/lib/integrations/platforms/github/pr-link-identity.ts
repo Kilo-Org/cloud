@@ -275,16 +275,20 @@ export function verifySessionPullRequestLink(args: {
   }
 
   // The link has to be the one this session reported, and it has to name the
-  // session's repository. A branch-name match alone is never a candidate.
+  // session's repository and the pull request itself. A branch-name match
+  // alone is never a candidate.
   if (!link.prUrl) {
     return reject('missing_pr_url');
   }
-  const linkRepoRef = parseRepoReference(link.prUrl);
-  if (!linkRepoRef || linkRepoRef.key !== sessionRepoRef.key) {
+  const linkPullRequest = parsePullRequestUrl(link.prUrl);
+  if (!linkPullRequest || linkPullRequest.repoUrl !== sessionRepoRef.url) {
     return reject('pr_url_not_session_repo');
   }
 
-  if (link.prNumber != null && link.prNumber !== pullRequest.number) {
+  if (
+    linkPullRequest.number !== pullRequest.number ||
+    (link.prNumber != null && link.prNumber !== pullRequest.number)
+  ) {
     return reject('pr_number_mismatch');
   }
 

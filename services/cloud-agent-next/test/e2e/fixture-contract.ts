@@ -161,23 +161,6 @@ export const CleanupResult = z.object({
 });
 export type CleanupResult = z.infer<typeof CleanupResult>;
 
-export const OBSERVATION_SCHEMA_VERSION = 1;
-
-export const FixtureObservation = z.object({
-  schemaVersion: z.literal(OBSERVATION_SCHEMA_VERSION),
-  runId: z.string().min(1),
-  lane: Lane,
-  scope: z.string().min(1),
-  chatCompletions: z.number().int().nonnegative(),
-  gate: z
-    .object({
-      tag: z.string().min(1),
-      engaged: z.boolean(),
-    })
-    .optional(),
-});
-export type FixtureObservation = z.infer<typeof FixtureObservation>;
-
 /** A provider lane descriptor and where it was written. */
 export const PreparedLane = z.object({
   lane: Lane,

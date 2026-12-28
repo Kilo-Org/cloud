@@ -1,5 +1,5 @@
-import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
   RuntimeAuthorizationExpiredError,
@@ -8,19 +8,22 @@ import {
   type RuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { MintRequest } from '@kilocode/sts-contracts';
+import {
+  RUNTIME_DELEGATION_KEY,
+  runtimeDelegationReservationSchema,
+} from '../../src/uts/runtime-delegation.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import { readProviderPinJson } from '../../src/control-plane/sandbox/allocation-store.js';
 import { routes as sandboxRoutes } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type {
   ControlPlaneSessionRegistration,
   SandboxSessionV2,
 } from '../../src/control-plane/session/session-do.js';
-import type {
-  ProviderAdapter,
-  ProviderCreateIntent,
-  StopResult,
-} from '../../src/sandbox-control/provider.js';
+import { controlPlaneMessages, events } from '../../src/control-plane/session/sqlite-schema.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { BOT_SESSION_ID } from '../../src/bot-work-grant.js';
 import { sessionDoName } from '../../src/session-identity.js';
@@ -31,17 +34,18 @@ import {
 } from '../../src/persistence/session-metadata.js';
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
 import { withStackedWorkspaceInstruction } from '../../src/session/stacked-workspace-instruction.js';
+import { createWithInitialAdmissionReplay } from '../../src/session/initial-admission-rpc.js';
+import { preflightAndQueuePromptMessage } from '../../src/session/queue-message.js';
+import type { Env } from '../../src/types.js';
+import { readReportAnchor } from '../../src/sandbox-session/report-outbox.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type {
   PublishCloudAgentSessionStatusParams,
   RecordCloudAgentSessionHarnessParams,
 } from '@kilocode/session-ingest-contracts';
-import {
-  createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  installFakeSandboxEnv,
-} from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
+import { createFakeProvider } from './helpers/fake-provider.js';
+import { installSandbox } from './helpers/sandbox-fixture.js';
 import { waitFor } from './wait-for.js';
 import { router } from '../../src/router/auth.js';
 import { createSessionManagementHandlers } from '../../src/router/handlers/session-management.js';
@@ -60,13 +64,12 @@ vi.mock(import('../../src/session-access.js'), async importOriginal => {
   };
 });
 
-type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
-const sandboxes = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace }).SANDBOX_CONTROL;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_123';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const BYOC = { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' };
 let sequence = 0;
 
 function b64url(value: string): string {
@@ -127,7 +130,7 @@ function metadata(input: {
   sessionId: string;
   kiloSessionId: string;
   sandboxId: string;
-  sandboxProvider?: 'cloudflare' | 'vercel' | 'cloudflare-containers';
+  sandboxProvider?: 'cloudflare' | 'aws-ec2' | 'cloudflare-containers';
   kiloToken?: string;
   repository?: Record<string, string>;
   worktreeId?: string;
@@ -158,6 +161,9 @@ function metadata(input: {
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
       sandboxProvider: input.sandboxProvider ?? 'cloudflare-containers',
+      ...(input.sandboxProvider === 'aws-ec2'
+        ? { sandboxProviderBinding: { kind: 'aws-ec2', source: { kind: 'byoc', ...BYOC } } }
+        : {}),
       ...(input.egressMode === undefined ? {} : { egressMode: input.egressMode }),
       ...(input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist }),
       ...(input.egressAudit === undefined ? {} : { egressAudit: input.egressAudit }),
@@ -174,54 +180,6 @@ function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptP
     turn: { type: 'prompt', prompt },
     agent: { mode: 'code', model: 'test/model' },
   };
-}
-
-function createFakeProvider(): { adapter: ProviderAdapter; createCalls: number } {
-  const provider = { adapter: null as unknown as ProviderAdapter, createCalls: 0 };
-  provider.adapter = {
-    async ensureBillingAdmission() {},
-    async create(intent: ProviderCreateIntent) {
-      provider.createCalls += 1;
-      return { providerRef: `mem_${intent.intentId}` };
-    },
-    async launch() {
-      return { startSource: 'image' as const };
-    },
-    async observe(ref) {
-      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
-    },
-    async stop() {
-      return 'terminal' as StopResult;
-    },
-    async ensureLeaseAtLeast() {},
-    async applyContainedCredentials() {},
-    async logs() {
-      return '';
-    },
-  };
-  return provider;
-}
-
-async function installSandbox(
-  sandboxId: string,
-  provider: ProviderAdapter
-): Promise<DurableObjectStub<SandboxControlV2>> {
-  const sandboxStub = sandboxes.getByName(sandboxId);
-  const broker = createFakeCredentialBroker();
-  await runInDurableObject(sandboxStub, async instance => {
-    await instance.getAllocationState();
-    // Isolated sessions address their containment namespace by `ses-` prefix.
-    installFakeSandboxEnv(instance, broker, {
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      WORKER_URL: 'https://control.test',
-      KILOCODE_BACKEND_BASE_URL: 'https://control.test',
-      KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
-    });
-    installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
-  });
-  return sandboxStub;
 }
 
 async function readSandboxRouteRow(
@@ -380,7 +338,443 @@ afterEach(async () => {
   await reset();
 });
 
+describe('UTS runtime reservation', () => {
+  async function fixture() {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const kiloId = kiloSessionId();
+    const initial = metadata({ sessionId, sandboxId, kiloSessionId: kiloId });
+    const input = {
+      metadata: { ...initial, auth: { kiloSessionId: kiloId } },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    const stub = sessions.getByName(sessionId);
+    const minted = (request: MintRequest) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'fixture.service.token',
+        jti: crypto.randomUUID(),
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    });
+    const mint = vi.fn(async (request: MintRequest) => minted(request));
+    await runInDurableObject(stub, instance => {
+      Object.assign(instance.env, {
+        ENVIRONMENT: 'development',
+        WORKER_URL: 'https://control.test',
+        STS: { mintTokens: mint },
+      });
+    });
+    const delegationId = crypto.randomUUID();
+    const reply = (includeDelegationId = true) =>
+      Response.json({
+        access_token: 'fixture.inference.token',
+        token_type: 'Bearer',
+        expires_in: 300,
+        issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+        scope: 'kilo-gateway:inference',
+        ...(includeDelegationId ? { delegation_id: delegationId } : {}),
+      });
+    return { stub, input, mint, reply, delegationId };
+  }
+
+  it.each(['pre-send', '429', 'lost-response'] as const)(
+    'retries only definite non-issuance: %s',
+    async failure => {
+      const { stub, input, mint, reply } = await fixture();
+      const exchange = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => reply());
+      if (failure === 'pre-send') mint.mockRejectedValueOnce(new Error('fixture STS failure'));
+      else if (failure === '429')
+        exchange.mockImplementationOnce(async () => new Response(null, { status: 429 }));
+      else exchange.mockRejectedValueOnce(new Error('fixture lost issuer reply'));
+      await runInDurableObject(stub, async (instance, state) => {
+        const register = () =>
+          instance.registerSessionFromMetadata(input, undefined, 'fixture.parent.bearer');
+        await expect(register()).rejects.toThrow();
+        const reservation = runtimeDelegationReservationSchema.parse(
+          await state.storage.get(RUNTIME_DELEGATION_KEY)
+        );
+        if (failure === 'lost-response') {
+          await expect(register()).rejects.toThrow('exchange outcome unavailable');
+          expect(exchange).toHaveBeenCalledOnce();
+          return;
+        }
+        if (failure === 'pre-send') {
+          expect(exchange).not.toHaveBeenCalled();
+          // Replace the fixture binding to model STS recovery after its caller-side cooldown.
+          Object.assign(instance.env, { STS: { mintTokens: mint } });
+        }
+        await expect(register()).resolves.toEqual({ success: true });
+        expect(await state.storage.get(RUNTIME_DELEGATION_KEY)).toMatchObject({
+          deadlineSeconds: reservation.deadlineSeconds,
+        });
+      });
+    }
+  );
+
+  it('retries revocation of the same handle after final commit and first revoke both fail', async () => {
+    const { stub, input, reply, delegationId } = await fixture();
+    const issuer = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => reply())
+      .mockImplementationOnce(async () => new Response(null, { status: 503 }))
+      .mockImplementationOnce(async () => new Response(null, { status: 204 }));
+    await runInDurableObject(stub, async (instance, state) => {
+      const store = state.storage;
+      const nativePut = store.put;
+      const put = vi.spyOn(store, 'put').mockImplementation((...args) => {
+        if (typeof args[0] === 'object' && RUNTIME_DELEGATION_KEY in args[0]) {
+          return Promise.reject(new Error('fixture final custody write failure'));
+        }
+        return Reflect.apply(nativePut, store, args);
+      });
+      try {
+        await expect(
+          instance.registerSessionFromMetadata(input, undefined, 'fixture.parent.bearer')
+        ).rejects.toThrow('revocation unavailable');
+      } finally {
+        put.mockRestore();
+      }
+    });
+    await expect(stub.getMetadata()).resolves.toBeNull();
+    await expect(
+      stub.registerSessionFromMetadata(input, undefined, 'fixture.parent.bearer')
+    ).resolves.toMatchObject({ success: false });
+    expect(issuer).toHaveBeenCalledTimes(3);
+    const body = issuer.mock.calls[2]?.[1]?.body;
+    if (typeof body !== 'string') throw new Error('expected a delegation revoke request');
+    expect(JSON.parse(body)).toEqual({
+      delegation_id: delegationId,
+    });
+  });
+
+  it('single-flights a cache miss and refuses both waiters when custody is revoked', async () => {
+    const { stub, input, reply } = await fixture();
+    const fence = {
+      plane: 'control' as const,
+      allocationId: 'fixture-allocation',
+      providerInstanceId: 'fixture-provider',
+      wrapperInstanceId: 'fixture-wrapper',
+      connectionId: 'fixture-connection',
+    };
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const issuer = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => reply())
+      .mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+        return reply(false);
+      });
+    await stub.registerSessionFromMetadata(input, undefined, 'fixture.parent.bearer');
+    const joined = Promise.withResolvers<void>();
+    await runInDurableObject(stub, async (instance, state) => {
+      let waiters = 0;
+      const resolveToken: unknown = Reflect.get(instance, 'readUtsInferenceToken');
+      if (typeof resolveToken !== 'function') throw new Error('expected the real token resolver');
+      Object.assign(instance, {
+        sandboxPeerFor: () => ({ getRuntimeCredentialProxyFence: async () => fence }),
+        readUtsInferenceToken: (...args: unknown[]) => {
+          const result = Reflect.apply(resolveToken, instance, args);
+          if (++waiters === 2) joined.resolve();
+          return result;
+        },
+      });
+      const handle = await instance.issueRuntimeCredentialProxyGrant(fence);
+      if (typeof handle !== 'string') throw new Error('expected a proxy handle');
+      const request = () =>
+        instance.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-gateway', true);
+      const first = request();
+      await entered.promise;
+      const second = request();
+      await joined.promise;
+      const custody = await state.storage.get<Record<string, unknown>>(RUNTIME_DELEGATION_KEY);
+      await state.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
+      release.resolve();
+      await expect(Promise.all([first, second])).resolves.toEqual([null, null]);
+    });
+    expect(issuer).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('SandboxSessionV2 worker RPC surface', () => {
+  it.each(['before commit', 'after message persistence', 'after admission commit', 'after commit'])(
+    'replays grouped initial admission after an RPC fault %s',
+    async faultPhase => {
+      const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
+        await setupGeneratedTitleSession();
+      peer.prepareView = peer.view('ready');
+      const firstMessageId = messageId();
+      const input = {
+        metadata: sessionMetadata,
+        sandboxSelection,
+        message: promptPayload(firstMessageId),
+      };
+      const queuedEvents = () =>
+        runInDurableObject(stub, (_instance, state) =>
+          drizzle(state.storage)
+            .select({
+              entity: events.entity_id,
+              cursor: events.mutation_cursor,
+              timestamp: events.timestamp,
+            })
+            .from(events)
+            .where(eq(events.stream_event_type, 'cloud.message.queued'))
+            .all()
+        );
+      const resetError = new Error('Durable Object reset because its code was updated.');
+      const storedMessageIds = (storage: DurableObjectStorage) =>
+        drizzle(storage)
+          .select({ id: controlPlaneMessages.message_id })
+          .from(controlPlaneMessages)
+          .all()
+          .map(row => row.id);
+      const readStoredMessageIds = () =>
+        runInDurableObject(stub, (_instance, state) => storedMessageIds(state.storage));
+      let interruptedMessageIds: string[] | undefined;
+      const reports: CloudAgentQueueReport[] = [];
+      if (faultPhase === 'after admission commit') {
+        await runInDurableObject(stub, (_instance, state) => {
+          const transaction = state.storage.transaction.bind(state.storage);
+          const intercept = vi
+            .spyOn(state.storage, 'transaction')
+            .mockImplementation(async callback => {
+              const result = await transaction(callback);
+              if (typeof result === 'object' && result !== null && 'queuedEvents' in result) {
+                intercept.mockRestore();
+                throw new Error('Interrupted after admission commit');
+              }
+              return result;
+            });
+        });
+      }
+      if (faultPhase === 'after message persistence') {
+        await runInDurableObject(stub, (instance, state) => {
+          const queries = instance['eventQueries'];
+          const upsert = queries.upsert;
+          const intercept = vi.spyOn(queries, 'upsert').mockImplementation(event => {
+            if (event.streamEventType !== 'cloud.message.queued') return upsert(event);
+            intercept.mockRestore();
+            interruptedMessageIds = storedMessageIds(state.storage);
+            expect(readReportAnchor(state.storage)).toMatchObject({
+              kiloSessionId: kiloId,
+              initialMessageId: firstMessageId,
+              createdAt: event.timestamp,
+            });
+            throw new Error('Interrupted before queue event write');
+          });
+        });
+      }
+      let committedEvents: Awaited<ReturnType<typeof queuedEvents>> | undefined;
+      const getStub = vi
+        .fn<Parameters<typeof createWithInitialAdmissionReplay>[0]>(() =>
+          sessions.getByName(sessionId)
+        )
+        .mockImplementationOnce(() => {
+          const firstStub = sessions.getByName(sessionId);
+          return {
+            createSessionWithInitialAdmission: async firstInput => {
+              if (
+                faultPhase === 'after message persistence' ||
+                faultPhase === 'after admission commit'
+              ) {
+                const failure = await runInDurableObject(firstStub, async instance => {
+                  try {
+                    await instance.createSessionWithInitialAdmission(firstInput);
+                  } catch (error) {
+                    return error instanceof Error ? error.message : undefined;
+                  }
+                });
+                if (faultPhase === 'after message persistence') {
+                  expect(failure).toBe('Interrupted before queue event write');
+                  expect(interruptedMessageIds).toEqual([firstMessageId]);
+                  expect(await readStoredMessageIds()).toEqual([]);
+                  expect(await queuedEvents()).toEqual([]);
+                  await expect(
+                    runInDurableObject(firstStub, (_instance, state) =>
+                      readReportAnchor(state.storage)
+                    )
+                  ).resolves.toBeUndefined();
+                } else {
+                  expect(failure).toBe('Interrupted after admission commit');
+                  expect(await readStoredMessageIds()).toEqual([firstMessageId]);
+                  committedEvents = await queuedEvents();
+                  expect(committedEvents).toHaveLength(1);
+                  expect(peer.deliverCalls).toHaveLength(0);
+                  await evictAllDurableObjects();
+                  await installGeneratedTitleFakes(stub);
+                  await runInDurableObject(stub, instance => {
+                    instance.sandboxPeerFor = () => peer;
+                    instance.env.CLOUD_AGENT_REPORT_QUEUE = {
+                      async send(report: CloudAgentQueueReport) {
+                        reports.push(report);
+                      },
+                    } as typeof instance.env.CLOUD_AGENT_REPORT_QUEUE;
+                  });
+                }
+              }
+              if (faultPhase === 'after commit') {
+                const result = await firstStub.createSessionWithInitialAdmission(firstInput);
+                expect(result).toMatchObject({
+                  success: true,
+                  messageId: firstMessageId,
+                  compatibilityDelivery: 'sent',
+                });
+                committedEvents = await queuedEvents();
+              }
+              throw resetError;
+            },
+          };
+        });
+
+      await expect(createWithInitialAdmissionReplay(getStub, input)).resolves.toEqual({
+        success: true,
+        outcome: 'queued',
+        messageId: firstMessageId,
+        compatibilityDelivery: 'sent',
+      });
+      expect(getStub).toHaveBeenCalledTimes(2);
+      expect(await readStoredMessageIds()).toEqual([firstMessageId]);
+      await expect(stub.getSession()).resolves.toMatchObject({
+        type: 'found',
+        messages: [{ messageId: firstMessageId, state: 'accepted' }],
+      });
+      expect(peer.deliverCalls).toHaveLength(1);
+      expect(peer.deliverCalls[0]?.messages.map(message => message.messageId)).toEqual([
+        firstMessageId,
+      ]);
+      const storedEvents = await queuedEvents();
+      expect(storedEvents).toEqual([
+        {
+          entity: `cloud-message/queued/${firstMessageId}`,
+          cursor: expect.any(Number),
+          timestamp: expect.any(Number),
+        },
+      ]);
+      if (committedEvents !== undefined) expect(storedEvents).toEqual(committedEvents);
+      if (faultPhase === 'after admission commit') {
+        const originalEvent = committedEvents?.[0];
+        if (originalEvent === undefined) throw new Error('Missing committed queue event');
+        await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessageId });
+        expect(reports).toHaveLength(1);
+        expect(reports[0]?.session).toMatchObject({
+          kiloSessionId: kiloId,
+          initialMessageId: firstMessageId,
+          reportingCreatedAt: new Date(originalEvent.timestamp).toISOString(),
+        });
+      }
+    }
+  );
+
+  it('acknowledges a send whose reply a reset lost after the queue commit, without admitting it twice', async () => {
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    // The worker addresses the DO by owner and session id.
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const peer = new FakeSandboxPeer();
+    await runInDurableObject(stub, instance => {
+      instance.sandboxPeerFor = () => peer;
+    });
+    await installGeneratedTitleFakes(stub);
+    const sessionMetadata = metadata({ sessionId, kiloSessionId: kiloId, sandboxId });
+    peer.prepareView = peer.view('ready');
+    const initialMessageId = messageId();
+    await expect(
+      stub.createSessionWithInitialAdmission({
+        metadata: sessionMetadata,
+        sandboxSelection: { provider: 'cloudflare-containers' },
+        message: promptPayload(initialMessageId),
+      })
+    ).resolves.toMatchObject({ success: true, messageId: initialMessageId });
+    expect(peer.deliverCalls.flatMap(call => call.messages.map(m => m.messageId))).toEqual([
+      initialMessageId,
+    ]);
+
+    const followUpId = messageId();
+    const resetError = new Error('Durable Object reset because its code was updated.');
+    const readAdmission = (target: DurableObjectStub<SandboxSessionV2>) =>
+      runInDurableObject(target, (_instance, state) => ({
+        messageIds: drizzle(state.storage)
+          .select({ id: controlPlaneMessages.message_id })
+          .from(controlPlaneMessages)
+          .all()
+          .map(row => row.id)
+          .filter(id => id === followUpId),
+        queuedEvents: drizzle(state.storage)
+          .select({ entity: events.entity_id })
+          .from(events)
+          .where(eq(events.stream_event_type, 'cloud.message.queued'))
+          .all()
+          .filter(row => row.entity === `cloud-message/queued/${followUpId}`),
+      }));
+    let sends = 0;
+    let committed: Awaited<ReturnType<typeof readAdmission>> | undefined;
+    // The worker only reads metadata and sends on this path. The first send
+    // runs the real admission, then loses its reply to the platform reset.
+    const stubWithLostReply = (target: DurableObjectStub<SandboxSessionV2>) =>
+      ({
+        getMetadata: () => target.getMetadata(),
+        send: async (intent: ControlPlanePromptPayload) => {
+          sends += 1;
+          if (sends > 1) return target.send(intent);
+          await runInDurableObject(target, instance => instance.send(intent));
+          committed = await readAdmission(target);
+          throw resetError;
+        },
+      }) as unknown as DurableObjectStub<SandboxSessionV2>;
+    const faultEnv = {
+      ...env,
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => sessions.idFromName(name),
+        idFromString: (id: string) => sessions.idFromString(id),
+        newUniqueId: (options?: Parameters<SessionNamespace['newUniqueId']>[0]) =>
+          sessions.newUniqueId(options),
+        jurisdiction: (jurisdiction: Parameters<SessionNamespace['jurisdiction']>[0]) =>
+          sessions.jurisdiction(jurisdiction),
+        get: (
+          id: Parameters<SessionNamespace['get']>[0],
+          options?: Parameters<SessionNamespace['get']>[1]
+        ) => stubWithLostReply(sessions.get(id, options)),
+        getByName: (name: string, options?: Parameters<SessionNamespace['getByName']>[1]) =>
+          stubWithLostReply(sessions.getByName(name, options)),
+      },
+    } as unknown as Env;
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        {
+          cloudAgentSessionId: sessionId,
+          turn: { type: 'prompt', id: followUpId, prompt: 'follow up' },
+          agent: { mode: 'code', model: 'test/model' },
+        },
+        { env: faultEnv, userId: USER_ID, botModelAuthorized: true },
+        'send'
+      )
+    ).resolves.toMatchObject({
+      cloudAgentSessionId: sessionId,
+      messageId: followUpId,
+      status: 'started',
+      delivery: 'queued',
+    });
+
+    expect(sends).toBe(2);
+    expect(committed).toEqual({
+      messageIds: [followUpId],
+      queuedEvents: [{ entity: `cloud-message/queued/${followUpId}` }],
+    });
+    // The replay found the committed admission and changed nothing.
+    await expect(readAdmission(stub)).resolves.toEqual(committed);
+    expect(peer.deliverCalls.flatMap(call => call.messages.map(m => m.messageId))).toEqual([
+      initialMessageId,
+      followUpId,
+    ]);
+  });
+
   it('publishes background status for preparation, input waits, answers, completion, and failure without a chat socket', async () => {
     const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
       await setupGeneratedTitleSession();
@@ -1262,6 +1656,66 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     }
   );
 
+  it('rejects a registration replay that differs only in the GitHub expected head commit', async () => {
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const repository = {
+      type: 'github',
+      repo: 'acme/widgets',
+      upstreamBranch: 'refs/pull/42/head',
+      expectedHeadSha,
+    };
+    const registered = metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository,
+    });
+    const input = {
+      metadata: registered,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    let stub = sessions.getByName(sessionId);
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    await evictAllDurableObjects();
+    stub = sessions.getByName(sessionId);
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    const changed = metadata({
+      sessionId,
+      kiloSessionId: kiloId,
+      sandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository: { ...repository, expectedHeadSha: 'b'.repeat(40) },
+    });
+    await expect(
+      stub.registerSessionFromMetadata({ ...input, metadata: changed })
+    ).resolves.toMatchObject({
+      success: false,
+      rejectionReason: 'intent_mismatch',
+    });
+
+    const plainSessionId = newSessionId();
+    const plainKiloId = kiloSessionId();
+    const plainSandboxId = await generateSandboxId(plainSessionId);
+    const plainMetadata = metadata({
+      sessionId: plainSessionId,
+      kiloSessionId: plainKiloId,
+      sandboxId: plainSandboxId,
+      sandboxProvider: 'cloudflare-containers',
+      repository: { type: 'github', repo: 'acme/widgets', upstreamBranch: 'refs/pull/42/head' },
+    });
+    const plainInput = {
+      metadata: plainMetadata,
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
+    };
+    await expect(
+      sessions.getByName(plainSessionId).registerSessionFromMetadata(plainInput)
+    ).resolves.toEqual({ success: true });
+  });
+
   it('does not republish a prepared bot session when a delayed registration follows deletion', async () => {
     const sessionId = newSessionId();
     const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
@@ -1291,7 +1745,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       createdOnPlatform: 'slack',
     };
     await runInDurableObject(stub, async (instance, state) => {
-      const { SESSION_INGEST, UTS_BOT_WORK_GRANT_ACCEPT } = instance.env;
+      const { SESSION_INGEST } = instance.env;
       const rows = new Set<string>();
       const publish = vi.fn(async () => {
         rows.add(ownership.sessionId);
@@ -1301,7 +1755,6 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         };
       });
       Object.assign(instance.env, {
-        UTS_BOT_WORK_GRANT_ACCEPT: 'true',
         SESSION_INGEST: { createSessionForCloudAgent: publish },
       });
       instance.sandboxPeerFor = () => null;
@@ -1402,7 +1855,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         expect(await state.storage.get('bot_runtime_lease')).toBeUndefined();
         expect(await state.storage.get('bot_runtime_stop')).toBeUndefined();
       } finally {
-        Object.assign(instance.env, { SESSION_INGEST, UTS_BOT_WORK_GRANT_ACCEPT });
+        Object.assign(instance.env, { SESSION_INGEST });
       }
     });
   });
@@ -1932,7 +2385,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     // session: proves the DO records the given selection and never re-derives (H2).
     const providedSandboxId = await generateSandboxId('other_session');
     const provider = createFakeProvider();
-    const sandboxStub = await installSandbox(providedSandboxId, provider.adapter);
+    const sandboxStub = await installSandbox(providedSandboxId, provider);
 
     const sessionStub = sessions.getByName(sessionId);
     const firstMessageId = messageId();
@@ -1941,10 +2394,9 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         sessionId,
         kiloSessionId: kiloId,
         sandboxId: providedSandboxId,
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'aws-ec2',
         kiloToken: runtimeAuthorizedKiloToken(),
-        // A generic git remote avoids the direct managed-GitHub path, which the
-        // Vercel pin does not use (it has no outbound credential proxy).
+        // A generic git remote avoids the direct managed-GitHub path.
         repository: {
           type: 'git',
           url: 'https://github.com/acme/widgets.git',
@@ -1952,11 +2404,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         },
       }),
       message: promptPayload(firstMessageId),
-      sandboxSelection: {
-        provider: 'vercel',
-        allocationName: 'alloc_test',
-        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
+      sandboxSelection: { provider: 'aws-ec2', allocationName: 'alloc_test', byoc: BYOC },
     });
 
     // M2: legacy admission ack shape.
@@ -1971,7 +2419,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const registration = await readRegistration(sessionStub);
     expect(registration?.sandboxId).toBe(providedSandboxId);
     expect(registration?.sandboxSelection).toMatchObject({
-      provider: 'vercel',
+      provider: 'aws-ec2',
       allocationName: 'alloc_test',
     });
     // Low: the raw Kilo token never reaches the route spec.
@@ -1986,13 +2434,16 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       messages: [{ messageId: firstMessageId, state: 'queued' }],
     });
 
-    // Vercel pins each physical allocation under its own immutable name.
+    // AWS pins each physical allocation under its own immutable name.
     const allocation = await sandboxStub.getAllocationState();
     expect(allocation.allocationId).toEqual(expect.any(String));
-    await expect(sandboxStub.getProviderRuntime()).resolves.toEqual({
-      provider: 'vercel',
-      allocationName: `sbx-${allocation.allocationId?.replaceAll('-', '')}`,
-    });
+    expect(allocation.provider).toBe('aws-ec2');
+    const pin = await runInDurableObject(sandboxStub, (_instance, state) =>
+      readProviderPinJson(drizzle(state.storage, { logger: false }))
+    );
+    expect(JSON.parse(String(pin)).allocationName).toBe(
+      `sbx-${allocation.allocationId?.replaceAll('-', '')}`
+    );
     expect(provider.createCalls).toBe(1);
 
     // The stored route keeps isolation for legacy wrappers. Preparation removes
@@ -2013,7 +2464,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const identityPath = getWorktreeWorkspacePath(ORG_ID, USER_ID, worktreeId);
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    const sandboxStub = await installSandbox(sandboxId, provider.adapter);
+    const sandboxStub = await installSandbox(sandboxId, provider);
 
     const startStub = sessions.getByName(sessionId);
     await startStub.createSessionWithInitialAdmission({
@@ -2128,7 +2579,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createFakeProvider();
-    await installSandbox(sandboxId, provider.adapter);
+    await installSandbox(sandboxId, provider);
     const sessionStub = sessions.getByName(sessionId);
     const first = messageId();
     const second = messageId();
@@ -2281,10 +2732,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       sessionStub.createSessionWithInitialAdmission({
         metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
         message: promptPayload(messageId()),
-        sandboxSelection: {
-          provider: 'vercel',
-          byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-        },
+        sandboxSelection: { provider: 'aws-ec2', byoc: BYOC },
       })
     ).resolves.toEqual({
       success: false,
@@ -2300,7 +2748,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         message: promptPayload(messageId()),
         sandboxSelection: {
           provider: 'cloudflare-containers',
-          configuration: { provider: 'vercel' },
+          configuration: { provider: 'aws-ec2' },
         },
       })
     ).resolves.toMatchObject({
@@ -2407,17 +2855,82 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       { ...authorization, state: 'revoked' },
       secret
     );
-    for (const [nextAuthSecret, seal, code, rejectionReason] of [
-      ['', input.runtimeAuthorizationSeal, 'INTERNAL', 'authorization_unavailable'],
-      [secret, input.runtimeAuthorizationSeal, 'BAD_REQUEST', 'authorization_invalid'],
-      [secret, revokedSeal, 'BAD_REQUEST', 'authorization_revoked'],
-    ]) {
+    // The Durable Object env object belongs to the isolate, so restore what this test changes.
+    const baseSecretsEnv = await runInDurableObject(stub, instance => ({
+      nextAuthSecret: instance.env.NEXTAUTH_SECRET,
+      secretsSource: instance.env.SECRETS_SOURCE,
+      sts: instance.env.STS,
+    }));
+    try {
+      for (const [nextAuthSecret, seal, code, rejectionReason] of [
+        ['', input.runtimeAuthorizationSeal, 'INTERNAL', 'authorization_unavailable'],
+        [secret, input.runtimeAuthorizationSeal, 'BAD_REQUEST', 'authorization_invalid'],
+        [secret, revokedSeal, 'BAD_REQUEST', 'authorization_revoked'],
+      ] as const) {
+        await runInDurableObject(stub, instance => {
+          instance.env.NEXTAUTH_SECRET = nextAuthSecret;
+          instance.env.SECRETS_SOURCE = 'secrets-store';
+          delete instance.env.STS;
+        });
+        await expect(
+          stub.registerSessionFromMetadata({ ...input, runtimeAuthorizationSeal: seal })
+        ).resolves.toMatchObject({ success: false, code, rejectionReason });
+      }
       await runInDurableObject(stub, instance => {
-        instance.env.NEXTAUTH_SECRET = nextAuthSecret;
+        instance.env.NEXTAUTH_SECRET = '';
+        instance.env.SECRETS_SOURCE = 'secrets-store';
+        delete instance.env.STS;
       });
-      await expect(
-        stub.registerSessionFromMetadata({ ...input, runtimeAuthorizationSeal: seal })
-      ).resolves.toMatchObject({ success: false, code, rejectionReason });
+      await expect(stub.registerSessionFromMetadata(input)).resolves.toMatchObject({
+        success: false,
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: { reason: 'empty', retryable: false },
+      });
+      // A source that cannot read at all classifies no reason, and never invites a retry.
+      await runInDurableObject(stub, instance => {
+        instance.env.SECRETS_SOURCE = 'sts';
+        delete instance.env.STS;
+      });
+      await expect(stub.registerSessionFromMetadata(input)).resolves.toMatchObject({
+        success: false,
+        code: 'INTERNAL',
+        rejectionReason: 'authorization_unavailable',
+        secretFailure: { reason: 'unclassified', retryable: false },
+      });
+      // The rejection reason stays the base one; the classified read travels in secretFailure.
+      for (const [bundle, rejectionReason, secretFailure] of [
+        [
+          { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 },
+          'authorization_unavailable',
+          { reason: 'unavailable', retryable: true },
+        ],
+        [
+          { status: 'denied', reason: 'identity_rejected' },
+          'authorization_unavailable',
+          { reason: 'denied', retryable: false },
+        ],
+      ] as const) {
+        await runInDurableObject(stub, instance => {
+          instance.env.SECRETS_SOURCE = 'sts';
+          instance.env.STS = {
+            getBundle: () => Promise.resolve(bundle),
+          } as unknown as typeof instance.env.STS;
+        });
+        await expect(stub.registerSessionFromMetadata(input)).resolves.toMatchObject({
+          success: false,
+          code: 'INTERNAL',
+          rejectionReason,
+          secretFailure,
+        });
+      }
+    } finally {
+      await runInDurableObject(stub, instance => {
+        instance.env.NEXTAUTH_SECRET = baseSecretsEnv.nextAuthSecret;
+        if (baseSecretsEnv.secretsSource === undefined) delete instance.env.SECRETS_SOURCE;
+        else instance.env.SECRETS_SOURCE = baseSecretsEnv.secretsSource;
+        if (baseSecretsEnv.sts === undefined) delete instance.env.STS;
+        else instance.env.STS = baseSecretsEnv.sts;
+      });
     }
     await runInDurableObject(stub, (_instance, state) =>
       state.storage.put('runtime_authorization', authorization)
@@ -2743,7 +3256,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
 
     readFence.mockRejectedValue(Object.assign(new Error('sandbox RPC reset'), { retryable: true }));
     await runInDurableObject(sessionStub, async instance => {
-      const resolution = instance.resolveRuntimeCredentialProxyGrant(handle);
+      const resolution = instance.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api');
       await expect(resolution).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       const error = await resolution.catch((caught: unknown) => caught);
       expect(shouldCaptureCloudAgentException(error)).toBe(false);
@@ -2765,7 +3278,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       scopeView: {
         scopeId: 'scope_1',
         expectedOrganizationId: ORG_ID,
-        memberRootKiloSessionIds: [kiloSessionId()],
+        memberRoots: [{ kiloSessionId: kiloSessionId(), cloudAgentSessionId: siblingSessionId }],
       },
     };
     readFence.mockResolvedValue({ ...fence });
@@ -2783,7 +3296,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           value: () => Promise.reject(error),
           configurable: true,
         });
-        return await instance.resolveRuntimeCredentialProxyGrant(handle);
+        return await instance.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api');
       });
 
     // An unrecognized grant failure keeps the retryable 503 answer. A sibling

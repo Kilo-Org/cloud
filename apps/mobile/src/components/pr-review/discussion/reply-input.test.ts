@@ -14,6 +14,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import type * as ReactI18next from 'react-i18next';
+import { clearUgcTermsAcceptanceCache } from '@/lib/pr-review/ugc-terms-cache';
 import { ensureTermsAcceptedOutcome } from './reply-input';
 
 type AlertButton = { text: string; style?: string; onPress?: () => void };
@@ -125,6 +126,7 @@ describe('ensureTermsAcceptedOutcome', () => {
     legalNavigation.push.mockClear();
     getTermsStatusMock.mockReset();
     acceptTermsMock.mockReset();
+    clearUgcTermsAcceptanceCache();
   });
 
   it('happy: resolves accepted when the user accepts now', async () => {
@@ -226,5 +228,71 @@ describe('ensureTermsAcceptedOutcome', () => {
 
     await expect(ensureTermsAcceptedOutcome()).resolves.toEqual({ kind: 'unknown' });
     expect(alertCalls).toHaveLength(0);
+  });
+
+  it('reuses the cached accepted status for the same user and version', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1' })).resolves.toEqual({
+      kind: 'accepted',
+    });
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1' })).resolves.toEqual({
+      kind: 'accepted',
+    });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates cached acceptance by user and terms version', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+    await ensureTermsAcceptedOutcome({ userId: 'u2', termsVersion: 'v1' });
+    await ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v2' });
+    await ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('caches acceptance after the user accepts now', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+    getTermsStatusMock.mockResolvedValueOnce({ accepted: false, currentVersion: 'v1' });
+    acceptTermsMock.mockResolvedValue({ ok: true });
+
+    const promise = ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' });
+    await flush();
+    pressButton('Accept');
+    await flush();
+    await expect(promise).resolves.toEqual({ kind: 'accepted' });
+
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1', termsVersion: 'v1' })).resolves.toEqual(
+      { kind: 'accepted' }
+    );
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('forceRefresh drops the cached acceptance before re-querying', async () => {
+    getTermsStatusMock.mockResolvedValue({ accepted: true, currentVersion: 'v1' });
+
+    await ensureTermsAcceptedOutcome({ userId: 'u1' });
+    await ensureTermsAcceptedOutcome({ userId: 'u1', forceRefresh: true });
+    await ensureTermsAcceptedOutcome({ userId: 'u1' });
+
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not repopulate the cache from a read started before an invalidation', async () => {
+    const roundTrip = Promise.withResolvers<{ accepted: boolean; currentVersion: string }>();
+    getTermsStatusMock.mockReturnValueOnce(roundTrip.promise);
+    getTermsStatusMock.mockResolvedValueOnce({ accepted: true, currentVersion: 'v1' });
+
+    const first = ensureTermsAcceptedOutcome({ userId: 'u1' });
+    clearUgcTermsAcceptanceCache();
+    roundTrip.resolve({ accepted: true, currentVersion: 'v1' });
+    await expect(first).resolves.toEqual({ kind: 'accepted' });
+
+    await expect(ensureTermsAcceptedOutcome({ userId: 'u1' })).resolves.toEqual({
+      kind: 'accepted',
+    });
+    expect(getTermsStatusMock).toHaveBeenCalledTimes(2);
   });
 });

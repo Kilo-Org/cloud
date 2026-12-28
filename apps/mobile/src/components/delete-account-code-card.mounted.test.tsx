@@ -40,6 +40,8 @@ vi.mock('sonner-native', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock('@/lib/a11y/announce', () => ({ announceForA11y: vi.fn() }));
+
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/card', () => ({ Card: 'Card' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));

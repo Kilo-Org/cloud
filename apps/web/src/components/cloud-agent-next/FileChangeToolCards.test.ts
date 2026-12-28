@@ -1,13 +1,22 @@
-import React from 'react';
+import { createRequire } from 'node:module';
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { DiffEditorProps } from '@monaco-editor/react';
 import { ApplyPatchToolCard } from './ApplyPatchToolCard';
 import { EditToolCard } from './EditToolCard';
 import { WriteToolCard } from './WriteToolCard';
 import { ToolDiff } from './ToolDiff';
-import { MAX_TOOL_DIFF_CHARACTERS, MAX_TOOL_DIFF_LINES } from './toolDiffUtils';
+import {
+  getUnifiedPatch,
+  MAX_TOOL_DIFF_CHARACTERS,
+  MAX_TOOL_DIFF_LINES,
+  readApplyPatchFiles,
+  sumFileChanges,
+} from './toolDiffUtils';
 import type { ToolPart } from './types';
 import type * as ToolCardShellModule from './ToolCardShell';
+import type * as ToolDiffUtilsModule from './toolDiffUtils';
 
 jest.mock('react-markdown', () =>
   process.getBuiltinModule('module').createRequire(__filename)('react-markdown')
@@ -42,6 +51,16 @@ jest.mock('next/dynamic', () => ({
       });
     },
 }));
+
+jest.mock('./toolDiffUtils', () => {
+  const actual = jest.requireActual<typeof ToolDiffUtilsModule>('./toolDiffUtils');
+  return {
+    ...actual,
+    getUnifiedPatch: jest.fn(actual.getUnifiedPatch),
+    readApplyPatchFiles: jest.fn(actual.readApplyPatchFiles),
+    sumFileChanges: jest.fn(actual.sumFileChanges),
+  };
+});
 
 const filePath = '/workspace/src/file.ts';
 const patch = [
@@ -702,5 +721,117 @@ describe('cloud workspace file labels', () => {
     );
     expect(html).toContain('src/nested/file.ts');
     expect(html).not.toContain('/workspace/user-1/sessions/ses_abc123');
+  });
+});
+
+describe('ApplyPatchToolCard memoization', () => {
+  let root: Root | undefined;
+  let container: HTMLElement;
+  let cleanupDom: () => void;
+
+  beforeAll(() => {
+    const requireFromHere = createRequire(__filename);
+    const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+    const { window, document } = (
+      requireFromNext('linkedom') as {
+        parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
+      }
+    ).parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
+    const globals = globalThis as typeof globalThis & Record<string, unknown>;
+    const values = {
+      React,
+      window,
+      document,
+      HTMLElement: window.HTMLElement,
+      Element: window.Element,
+      Node: window.Node,
+      Event: window.Event,
+      MouseEvent: window.MouseEvent,
+      getComputedStyle: () => ({ animationName: 'none', display: 'block' }),
+      requestAnimationFrame: (callback: FrameRequestCallback) => {
+        callback(0);
+        return 0;
+      },
+      cancelAnimationFrame: () => undefined,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    };
+    const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+    Object.assign(globals, values);
+    const node = document.getElementById('root');
+    if (!node) throw new Error('ApplyPatchToolCard test root missing');
+    container = node;
+    cleanupDom = () => previous.forEach((value, name) => (globals[name] = value));
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = undefined;
+    container.replaceChildren();
+  });
+
+  afterAll(() => cleanupDom());
+
+  it('reuses parsed metadata and validates each file patch only once per metadata change', () => {
+    const metadata = {
+      files: [
+        {
+          relativePath: 'src/file.ts',
+          type: 'update',
+          patch,
+          additions: 1,
+          deletions: 1,
+        },
+      ],
+    };
+    const input = {};
+    const renderPart = () => {
+      const part = makePart('apply_patch', input, metadata);
+      root = createRoot(container);
+      act(() => {
+        root?.render(React.createElement(ApplyPatchToolCard, { toolPart: part }));
+      });
+    };
+
+    jest.clearAllMocks();
+    renderPart();
+
+    const mocked = {
+      readApplyPatchFiles: jest.mocked(readApplyPatchFiles),
+      getUnifiedPatch: jest.mocked(getUnifiedPatch),
+      sumFileChanges: jest.mocked(sumFileChanges),
+    };
+    expect(mocked.readApplyPatchFiles).toHaveBeenCalledTimes(1);
+    expect(mocked.getUnifiedPatch).toHaveBeenCalledTimes(1);
+    expect(mocked.sumFileChanges).toHaveBeenCalledTimes(1);
+
+    // A new toolPart/state reference with unchanged metadata must not redo derived work.
+    const basePart = makePart('apply_patch', input, metadata);
+    const nextPart: ToolPart = { ...basePart, state: { ...basePart.state } };
+    act(() => {
+      root?.render(React.createElement(ApplyPatchToolCard, { toolPart: nextPart }));
+    });
+    expect(mocked.readApplyPatchFiles).toHaveBeenCalledTimes(1);
+    expect(mocked.getUnifiedPatch).toHaveBeenCalledTimes(1);
+    expect(mocked.sumFileChanges).toHaveBeenCalledTimes(1);
+
+    // Metadata changes recompute once, and ToolDiff receives the validated patch.
+    const nextMetadata = {
+      files: [
+        {
+          relativePath: 'src/file.ts',
+          type: 'update',
+          patch,
+          additions: 2,
+          deletions: 1,
+        },
+      ],
+    };
+    const changedPart = makePart('apply_patch', input, nextMetadata);
+    act(() => {
+      root?.render(React.createElement(ApplyPatchToolCard, { toolPart: changedPart }));
+    });
+    expect(mocked.readApplyPatchFiles).toHaveBeenCalledTimes(2);
+    expect(mocked.getUnifiedPatch).toHaveBeenCalledTimes(2);
+    expect(mocked.sumFileChanges).toHaveBeenCalledTimes(2);
   });
 });

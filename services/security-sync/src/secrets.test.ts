@@ -1,34 +1,54 @@
-import type { BundleBinding } from '@kilocode/secrets-client';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
+import { describe, expect, it } from 'vitest';
 
-const invocation = vi.hoisted(() => ({ waitUntil: vi.fn() }));
-vi.mock('cloudflare:workers', () => invocation);
+import { secretsSource } from './secrets.js';
 
-import { readStsInternalApiSecret, secretsSource } from './secrets.js';
+type WranglerConfig = {
+  vars?: Record<string, string>;
+  env?: Record<string, WranglerConfig>;
+  [key: string]: unknown;
+};
 
-// Synthetic fixture value only.
-const BUNDLE_SECRET = 'bundle-internal-fixture-0123456789abcdef';
-
-type BundleResult = Awaited<ReturnType<BundleBinding['getBundle']>>;
-
-function okBundle(secrets: Record<string, string>, missing: string[] = []): BundleResult {
-  return {
-    status: 'ok',
-    workload: 'cloudflare-security-sync',
-    environment: 'production',
-    etag: '"0123456789abcdef"',
-    stale: false,
-    fetchedAt: '2026-11-27T00:00:00.000Z',
-    secrets: Object.fromEntries(
-      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
-    ),
-    missing,
+function configuredBindingKeys(config: WranglerConfig): string[] {
+  const keys = new Set<string>();
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry);
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      if (key === 'vars' && child && typeof child === 'object' && !Array.isArray(child)) {
+        for (const name of Object.keys(child)) keys.add(name);
+      } else if (key === 'binding' && typeof child === 'string') {
+        keys.add(child);
+      } else if (key === 'bindings' && Array.isArray(child)) {
+        // Durable Object bindings declare their key as `name`.
+        for (const entry of child) {
+          if (
+            entry &&
+            typeof entry === 'object' &&
+            'name' in entry &&
+            typeof entry.name === 'string'
+          ) {
+            keys.add(entry.name);
+          }
+        }
+      }
+      if (key !== 'vars' && key !== 'binding') visit(child);
+    }
   };
+  visit(config);
+  return [...keys].sort();
 }
 
-afterEach(() => {
-  vi.clearAllMocks();
-});
+function bindingTableKeys(source: string): string[] {
+  const body = source.match(/interface SecuritySyncBindings \{([\s\S]*?)\n\}/)?.[1];
+  if (!body) throw new Error('SecuritySyncBindings interface not found');
+  return [...body.matchAll(/^\s*([A-Z][A-Z0-9_]*)\??:/gm)].map(match => match[1]).sort();
+}
 
 describe('secretsSource', () => {
   it('defaults to secrets-store', () => {
@@ -42,35 +62,25 @@ describe('secretsSource', () => {
   it.each(['legacy', 'STS', ''])('returns undefined for %j', source => {
     expect(secretsSource({ SECRETS_SOURCE: source })).toBeUndefined();
   });
+
+  it('fixes production on STS whatever SECRETS_SOURCE says', () => {
+    expect(secretsSource({ ENVIRONMENT: 'production', SECRETS_SOURCE: 'secrets-store' })).toBe(
+      'sts'
+    );
+  });
 });
 
-describe('readStsInternalApiSecret', () => {
-  it('reads INTERNAL_API_SECRET from the bundle once per binding', async () => {
-    const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
-      okBundle({ INTERNAL_API_SECRET: BUNDLE_SECRET })
-    );
-    const env = { STS: { getBundle } satisfies BundleBinding };
+describe('SecuritySyncBindings', () => {
+  it('matches every binding and var declared in wrangler.jsonc', () => {
+    const errors: ParseError[] = [];
+    const config = parseJsonc(
+      readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'),
+      errors,
+      { allowTrailingComma: true }
+    ) as WranglerConfig;
+    expect(errors).toEqual([]);
 
-    expect(await readStsInternalApiSecret(env)).toEqual({ ok: true, value: BUNDLE_SECRET });
-    expect(await readStsInternalApiSecret(env)).toEqual({ ok: true, value: BUNDLE_SECRET });
-    expect(getBundle).toHaveBeenCalledOnce();
-    expect(invocation.waitUntil).not.toHaveBeenCalled();
-  });
-
-  it('returns binding_missing without the STS binding', async () => {
-    expect(await readStsInternalApiSecret({})).toEqual({ ok: false, reason: 'binding_missing' });
-  });
-
-  it.each<[string, BundleResult, string]>([
-    ['the policy grants no INTERNAL_API_SECRET', okBundle({}), 'not_granted'],
-    ['the manager holds no value', okBundle({}, ['INTERNAL_API_SECRET']), 'missing'],
-    ['STS refuses the caller', { status: 'denied', reason: 'unknown_workload' }, 'denied'],
-  ])('returns only a fixed reason when %s', async (_case, bundle, reason) => {
-    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
-
-    expect(await readStsInternalApiSecret({ STS: { getBundle } })).toStrictEqual({
-      ok: false,
-      reason,
-    });
+    const table = readFileSync(new URL('../worker-configuration.d.ts', import.meta.url), 'utf8');
+    expect(bindingTableKeys(table)).toEqual(configuredBindingKeys(config));
   });
 });

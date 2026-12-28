@@ -39,6 +39,16 @@ type ModelDownload = {
 const IDLE: ModelDownloadState = { kind: 'idle' };
 const FAILED: ModelDownloadState = { kind: 'failed' };
 
+const INDETERMINATE_PROGRESS = -1;
+
+function displayedPercent(downloaded: number | undefined, total: number | undefined): number {
+  if (total === undefined || total <= 0) {
+    return INDETERMINATE_PROGRESS;
+  }
+  const value = Math.max(0, Math.min(downloaded ?? 0, total));
+  return Math.max(0, Math.min(100, Math.floor((value * 100) / total)));
+}
+
 /**
  * One user-started download of the system model. The native promise is the
  * outcome; progress events only feed the progress line. Either way the
@@ -47,6 +57,9 @@ const FAILED: ModelDownloadState = { kind: 'failed' };
  */
 export function modelDownload(bridge: DownloadBridge, refresh: () => Promise<void>): ModelDownload {
   let state = IDLE;
+  let lastPercent = INDETERMINATE_PROGRESS;
+  let lastBucketStart = 0;
+  let lastBucketEnd = 0;
   const listeners = new Set<() => void>();
   const set = (next: ModelDownloadState) => {
     state = next;
@@ -59,16 +72,41 @@ export function modelDownload(bridge: DownloadBridge, refresh: () => Promise<voi
       if (state.kind === 'downloading') {
         return;
       }
+      lastPercent = INDETERMINATE_PROGRESS;
       set({ kind: 'downloading' });
       const subscription = bridge.addListener('onModelDownload', event => {
         if (event.status !== 'downloading' || state.kind !== 'downloading') {
           return;
         }
-        set({
-          kind: 'downloading',
-          bytesDownloaded: event.bytesDownloaded ?? state.bytesDownloaded,
-          bytesToDownload: event.bytesToDownload ?? state.bytesToDownload,
-        });
+        const bytesDownloaded = event.bytesDownloaded ?? state.bytesDownloaded;
+        const bytesToDownload = event.bytesToDownload ?? state.bytesToDownload;
+        if (bytesToDownload === state.bytesToDownload) {
+          if (bytesToDownload === undefined || bytesToDownload <= 0) {
+            return;
+          }
+          // Compare in byte-scaled bounds so unchanged progress skips division.
+          if (lastPercent === 100) {
+            if (bytesDownloaded !== undefined && bytesDownloaded >= bytesToDownload) {
+              return;
+            }
+          } else {
+            const scaled = (bytesDownloaded ?? 0) * 100;
+            if (
+              lastPercent === 0
+                ? scaled < bytesToDownload
+                : scaled >= lastBucketStart && scaled < lastBucketEnd
+            ) {
+              return;
+            }
+          }
+        }
+        const percent = displayedPercent(bytesDownloaded, bytesToDownload);
+        lastPercent = percent;
+        if (bytesToDownload !== undefined && bytesToDownload > 0) {
+          lastBucketStart = percent * bytesToDownload;
+          lastBucketEnd = (percent + 1) * bytesToDownload;
+        }
+        set({ kind: 'downloading', bytesDownloaded, bytesToDownload });
       });
       let failed = false;
       try {

@@ -3,8 +3,43 @@ import 'server-only';
 import { createHash, createHmac } from 'node:crypto';
 import * as z from 'zod';
 
-import { BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecrets, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+
+export const BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = 'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID';
+export const BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = 'BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY';
+
+const BYTEPLUS_MANAGEMENT_CREDENTIAL_NAMES = [
+  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
+  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
+] as const;
+
+function normalizeBytePlusCredential(value: string | undefined | null): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+export function hasBytePlusManagementCredentials(): boolean {
+  return BYTEPLUS_MANAGEMENT_CREDENTIAL_NAMES.every(
+    name =>
+      serverSecretFromSts(name) || normalizeBytePlusCredential(getEnvVariable(name)) !== undefined
+  );
+}
+
+async function readBytePlusManagementCredentials(): Promise<{
+  accessKeyId: string;
+  secretAccessKey: string;
+}> {
+  const [rawAccessKeyId, rawSecretAccessKey] = await readServerSecrets(
+    BYTEPLUS_MANAGEMENT_CREDENTIAL_NAMES
+  );
+  const accessKeyId = normalizeBytePlusCredential(rawAccessKeyId);
+  const secretAccessKey = normalizeBytePlusCredential(rawSecretAccessKey);
+  if (!accessKeyId || !secretAccessKey) {
+    throw new BytePlusControlPlaneError('configuration');
+  }
+  return { accessKeyId, secretAccessKey };
+}
 
 const BYTEPLUS_CONTROL_PLANE_URL = 'https://ark.ap-southeast-1.byteplusapi.com/';
 const BYTEPLUS_CONTROL_PLANE_HOST = 'ark.ap-southeast-1.byteplusapi.com';
@@ -294,11 +329,7 @@ async function callBytePlusControlPlane(
   action: BytePlusApiAction,
   body: BytePlusRequestBody
 ): Promise<unknown> {
-  const accessKeyId = BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID;
-  const secretAccessKey = await readServerSecret('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY');
-  if (!accessKeyId || !secretAccessKey) {
-    throw new BytePlusControlPlaneError('configuration');
-  }
+  const { accessKeyId, secretAccessKey } = await readBytePlusManagementCredentials();
 
   const serializedBody = stableJson(body);
   const { requestDate, shortDate } = formatBytePlusDate(new Date());

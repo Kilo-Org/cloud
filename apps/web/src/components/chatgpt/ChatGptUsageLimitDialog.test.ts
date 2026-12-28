@@ -14,7 +14,11 @@ import { act, createElement, type ReactNode } from 'react';
 import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { ChatGptUsageLimitContent, MANAGE_USAGE_LABEL } from './ChatGptUsageLimitDialog';
+import {
+  CREDITS_FALLBACK_NOTE,
+  ChatGptUsageLimitContent,
+  MANAGE_USAGE_LABEL,
+} from './ChatGptUsageLimitDialog';
 import {
   CHATGPT_BUSINESS_USAGE_LIMIT_CODE,
   CHATGPT_USAGE_SETTINGS_URL,
@@ -38,8 +42,15 @@ describe('ChatGptUsageLimitContent', () => {
     expect(render()).toContain('href="/credits"');
   });
 
+  it('says Kilo credits are used only when the BYOK fallback setting is on', () => {
+    const html = render();
+    expect(html).toContain(CREDITS_FALLBACK_NOTE.replaceAll('"', '&quot;'));
+    expect(CREDITS_FALLBACK_NOTE).toContain('"Fall back to Kilo credits" is turned on');
+  });
+
   it('does not offer personal settings or credit purchases for a workspace limit', () => {
     const html = render(CHATGPT_BUSINESS_USAGE_LIMIT_CODE);
+    expect(html).not.toContain(CREDITS_FALLBACK_NOTE.replaceAll('"', '&quot;'));
     expect(html).not.toContain(`href="${CHATGPT_USAGE_SETTINGS_URL}"`);
     expect(html).not.toContain('href="/credits"');
   });

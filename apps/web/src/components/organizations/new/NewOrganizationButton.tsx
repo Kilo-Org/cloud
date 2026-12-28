@@ -1,9 +1,14 @@
-import { LinkButton } from '@/components/Button';
+import Link from 'next/link';
+import { Plus } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 
 export function NewOrganizationButton() {
   return (
-    <LinkButton variant="primary" size="lg" href="/organizations/new">
-      Start Free Trial
-    </LinkButton>
+    <Button asChild className="min-h-11 sm:min-h-9 sm:pointer-coarse:min-h-11">
+      <Link href="/organizations/new">
+        <Plus aria-hidden="true" />
+        Create organization
+      </Link>
+    </Button>
   );
 }

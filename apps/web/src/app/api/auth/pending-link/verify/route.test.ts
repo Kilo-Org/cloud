@@ -8,6 +8,7 @@ jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens', () => ({
   commitSignInCode: jest.fn(),
   consumeSignInCode: jest.fn(),
   createMagicLinkToken: jest.fn(),
+  findEmailCodeChallengePurpose: jest.fn(),
   releaseSignInCode: jest.fn(),
   reserveSignInCode: jest.fn(),
   SIGN_IN_CODE_MAX_ATTEMPTS: 5,
@@ -27,13 +28,16 @@ import {
 } from '@/lib/auth/pending-link';
 import {
   commitSignInCode,
+  consumeSignInCode,
   createMagicLinkToken,
+  findEmailCodeChallengePurpose,
+  releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { eq } from 'drizzle-orm';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { auth_audit_logs, uts_web_authority_versions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   authAuditEmailHash,
@@ -46,7 +50,10 @@ const mockGetPending = jest.mocked(getPendingLinkBySecret);
 const mockComplete = jest.mocked(completePendingLink);
 const mockReserve = jest.mocked(reserveSignInCode);
 const mockCommit = jest.mocked(commitSignInCode);
+const mockConsume = jest.mocked(consumeSignInCode);
 const mockMagic = jest.mocked(createMagicLinkToken);
+const mockFindPurpose = jest.mocked(findEmailCodeChallengePurpose);
+const mockRelease = jest.mocked(releaseSignInCode);
 const mockFindUser = jest.mocked(findUserById);
 const mockEligibility = jest.mocked(checkDomainSignInEligibility);
 
@@ -84,6 +91,39 @@ describe('POST /api/auth/pending-link/verify', () => {
       blocked_reason: null,
     } as never);
     mockEligibility.mockResolvedValue({ ok: true, existingUser: true } as never);
+    mockFindPurpose.mockResolvedValue('account_link');
+  });
+
+  it('refuses verification once live quarantine withdraws the verified primary address', async () => {
+    const userId = `pending-verify-${crypto.randomUUID()}`;
+    mockGetPending.mockResolvedValue({
+      ...(pendingRow('challenge-1') as object),
+      kilo_user_id: userId,
+    } as never);
+    mockFindUser.mockResolvedValue({
+      id: userId,
+      google_user_email: 'user@example.com',
+      blocked_reason: null,
+    } as never);
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 3,
+      mailbox_unconfirmed: true,
+    });
+    try {
+      const response = await POST(verifyRequest());
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+      expect(mockReserve).not.toHaveBeenCalled();
+      expect(mockComplete).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, userId));
+      await db.delete(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
+    }
   });
 
   it('answers 409 CODE_NOT_REQUESTED and never reserves without a challenge', async () => {
@@ -107,8 +147,47 @@ describe('POST /api/auth/pending-link/verify', () => {
     const response = await POST(verifyRequest());
 
     expect(response.status).toBe(200);
-    expect(mockReserve).toHaveBeenCalledWith('user@example.com', '123456', 'challenge-1');
+    expect(mockReserve).toHaveBeenCalledWith(
+      'user@example.com',
+      '123456',
+      'challenge-1',
+      'account_link'
+    );
     expect(await response.json()).toMatchObject({ token: 'magic-1' });
+  });
+
+  it('does not attach the provider link or mint a token when the code can no longer be settled', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('00000000-0000-4000-8000-000000000001'));
+    mockReserve.mockResolvedValue('ok');
+    mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
+    mockCommit.mockResolvedValue(false);
+    mockConsume.mockResolvedValue(false);
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: 'INVALID_CODE' });
+    expect(mockComplete).not.toHaveBeenCalled();
+    expect(mockMagic).not.toHaveBeenCalled();
+  });
+
+  it('releases the reservation and propagates when code settlement throws', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockReserve.mockResolvedValue('ok');
+    mockCommit.mockRejectedValue(new Error('settlement db down'));
+    mockRelease.mockResolvedValue(undefined);
+    mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
+
+    await expect(POST(verifyRequest())).rejects.toThrow('settlement db down');
+
+    expect(mockRelease).toHaveBeenCalledWith(
+      'user@example.com',
+      '123456',
+      'challenge-1',
+      'account_link'
+    );
+    expect(mockConsume).not.toHaveBeenCalled();
+    expect(mockComplete).not.toHaveBeenCalled();
   });
 
   it('refuses an account whose block timestamp is set', async () => {
@@ -128,8 +207,11 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
-  it('refuses a foreign Origin before reading the link', async () => {
-    const response = await POST(verifyRequest({ Origin: 'https://evil.example' }));
+  it.each<[string, Record<string, string>]>([
+    ['a foreign Origin', { Origin: 'https://evil.example' }],
+    ['a cross-site Fetch Metadata report', { 'Sec-Fetch-Site': 'cross-site' }],
+  ])('refuses %s before reading the link', async (_label, headers) => {
+    const response = await POST(verifyRequest(headers));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'INVALID_ORIGIN' });
@@ -157,6 +239,7 @@ describe('POST /api/auth/pending-link/verify audit', () => {
       blocked_reason: null,
     } as never);
     mockEligibility.mockResolvedValue({ ok: true, existingUser: true } as never);
+    mockFindPurpose.mockResolvedValue('account_link');
   });
 
   afterEach(async () => {

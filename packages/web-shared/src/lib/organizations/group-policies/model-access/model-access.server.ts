@@ -4,10 +4,10 @@ import {
   ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
   type OrganizationGroupModelAccessPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
-import { modelsByProvider, organizations } from '@kilocode/db/schema';
+import { organizations, type Organization } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   normalizeInferenceProviderId,
@@ -17,6 +17,7 @@ import {
   getProviderSlugsForModel,
   getProviderSlugsForModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import { getModelsByProviderSnapshot } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import {
   getEligibleProviderRoutes,
   getModelInferenceProviders,
@@ -25,7 +26,10 @@ import {
   type ProviderLookup,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
+import {
+  getEnforcedModelAllowList,
+  hasEnforcedModelRestrictions,
+} from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   getOrganizationGroupPolicyContext,
   type OrganizationGroupPolicyContext,
@@ -34,11 +38,7 @@ import {
 export type EffectiveOrganizationModelPolicy = {
   requireModelInCurrentSnapshot: boolean;
   organizationModelDenyList: string[];
-  /**
-   * The enterprise organization's `model_allow_list` (`getEnforcedModelAllowList`). When set, it
-   * alone decides which models the organization baseline admits, and `organizationModelDenyList`,
-   * which is derived from it, is not consulted; absent, the deny list decides.
-   */
+  /** The initialized baseline wins over denial history. Without it, the deny list decides. */
   organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
   memberGrant:
@@ -70,7 +70,7 @@ function isSelectedModelAccessPolicy(
 export function evaluateEffectiveModelAccessPolicy(
   context: OrganizationGroupPolicyContext
 ): EffectiveOrganizationModelPolicy {
-  const organizationRestrictionsEnabled = context.organization.plan === 'enterprise';
+  const organizationRestrictionsEnabled = hasEnforcedModelRestrictions(context.organization);
   const organizationModelDenyList = organizationRestrictionsEnabled
     ? (context.organization.settings.model_deny_list ?? []).map(normalizeModelId)
     : [];
@@ -152,8 +152,8 @@ export async function getEffectiveModelDecision(
   });
   /**
    * The organization model list, checked before any provider is resolved and again in the
-   * baseline. A model new to the catalog stays off the allow list until a writer adds it, so a
-   * missed or failed provider sync leaves it denied.
+   * baseline. Only organizations with a stored allow list have to wait for a writer to add a new
+   * model. Otherwise the baseline admits it unless explicitly denied.
    */
   const isOrganizationModelDenied = () =>
     policy.organizationModelAllowList
@@ -316,11 +316,15 @@ export async function resolveOrganizationMemberModelPolicy(params: {
  */
 export async function resolveOrganizationDefaultModelPolicy(params: {
   organizationId: string;
+  organization?: Organization;
+  fromDb?: typeof db;
 }): Promise<EffectiveOrganizationModelPolicy> {
   return evaluateEffectiveModelAccessPolicy(
     await getOrganizationGroupPolicyContext({
       organizationId: params.organizationId,
+      organization: params.organization,
       subject: { type: 'defaultAccess' },
+      fromDb: params.fromDb,
     })
   );
 }
@@ -389,27 +393,21 @@ export function normalizeModelAccessPolicy(
 }
 
 export async function getModelAccessPolicyEditorData(organizationId: string) {
-  const [[organization], [catalog]] = await Promise.all([
-    db
-      .select({ plan: organizations.plan })
-      .from(organizations)
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-      .limit(1),
-    db
-      .select({ data: modelsByProvider.data })
-      .from(modelsByProvider)
-      .orderBy(desc(modelsByProvider.id))
-      .limit(1),
-  ]);
+  const [organization] = await db
+    .select({ plan: organizations.plan })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
   if (!organization) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
   }
-  if (organization.plan !== 'enterprise') {
+  if (!hasEnforcedModelRestrictions(organization)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: ORGANIZATION_GROUPS_ENTERPRISE_ONLY_MESSAGE,
     });
   }
+  const catalog = await getModelsByProviderSnapshot();
   if (!catalog) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
@@ -418,7 +416,7 @@ export async function getModelAccessPolicyEditorData(organizationId: string) {
   }
   return {
     policyType: 'model_access' as const,
-    catalog: catalog.data,
+    catalog,
   };
 }
 

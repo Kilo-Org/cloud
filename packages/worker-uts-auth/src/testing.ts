@@ -71,6 +71,8 @@ export type FixtureClaims = {
   client_id?: string;
   sid?: string | undefined;
   org?: string | undefined;
+  /** The WorkOS organization an interactive token signed through. */
+  sso_org?: string | undefined;
   act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
   amr?: string[];
   cloud_session?: string;
@@ -81,6 +83,7 @@ export type FixtureClaims = {
   iss?: string;
   /** `true` only on a bot token, which UTS mints without `sid` (`bot-token.ts`). */
   bot_user?: true;
+  sandbox_grant?: true;
   /** Only on a runtime Session Ingest token. */
   root_session_id?: string | undefined;
   workflow_grant?: true;
@@ -88,6 +91,7 @@ export type FixtureClaims = {
   target?: string;
   /** The durable workflow grant a bot reservation is minted under. */
   workflow_root?: string;
+  automation_runtime?: true;
   /** Overrides the generated JWT id; a bot launch derives its session id from it. */
   jti?: string;
   /** Defaults to the fixture's environment, the one `env` claim its verifier accepts. */
@@ -107,6 +111,11 @@ export type UtsFixture = {
   setHeadAgeSeconds(age: number): void;
   /** Replaces the extra revoked sessions in the next signed feed snapshot. */
   setRevokedSessions(sids: readonly string[]): Promise<void>;
+  setRevokedKids(kids: readonly string[]): Promise<void>;
+  /** Replaces the revoked PATs in the next signed feed snapshot. */
+  setRevokedPats(patIds: readonly string[]): Promise<void>;
+  /** Replaces the extra revoked_before cutoffs in the next signed feed snapshot. */
+  setRevokedBefore(entries: Readonly<Record<string, number>>): Promise<void>;
   /** A UTS access token signed with the fixture's token key. */
   mint(claims: FixtureClaims): Promise<string>;
   /** The same token, signed with a key the key set does not hold. */
@@ -127,20 +136,24 @@ export async function createUtsFixture(
   const jwks = {
     keys: [tokenKey, feedKey].map(key => key.publicJwk),
   };
-  async function encodeList(sids: readonly string[]) {
+  let revokedSessions: readonly string[] = [];
+  let revokedKids: readonly string[] = [];
+  let revokedPats: readonly string[] = [];
+  let revokedBefore: Readonly<Record<string, number>> = {};
+  async function encodeList() {
     const bytes = encoder.encode(
       JSON.stringify({
-        revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000 },
-        revoked_sids: [FIXTURE_REVOKED_SESSION, ...sids],
-        revoked_kids: [],
-        revoked_pat_ids: [],
+        revoked_before: { [FIXTURE_REVOKED_SUBJECT]: 4_000_000_000, ...revokedBefore },
+        revoked_sids: [FIXTURE_REVOKED_SESSION, ...revokedSessions],
+        revoked_kids: revokedKids,
+        revoked_pat_ids: revokedPats,
         blocked_accounts: [FIXTURE_BLOCKED_SUBJECT],
       })
     );
     const hash = base64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
     return { bytes, hash };
   }
-  let list = await encodeList([]);
+  let list = await encodeList();
   const keyAges = { newest: 0, oldest: 0 };
   const calls = { head: 0, list: 0, bootstrap: 0, jwks: 0 };
   let available = true;
@@ -208,7 +221,20 @@ export async function createUtsFixture(
       headAgeSeconds = age;
     },
     async setRevokedSessions(sids) {
-      list = await encodeList(sids);
+      revokedSessions = sids;
+      list = await encodeList();
+    },
+    async setRevokedKids(kids) {
+      revokedKids = kids;
+      list = await encodeList();
+    },
+    async setRevokedPats(patIds) {
+      revokedPats = patIds;
+      list = await encodeList();
+    },
+    async setRevokedBefore(entries) {
+      revokedBefore = entries;
+      list = await encodeList();
     },
     mint: claims => signJws(tokenKey, header, payload(claims)),
     mintWithUnknownKey: claims => signJws(unknownKey, header, payload(claims)),
@@ -216,10 +242,10 @@ export async function createUtsFixture(
 }
 
 /**
- * A scope registry holding `scopes`, each a first-party grant scope that is session-bound, not
- * PAT-eligible and not delegable, in the shape of the phase 3 registry entries, so a gate under
- * test controls its allowed clients and organization binding. `runtimeLease` makes it a
- * runtime-lease scope instead: no client, delegable, 5 minutes.
+ * A scope registry holding `scopes`, each a first-party grant scope in the shape of the phase 3
+ * registry entries, so a gate under test controls its allowed clients, organization binding,
+ * PAT eligibility (`patEligible`, which defaults `requiresSession` to false unless overridden),
+ * and `runtimeLease` (no client, delegable, 5 minutes).
  */
 export function fixtureScopeRegistry(
   scopes: Readonly<
@@ -227,9 +253,12 @@ export function fixtureScopeRegistry(
       string,
       {
         allowedClients: readonly string[];
+        thirdPartySafe?: boolean;
         orgMember?: boolean;
         delegable?: boolean;
         runtimeLease?: boolean;
+        patEligible?: boolean;
+        requiresSession?: boolean;
       }
     >
   >
@@ -239,16 +268,17 @@ export function fixtureScopeRegistry(
     if (entry === undefined) return null;
     const orgMember = entry.orgMember === true;
     const runtimeLease = entry.runtimeLease === true;
+    const patEligible = entry.patEligible === true;
     return {
       audience: scope.slice(0, scope.indexOf(':')),
       maxLifetimeSeconds: runtimeLease ? 300 : 600,
       allowedClients: entry.allowedClients,
       subjects: orgMember ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
-      thirdPartySafe: false,
+      thirdPartySafe: entry.thirdPartySafe === true,
       stepUp: false,
-      patEligible: false,
+      patEligible,
       privileged: false,
-      requiresSession: true,
+      requiresSession: entry.requiresSession ?? !patEligible,
       requiresOrgClaim: orgMember,
       delegable: entry.delegable ?? runtimeLease,
       issuance: runtimeLease ? 'runtime_lease' : 'grant',

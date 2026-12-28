@@ -12,16 +12,17 @@ import {
   canManageOrganization,
 } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
-import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
+import { UTS_SSO_MAX_VERIFIED_DOMAINS } from '@kilocode/uts-contracts';
+import { GenerateLinkIntent } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
-import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import {
-  type OrganizationSsoConfigView,
-  type OrganizationSsoStatusView,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+  normalizeSsoDomain,
+  OrganizationSSODomainSchema,
+} from '@kilocode/web-shared/lib/organizations/company-domain';
+import type { OrganizationSsoConfigView } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   addAdminAuditMetadata,
@@ -31,90 +32,135 @@ import {
   setAdminAuditTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
-  enqueueSsoAuthority,
-  webAuthorityEnabled,
+  findIneligibleHumanMembersForSsoDomains,
+  formatIneligibleHumanMembersMessage,
+  resolveSsoAuthorityForDomain,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  advanceOrganizationAuthorityVersion,
+  withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { invalidateOrganizationSsoPolicyCache } from '@kilocode/web-shared/lib/organizations/organization-sso-policy-cache';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizations/link-workos';
+import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
 import {
-  requiresWebOrganizationAuthorityHold,
-  WebOrganizationAuthorityHoldUnavailable,
-} from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
-import { runHeldSsoMutation } from '@/lib/organizations/held-sso-mutation';
-import { lookupSso } from '@/lib/organizations/workos-authority';
+  getWorkOsOrganizationByExternalId,
+  invalidateOrganizationSsoStatus,
+  readOrganizationSsoStatus,
+} from '@/lib/organizations/sso-status';
+import {
+  WorkOsOrganizationLinkError,
+  linkWorkOsOrganization,
+} from '@/lib/organizations/workos-organization-link';
+import {
+  invalidateAllSsoDiscoveryWorkosFallback,
+  invalidateSsoDiscoveryWorkosFallbackDomain,
+} from '@/lib/auth/sso-discovery-workos-fallback';
 
 const OrgIdSchema = OrganizationIdInputSchema;
 
 const AdminPortalSchema = OrgIdSchema.extend({
-  linkType: z.enum(['sso', 'domain-verification']),
+  linkType: z.enum(['sso', 'dsync', 'domain-verification']),
 });
 
-const UpdateSSODomainSchema = OrgIdSchema.extend({
-  ssoDomain: OrganizationSSODomainSchema,
+const DomainSchema = OrgIdSchema.extend({
+  domain: OrganizationSSODomainSchema,
 });
 
-async function getWorkOsOrganizationByExternalId(externalId: string) {
-  const workos = await getWorkOsClient();
-  try {
-    return await workos.organizations.getOrganizationByExternalId(externalId);
-  } catch (e: unknown) {
-    if (e && typeof e === 'object' && 'status' in e && e.status === 404) {
-      return null;
-    }
-    throw e;
-  }
+// Removal matches the stored value, which the table's CHECK only requires to
+// be lowercase, trimmed and non-empty. A backfilled legacy value that fails
+// domain validation must still be removable.
+const RemovableDomainSchema = OrgIdSchema.extend({
+  domain: z.string().trim().toLowerCase().min(1),
+});
+
+/**
+ * Whether WorkOS still maps this recorded organization back to the app organization. `undefined`
+ * would mean WorkOS cannot answer, which throws: a binding is only cleared on a proof.
+ */
+async function workosNamesOrganization(
+  organizationId: string,
+  workosOrganizationId: string
+): Promise<boolean> {
+  const workos = await getWorkOsClient(WORKOS_LINK_BUDGET);
+  const organization = await workos.organizations
+    .getOrganization(workosOrganizationId)
+    .catch((error: unknown) => {
+      if (isWorkosNotFound(error)) return null;
+      throw error;
+    });
+  return organization?.externalId?.toLowerCase() === organizationId;
 }
 
-async function hasWorkOsConnections(organizationId: string) {
-  const workos = await getWorkOsClient();
-  const connections = await workos.sso.listConnections({
-    organizationId,
-  });
-  return connections.data.length > 0;
+async function readSsoDomains(tx: DrizzleTransaction, organizationId: string): Promise<string[]> {
+  const rows = await tx
+    .select({ domain: organization_sso_domains.domain })
+    .from(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, organizationId))
+    .orderBy(organization_sso_domains.domain);
+  return rows.map(row => row.domain);
+}
+
+/** The WorkOS organization the app organization binds its SSO authority to, if any. */
+async function readWorkosOrganizationId(organizationId: string): Promise<string | null> {
+  const [organization] = await db
+    .select({ workosOrganizationId: organizations.external_org_id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId));
+  return organization?.workosOrganizationId ?? null;
 }
 
 /**
- * Releases the SSO domain an organization records, under the same locks a claim takes: the
- * organization row first, then the advisory lock for the recorded domain. `updateSsoDomain`
- * and the directory capture take them in that order, so a release cannot interleave with a
- * claim of the same domain and make it fail on a stale authority read.
+ * Releases every SSO domain an organization claims, under the same locks a
+ * claim takes: the organization row first, then the advisory locks for the
+ * recorded domains. The domain writers take them in that order, so a release
+ * cannot interleave with a claim of the same domain and make it fail on a stale
+ * authority read.
  *
- * Returns the released domain, or null when the organization records none. A null release
- * writes nothing, so the audit log records one entry per changed field.
+ * Returns the released domains, in ascending order; an empty release writes
+ * nothing, so the audit log records one entry per changed field.
  */
-async function releaseSsoDomain(
+async function releaseSsoDomains(
   tx: DrizzleTransaction,
   organizationId: string,
   actor: { id: string; google_user_email: string; google_user_name: string }
-): Promise<string | null> {
+): Promise<string[]> {
   const [locked] = await tx
-    .select({ ssoDomain: organizations.sso_domain })
+    .select({ id: organizations.id })
     .from(organizations)
     .where(eq(organizations.id, organizationId))
     .for('update');
-  if (!locked?.ssoDomain) {
-    return null;
+  if (!locked) {
+    return [];
   }
 
-  await lockSsoDomainAuthorities(tx, [locked.ssoDomain]);
+  const domains = await readSsoDomains(tx, organizationId);
+  if (domains.length === 0) {
+    return [];
+  }
+
+  await lockSsoDomainAuthorities(tx, domains);
   await tx
-    .update(organizations)
-    .set({ sso_domain: null })
-    .where(eq(organizations.id, organizationId));
+    .delete(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, organizationId));
+  await advanceOrganizationAuthorityVersion(tx, organizationId);
 
-  await createAuditLog({
-    action: 'organization.sso.remove_domain',
-    actor_email: actor.google_user_email,
-    actor_id: actor.id,
-    actor_name: actor.google_user_name,
-    details: { id: 'sso.domainRemoved', domain: locked.ssoDomain },
-    message: `Cleared SSO domain ${locked.ssoDomain}`,
-    organization_id: organizationId,
-    tx,
-  });
+  for (const domain of domains) {
+    await createAuditLog({
+      action: 'organization.sso.remove_domain',
+      actor_email: actor.google_user_email,
+      actor_id: actor.id,
+      actor_name: actor.google_user_name,
+      details: { id: 'sso.domainRemoved', domain },
+      message: `Removed SSO domain ${domain}`,
+      organization_id: organizationId,
+      tx,
+    });
+  }
 
-  return locked.ssoDomain;
+  return domains;
 }
 
 export const organizationSsoRouter = createTRPCRouter({
@@ -142,69 +188,51 @@ export const organizationSsoRouter = createTRPCRouter({
           message: 'Child organizations inherit SSO from their parent',
         });
       }
+      if (org.external_org_id) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: `Organization is already linked to WorkOS organization ${org.external_org_id}`,
+        });
+      }
       const createProvider = async () => {
         const workos = await getWorkOsClient();
-        const created = await workos.organizations.createOrganization({
-          name: org.name,
-          metadata: {
-            createdById: opts.ctx.user.id,
-            createdByEmail: opts.ctx.user.google_user_email,
-          },
-          externalId: org.id,
-        });
-        await recordAdminAction(opts.ctx, {
-          action: 'organization.sso.config.create',
-          target: organizationActionTarget(organizationId),
-          message: 'Created WorkOS SSO organization',
-          metadata: { workosOrganizationId: created.id },
-        });
-        return created;
+        try {
+          const created = await workos.organizations.createOrganization({
+            name: org.name,
+            metadata: {
+              createdById: opts.ctx.user.id,
+              createdByEmail: opts.ctx.user.google_user_email,
+            },
+            externalId: org.id,
+          });
+          try {
+            await linkWorkOsOrganization(organizationId, created.id);
+          } catch (error) {
+            // The local link is what lets directory sync adopt this organization,
+            // and an unlinked WorkOS organization would make every retry report
+            // that SSO is already configured. Remove it before failing.
+            await workos.organizations.deleteOrganization(created.id).catch(() => undefined);
+            if (error instanceof WorkOsOrganizationLinkError) {
+              throw new TRPCError({ code: 'CONFLICT', message: error.message });
+            }
+            throw error;
+          }
+          return created;
+        } finally {
+          // Invalidate even when the provider call rejects locally or the cleanup
+          // delete fails: the provider or local binding may already have changed.
+          invalidateOrganizationSsoStatus(organizationId);
+          invalidateOrganizationSsoPolicyCache(organizationId);
+          invalidateAllSsoDiscoveryWorkosFallback();
+        }
       };
-      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
-        let providerId: string | undefined;
-        const result = await runHeldSsoMutation({
-          organizationId,
-          actor: `user:${opts.ctx.user.id}`,
-          targetDomain: null,
-          mode: 'bootstrap',
-          async changeProvider() {
-            await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
-            if (await getWorkOsOrganizationByExternalId(organizationId))
-              throw new WebOrganizationAuthorityHoldUnavailable();
-            const created = await createProvider();
-            const observed = await lookupSso(organizationId);
-            if (observed?.id !== created.id) throw new WebOrganizationAuthorityHoldUnavailable();
-            providerId = created.id;
-            return observed;
-          },
-          async apply() {
-            if (!providerId) throw new WebOrganizationAuthorityHoldUnavailable();
-            return { id: providerId };
-          },
-        });
-        if (result === null)
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: new WebOrganizationAuthorityHoldUnavailable().message,
-          });
-        return result;
-      }
       const createdOrg = await createProvider();
-      if (webAuthorityEnabled()) {
-        await db.transaction(async tx => {
-          const [current] = await tx
-            .select({ domain: organizations.sso_domain, deletedAt: organizations.deleted_at })
-            .from(organizations)
-            .where(eq(organizations.id, organizationId))
-            .for('update');
-          await enqueueSsoAuthority(tx, organizationId, {
-            actor: `user:${opts.ctx.user.id}`,
-            domain: current?.domain ?? null,
-            released: !current || current.deletedAt !== null,
-            workosOrganizationId: createdOrg.id,
-          });
-        });
-      }
+      await recordAdminAction(opts.ctx, {
+        action: 'organization.sso.config.create',
+        target: organizationActionTarget(organizationId),
+        message: 'Created WorkOS SSO organization',
+        metadata: { workosOrganizationId: createdOrg.id },
+      });
       // Only the identifier, never the WorkOS object. Its timestamps are `Date`
       // instances, which plain tRPC JSON carries as ISO strings, so returning it
       // would hand the client a type the wire does not match. The caller
@@ -213,29 +241,12 @@ export const organizationSsoRouter = createTRPCRouter({
     }),
   getConfig: organizationMemberProcedure.input(OrgIdSchema).query(async opts => {
     const { organizationId } = opts.input;
-    const result = await getWorkOsOrganizationByExternalId(organizationId);
-    if (!result) {
+    const read = await readOrganizationSsoStatus(organizationId);
+    if (!read) {
       return false;
     }
 
-    // Check domain verification status
-    const isDomainVerified =
-      result.domains?.some(domain => domain.state === OrganizationDomainState.Verified) || false;
-
-    // Check if organization has SSO connections
-    const hasConnection = await hasWorkOsConnections(result.id);
-
-    // The summary names the domain its verification state describes: the verified
-    // one when the organization holds one, otherwise the first configured domain.
-    const primaryDomain =
-      result.domains?.find(domain => domain.state === OrganizationDomainState.Verified) ??
-      result.domains?.[0];
-
-    const status: OrganizationSsoStatusView = {
-      isDomainVerified,
-      hasConnection,
-      domain: primaryDomain?.domain ?? null,
-    };
+    const { workosOrganization: result, status } = read;
 
     // Every member reads the status above. The provider organization, its
     // domains with their verification state, and the rest of the WorkOS object
@@ -272,15 +283,24 @@ export const organizationSsoRouter = createTRPCRouter({
       if (!organization) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
-      // A configuration is the WorkOS organization, the recorded domain, or both; the procedure
-      // removes whatever the organization holds.
-      const releasedDomain = organization.sso_domain;
-      if (!workOSOrg && !releasedDomain) {
+      // A configuration is the WorkOS organization, the recorded domains, or the local binding it
+      // left behind; the procedure removes whatever the organization holds. A local binding whose
+      // WorkOS organization disappeared is the only thing keeping the organization from creating
+      // SSO again, and a directory-bound organization keeps its binding.
+      const recordedDomains = await db
+        .select({ domain: organization_sso_domains.domain })
+        .from(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organizationId));
+      const staleBinding =
+        workOSOrg === null && organization.directory_id === null
+          ? organization.external_org_id
+          : null;
+      if (!workOSOrg && recordedDomains.length === 0 && staleBinding === null) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'SSO configuration not found' });
       }
 
-      // Remove the WorkOS organization before the recorded domain. The released domain is
-      // recorded by the organization.sso.remove_domain entry below, which reads the value under
+      // Remove the WorkOS organization before the recorded domains. The released domains are
+      // recorded by the organization.sso.remove_domain entries below, which read the values under
       // the row lock.
       const deleteProvider = async () => {
         if (!workOSOrg) return;
@@ -302,46 +322,58 @@ export const organizationSsoRouter = createTRPCRouter({
           target,
           message: 'Deleted SSO configuration',
         });
-      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
-        await runHeldSsoMutation({
-          organizationId,
-          actor: `user:${opts.ctx.user.id}`,
-          targetDomain: null,
-          mode: 'delete',
-          externalId: workOSOrg?.id,
-          ...(workOSOrg
-            ? {
-                async changeProvider() {
-                  await ensureOrganizationAccess(
-                    opts.ctx,
-                    organizationId,
-                    ORGANIZATION_MANAGE_ROLES
-                  );
-                  await deleteProvider();
-                  if (await getWorkOsOrganizationByExternalId(organizationId))
-                    throw new WebOrganizationAuthorityHoldUnavailable();
-                },
-              }
-            : {}),
-          apply: tx => releaseSsoDomain(tx, organizationId, opts.ctx.user),
+      try {
+        await deleteProvider();
+
+        // Release whatever domains the organization records, and audit them.
+        await withWebAuthorityWriter(async tx => {
+          // Take the move's advisory lock before the organization row lock, as `linkWorkos` does, so a
+          // concurrent move and this delete can never acquire the two in opposite order.
+          if (staleBinding !== null) {
+            await lockOrganizationWorkosLink(tx, staleBinding);
+            if (await workosNamesOrganization(organizationId, staleBinding)) {
+              throw new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message: 'The SSO configuration changed. Try again shortly.',
+              });
+            }
+          }
+          await releaseSsoDomains(tx, organizationId, opts.ctx.user);
+          if (workOSOrg) {
+            await tx
+              .update(organizations)
+              .set({ external_org_id: null })
+              .where(
+                and(
+                  eq(organizations.id, organizationId),
+                  eq(organizations.external_org_id, workOSOrg.id)
+                )
+              );
+            await advanceOrganizationAuthorityVersion(tx, organizationId);
+          } else if (staleBinding !== null) {
+            // No provider record is left to clear the binding it set, and the locked read above
+            // proved WorkOS no longer names this organization, so the local delete clears it.
+            await tx
+              .update(organizations)
+              .set({ external_org_id: null })
+              .where(
+                and(
+                  eq(organizations.id, organizationId),
+                  eq(organizations.external_org_id, staleBinding),
+                  isNull(organizations.directory_id)
+                )
+              );
+            await advanceOrganizationAuthorityVersion(tx, organizationId);
+          }
         });
+
         if (!workOSOrg) await recordLocalDeletion();
-        return successResult({ message: 'SSO configuration deleted successfully' });
+      } finally {
+        // Invalidate even when cleanup fails after the remote delete succeeded.
+        invalidateOrganizationSsoStatus(organizationId);
+        invalidateOrganizationSsoPolicyCache(organizationId);
+        invalidateAllSsoDiscoveryWorkosFallback();
       }
-      await deleteProvider();
-
-      // Release whatever domain the organization records, and audit it.
-      await db.transaction(async tx => {
-        const domain = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
-        await enqueueSsoAuthority(tx, organizationId, {
-          actor: `user:${opts.ctx.user.id}`,
-          domain,
-          released: true,
-          workosOrganizationId: workOSOrg?.id,
-        });
-      });
-
-      if (!workOSOrg) await recordLocalDeletion();
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),
@@ -357,19 +389,17 @@ export const organizationSsoRouter = createTRPCRouter({
       const { organizationId, linkType } = opts.input;
       setAdminAuditTarget(organizationActionTarget(organizationId));
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
-      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
-        throw new TRPCError({
-          code: 'SERVICE_UNAVAILABLE',
-          message: new WebOrganizationAuthorityHoldUnavailable().message,
-        });
-      }
       const workOSOrg = await getWorkOsOrganizationByExternalId(organizationId);
       if (!workOSOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'SSO configuration not found' });
       }
 
       const intent =
-        linkType === 'sso' ? GenerateLinkIntent.SSO : GenerateLinkIntent.DomainVerification;
+        linkType === 'sso'
+          ? GenerateLinkIntent.SSO
+          : linkType === 'dsync'
+            ? GenerateLinkIntent.DSync
+            : GenerateLinkIntent.DomainVerification;
 
       const workos = await getWorkOsClient();
       const link = await workos.adminPortal.generateLink({
@@ -386,22 +416,47 @@ export const organizationSsoRouter = createTRPCRouter({
       });
       return { link: link.link };
     }),
-  updateSsoDomain: adminProcedure
+  addSsoDomain: adminProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',
-        action: 'organization.sso.domain.set',
+        action: 'organization.sso.domain.add',
         target: inputFieldTarget('organization', 'organizationId'),
       },
     })
-    .input(UpdateSSODomainSchema)
+    .input(DomainSchema)
     .mutation(async opts => {
-      const { organizationId, ssoDomain } = opts.input;
+      const { organizationId, domain } = opts.input;
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
 
-      const apply = async (tx: DrizzleTransaction, capture = true) => {
+      // An organization bound to a WorkOS SSO organization only claims domains WorkOS verified for
+      // it, so a local add never grants sign-in authority the provider never confirmed. The binding
+      // is read here and rechecked under the writer lock before the row commits.
+      const boundWorkosOrganizationId = await readWorkosOrganizationId(organizationId);
+      const provider = boundWorkosOrganizationId === null ? null : await lookupSso(organizationId);
+      if (boundWorkosOrganizationId !== null && provider === null) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Could not confirm the SSO configuration. Try again shortly.',
+        });
+      }
+      if (provider !== null && provider.id !== boundWorkosOrganizationId) {
+        // The provider answered for a WorkOS organization the binding does not name, so its
+        // verified domains are not this organization's to claim.
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: 'This organization is bound to a different WorkOS SSO organization.',
+        });
+      }
+
+      const apply = async (tx: DrizzleTransaction) => {
         const [organization] = await tx
-          .select()
+          .select({
+            id: organizations.id,
+            parent_organization_id: organizations.parent_organization_id,
+            deleted_at: organizations.deleted_at,
+            external_org_id: organizations.external_org_id,
+          })
           .from(organizations)
           .where(eq(organizations.id, organizationId))
           .for('update');
@@ -414,13 +469,15 @@ export const organizationSsoRouter = createTRPCRouter({
             message: 'Child organizations inherit SSO from their parent',
           });
         }
+        if (organization.external_org_id !== boundWorkosOrganizationId) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'The SSO configuration changed. Try again shortly.',
+          });
+        }
 
-        // A reassignment stops claiming the organization's recorded domain and
-        // starts claiming the requested one, so it fences both. Locking only the
-        // destination would let a reader of the released domain's authority run
-        // between the decision and the write.
-        await lockSsoDomainAuthorities(tx, [organization.sso_domain, ssoDomain]);
-        const existingAuthority = await resolveSsoAuthorityForDomain(ssoDomain, tx);
+        await lockSsoDomainAuthorities(tx, [domain]);
+        const existingAuthority = await resolveSsoAuthorityForDomain(domain, tx);
         if (
           existingAuthority.status === 'misconfigured' ||
           (existingAuthority.status === 'required' &&
@@ -432,75 +489,183 @@ export const organizationSsoRouter = createTRPCRouter({
           });
         }
 
-        await tx
-          .update(organizations)
-          .set({ sso_domain: ssoDomain })
-          .where(eq(organizations.id, organizationId));
+        const claimedDomains = await readSsoDomains(tx, organizationId);
+        const claimedDomainKeys = new Set(
+          claimedDomains.map(claimed => normalizeSsoDomain(claimed) ?? claimed)
+        );
+        if (
+          claimedDomains.length >= UTS_SSO_MAX_VERIFIED_DOMAINS &&
+          !claimedDomainKeys.has(domain)
+        ) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: `An organization can claim at most ${UTS_SSO_MAX_VERIFIED_DOMAINS} SSO domains`,
+          });
+        }
 
+        // The whole set the organization would record, because every domain on an enforced
+        // organization's sign-in is one WorkOS must have verified.
+        const verifiedDomainKeys = new Set(
+          (provider?.verifiedDomains ?? []).map(
+            verified => normalizeSsoDomain(verified) ?? verified
+          )
+        );
+        if (
+          provider &&
+          ![...new Set([...claimedDomainKeys, domain])].every(claimed =>
+            verifiedDomainKeys.has(claimed)
+          )
+        ) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'Verify the SSO domain before changing sign-in.',
+          });
+        }
+
+        // A legacy spelling that canonicalizes to this domain already records the claim.
+        if (claimedDomainKeys.has(domain)) {
+          return;
+        }
+
+        // Enabling SSO for the first time requires all existing non-bot human
+        // members (of the org and its direct children) to match the new domain.
+        // Adding a domain to an already-enforced org only widens the allowed set.
+        if (claimedDomains.length === 0) {
+          const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
+            organizationId,
+            allowedDomains: [domain],
+            includeDirectChildren: true,
+          });
+          if (ineligible.count > 0) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: formatIneligibleHumanMembersMessage(ineligible, [domain]),
+            });
+          }
+        }
+
+        // The authority read answered `unmatched` when the only row belongs to a
+        // soft-deleted organization, so the insert's unique conflict is the
+        // remaining evidence of another owner. Re-read it rather than trusting a
+        // no-op insert.
+        const inserted = await tx
+          .insert(organization_sso_domains)
+          .values({
+            organization_id: organizationId,
+            domain,
+            created_by_kilo_user_id: opts.ctx.user.id,
+          })
+          .onConflictDoNothing({ target: organization_sso_domains.domain })
+          .returning({ id: organization_sso_domains.id });
+        if (inserted.length === 0) {
+          const [owner] = await tx
+            .select({ organizationId: organization_sso_domains.organization_id })
+            .from(organization_sso_domains)
+            .where(eq(organization_sso_domains.domain, domain))
+            .limit(1);
+          if (owner?.organizationId !== organizationId) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'This SSO domain is already assigned to another organization',
+            });
+          }
+          return;
+        }
+
+        await advanceOrganizationAuthorityVersion(tx, organizationId);
         await createAuditLog({
           action: 'organization.sso.set_domain',
           actor_email: opts.ctx.user.google_user_email,
           actor_id: opts.ctx.user.id,
           actor_name: opts.ctx.user.google_user_name,
-          details: { id: 'sso.domainSet', domain: ssoDomain },
-          message: `Set SSO domain to ${ssoDomain}`,
+          details: { id: 'sso.domainSet', domain },
+          message: `Added SSO domain ${domain}`,
           organization_id: organizationId,
           tx,
         });
-        if (capture)
-          await enqueueSsoAuthority(tx, organizationId, {
-            actor: `user:${opts.ctx.user.id}`,
-            domain: ssoDomain,
-            released: false,
-          });
       };
-      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
-        await runHeldSsoMutation({
-          organizationId,
-          actor: `user:${opts.ctx.user.id}`,
-          targetDomain: ssoDomain,
-          mode: 'policy',
-          apply: tx => apply(tx, false),
-        });
-      } else {
-        await db.transaction(apply);
-      }
 
-      return successResult({ message: 'SSO domain updated successfully' });
+      await withWebAuthorityWriter(apply);
+      invalidateOrganizationSsoPolicyCache(organizationId);
+      invalidateSsoDiscoveryWorkosFallbackDomain(domain);
+
+      return successResult({ message: 'SSO domain added successfully' });
     }),
-  clearSsoDomain: adminProcedure
+  removeSsoDomain: adminProcedure
     .meta({
       adminAudit: {
         kind: 'declarative',
-        action: 'organization.sso.domain.clear',
+        action: 'organization.sso.domain.remove',
         target: inputFieldTarget('organization', 'organizationId'),
       },
     })
-    .input(OrgIdSchema)
+    .input(RemovableDomainSchema)
     .mutation(async opts => {
-      const { organizationId } = opts.input;
+      const { organizationId, domain } = opts.input;
       await ensureOrganizationAccess(opts.ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
-      if (await requiresWebOrganizationAuthorityHold(organizationId)) {
-        await runHeldSsoMutation({
-          organizationId,
-          actor: `user:${opts.ctx.user.id}`,
-          targetDomain: null,
-          mode: 'policy',
-          apply: tx => releaseSsoDomain(tx, organizationId, opts.ctx.user),
-        });
-        return successResult({ message: 'SSO domain cleared successfully' });
-      }
 
-      await db.transaction(async tx => {
-        const released = await releaseSsoDomain(tx, organizationId, opts.ctx.user);
-        if (released)
-          await enqueueSsoAuthority(tx, organizationId, {
-            actor: `user:${opts.ctx.user.id}`,
-            domain: null,
-            released: false,
+      const apply = async (tx: DrizzleTransaction) => {
+        const [organization] = await tx
+          .select({ id: organizations.id, deleted_at: organizations.deleted_at })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .for('update');
+        if (!organization) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        }
+        if (organization.deleted_at) return;
+
+        await lockSsoDomainAuthorities(tx, [domain]);
+        const claimedDomains = await readSsoDomains(tx, organizationId);
+        const domainKey = normalizeSsoDomain(domain) ?? domain;
+        const removedDomains = claimedDomains.filter(
+          claimed => (normalizeSsoDomain(claimed) ?? claimed) === domainKey
+        );
+        const remainingDomains = claimedDomains.filter(
+          claimed => !removedDomains.includes(claimed)
+        );
+        if (removedDomains.length > 0 && remainingDomains.length > 0) {
+          const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
+            organizationId,
+            allowedDomains: remainingDomains,
+            includeDirectChildren: true,
           });
-      });
+          if (ineligible.count > 0) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: formatIneligibleHumanMembersMessage(ineligible, remainingDomains),
+            });
+          }
+        }
+        if (removedDomains.length === 0) return;
+        const removed = await tx
+          .delete(organization_sso_domains)
+          .where(
+            and(
+              eq(organization_sso_domains.organization_id, organizationId),
+              inArray(organization_sso_domains.domain, removedDomains)
+            )
+          )
+          .returning({ domain: organization_sso_domains.domain });
+        if (removed.length === 0) return;
 
-      return successResult({ message: 'SSO domain cleared successfully' });
+        await advanceOrganizationAuthorityVersion(tx, organizationId);
+        await createAuditLog({
+          action: 'organization.sso.remove_domain',
+          actor_email: opts.ctx.user.google_user_email,
+          actor_id: opts.ctx.user.id,
+          actor_name: opts.ctx.user.google_user_name,
+          details: { id: 'sso.domainRemoved', domain },
+          message: `Removed SSO domain ${domain}`,
+          organization_id: organizationId,
+          tx,
+        });
+      };
+
+      await withWebAuthorityWriter(apply);
+      invalidateOrganizationSsoPolicyCache(organizationId);
+      invalidateSsoDiscoveryWorkosFallbackDomain(domain);
+
+      return successResult({ message: 'SSO domain removed successfully' });
     }),
 });

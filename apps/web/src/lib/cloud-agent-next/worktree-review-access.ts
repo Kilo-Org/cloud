@@ -1,28 +1,27 @@
 import 'server-only';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { db } from '@kilocode/web-shared/lib/drizzle';
+import { isWorkspaceSessionMember } from '@/lib/cloud-agent/worktree-session-manifest';
 
+/**
+ * Proves that a destination chat is a member of the expected workspace before a review action
+ * targets it. The shared resolver treats the workspace manifest as the membership authority,
+ * keeps the legacy session-row proof for pre-registry or unbackfilled workspaces, and denies
+ * deleting or deleted workspaces without falling back.
+ */
 export async function assertSessionWorktree(
   fromDb: typeof db,
   input: { kiloSessionId: string; cloudAgentSessionId: string; expectedWorktreeId: string }
 ): Promise<void> {
-  const [session] = await fromDb
-    .select({ sessionId: cli_sessions_v2.session_id })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.session_id, input.kiloSessionId),
-        eq(cli_sessions_v2.cloud_agent_session_id, input.cloudAgentSessionId),
-        eq(cli_sessions_v2.cloud_agent_worktree_id, input.expectedWorktreeId)
-      )
-    )
-    .limit(1);
-  if (!session) {
-    throw new TRPCError({
-      code: 'PRECONDITION_FAILED',
-      message: 'The destination chat is no longer in this worktree',
-    });
-  }
+  const member = await isWorkspaceSessionMember(fromDb, {
+    worktreeId: input.expectedWorktreeId,
+    sessionId: input.kiloSessionId,
+    cloudAgentSessionId: input.cloudAgentSessionId,
+  });
+  if (member) return;
+
+  throw new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message: 'The destination chat is no longer in this worktree',
+  });
 }

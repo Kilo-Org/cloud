@@ -108,7 +108,7 @@ describe('request spend and progress', () => {
     expect(progress.settled).toBe(16);
     expect(progress.percent).toBeCloseTo((16 / 22) * 100);
     expect(requestCaseLine(request())).toBe(
-      '16 / 22 cases settled · 2 running · 4 queued · 12 done · 3 reused · 1 failed'
+      '16 / 22 cases settled · 4 queued · 2 running · 3 reused (free) · 12 done · 1 failed'
     );
   });
 

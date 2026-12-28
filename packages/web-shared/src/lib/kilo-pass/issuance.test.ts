@@ -11,6 +11,7 @@ import {
   impact_referral_rewards,
   kilo_pass_audit_log,
   kilo_pass_issuance_items,
+  kilo_pass_issuances,
   kilo_pass_subscriptions,
 } from '@kilocode/db/schema';
 import { KiloPassAuditLogResult } from './enums';
@@ -350,6 +351,389 @@ test('createOrGetIssuanceHeader throws if the same stripeInvoiceId is reused for
   ).rejects.toThrow(
     `createOrGetIssuanceHeader: stripeInvoiceId=${stripeInvoiceId} already exists for subscriptionId=`
   );
+});
+
+test('createOrGetIssuanceHeader promotes an existing cron header to stripe_invoice and preserves conflict checks', async () => {
+  const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+  const { subscriptionId } = await createTestSubscription({
+    kiloUserId: user.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+  });
+  const { subscriptionId: otherSubscriptionId } = await createTestSubscription({
+    kiloUserId: user.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+  });
+
+  const issueMonth = '2026-12-01';
+  const invoiceId = `in_promote_${crypto.randomUUID()}`;
+  const secondInvoiceId = `in_second_${crypto.randomUUID()}`;
+
+  const cronHeader = await db.transaction(async tx => {
+    return await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth,
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+  });
+  expect(cronHeader.wasCreated).toBe(true);
+
+  // Promoting with a Stripe invoice updates source and stripe_invoice_id in place.
+  const promoted = await db.transaction(async tx => {
+    return await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth,
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: invoiceId,
+    });
+  });
+  expect(promoted).toEqual({ issuanceId: cronHeader.issuanceId, wasCreated: false });
+
+  const afterPromote = await db.query.kilo_pass_issuances.findFirst({
+    where: eq(kilo_pass_issuances.id, cronHeader.issuanceId),
+  });
+  expect(afterPromote?.source).toBe(KiloPassIssuanceSource.StripeInvoice);
+  expect(afterPromote?.stripe_invoice_id).toBe(invoiceId);
+
+  // Once promoted, another invoice for the same (subscription, month) does not overwrite it.
+  const replayWithOtherInvoice = await db.transaction(async tx => {
+    return await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth,
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: secondInvoiceId,
+    });
+  });
+  expect(replayWithOtherInvoice).toEqual({ issuanceId: cronHeader.issuanceId, wasCreated: false });
+
+  const afterReplay = await db.query.kilo_pass_issuances.findFirst({
+    where: eq(kilo_pass_issuances.id, cronHeader.issuanceId),
+  });
+  expect(afterReplay?.stripe_invoice_id).toBe(invoiceId);
+
+  // Reusing an invoice ID bound to another subscription must still throw even when
+  // the target (subscription, month) already has a cron header.
+  await db.transaction(async tx => {
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId: otherSubscriptionId,
+      issueMonth,
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+  });
+
+  await expect(
+    db.transaction(async tx => {
+      return await createOrGetIssuanceHeader(tx, {
+        subscriptionId: otherSubscriptionId,
+        issueMonth,
+        source: KiloPassIssuanceSource.StripeInvoice,
+        stripeInvoiceId: invoiceId,
+      });
+    })
+  ).rejects.toThrow(
+    `createOrGetIssuanceHeader: stripeInvoiceId=${invoiceId} already exists for subscriptionId=${subscriptionId}`
+  );
+});
+
+test('promoted post-cutoff cron header grants one_year on subsequent cron months without mutating prior legacy credits', async () => {
+  const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+  const { subscriptionId } = await createTestSubscription({
+    kiloUserId: user.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+    startedAt: '2026-06-01T00:00:00.000Z',
+  });
+
+  await db.transaction(async tx => {
+    const initial = await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-06-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `in_legacy_${crypto.randomUUID()}`,
+    });
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId,
+      issuanceId: initial.issuanceId,
+      kiloUserId: user.id,
+      amountUsd: 19,
+      stripeInvoiceId: `in_legacy_${crypto.randomUUID()}`,
+      description: 'Legacy annual Month 1',
+      paidCredit: { source: 'pass', purchasedAt: '2026-06-01T00:00:00.000Z', terms: 'legacy' },
+    });
+
+    // Simulate a raced post-cutoff cron grant (2026-11-01) that inherited legacy, then got promoted.
+    const raced = await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const racedGrant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId,
+      issuanceId: raced.issuanceId,
+      kiloUserId: user.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subscriptionId}:2026-11-01`,
+      description: 'Raced cron Month 1',
+      issuedAt: '2026-11-17T08:50:28.000Z',
+    });
+    const racedCredit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, racedGrant.creditTransactionId ?? ''),
+    });
+    expect(racedCredit?.paid_credit_policy).toBe('legacy');
+
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `in_promoted_${crypto.randomUUID()}`,
+    });
+
+    // Month 2 (2026-12-01) must now receive one_year, not legacy.
+    const month2 = await createOrGetIssuanceHeader(tx, {
+      subscriptionId,
+      issueMonth: '2026-12-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const month2Grant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId,
+      issuanceId: month2.issuanceId,
+      kiloUserId: user.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subscriptionId}:2026-12-01`,
+      description: 'Month 2 after promoted upgrade',
+      issuedAt: '2026-12-17T08:50:28.000Z',
+    });
+    const month2Credit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, month2Grant.creditTransactionId ?? ''),
+    });
+    expect(month2Credit?.paid_credit_policy).toBe('one_year');
+    expect(new Date(month2Credit?.expiry_date ?? '').toISOString()).toBe(
+      '2027-12-17T08:50:28.000Z'
+    );
+  });
+});
+
+test('promoted Oct 28 post-cutoff cron header without top-up row grants one_year on Month 2, and explicit legacy top-up is not overridden', async () => {
+  // Case 1: Oct 28, 2026 (after 2026-10-27T12:00:00Z cutoff) has issue_month = 2026-10-01.
+  // Backfill-promoted headers have no top-up row and must evaluate the actual timestamp, not 2026-10-01.
+  const userOct = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+  const { subscriptionId: subOct } = await createTestSubscription({
+    kiloUserId: userOct.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+    startedAt: '2026-06-28T00:00:00.000Z',
+  });
+
+  await db.transaction(async tx => {
+    const initial = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subOct,
+      issueMonth: '2026-06-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `in_oct_legacy_${crypto.randomUUID()}`,
+    });
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subOct,
+      issuanceId: initial.issuanceId,
+      kiloUserId: userOct.id,
+      amountUsd: 19,
+      stripeInvoiceId: `in_oct_legacy_${crypto.randomUUID()}`,
+      description: 'Legacy annual Month 1',
+      paidCredit: { source: 'pass', purchasedAt: '2026-06-28T00:00:00.000Z', terms: 'legacy' },
+    });
+
+    const raced = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subOct,
+      issueMonth: '2026-10-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    await tx
+      .update(kilo_pass_issuances)
+      .set({ created_at: '2026-10-28T15:00:00.000Z' })
+      .where(eq(kilo_pass_issuances.id, raced.issuanceId));
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subOct,
+      issuanceId: raced.issuanceId,
+      kiloUserId: userOct.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subOct}:2026-10-01`,
+      description: 'Raced Oct 28 cron Month 1',
+      issuedAt: '2026-10-28T15:00:00.000Z',
+    });
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subOct,
+      issueMonth: '2026-10-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: `in_oct_promoted_${crypto.randomUUID()}`,
+    });
+
+    const month2 = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subOct,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const month2Grant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subOct,
+      issuanceId: month2.issuanceId,
+      kiloUserId: userOct.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subOct}:2026-11-01`,
+      description: 'Month 2 after Oct 28 promoted upgrade',
+      issuedAt: '2026-11-28T15:00:00.000Z',
+    });
+    const month2Credit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, month2Grant.creditTransactionId ?? ''),
+    });
+    expect(month2Credit?.paid_credit_policy).toBe('one_year');
+  });
+
+  // Case 2: Explicit `legacy` upgrade top-up row in a post-cutoff month must be preserved,
+  // not overridden to `one_year` by the fallback timestamp check.
+  const userLegacyTopUp = await insertTestUser({
+    total_microdollars_acquired: 0,
+    microdollars_used: 0,
+  });
+  const { subscriptionId: subLegacyTopUp } = await createTestSubscription({
+    kiloUserId: userLegacyTopUp.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+    startedAt: '2026-06-01T00:00:00.000Z',
+  });
+
+  await db.transaction(async tx => {
+    const promotedInvoiceId = `in_legacy_topup_${crypto.randomUUID()}`;
+    const raced = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subLegacyTopUp,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subLegacyTopUp,
+      issuanceId: raced.issuanceId,
+      kiloUserId: userLegacyTopUp.id,
+      amountUsd: 19,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subLegacyTopUp}:2026-11-01`,
+      description: 'Raced cron Month 1',
+      paidCredit: { source: 'pass', purchasedAt: '2026-06-01T00:00:00.000Z', terms: 'legacy' },
+    });
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subLegacyTopUp,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: promotedInvoiceId,
+    });
+    await tx.insert(credit_transactions).values({
+      kilo_user_id: userLegacyTopUp.id,
+      is_free: false,
+      amount_microdollars: 30_000_000,
+      stripe_payment_id: `kilo-pass-base-upgrade-topup:${promotedInvoiceId}:2026-11-01`,
+      description: 'Explicit legacy top-up',
+      paid_credit_policy: 'legacy',
+      original_baseline_microdollars_used: 0,
+    });
+
+    const month2 = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subLegacyTopUp,
+      issueMonth: '2026-12-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const month2Grant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subLegacyTopUp,
+      issuanceId: month2.issuanceId,
+      kiloUserId: userLegacyTopUp.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subLegacyTopUp}:2026-12-01`,
+      description: 'Month 2 after explicit legacy top-up',
+      issuedAt: '2026-12-17T08:50:28.000Z',
+    });
+    const month2Credit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, month2Grant.creditTransactionId ?? ''),
+    });
+    expect(month2Credit?.paid_credit_policy).toBe('legacy');
+  });
+
+  // Case 3: Upgrade invoice created just before cutoff (11:30Z) but webhook processed after cutoff (13:00Z).
+  // Audit payload's purchasedAt/paidCreditTerms must keep Months 2-12 on legacy rather than webhook arrival time.
+  const userBoundary = await insertTestUser({
+    total_microdollars_acquired: 0,
+    microdollars_used: 0,
+  });
+  const { subscriptionId: subBoundary } = await createTestSubscription({
+    kiloUserId: userBoundary.id,
+    tier: KiloPassTier.Tier49,
+    cadence: KiloPassCadence.Yearly,
+    startedAt: '2026-06-27T00:00:00.000Z',
+  });
+
+  await db.transaction(async tx => {
+    const boundaryInvoiceId = `in_boundary_${crypto.randomUUID()}`;
+    const raced = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subBoundary,
+      issueMonth: '2026-10-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    await tx
+      .update(kilo_pass_issuances)
+      .set({ created_at: '2026-10-27T11:30:00.000Z' })
+      .where(eq(kilo_pass_issuances.id, raced.issuanceId));
+    await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subBoundary,
+      issuanceId: raced.issuanceId,
+      kiloUserId: userBoundary.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subBoundary}:2026-10-01`,
+      description: 'Raced boundary cron Month 1',
+      paidCredit: { source: 'pass', purchasedAt: '2026-06-27T00:00:00.000Z', terms: 'legacy' },
+    });
+    await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subBoundary,
+      issueMonth: '2026-10-01',
+      source: KiloPassIssuanceSource.StripeInvoice,
+      stripeInvoiceId: boundaryInvoiceId,
+    });
+    await tx.insert(kilo_pass_audit_log).values({
+      action: KiloPassAuditLogAction.KiloPassInvoicePaidHandled,
+      result: KiloPassAuditLogResult.Success,
+      kilo_user_id: userBoundary.id,
+      kilo_pass_subscription_id: subBoundary,
+      stripe_invoice_id: boundaryInvoiceId,
+      related_monthly_issuance_id: raced.issuanceId,
+      created_at: '2026-10-27T13:00:00.000Z',
+      payload_json: {
+        purchasedAt: '2026-10-27T11:30:00.000Z',
+        paidCreditTerms: 'legacy',
+      },
+    });
+
+    const month2 = await createOrGetIssuanceHeader(tx, {
+      subscriptionId: subBoundary,
+      issueMonth: '2026-11-01',
+      source: KiloPassIssuanceSource.Cron,
+      stripeInvoiceId: null,
+    });
+    const month2Grant = await issueBaseCreditsForIssuance(tx, {
+      subscriptionId: subBoundary,
+      issuanceId: month2.issuanceId,
+      kiloUserId: userBoundary.id,
+      amountUsd: 49,
+      stripeInvoiceId: `kilo-pass-yearly-base:${subBoundary}:2026-11-01`,
+      description: 'Month 2 after pre-cutoff boundary invoice',
+      issuedAt: '2026-11-27T11:30:00.000Z',
+    });
+    const month2Credit = await tx.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, month2Grant.creditTransactionId ?? ''),
+    });
+    expect(month2Credit?.paid_credit_policy).toBe('legacy');
+  });
 });
 
 test('bonus issuance creates expiry and correct baseline microdollars_used', async () => {

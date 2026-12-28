@@ -94,19 +94,25 @@ const observing = (app: RemoteMcpApp) => {
   return { sizes, initialized, sized };
 };
 
-/** One view's bridge, connected to a server and ready for the handshake. */
-const connected = async (
-  options: {
-    context?: { theme?: 'light' | 'dark'; locale?: string };
-    openLink?: (uri: string) => void;
-  } = {}
-) => {
+/** How one test configures its view. */
+interface ViewOptions {
+  context?: { theme?: 'light' | 'dark'; locale?: string };
+  openLink?: (uri: string) => void;
+}
+
+/** One view's bridge, in place but not yet connected. */
+const unconnected = async (options: ViewOptions = {}) => {
   const served = await serve(chartApp);
   const app = remoteMcpApp(serverFor('work', served.url, token), deps(), {
     tools: ['draw-chart'],
     ...options,
   });
-  const bridge = channel({ app });
+  return { served, app, bridge: channel({ app }) };
+};
+
+/** One view's bridge, connected to a server and ready for the handshake. */
+const connected = async (options: ViewOptions = {}) => {
+  const { served, app, bridge } = await unconnected(options);
   await app.connect(bridge.transport);
   return { served, app, bridge };
 };
@@ -167,6 +173,31 @@ describe('the lifecycle a view reports', () => {
       bridge.notify('ui/notifications/size-changed', { height: 999 });
     }).not.toThrow();
     expect(bridge.sent).toEqual([]);
+  });
+
+  it('does not replay a size change from before the bridge connected', async () => {
+    const { app, bridge } = await unconnected();
+    const { sizes, initialized, sized } = observing(app);
+    bridge.notify('ui/notifications/size-changed', { width: 320, height: 180 });
+    await app.connect(bridge.transport);
+    await initialize(bridge);
+    bridge.notify('ui/notifications/initialized', {});
+    await initialized.promise;
+    bridge.notify('ui/notifications/size-changed', { width: 400, height: 220 });
+    await sized.promise;
+    expect(sizes).toEqual([{ width: 400, height: 220 }]);
+  });
+
+  it('drops text that is not a protocol message', async () => {
+    const { app, bridge } = await opened();
+    const before = bridge.sent.length;
+    expect(() => {
+      app.receive('not json');
+    }).not.toThrow();
+    expect(() => {
+      app.receive(JSON.stringify({ jsonrpc: '2.0' }));
+    }).not.toThrow();
+    expect(bridge.sent.length).toBe(before);
   });
 });
 

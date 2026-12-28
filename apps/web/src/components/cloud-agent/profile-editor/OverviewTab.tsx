@@ -11,11 +11,10 @@ import { Switch } from '@/components/ui/switch';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { cn } from '@/lib/utils';
 import type {
-  useProfile,
   useProfileMutations,
   useCombinedProfileMutations,
 } from '@/hooks/useCloudAgentProfiles';
-import type { ProfileOwnerType } from '@kilocode/cloud-agent-profile';
+import type { ProfileOwnerType, ProfileOverview } from '@kilocode/cloud-agent-profile';
 
 type AutoSaveFieldProps = {
   kind: 'input' | 'textarea';
@@ -110,7 +109,7 @@ function AutoSaveField({
 // -------------------------------------------------------------------
 
 type OverviewTabProps = {
-  profile: NonNullable<ReturnType<typeof useProfile>['data']>;
+  profile: ProfileOverview;
   ownerType: ProfileOwnerType;
   organizationId?: string;
   isEffectiveDefault: boolean;

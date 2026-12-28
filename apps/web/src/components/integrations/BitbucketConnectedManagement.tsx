@@ -15,6 +15,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  getBitbucketIntegrationQueryKeys,
+  invalidateBitbucketIntegrationQueries,
+} from './bitbucket-integration-queries';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
@@ -185,17 +189,11 @@ function BitbucketOAuthWorkspaceSelection({
   const selectedWorkspace = availableWorkspaces.find(
     workspace => workspaceKey(workspace) === selectedWorkspaceKey
   );
-  const statusInput = { organizationId };
-  const statusQueryKey = trpc.organizations.bitbucket.getStatus.queryKey(statusInput);
-  const repositoryQueryKey =
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey(statusInput);
+  const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
   const mutation = useMutation(
     trpc.organizations.bitbucket.selectWorkspace.mutationOptions({
       onSuccess: () => {
-        void Promise.all([
-          queryClient.invalidateQueries({ queryKey: statusQueryKey }),
-          queryClient.invalidateQueries({ queryKey: repositoryQueryKey }),
-        ]);
+        void invalidateBitbucketIntegrationQueries(queryClient, queryKeys);
         toast.success('Bitbucket workspace selected');
       },
       onError: error => {
@@ -212,6 +210,19 @@ function BitbucketOAuthWorkspaceSelection({
         <AlertDescription>
           An organization owner or billing manager must choose the Bitbucket workspace before
           repository access is available.
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
+  if (status.canSelectWorkspace === false) {
+    return (
+      <Alert>
+        <ShieldCheck />
+        <AlertTitle>Workspace selection is waiting on another user</AlertTitle>
+        <AlertDescription>
+          Only the user who connected Bitbucket can choose the workspace. Ask them to select it
+          before repository access is available.
         </AlertDescription>
       </Alert>
     );

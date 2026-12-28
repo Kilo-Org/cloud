@@ -38,6 +38,7 @@ const state = vi.hoisted(() => ({
 const STORED_KEY = [['cliSessionsV2', 'list'], { type: 'infinite' }] as const;
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
+    hasSession: true,
     token: 'account',
     isLoading: false,
     isSigningOut: isSignOutActive(),
@@ -295,6 +296,36 @@ describe('combined and live refresh callers', () => {
     });
     expect(combined().storedSessions.map(row => row.title)).toEqual(['New history']);
     expect(finished).toBe(true);
+  });
+
+  it('keeps activeSessionIds identity across heartbeats with unchanged membership', async () => {
+    await render();
+    const before = combined().activeSessionIds;
+    expect(before.has('a1')).toBe(true);
+
+    // A heartbeat re-delivers the same active id with fresh row data. The id
+    // set must keep its identity so list renderers and the departure effect
+    // do not churn.
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [makeCached({ id: 'a1', title: 'heartbeat', organizationId: null })],
+      });
+      await flush();
+    });
+    expect(combined().activeSessionIds).toBe(before);
+    expect(state.maintenance).toHaveLength(0);
+
+    await act(async () => {
+      client.setQueryData(QUERY_KEY, {
+        sessions: [
+          makeCached({ id: 'a1', title: 'heartbeat', organizationId: null }),
+          makeCached({ id: 'a2', title: 'joined', organizationId: null }),
+        ],
+      });
+      await flush();
+    });
+    expect(combined().activeSessionIds).not.toBe(before);
+    expect(combined().activeSessionIds.has('a2')).toBe(true);
   });
 
   it('queues a departure reconcile behind an in-flight next page', async () => {
@@ -627,5 +658,44 @@ describe('combined and live refresh callers', () => {
     });
 
     expect(combined().storedFetchedSinceMount).toBe(true);
+  });
+
+  it.each([
+    ['direct', { data: { code: 'FORBIDDEN' } }],
+    ['shaped', { shape: { data: { code: 'FORBIDDEN' } } }],
+  ] as const)('reads a %s tRPC envelope code from a stored failure', async (_kind, envelope) => {
+    client.setQueryData(
+      STORED_KEY,
+      { pages: [history('Old history')], pageParams: [null] },
+      { updatedAt: Date.now() - 60_000 }
+    );
+    state.stored.mockRejectedValue(Object.assign(new Error('denied'), envelope));
+    await render();
+    await act(async () => {
+      await combined().refetch();
+      await flush();
+    });
+
+    expect(combined().storedIsError).toBe(true);
+    expect(combined().storedErrorCode).toBe('FORBIDDEN');
+  });
+
+  it('ignores a top-level code on a non-tRPC stored query failure', async () => {
+    client.setQueryData(
+      STORED_KEY,
+      { pages: [history('Old history')], pageParams: [null] },
+      { updatedAt: Date.now() - 60_000 }
+    );
+    state.stored.mockRejectedValue(
+      Object.assign(new Error('unauthorized'), { code: 'UNAUTHORIZED' })
+    );
+    await render();
+    await act(async () => {
+      await combined().refetch();
+      await flush();
+    });
+
+    expect(combined().storedIsError).toBe(true);
+    expect(combined().storedErrorCode).toBeUndefined();
   });
 });

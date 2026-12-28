@@ -1,13 +1,11 @@
 import {
-  type HomeWidgetGrantResponse,
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UTS_ACCESS_TOKEN_TYPE_URN,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import type { Env } from '../env';
 import { requestClient } from '../oauth/clients';
-import { failureResponse, oauthError } from '../oauth/errors';
+import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import { firstPartyProof, replayedDpopProof } from '../oauth/proof';
 import {
@@ -26,6 +24,7 @@ import {
   randomCredential,
   sha256,
 } from '../token/credentials';
+import { tokenResponseBody } from '../token/mint';
 
 /**
  * The home-widget exchange at `POST /token` (design 5.5, 9.3; wire contract in
@@ -41,7 +40,7 @@ import {
  *    `audience`, exactly the scope `kilo-api:home-widget.use` (`invalid_scope`), an optional
  *    `kilo-api` resource (`invalid_target`) and an optional organization id;
  * 3. the DPoP proof of the request (`invalid_dpop_proof`);
- * 4. one SQL statement (`uts.exchange_home_widget_grant`, migration 0024): the app grant and its
+ * 4. one store transaction (`grants.exchangeHomeWidget` in `src/grants/store.ts`): the app grant and its
  *    key, the proof's `jti`, the scope, the hourly limit, the organization, the replaced widget
  *    grant and the audit rows;
  * 5. one feed publish when a previous widget grant was replaced, and one signer call.
@@ -52,26 +51,10 @@ import {
  * replaced grant's entry within seconds (design 5.6).
  */
 
-export type HomeWidgetDeps = Pick<TokenDeps, 'config' | 'grants' | 'sign' | 'scopes' | 'publish'>;
-
-/**
- * Whether the exchange is offered: `on` only where `HOME_WIDGET_GRANT_ENABLED` is exactly `true`.
- * Off everywhere else, including on a malformed value, which is logged by name.
- */
-export type HomeWidgetService = { status: 'on' } | { status: 'off' };
-
-const SwitchSchema = z.literal('true').optional();
-
-export function homeWidgetService(env: Pick<Env, 'HOME_WIDGET_GRANT_ENABLED'>): HomeWidgetService {
-  const parsed = SwitchSchema.safeParse(env.HOME_WIDGET_GRANT_ENABLED);
-  if (!parsed.success) {
-    console.error(
-      JSON.stringify({ event: 'uts.home_widget.misconfigured', var: 'HOME_WIDGET_GRANT_ENABLED' })
-    );
-    return { status: 'off' };
-  }
-  return parsed.data === 'true' ? { status: 'on' } : { status: 'off' };
-}
+export type HomeWidgetDeps = Pick<
+  TokenDeps,
+  'config' | 'grants' | 'sign' | 'scopes' | 'publish' | 'dpopNonce'
+>;
 
 const FORBIDDEN_PARAMS = ['actor_token', 'actor_token_type', 'audience'] as const;
 const OrgIdSchema = z.uuid();
@@ -122,7 +105,7 @@ export async function handleHomeWidgetExchange(
   if (parentGrantId === null) return grantError('invalid_grant');
 
   // 3. The DPoP proof of the app grant's key.
-  const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
+  const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config), deps.dpopNonce);
   if (proof instanceof Response) return proof;
 
   // 4. The statement.
@@ -140,7 +123,7 @@ export async function handleHomeWidgetExchange(
         widgetGrantId,
         widgetTokenHash: await sha256(widgetToken),
         scope: KILO_API_HOME_WIDGET_SCOPE,
-        orgId: org?.data ?? null,
+        orgId: org?.data.toLowerCase() ?? null,
       })
     );
   } catch (error) {
@@ -171,35 +154,21 @@ export async function handleHomeWidgetExchange(
     case 'invalid_grant':
     case 'dpop_mismatch':
       return grantError(result.outcome);
+    case 'temporarily_unavailable':
+      return temporarilyUnavailable();
   }
 
   // 5. The replaced widget grant's feed entry, then the signer call.
   await deps.publish(result.feedEntries);
   const signed = await signMinted(deps, client, widgetGrantId, result);
   if (signed instanceof Response) return signed;
-  const [claims] = signed.claims;
-  const [accessToken] = signed.tokens;
-  const expiresIn = claims.exp - claims.iat;
-  const body: HomeWidgetGrantResponse = {
-    access_token: accessToken,
-    issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
-    token_type: 'Bearer',
-    expires_in: expiresIn,
-    scope: KILO_API_HOME_WIDGET_SCOPE,
-    issued_tokens: [
-      {
-        access_token: accessToken,
-        token_type: 'Bearer',
-        expires_in: expiresIn,
-        audience: claims.aud,
-        scope: claims.scope,
-      },
-    ],
-    refresh_token: widgetToken,
-    refresh_token_expires_in: Math.max(
-      1,
-      Math.floor((result.refreshExpiresAt.getTime() - signed.nowMs) / 1000)
-    ),
-  };
-  return jsonResponse(body, 200, { Pragma: 'no-cache' });
+  const body = tokenResponseBody(
+    signed.claims,
+    signed.tokens,
+    { token: widgetToken, expiresAt: result.refreshExpiresAt },
+    signed.nowMs
+  );
+  return jsonResponse({ ...body, issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN }, 200, {
+    Pragma: 'no-cache',
+  });
 }

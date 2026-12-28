@@ -5,6 +5,7 @@ import {
   getBenchmarkSchedulerConfig,
   updateBenchmarkSchedulerConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import {
   addAdminAuditMetadata,
   auditedAdminRoute,
@@ -17,7 +18,7 @@ export async function GET() {
   if (authFailedResponse) return authFailedResponse;
 
   const result = await getBenchmarkSchedulerConfig();
-  return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.body, workerAdminResponseInit(result));
 }
 
 export const PUT = auditedAdminRoute(
@@ -42,6 +43,6 @@ export const PUT = auditedAdminRoute(
     addAdminAuditMetadata({ overrides: parsed.data });
 
     const result = await updateBenchmarkSchedulerConfig(parsed.data, user.google_user_email);
-    return NextResponse.json(result.body, { status: result.status });
+    return NextResponse.json(result.body, workerAdminResponseInit(result));
   }
 );

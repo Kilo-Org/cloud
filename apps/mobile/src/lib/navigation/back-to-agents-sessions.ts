@@ -31,23 +31,29 @@ export function useBackToAgentsSessions(): () => void {
   }, [navigation, replace, router]);
 }
 
-/**
- * The session screens' header Back press: the route's own history when there is
- * any, and the sessions list when there is none.
- *
- * `ScreenHeader` answers a fallback press by dismissing to it, which is the
- * shape this rule exists to avoid with nothing beneath. Declaring the handler
- * keeps every press on the route the same one rule.
- */
-export function useSessionHeaderBack(): () => void {
+/** The session Back rule; the caller supplies how a pop is performed. */
+export function useSessionBack(pop: () => boolean): () => boolean {
   const router = useRouter();
   const backToSessions = useBackToAgentsSessions();
-
   return useCallback(() => {
     if (router.canGoBack()) {
-      router.back();
-      return;
+      return pop();
     }
     backToSessions();
-  }, [backToSessions, router]);
+    return true;
+  }, [backToSessions, pop, router]);
+}
+
+/** Header Back: pop when history exists, otherwise leave for the sessions list. */
+export function useSessionHeaderBack(): () => void {
+  const router = useRouter();
+  const sessionBack = useSessionBack(
+    useCallback(() => {
+      router.back();
+      return true;
+    }, [router])
+  );
+  return useCallback(() => {
+    sessionBack();
+  }, [sessionBack]);
 }

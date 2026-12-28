@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createToolCall, createToolResult, createUserMessage } from './agent-conversation';
 import type { AgentConversationEvent } from './agent-conversation';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import { maxAgentToolRounds } from './agent-tool-round-limit';
 import type {
   KiloGatewayChatCompletion,
@@ -16,6 +16,7 @@ import {
   TARGET_TAB_UNAVAILABLE_ABORT_REASON,
 } from './agent-llm-turn-runner-core';
 import { buildGatewayMessagesFromEvents } from './agent-llm-harness';
+import type { EvalTabResult } from './tab-debugger';
 
 const kiloApiClientMocks = vi.hoisted(() => ({
   fetchKiloGatewayChatCompletionStream: vi.fn(),
@@ -118,7 +119,7 @@ describe('agent LLM turn runner core', () => {
       onUsage: usage => usageCalls.push(usage),
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [],
       updateAssistantMessage: () => {},
@@ -165,7 +166,7 @@ describe('agent LLM turn runner core', () => {
             tabId: 123,
           })
         ),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: (_eventId, text) => {
@@ -241,7 +242,7 @@ describe('agent LLM turn runner core', () => {
           createToolResult({ error: 'Refused.', ok: false, toolCallId: callEvent.id }),
         ];
       },
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -289,7 +290,7 @@ describe('agent LLM turn runner core', () => {
             tabId: 123,
           })
         ),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -332,7 +333,7 @@ describe('agent LLM turn runner core', () => {
       },
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [],
       updateAssistantMessage: () => {},
@@ -393,7 +394,7 @@ describe('agent LLM turn runner core', () => {
       },
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [],
       updateAssistantMessage: () => {},
@@ -431,7 +432,7 @@ describe('agent LLM turn runner core', () => {
         },
         signal: undefined,
         toToolCallEvents: () => [],
-        token: 'token-1',
+        getToken: () => Promise.resolve('token-1'),
         tooManyToolRoundsMessage: 'Too many rounds.',
         tools: [],
         updateAssistantMessage: () => {},
@@ -441,6 +442,521 @@ describe('agent LLM turn runner core', () => {
       expect(streamingCalls).toStrictEqual([]);
     }
   );
+});
+
+describe('stream delta coalescing', () => {
+  const isAssistantMessageEvent = (
+    event: AgentConversationEvent | undefined
+  ): event is Extract<AgentConversationEvent, { type: 'message' }> => event?.type === 'message';
+
+  const isThinkingEvent = (
+    event: AgentConversationEvent | undefined
+  ): event is Extract<AgentConversationEvent, { type: 'thinking' }> => event?.type === 'thinking';
+
+  const baseOptions = (
+    fetch: FetchLike,
+    appendEvents: (events: AgentConversationEvent[]) => void
+  ) => ({
+    apiBaseUrl: 'https://app.kilo.ai',
+    appendEvents,
+    conversationEvents: [createUserMessage('Hello')],
+    executeToolCall: () => Promise.resolve({ ok: true as const, value: { text: '' } }),
+    fetch,
+    maxToolRounds: 4,
+    model: 'anthropic/claude-sonnet-4',
+    noResponseMessage: 'No response.',
+    toToolCallEvents: () => [],
+    getToken: () => Promise.resolve('token-1'),
+    tooManyToolRoundsMessage: 'Too many rounds.',
+    tools: [],
+    updateAssistantMessage: () => {},
+    updateThinkingBlock: () => {},
+  });
+
+  it('coalesces streaming content and reasoning bursts into one update per channel', async () => {
+    const appendBatches: AgentConversationEvent[][] = [];
+    const assistantUpdates: { id: string; text: string }[] = [];
+    const thinkingUpdates: { id: string; text: string }[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":[{"delta":{"reasoning":"Plan"}}]}\n\n',
+        'data: {"choices":[{"delta":{"reasoning":" more"}}]}\n\n',
+        'data: {"choices":[{"delta":{"reasoning":" now"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":" world"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"!"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+
+    await runLlmTurn({
+      ...baseOptions(fetch, events => appendBatches.push(events)),
+      updateAssistantMessage: (id, text) => assistantUpdates.push({ id, text }),
+      updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
+    });
+
+    expect(appendBatches.map(batch => batch.map(event => event.type))).toStrictEqual([
+      ['thinking'],
+      ['message'],
+    ]);
+    const thinkingEvent = appendBatches[0]?.find(isThinkingEvent);
+    const assistantEvent = appendBatches[1]?.find(isAssistantMessageEvent);
+    expect(assistantEvent?.text).toBe('Hello');
+    expect(thinkingEvent?.text).toBe('Plan');
+    expect(assistantUpdates).toStrictEqual([{ id: assistantEvent?.id, text: 'Hello world!' }]);
+    expect(thinkingUpdates).toStrictEqual([{ id: thinkingEvent?.id, text: 'Plan more now' }]);
+  });
+
+  it('batches interleaved answer and reasoning deltas onto the same update window', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
+      const fetch: FetchLike = () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                stream.controller = streamController;
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+          )
+        );
+      const appendBatches: AgentConversationEvent[][] = [];
+      const assistantUpdates: { id: string; text: string }[] = [];
+      const thinkingUpdates: { id: string; text: string }[] = [];
+      const send = (payload: string): void => {
+        stream.controller?.enqueue(encoder.encode(payload));
+      };
+      const run = runLlmTurn({
+        ...baseOptions(fetch, events => appendBatches.push(events)),
+        updateAssistantMessage: (id, text) => assistantUpdates.push({ id, text }),
+        updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      send('data: {"choices":[{"delta":{"reasoning":"R1","content":"C1"}}]}\n\n');
+      send('data: {"choices":[{"delta":{"reasoning":"R2","content":"C2"}}]}\n\n');
+      await vi.advanceTimersByTimeAsync(0);
+
+      // First events append immediately, retaining their ids.
+      const assistantEvent = appendBatches[0]?.find(isAssistantMessageEvent);
+      const thinkingEvent = appendBatches[1]?.find(isThinkingEvent);
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        assistantText: assistantEvent?.text,
+        assistantUpdates,
+        thinkingText: thinkingEvent?.text,
+        thinkingUpdates,
+      }).toStrictEqual({
+        appendBatches: [['message'], ['thinking']],
+        assistantText: 'C1',
+        assistantUpdates: [],
+        thinkingText: 'R1',
+        thinkingUpdates: [],
+      });
+
+      // Repeated mixed and alternating deltas neither flush early nor move the deadline.
+      send('data: {"choices":[{"delta":{"reasoning":"R3","content":"C3"}}]}\n\n');
+      send('data: {"choices":[{"delta":{"content":"C4"}}]}\n\n');
+      send('data: {"choices":[{"delta":{"reasoning":"R4"}}]}\n\n');
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(30);
+      send('data: {"choices":[{"delta":{"reasoning":"R5","content":"C5"}}]}\n\n');
+      await vi.advanceTimersByTimeAsync(0);
+      expect([assistantUpdates, thinkingUpdates]).toStrictEqual([[], []]);
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect([assistantUpdates, thinkingUpdates]).toStrictEqual([
+        [{ id: assistantEvent?.id, text: 'C1C2C3C4C5' }],
+        [{ id: thinkingEvent?.id, text: 'R1R2R3R4R5' }],
+      ]);
+
+      // A second mixed tail is published once at the stream boundary without another interval.
+      send('data: {"choices":[{"delta":{"reasoning":"R6","content":"C6"}}]}\n\n');
+      await vi.advanceTimersByTimeAsync(0);
+      expect([assistantUpdates.length, thinkingUpdates.length]).toStrictEqual([1, 1]);
+
+      send('data: {"choices":[{"finish_reason":"stop"}]}\n\n');
+      send('data: [DONE]\n\n');
+      stream.controller?.close();
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        assistantUpdates,
+        thinkingUpdates,
+        timerCount: vi.getTimerCount(),
+      }).toStrictEqual({
+        appendBatches: [['message'], ['thinking']],
+        assistantUpdates: [
+          { id: assistantEvent?.id, text: 'C1C2C3C4C5' },
+          { id: assistantEvent?.id, text: 'C1C2C3C4C5C6' },
+        ],
+        thinkingUpdates: [
+          { id: thinkingEvent?.id, text: 'R1R2R3R4R5' },
+          { id: thinkingEvent?.id, text: 'R1R2R3R4R5R6' },
+        ],
+        timerCount: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not issue redundant updates after a single-delta stream append', async () => {
+    const appendBatches: AgentConversationEvent[][] = [];
+    const assistantUpdates: string[] = [];
+    const thinkingUpdates: string[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":[{"delta":{"reasoning":"Thought."}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"Only."},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+
+    await runLlmTurn({
+      ...baseOptions(fetch, events => appendBatches.push(events)),
+      updateAssistantMessage: (_id, text) => assistantUpdates.push(text),
+      updateThinkingBlock: (_id, text) => thinkingUpdates.push(text),
+    });
+
+    expect(appendBatches.map(batch => batch.map(event => event.type))).toStrictEqual([
+      ['thinking'],
+      ['message'],
+    ]);
+    expect(assistantUpdates).toStrictEqual([]);
+    expect(thinkingUpdates).toStrictEqual([]);
+  });
+
+  it('appends a content burst once immediately and patches its cumulative tail without an empty final append', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
+      const fetch: FetchLike = () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                stream.controller = streamController;
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+          )
+        );
+      const appendBatches: AgentConversationEvent[][] = [];
+      const updates: { id: string; text: string }[] = [];
+      const run = runLlmTurn({
+        ...baseOptions(fetch, events => appendBatches.push(events)),
+        updateAssistantMessage: (id, text) => updates.push({ id, text }),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      const deltas = Array.from({ length: 200 }, (_item, index) => `d${String(index)} `);
+      for (const delta of deltas) {
+        stream.controller?.enqueue(
+          encoder.encode(`data: {"choices":[{"delta":{"content":${JSON.stringify(delta)}}}]}\n\n`)
+        );
+      }
+      await vi.advanceTimersByTimeAsync(0);
+
+      const assistantEvent = appendBatches[0]?.find(isAssistantMessageEvent);
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        firstText: assistantEvent?.text,
+        updates,
+      }).toStrictEqual({
+        appendBatches: [['message']],
+        firstText: deltas[0],
+        updates: [],
+      });
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(updates).toStrictEqual([{ id: assistantEvent?.id, text: deltas.join('') }]);
+
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n')
+      );
+      stream.controller?.enqueue(encoder.encode('data: [DONE]\n\n'));
+      stream.controller?.close();
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        updates,
+        timerCount: vi.getTimerCount(),
+      }).toStrictEqual({
+        appendBatches: [['message']],
+        updates: [{ id: assistantEvent?.id, text: deltas.join('') }],
+        timerCount: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes progressively across a long stream and clears the timer on completion', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
+      const fetch: FetchLike = () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                stream.controller = streamController;
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+          )
+        );
+      const appendBatches: AgentConversationEvent[][] = [];
+      const updates: string[] = [];
+      const run = runLlmTurn({
+        ...baseOptions(fetch, events => appendBatches.push(events)),
+        updateAssistantMessage: (_id, text) => updates.push(text),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"A"}}]}\n\n')
+      );
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"B"}}]}\n\n')
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates).toStrictEqual([]);
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(updates).toStrictEqual(['AB']);
+
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"C"}}]}\n\n')
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates).toStrictEqual(['AB']);
+
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n')
+      );
+      stream.controller?.enqueue(encoder.encode('data: [DONE]\n\n'));
+      stream.controller?.close();
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        lastUpdate: updates.at(-1),
+        timerCount: vi.getTimerCount(),
+      }).toStrictEqual({
+        appendBatches: [['message']],
+        lastUpdate: 'ABC',
+        timerCount: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes pending deltas before reporting streaming end on mid-stream failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const pullActions = [
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"Part"}}]}\n\n')
+          );
+        },
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"reasoning":"Think"}}]}\n\n')
+          );
+        },
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"ial"}}]}\n\n'));
+        },
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"reasoning":"ing"}}]}\n\n')
+          );
+        },
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.error(new Error('socket closed'));
+        },
+      ];
+      let pullIndex = 0;
+      const fetch: FetchLike = () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pullActions[pullIndex]?.(controller);
+              pullIndex += 1;
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        );
+      const log: string[] = [];
+      const run = runLlmTurn({
+        ...baseOptions(fetch, () => {}),
+        onAssistantStreaming: eventId => {
+          log.push(eventId === undefined ? 'end' : 'start');
+        },
+        updateAssistantMessage: (_id, text) => {
+          log.push(`update:${text}`);
+        },
+        updateThinkingBlock: (_id, text) => {
+          log.push(`thinking:${text}`);
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect(log).toStrictEqual(['start', 'update:Partial', 'thinking:Thinking', 'end']);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes pending deltas before retry backoff and preserves exact final text across retries', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      let calls = 0;
+      const fetch: FetchLike = () => {
+        calls += 1;
+        if (calls === 1) {
+          const pullActions = [
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"Half"}}]}\n\n')
+              );
+            },
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"reasoning":"Consider"}}]}\n\n')
+              );
+            },
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":" way"}}]}\n\n')
+              );
+            },
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"reasoning":"ing"}}]}\n\n')
+              );
+            },
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.error(new TypeError('network glitch'));
+            },
+          ];
+          let pullIndex = 0;
+          return Promise.resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  pullActions[pullIndex]?.(controller);
+                  pullIndex += 1;
+                },
+              }),
+              { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"content":"Full answer."}}]}\n\n',
+            'data: {"choices":[{"delta":{"reasoning":"Final thought."}}]}\n\n',
+            'data: {"choices":[{"finish_reason":"stop"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      };
+      const appendBatches: AgentConversationEvent[][] = [];
+      const updates: { id: string; text: string }[] = [];
+      const thinkingUpdates: { id: string; text: string }[] = [];
+      const run = runLlmTurn({
+        ...baseOptions(fetch, events => appendBatches.push(events)),
+        updateAssistantMessage: (id, text) => updates.push({ id, text }),
+        updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect([
+        updates.map(update => update.text),
+        thinkingUpdates.map(update => update.text),
+      ]).toStrictEqual([['Half way'], ['Considering']]);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        calls,
+      }).toStrictEqual({
+        appendBatches: [['message'], ['thinking']],
+        calls: 2,
+      });
+      const firstAppendedMessage = appendBatches[0]?.find(isAssistantMessageEvent);
+      const firstAppendedThinking = appendBatches[1]?.find(isThinkingEvent);
+      // Exact equality also proves no empty update slipped in between.
+      expect(updates).toStrictEqual([
+        { id: firstAppendedMessage?.id, text: 'Half way' },
+        { id: firstAppendedMessage?.id, text: 'Full answer.' },
+      ]);
+      expect(thinkingUpdates).toStrictEqual([
+        { id: firstAppendedThinking?.id, text: 'Considering' },
+        { id: firstAppendedThinking?.id, text: 'Final thought.' },
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('appends a streamed tool batch once alongside streamed text', async () => {
+    const appendBatches: AgentConversationEvent[][] = [];
+    const responses = createGatewayResponses();
+    const fetch: FetchLike = () => responses.next().value;
+
+    await runLlmTurn({
+      ...baseOptions(fetch, events => appendBatches.push(events)),
+      executeToolCall: () => Promise.resolve({ ok: true, value: { text: 'Page text' } }),
+      toToolCallEvents: (toolCalls: KiloGatewayToolCallRequest[]) =>
+        toolCalls.map(toolCall =>
+          createToolCall({
+            arguments: {},
+            name: 'kilo_browser_snapshot',
+            providerToolCallId: toolCall.id,
+            tabId: 123,
+          })
+        ),
+      tools: [getPageSnapshotTool],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    expect(appendBatches.map(batch => batch.map(event => event.type))).toStrictEqual([
+      ['message'],
+      ['tool-call'],
+      ['tool-result'],
+      ['message'],
+    ]);
+    const toolBatch = appendBatches[1] ?? [];
+    expect(toolBatch).toHaveLength(1);
+    expect(toolBatch[0]).toMatchObject({
+      name: 'kilo_browser_snapshot',
+      type: 'tool-call',
+    });
+  });
 });
 
 describe('prepareTools', () => {
@@ -485,7 +1001,7 @@ describe('prepareTools', () => {
       },
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -553,7 +1069,7 @@ describe('prepareTools', () => {
       },
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -562,6 +1078,119 @@ describe('prepareTools', () => {
 
     expect(prepareCallCount).toBe(2);
     expect(capturedTools).toStrictEqual([firstList, secondList]);
+  });
+
+  it('starts getToken before prepareTools settles and forwards both to the gateway request', async () => {
+    let resolvePrepare: (tools: KiloGatewayToolDefinition[]) => void = () => {};
+    let resolveToken: (token: string) => void = () => {};
+    const preparePromise = new Promise<KiloGatewayToolDefinition[]>(resolve => {
+      resolvePrepare = resolve;
+    });
+    const tokenPromise = new Promise<string>(resolve => {
+      resolveToken = resolve;
+    });
+    const prepareTools = vi.fn(() => preparePromise);
+    const getToken = vi.fn(() => tokenPromise);
+    const captured: { readonly token: string; readonly tools: KiloGatewayToolDefinition[] }[] = [];
+
+    kiloApiClientMocks.fetchKiloGatewayChatCompletionStream.mockImplementationOnce(
+      (options: { token: string; tools: KiloGatewayToolDefinition[] }) => {
+        captured.push({ token: options.token, tools: options.tools });
+        return {
+          content: 'Done.',
+          finishReason: 'stop',
+          toolCalls: [],
+        } satisfies KiloGatewayChatCompletion;
+      }
+    );
+
+    const turn = runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: () => {},
+      conversationEvents: [createUserMessage('Hello')],
+      executeToolCall: () => Promise.resolve({ ok: true, value: {} }),
+      fetch: () => Promise.resolve(new Response('', { status: 500 })),
+      maxToolRounds: 4,
+      model: 'anthropic/claude-sonnet-4',
+      noResponseMessage: 'No response.',
+      prepareTools,
+      signal: undefined,
+      toToolCallEvents: () => [],
+      getToken,
+      tooManyToolRoundsMessage: 'Too many rounds.',
+      tools: [getPageSnapshotTool],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    // Both independent lookups start before either settles; a serial source order leaves getToken uncalled here.
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(prepareTools).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+    expect(getToken).toHaveBeenCalledTimes(1);
+
+    // Resolve token first, then tools: neither ordering may change what reaches the gateway.
+    resolveToken('token-1');
+    await Promise.resolve();
+    expect(captured).toStrictEqual([]);
+    resolvePrepare(preparedTools);
+    await turn;
+
+    expect(captured).toStrictEqual([{ token: 'token-1', tools: preparedTools }]);
+  });
+
+  it('records a turn error without requesting the gateway when prepareTools or getToken rejects', async () => {
+    const cases: {
+      readonly getToken: () => Promise<string>;
+      readonly prepareTools: () => Promise<KiloGatewayToolDefinition[]>;
+    }[] = [
+      {
+        getToken: () => Promise.resolve('token-1'),
+        prepareTools: () => Promise.reject(new Error('discovery failed')),
+      },
+      {
+        getToken: () => Promise.reject(new Error('issuer unavailable')),
+        prepareTools: () => Promise.resolve(preparedTools),
+      },
+      {
+        getToken: () => Promise.reject(new Error('issuer unavailable')),
+        prepareTools: () => Promise.reject(new Error('discovery failed')),
+      },
+    ];
+
+    kiloApiClientMocks.fetchKiloGatewayChatCompletionStream.mockClear();
+
+    await Promise.all(
+      cases.map(async rejectionCase => {
+        const fetch = vi.fn<FetchLike>();
+        const appended: AgentConversationEvent[] = [];
+
+        await runLlmTurn({
+          apiBaseUrl: 'https://app.kilo.ai',
+          appendEvents: events => {
+            appended.push(...events);
+          },
+          conversationEvents: [createUserMessage('Hello')],
+          executeToolCall: () => Promise.resolve({ ok: true, value: {} }),
+          fetch,
+          maxToolRounds: 4,
+          model: 'anthropic/claude-sonnet-4',
+          noResponseMessage: 'No response.',
+          prepareTools: rejectionCase.prepareTools,
+          signal: undefined,
+          toToolCallEvents: () => [],
+          getToken: rejectionCase.getToken,
+          tooManyToolRoundsMessage: 'Too many rounds.',
+          tools: [getPageSnapshotTool],
+          updateAssistantMessage: () => {},
+          updateThinkingBlock: () => {},
+        });
+
+        expect(kiloApiClientMocks.fetchKiloGatewayChatCompletionStream).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(appended.some(event => event.type === 'error')).toBe(true);
+      })
+    );
   });
 
   it('uses the fixed tools array when prepareTools is undefined', async () => {
@@ -589,7 +1218,7 @@ describe('prepareTools', () => {
       noResponseMessage: 'No response.',
       signal: undefined,
       toToolCallEvents: () => [],
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -626,11 +1255,24 @@ describe('stream retry', () => {
             ]
           : []
       ),
-    token: 'token',
+    getToken: () => Promise.resolve('token'),
     tooManyToolRoundsMessage: 'too many rounds',
     tools: [getPageSnapshotTool],
     updateAssistantMessage: () => {},
     updateThinkingBlock: () => {},
+  });
+
+  it('reports a credential failure as a turn error without a request', async () => {
+    const fetch = vi.fn<FetchLike>();
+    const appended: AgentConversationEvent[] = [];
+
+    await runLlmTurn({
+      ...baseOptions(fetch, events => appended.push(...events)),
+      getToken: () => Promise.reject(new Error('issuer unavailable')),
+    });
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(appended.some(event => event.type === 'error')).toBe(true);
   });
 
   it('retries a 503 response transparently and completes the turn', async () => {
@@ -811,7 +1453,7 @@ describe('truncated completion retry', () => {
       maxToolRounds: 4,
       model: 'kilo-auto/efficient',
       noResponseMessage: 'no response',
-      token: 'token',
+      getToken: () => Promise.resolve('token'),
       tools: [],
       tooManyToolRoundsMessage: 'too many rounds',
       toToolCallEvents: () => [],
@@ -850,7 +1492,7 @@ describe('truncated completion retry', () => {
       maxToolRounds: 4,
       model: 'kilo-auto/efficient',
       noResponseMessage: 'no response',
-      token: 'token',
+      getToken: () => Promise.resolve('token'),
       tools: [],
       tooManyToolRoundsMessage: 'too many rounds',
       toToolCallEvents: () => [],
@@ -884,7 +1526,7 @@ describe('truncated completion retry', () => {
       maxToolRounds: 4,
       model: 'kilo-auto/efficient',
       noResponseMessage: 'no response',
-      token: 'token',
+      getToken: () => Promise.resolve('token'),
       tools: [],
       tooManyToolRoundsMessage: 'too many rounds',
       toToolCallEvents: () => [],
@@ -930,7 +1572,7 @@ describe('identical failing tool call guard', () => {
           // Varies per round, like signed reasoning on a thinking model; the guard must still see identical repeats.
           reasoningDetails: [toolCall.id],
         })),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -987,7 +1629,7 @@ describe('per-tool failure cap', () => {
             tabId: 123,
           })
         ),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -1014,7 +1656,7 @@ describe('continue nudge', () => {
     maxToolRounds: 6,
     model: 'kilo-auto/efficient',
     noResponseMessage: 'no response',
-    token: 'token',
+    getToken: () => Promise.resolve('token'),
     tools: [getPageSnapshotTool],
     tooManyToolRoundsMessage: 'too many rounds',
     toToolCallEvents: (toolCalls: KiloGatewayToolCallRequest[]) =>
@@ -1484,7 +2126,7 @@ describe('target tab closed during a turn', () => {
           tabId: 1,
         })
       ),
-    token: 'token',
+    getToken: () => Promise.resolve('token'),
     tooManyToolRoundsMessage: 'too many rounds',
     tools: [getPageSnapshotTool],
     updateAssistantMessage: () => {},
@@ -1554,6 +2196,127 @@ describe('target tab closed during a turn', () => {
   });
 });
 
+describe('read-only tool concurrency', () => {
+  it('streams overlapping reads, preserves a later completion, and fills aborted gaps in model order', async () => {
+    const abort = new AbortController();
+    const appended: AgentConversationEvent[] = [];
+    const pending = new Map<
+      string,
+      {
+        readonly reject: (error: unknown) => void;
+        readonly resolve: (value: EvalTabResult) => void;
+      }
+    >();
+    const startedToolCallIds: string[] = [];
+    const modelToolCalls: ReturnType<typeof createToolCall>[] = [];
+    const streamedCalls = [
+      {
+        function: { arguments: '{"target":"call_read_0"}', name: 'kilo_browser_snapshot' },
+        id: 'call_read_0',
+        index: 0,
+        type: 'function',
+      },
+      {
+        function: { arguments: '{"target":"call_read_1"}', name: 'kilo_browser_snapshot' },
+        id: 'call_read_1',
+        index: 1,
+        type: 'function',
+      },
+      {
+        function: { arguments: '{"target":"call_read_2"}', name: 'kilo_browser_snapshot' },
+        id: 'call_read_2',
+        index: 2,
+        type: 'function',
+      },
+    ];
+    const fetchChunk = JSON.stringify({
+      choices: [{ delta: { tool_calls: streamedCalls }, finish_reason: 'tool_calls' }],
+    });
+    const fetch: FetchLike = () =>
+      Promise.resolve(streamResponse([`data: ${fetchChunk}\n\n`, 'data: [DONE]\n\n']));
+
+    const turnPromise = runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: events => {
+        appended.push(...events);
+      },
+      conversationEvents: [createUserMessage('Read three things in parallel')],
+      executeToolCall: toolCall => {
+        startedToolCallIds.push(toolCall.id);
+        return new Promise<EvalTabResult>((resolve, reject) => {
+          pending.set(toolCall.id, { reject, resolve });
+        });
+      },
+      fetch,
+      isReadOnlyToolCall: () => true,
+      maxToolRounds: 4,
+      model: 'anthropic/claude-sonnet-4',
+      noResponseMessage: 'No response.',
+      signal: abort.signal,
+      getToken: () => Promise.resolve('token-1'),
+      tools: [getPageSnapshotTool],
+      tooManyToolRoundsMessage: 'Too many tool rounds.',
+      toToolCallEvents: toolCalls =>
+        toolCalls.map(toolCall => {
+          const event = createToolCall({
+            arguments: { target: toolCall.id },
+            name: 'kilo_browser_snapshot',
+            providerToolCallId: toolCall.id,
+            tabId: 123,
+          });
+          modelToolCalls.push(event);
+          return event;
+        }),
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    for (let attempt = 0; attempt < 500 && startedToolCallIds.length < 3; attempt += 1) {
+      // eslint-disable-next-line no-await-in-loop -- Yield microtasks until the stream is parsed and every read has started.
+      await Promise.resolve();
+    }
+
+    expect(startedToolCallIds).toStrictEqual(modelToolCalls.map(toolCall => toolCall.id));
+    expect(modelToolCalls).toHaveLength(3);
+
+    // A later read finishes first; the user stops before the earlier reads answer.
+    pending.get(modelToolCalls[2]!.id)!.resolve({ ok: true, value: { text: 'done-2' } });
+    await Promise.resolve();
+    abort.abort();
+    const abortError = new Error('The user aborted a request.');
+    abortError.name = 'AbortError';
+    pending.get(modelToolCalls[0]!.id)!.reject(abortError);
+    pending.get(modelToolCalls[1]!.id)!.reject(abortError);
+
+    await turnPromise;
+
+    const toolResults = appended.filter(
+      (event): event is Extract<AgentConversationEvent, { type: 'tool-result' }> =>
+        event.type === 'tool-result'
+    );
+    expect(toolResults.map(result => result.toolCallId)).toStrictEqual(
+      modelToolCalls.map(toolCall => toolCall.id)
+    );
+    expect(toolResults).toMatchObject([
+      {
+        error: 'Stopped before this tool ran.',
+        ok: false,
+        toolCallId: modelToolCalls[0]!.id,
+      },
+      {
+        error: 'Stopped before this tool ran.',
+        ok: false,
+        toolCallId: modelToolCalls[1]!.id,
+      },
+      {
+        ok: true,
+        toolCallId: modelToolCalls[2]!.id,
+        value: { text: 'done-2' },
+      },
+    ]);
+  });
+});
+
 describe('reasoning details on persisted tool calls', () => {
   it('persists the streamed reasoning details on the first tool call so the gateway replay carries them', async () => {
     const reasoningDetails = [
@@ -1602,7 +2365,7 @@ describe('reasoning details on persisted tool calls', () => {
             tabId: 123,
           })
         ),
-      token: 'token-1',
+      getToken: () => Promise.resolve('token-1'),
       tooManyToolRoundsMessage: 'Too many tool rounds.',
       tools: [getPageSnapshotTool],
       updateAssistantMessage: () => {},
@@ -1616,5 +2379,223 @@ describe('reasoning details on persisted tool calls', () => {
       message => message.role === 'assistant'
     );
     expect(assistantMessage?.reasoning_details).toStrictEqual(reasoningDetails);
+  });
+});
+
+describe('incremental gateway message construction', () => {
+  const screenshotTool: KiloGatewayToolDefinition = {
+    function: {
+      description: 'Capture a screenshot of the selected tab.',
+      name: 'kilo_browser_take_screenshot',
+      parameters: { type: 'object' },
+    },
+    type: 'function',
+  };
+
+  it('parses screenshots and serializes tool results once across tool rounds and stream retries', async () => {
+    let dataUrlReads = 0;
+    let payloadSerializations = 0;
+    let calls = 0;
+    const fetch: FetchLike = () => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_ss_1","type":"function","function":{"name":"kilo_browser_take_screenshot","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      }
+      if (calls === 2) {
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_ss_2","type":"function","function":{"name":"kilo_browser_take_screenshot","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      }
+      if (calls === 3) {
+        return Promise.resolve(new Response('', { status: 503 }));
+      }
+      return Promise.resolve(
+        streamResponse([
+          'data: {"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ])
+      );
+    };
+
+    await runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: () => {},
+      conversationEvents: [createUserMessage('Inspect the page')],
+      executeToolCall: toolCall => {
+        if (toolCall.providerToolCallId === 'call_ss_1') {
+          return Promise.resolve({
+            ok: true as const,
+            value: {
+              get dataUrl() {
+                dataUrlReads += 1;
+                return 'data:image/png;base64,c2NyZWVu';
+              },
+              mediaType: 'image/png',
+            },
+          });
+        }
+        return Promise.resolve({
+          ok: true as const,
+          value: {
+            toJSON: () => {
+              payloadSerializations += 1;
+              return { text: 'Page text' };
+            },
+          },
+        });
+      },
+      fetch,
+      maxToolRounds: 4,
+      model: 'anthropic/claude-sonnet-4',
+      noResponseMessage: 'No response.',
+      onUsage: () => {},
+      signal: undefined,
+      supportsImages: true,
+      toToolCallEvents: (toolCalls: KiloGatewayToolCallRequest[]) =>
+        toolCalls.map(toolCall =>
+          createToolCall({
+            arguments: {},
+            name: 'kilo_browser_take_screenshot',
+            providerToolCallId: toolCall.id,
+            tabId: 123,
+          })
+        ),
+      getToken: () => Promise.resolve('token-1'),
+      tooManyToolRoundsMessage: 'Too many tool rounds.',
+      tools: [getPageSnapshotTool, screenshotTool],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    expect(calls).toBe(4);
+    expect(dataUrlReads).toBe(1);
+    expect(payloadSerializations).toBe(1);
+  });
+
+  it('does not re-serialize historical tool results when a continue nudge adds another round', async () => {
+    let serializations = 0;
+    let calls = 0;
+    const fetch: FetchLike = () => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_snap_nudge","type":"function","function":{"name":"kilo_browser_snapshot","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      }
+      if (calls === 2) {
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"content":"I will inspect the page now."},"finish_reason":"stop"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      }
+      return Promise.resolve(
+        streamResponse([
+          'data: {"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ])
+      );
+    };
+
+    await runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: () => {},
+      conversationEvents: [createUserMessage('Inspect the page')],
+      executeToolCall: () =>
+        Promise.resolve({
+          ok: true as const,
+          value: {
+            toJSON: () => {
+              serializations += 1;
+              return { text: 'Page text' };
+            },
+          },
+        }),
+      fetch,
+      maxToolRounds: 4,
+      model: 'anthropic/claude-sonnet-4',
+      noResponseMessage: 'No response.',
+      onUsage: () => {},
+      signal: undefined,
+      toToolCallEvents: (toolCalls: KiloGatewayToolCallRequest[]) =>
+        toolCalls.map(toolCall =>
+          createToolCall({
+            arguments: {},
+            name: 'kilo_browser_snapshot',
+            providerToolCallId: toolCall.id,
+            tabId: 123,
+          })
+        ),
+      getToken: () => Promise.resolve('token-1'),
+      tooManyToolRoundsMessage: 'Too many tool rounds.',
+      tools: [getPageSnapshotTool],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    expect(calls).toBe(3);
+    expect(serializations).toBe(1);
+  });
+
+  it('builds no gateway messages when maxToolRounds is 0', async () => {
+    let dataUrlReads = 0;
+    const toolCall = createToolCall({
+      arguments: {},
+      name: 'kilo_browser_take_screenshot',
+      providerToolCallId: 'call_existing',
+      tabId: 1,
+    });
+    const appended: AgentConversationEvent[] = [];
+    const fetch = vi.fn<FetchLike>();
+
+    await runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: events => appended.push(...events),
+      conversationEvents: [
+        createUserMessage('Inspect'),
+        toolCall,
+        createToolResult({
+          ok: true,
+          toolCallId: toolCall.id,
+          value: {
+            get dataUrl() {
+              dataUrlReads += 1;
+              return 'data:image/png;base64,c2NyZWVu';
+            },
+            mediaType: 'image/png',
+          },
+        }),
+      ],
+      executeToolCall: () => Promise.resolve({ ok: true as const, value: {} }),
+      fetch,
+      maxToolRounds: 0,
+      model: 'anthropic/claude-sonnet-4',
+      noResponseMessage: 'No response.',
+      onUsage: () => {},
+      signal: undefined,
+      supportsImages: true,
+      toToolCallEvents: () => [],
+      getToken: () => Promise.resolve('token-1'),
+      tooManyToolRoundsMessage: 'Too many tool rounds.',
+      tools: [getPageSnapshotTool, screenshotTool],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(dataUrlReads).toBe(0);
+    expect(appended).toMatchObject([{ role: 'assistant', text: 'Too many tool rounds.' }]);
   });
 });

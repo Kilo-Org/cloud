@@ -33,7 +33,9 @@
 // - the project itself changed after the serving deployment was created (the
 //   project `updatedAt`), with no discount for the pipeline's own promotion: if
 //   Vercel moves `updatedAt` on promote, the next release stages again and the
-//   reason shows it.
+//   reason shows it. A promotion's timestamp bump cannot be told apart from a
+//   pre-promote settings edit it overwrote, so discounting it could skip a
+//   needed stage.
 // Either one stages the app.
 //
 // Two configuration changes leave no timestamp this selector can see: a deleted
@@ -67,8 +69,8 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const COMMIT = /^[0-9a-f]{40}$/;
-// The workflow fingerprint is a sha256 hex digest of the staging workflow.
-const FINGERPRINT = /^[0-9a-f]{64}$/;
+// The workflow fingerprint is a sha512 hex digest (128 chars; legacy 64-char sha256 accepted during rollout).
+const FINGERPRINT = /^[0-9a-f]{64}(?:[0-9a-f]{64})?$/;
 
 // One page per 100 entries, five pages per list: a project with more has a
 // shape this selector does not understand, and staging (no commit) is safe.

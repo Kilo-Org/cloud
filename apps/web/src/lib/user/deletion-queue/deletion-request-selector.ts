@@ -1,12 +1,16 @@
-import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
-import { user_deletion_requests } from '@kilocode/db/schema';
+import { and, asc, eq, exists, inArray, isNull, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import { user_deletion_requests, user_deletion_steps } from '@kilocode/db/schema';
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { claimableDeletionStepSql } from '@/lib/user/deletion-queue/deletion-task-selector';
 
 export type SelectedDeletionRequest = {
   id: string;
   status: UserDeletionRequestStatus;
 };
+
+const deletionStep = alias(user_deletion_steps, 'deletion_step');
 
 export async function selectEligibleDeletionRequest(params: {
   excludeRequestIds?: readonly string[];
@@ -30,12 +34,21 @@ export async function selectEligibleDeletionRequest(params: {
               UserDeletionRequestStatus.InProgress,
               UserDeletionRequestStatus.Finalizing,
             ]),
-            sql`EXISTS (
-              SELECT 1 FROM user_deletion_steps s
-              WHERE s.request_id = ${user_deletion_requests.id}
-                AND s.status IN ('pending', 'retry_wait', 'running')
-                AND s.available_at <= now()
-            )`
+            exists(
+              db
+                .select({ id: deletionStep.id })
+                .from(deletionStep)
+                .where(
+                  and(
+                    eq(deletionStep.request_id, user_deletion_requests.id),
+                    claimableDeletionStepSql({
+                      status: deletionStep.status,
+                      availableAt: deletionStep.available_at,
+                      claimedUntil: deletionStep.claimed_until,
+                    })
+                  )
+                )
+            )
           )
         ),
         exclude.length > 0

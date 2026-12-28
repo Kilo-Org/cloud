@@ -7,12 +7,12 @@ const getAuthTokenForRequestMock = vi.hoisted(() => vi.fn());
 const fetchMock = vi.hoisted(() => vi.fn());
 const lifecycleHooksMock = vi.hoisted(() => ({ onVisibilityChange: vi.fn(), onOnline: vi.fn() }));
 
-vi.mock('@kilocode/cloud-agent-sdk', () => ({
+vi.mock('@kilocode/cloud-agent-sdk', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   createConnection: createConnectionMock,
 }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: getAuthTokenForRequestMock,
-}));
+// The ticket read mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: getAuthTokenForRequestMock }));
 vi.mock('@/lib/user-web-connection-lifecycle', () => ({
   createNativeUserWebConnectionLifecycleHooks: () => lifecycleHooksMock,
 }));

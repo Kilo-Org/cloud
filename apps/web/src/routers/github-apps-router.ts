@@ -1,5 +1,6 @@
 import 'server-only';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+
 import {
   GitHubIdentityConflictError,
   GitHubIdentityPreconditionSchema,
@@ -35,11 +36,20 @@ import {
   optionalOrgInput,
 } from '@/lib/integrations/resolve-owner';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
-  requireOrganizationStaffAuthority,
+  resolveOrganizationAccess,
+  type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import {
+  adminAuditErrorCode,
+  organizationActionTarget,
+  recordAdminAction,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   getGitHubAppCredentials,
@@ -49,21 +59,30 @@ import {
 import { requireNumericPlatformRepositories } from '@/lib/integrations/core/types';
 import { createGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   canManageOrganization,
-  canManageOrganizationBilling,
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
   disconnectGitHubUserAuthorization,
   getGitHubUserAuthorizationStatus,
 } from '@/lib/integrations/platforms/github/user-authorization';
+import {
+  GenerateUserSigningKeyInputSchema,
+  GitHubSigningKeyError,
+  RemoveUserSigningKeyInputSchema,
+  generateGitHubUserSigningKey,
+  removeGitHubUserSigningKey,
+} from '@/lib/integrations/platforms/github/signing-key';
+import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
 import { seedUserGithubToken } from '@/lib/github-pr-review/dev-seed';
 import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
 import {
   canOrganizationCreateSharedGitHubConnection,
   canOrganizationUseMultipleGitHubInstallations,
-  isGitHubConnectionManagementEnabled,
 } from '@/lib/integrations/github/multiple-installations';
 import {
   createGitHubConnectionAttempt,
@@ -77,6 +96,18 @@ import {
   disconnectGitHubInstallation,
   observeGitHubInstallationLifecycle,
 } from '@/lib/integrations/db/github-installations';
+import {
+  assignGitHubReviewRepository,
+  getGitHubReviewOrganizationFamily,
+  getHealthyOrganizationLinkForInstallation,
+  getWorkflowGitHubIntegrationById,
+  listGitHubReviewRepositoryAssignments,
+  listGitHubReviewRepositoryAssignmentsForInstallations,
+  unassignGitHubReviewRepository,
+} from '@/lib/integrations/github/review-repository-assignments';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { organizations } from '@kilocode/db/schema';
+import { eq, inArray } from 'drizzle-orm';
 
 const PROVIDED_TOKEN_ERROR_CODES = {
   connection_conflict: 'CONFLICT',
@@ -84,6 +115,56 @@ const PROVIDED_TOKEN_ERROR_CODES = {
   rate_limited: 'TOO_MANY_REQUESTS',
   temporarily_unavailable: 'BAD_GATEWAY',
 } as const satisfies Record<ProvidedGitHubTokenError['reason'], TRPCError['code']>;
+
+/** Fixed signing-key reasons; a caller reads the message as the error code. */
+function signingKeyTRPCError(error: unknown): never {
+  if (error instanceof GitHubSigningKeyError) {
+    throw new TRPCError({
+      code:
+        error.reason === 'connection_conflict' || error.reason === 'generation_in_progress'
+          ? 'CONFLICT'
+          : error.reason === 'feature_disabled'
+            ? 'FORBIDDEN'
+            : error.reason === 'key_service_unavailable'
+              ? 'INTERNAL_SERVER_ERROR'
+              : error.reason === 'rate_limited'
+                ? 'TOO_MANY_REQUESTS'
+                : 'BAD_REQUEST',
+      message: error.reason,
+    });
+  }
+  // A storage failure can carry the query and its identity parameters. The
+  // caller gets a fixed message; the log gets a fixed reason.
+  logExceptInTest(
+    JSON.stringify({ event: 'github_user_signing_key_failed', reason: 'signing_key_unavailable' })
+  );
+  throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'signing_key_unavailable' });
+}
+
+/**
+ * A GitHub organization can enable an IP allow list that refuses Kilo's
+ * installation token. No retry or reconnect on our side clears it: a GitHub
+ * organization administrator must allow the address, so a caller gets this
+ * instead of a generic failure.
+ */
+const GITHUB_BRANCHES_IP_ALLOW_LIST_MESSAGE =
+  "The GitHub organization IP allow list blocks Kilo from listing this repository's branches. Ask a GitHub organization administrator to review the allow list.";
+
+/**
+ * The refresh reads the installation with an App JWT. A GitHub organization IP
+ * allow list that refuses that read is not cleared by a retry or a reconnect.
+ */
+const GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE =
+  'The GitHub organization IP allow list blocks Kilo from refreshing this integration. Ask a GitHub organization administrator to review the allow list.';
+
+/**
+ * A locally disconnected association, or one no writer gave a connection role,
+ * cannot be bound to its canonical installation. Refreshing it cannot restore
+ * either state: only a new connection does, so the caller gets that guidance
+ * instead of a failed bind after an unnecessary GitHub request.
+ */
+const GITHUB_REFRESH_INSTALLATION_INACTIVE_MESSAGE =
+  'This GitHub connection is disconnected or incomplete. Reconnect it to restore access, then refresh.';
 
 /**
  * Reads the installation's repositories, answering a listing that passed the
@@ -109,15 +190,117 @@ async function fetchRepositoriesWithinBudget(
   }
 }
 
+type ReviewAssignmentInput = {
+  organizationId: string;
+  integrationId: string;
+};
+
+/**
+ * The caller must manage the workflow-holding organization or its parent. The
+ * page organization is one of those two; the installation row names the
+ * holder, and the family it may delegate within is resolved from the holder.
+ */
+async function requireReviewAssignmentAuthority(
+  ctx: OrganizationAccessContext,
+  input: ReviewAssignmentInput
+) {
+  // Establish the caller's access to the page organization before any lookup
+  // can reveal whether an integration exists.
+  await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
+  const integration = await getWorkflowGitHubIntegrationById(input.integrationId);
+  if (
+    !integration ||
+    integration.github_connection_role !== 'workflow' ||
+    !integration.owned_by_organization_id ||
+    !integration.github_installation_id
+  ) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Workflow GitHub installation not found',
+    });
+  }
+
+  const holderOrganizationId = integration.owned_by_organization_id;
+  if (input.organizationId !== holderOrganizationId) {
+    const [holder] = await db
+      .select({ parent_organization_id: organizations.parent_organization_id })
+      .from(organizations)
+      .where(eq(organizations.id, holderOrganizationId))
+      .limit(1);
+    if (holder?.parent_organization_id !== input.organizationId) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Only the installation organization or its parent can assign repositories',
+      });
+    }
+  }
+
+  const family = await getGitHubReviewOrganizationFamily(holderOrganizationId);
+  if (!family) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'GitHub installation organization not found',
+    });
+  }
+  return { integration, holderOrganizationId, family };
+}
+
+/**
+ * The organization a delegated assignment call is confined to: its signed
+ * organization, or null for a personal delegated grant (no organization).
+ * Undefined for an ordinary first-party caller, whose family view stands.
+ */
+function delegatedAssignmentOrganization(ctx: {
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+  utsVerifiedScope?: string;
+}): string | null | undefined {
+  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  const delegated =
+    signed !== undefined ||
+    ctx.utsPersonalScopeOnly === true ||
+    ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE;
+  return delegated ? (signed ?? null) : undefined;
+}
+
+/**
+ * A delegated caller may only move an assignment its own tenant owns: the
+ * stored assignment's organization decides beside the destination.
+ */
+async function assertExistingAssignmentTenant(
+  ctx: Parameters<typeof assertSignedOrganizationTarget>[0] & {
+    utsPersonalScopeOnly?: true;
+    utsVerifiedScope?: string;
+  },
+  githubInstallationId: string,
+  repositoryId: number
+): Promise<{ organizationId: string; exists: boolean } | undefined> {
+  const scope = delegatedAssignmentOrganization(ctx);
+  if (scope === undefined) return undefined;
+  if (scope === null) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+  const assignments = await listGitHubReviewRepositoryAssignments(githubInstallationId);
+  const existing = assignments.find(assignment => assignment.repository_id === repositoryId);
+  if (existing === undefined) return { organizationId: scope, exists: false };
+  assertSignedOrganizationTarget(ctx, existing.organization_id);
+  if (existing.organization_id !== scope) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+  return { organizationId: scope, exists: true };
+}
+
 export const githubAppsRouter = createTRPCRouter({
   disconnectConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), integrationId: z.string().uuid() }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
       const owner = await resolveAuthorizedOwner(
         ctx,
         input.organizationId,
@@ -129,11 +312,6 @@ export const githubAppsRouter = createTRPCRouter({
   getConnectionAttempt: baseProcedure
     .input(z.object({ attemptId: z.string().uuid(), organizationId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management disabled',
-        });
       await resolveAuthorizedOwner(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
       const attempt = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
       if (!attempt || attempt.ownerType !== 'org' || attempt.ownerId !== input.organizationId)
@@ -143,12 +321,11 @@ export const githubAppsRouter = createTRPCRouter({
   beginConnection: baseProcedure
     .input(z.object({ organizationId: z.string().uuid(), returnTo: z.string().optional() }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
-      // OAuth connections never take a staff or support grant.
+      // OAuth connections never take a staff or support grant, and the
+      // credential's signed organization and its live SSO policy decide before
+      // the attempt is created.
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
       await ensureMemberOrganizationAccess(
         ctx.user,
         input.organizationId,
@@ -187,11 +364,14 @@ export const githubAppsRouter = createTRPCRouter({
   selectConnectionInstallation: baseProcedure
     .input(z.object({ attemptId: z.string().uuid(), installationId: z.string().min(1) }))
     .mutation(async ({ ctx, input }) => {
-      if (!isGitHubConnectionManagementEnabled())
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'GitHub connection management is not available yet',
-        });
+      const existing = await getGitHubConnectionAttempt(input.attemptId, ctx.user.id);
+      if (existing?.ownerType === 'org') {
+        assertSignedOrganizationTarget(ctx, existing.ownerId);
+        await assertOrganizationSso(ctx, existing.ownerId);
+        await ensureOrganizationAccess(ctx, existing.ownerId, ORGANIZATION_MANAGE_ROLES);
+      } else {
+        assertSignedOrganizationScope(ctx, undefined);
+      }
       const attempt = await selectGitHubConnectionInstallation({ ...input, userId: ctx.user.id });
       if (!attempt)
         throw new TRPCError({
@@ -202,7 +382,6 @@ export const githubAppsRouter = createTRPCRouter({
         attemptId: attempt.id,
         userId: ctx.user.id,
         stage: 'confirm',
-        selectedInstallationId: input.installationId,
       });
       const credentials = await getGitHubAppCredentials(attempt.github_app_type);
       if (!credentials.clientId)
@@ -222,41 +401,56 @@ export const githubAppsRouter = createTRPCRouter({
       return { authorizationUrl: url.toString() };
     }),
   // Display contract shared by personal and organization integration pickers.
-  listIntegrations: baseProcedure.input(optionalOrgInput).query(async ({ ctx, input }) => {
-    if (input?.organizationId) {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-    }
-    const owner = resolveOwner(ctx, input?.organizationId);
-    const integrations = await githubAppsService.listIntegrations(owner);
-    const nativelyUninstallable =
-      await githubAppsService.listNativelyUninstallableIds(integrations);
-    return integrations.map(integration => ({
-      id: integration.id,
-      platform: integration.platform,
-      integration_status: integration.integration_status,
-      platform_account_id: integration.platform_account_id,
-      platform_account_login: integration.platform_account_login,
-      repository_access: integration.repository_access,
-      repositories: integration.repositories,
-      repositories_synced_at: integration.repositories_synced_at,
-      suspended_at: integration.suspended_at,
-      installed_at: integration.installed_at,
-      created_at: integration.created_at,
-      updated_at: integration.updated_at,
-      // Whether `uninstallApp` would accept this connection: the app shows the
-      // native Disconnect only when it would.
-      canUninstallNatively: nativelyUninstallable.has(integration.id),
-    }));
-  }),
+  listIntegrations: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .input(optionalOrgInput)
+    .query(async ({ ctx, input }) => {
+      if (input?.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = resolveOwner(ctx, input?.organizationId);
+      const integrations = await githubAppsService.listIntegrations(owner);
+      const nativelyUninstallable =
+        await githubAppsService.listNativelyUninstallableIds(integrations);
+      return integrations.map(integration => ({
+        id: integration.id,
+        platform: integration.platform,
+        integration_status: integration.integration_status,
+        platform_account_id: integration.platform_account_id,
+        platform_account_login: integration.platform_account_login,
+        repository_access: integration.repository_access,
+        repositories: integration.repositories,
+        repositories_synced_at: integration.repositories_synced_at,
+        suspended_at: integration.suspended_at,
+        installed_at: integration.installed_at,
+        created_at: integration.created_at,
+        updated_at: integration.updated_at,
+        // Whether `uninstallApp` would accept this connection: the app shows the
+        // native Disconnect only when it would.
+        canUninstallNatively: nativelyUninstallable.has(integration.id),
+      }));
+    }),
 
   listOrganizationInstallations: baseProcedure
     .input(z.object({ organizationId: z.string().uuid() }))
     .query(async ({ ctx, input }) => {
       const role = await ensureOrganizationAccess(ctx, input.organizationId);
-      const integrations = await githubAppsService.listIntegrations({
-        type: 'org',
-        id: input.organizationId,
-      });
+      const [[organizationRow], integrations] = await Promise.all([
+        db
+          .select({ name: organizations.name, settings: organizations.settings })
+          .from(organizations)
+          .where(eq(organizations.id, input.organizationId))
+          .limit(1),
+        githubAppsService.listIntegrations({
+          type: 'org',
+          id: input.organizationId,
+        }),
+      ]);
+      const organization = {
+        name: organizationRow?.name ?? 'Organization',
+        githubAppType: organizationRow?.settings?.github_app_type === 'lite' ? 'lite' : 'standard',
+        githubEgressEnabled: organizationRow?.settings?.github_egress_enabled ?? false,
+      } as const;
       // A locally disconnected connection has already relinquished its slot:
       // it must not keep counting toward "this org already has an
       // installation" cardinality checks, or the org would be unable to add
@@ -265,9 +459,8 @@ export const githubAppsRouter = createTRPCRouter({
         integration => !integration.github_disconnected_at
       ).length;
       const primaryId = integrations.find(isPlatformIntegrationHealthy)?.id ?? null;
-      const canManageModel = canManageOrganizationBilling(role);
-      const canManageConnections =
-        canManageOrganization(role) && isGitHubConnectionManagementEnabled();
+      const canManageModel = canManageOrganization(role);
+      const canManageConnections = canManageOrganization(role);
       const sharingApproved = canOrganizationCreateSharedGitHubConnection(input.organizationId);
       const multipleInstallationsApproved =
         activeIntegrationCount === 0 ||
@@ -280,11 +473,96 @@ export const githubAppsRouter = createTRPCRouter({
             ? { allowed: false as const, reason: 'multiple_installations_not_approved' as const }
             : { allowed: true as const, reason: null };
 
+      const canManageReviewAssignments = canManageOrganization(role);
+      const reviewAssignmentInstallationIds = canManageReviewAssignments
+        ? [
+            ...new Set(
+              integrations.flatMap(integration => {
+                const repositories =
+                  requireNumericPlatformRepositories(integration.repositories) ?? [];
+                return integration.github_connection_role === 'workflow' &&
+                  !integration.github_disconnected_at &&
+                  isPlatformIntegrationHealthy(integration) &&
+                  integration.github_installation_id &&
+                  repositories.length > 0
+                  ? [integration.github_installation_id]
+                  : [];
+              })
+            ),
+          ]
+        : [];
+      let reviewAssignmentOrganizations: Array<{
+        id: string;
+        name: string;
+        isInstallationOwner: boolean;
+      }> = [];
+      const reviewAssignmentsByInstallationId = new Map<
+        string,
+        Array<{ repositoryId: number; organizationId: string }>
+      >();
+      if (reviewAssignmentInstallationIds.length > 0) {
+        const family = await getGitHubReviewOrganizationFamily(input.organizationId);
+        if (family) {
+          const delegatedOrganization = delegatedAssignmentOrganization(ctx);
+          const visibleOrganizationIds =
+            delegatedOrganization === undefined
+              ? family.organizationIds
+              : family.organizationIds.filter(
+                  organizationId => organizationId === delegatedOrganization
+                );
+          if (visibleOrganizationIds.length > 0) {
+            const [familyOrganizations, assignments] = await Promise.all([
+              db
+                .select({ id: organizations.id, name: organizations.name })
+                .from(organizations)
+                .where(inArray(organizations.id, [...visibleOrganizationIds])),
+              listGitHubReviewRepositoryAssignmentsForInstallations(
+                reviewAssignmentInstallationIds
+              ),
+            ]);
+            const organizationById = new Map(
+              familyOrganizations.map(organization => [organization.id, organization])
+            );
+            reviewAssignmentOrganizations = visibleOrganizationIds.flatMap(organizationId => {
+              const organization = organizationById.get(organizationId);
+              return organization
+                ? [
+                    {
+                      ...organization,
+                      isInstallationOwner: organizationId === input.organizationId,
+                    },
+                  ]
+                : [];
+            });
+            for (const assignment of assignments) {
+              if (
+                delegatedOrganization !== undefined &&
+                assignment.organization_id !== delegatedOrganization
+              ) {
+                continue;
+              }
+              const installationAssignments =
+                reviewAssignmentsByInstallationId.get(assignment.github_installation_id) ?? [];
+              installationAssignments.push({
+                repositoryId: assignment.repository_id,
+                organizationId: assignment.organization_id,
+              });
+              reviewAssignmentsByInstallationId.set(
+                assignment.github_installation_id,
+                installationAssignments
+              );
+            }
+          }
+        }
+      }
+
       return {
-        connectionManagementEnabled: isGitHubConnectionManagementEnabled(),
+        organization,
+        connectionManagementEnabled: true,
         canConnectExisting: existingConnectionAdmission.allowed,
         existingConnectionAdmission,
         canAdd: canManageOrganization(role) && multipleInstallationsApproved,
+        reviewAssignmentOrganizations,
         installations: await Promise.all(
           integrations.map(async integration => {
             const repositories = requireNumericPlatformRepositories(integration.repositories) ?? [];
@@ -304,10 +582,10 @@ export const githubAppsRouter = createTRPCRouter({
                     : 'needs_attention';
             const canCancel =
               status === 'pending' &&
-              ((ctx.user.is_admin && !isSupportAccessEnabled()) ||
-                role === 'owner' ||
+              (role === 'owner' ||
                 role === 'admin' ||
                 integration.kilo_requester_user_id === ctx.user.id);
+
             const metadata = integration.metadata as Record<string, unknown> | null;
             const hasConnectionRole =
               integration.github_connection_role === 'workflow' ||
@@ -317,6 +595,7 @@ export const githubAppsRouter = createTRPCRouter({
               id: integration.id,
               accountLogin: integration.platform_account_login,
               installationId: integration.platform_installation_id,
+              githubInstallationId: integration.github_installation_id,
               status,
               connectionRole: integration.github_connection_role,
               repositorySelection: integration.repository_access,
@@ -327,53 +606,62 @@ export const githubAppsRouter = createTRPCRouter({
               canDisconnect:
                 canManageConnections && status !== 'disconnected' && status !== 'pending',
               canUninstall:
-                ((ctx.user.is_admin && !isSupportAccessEnabled()) ||
-                  role === 'owner' ||
-                  role === 'admin') &&
+                (role === 'owner' || role === 'admin') &&
                 (await canUninstallGitHubInstallation(integration)),
+
               canCancel,
               modelSlug: (metadata?.model_slug as string) || null,
               canManageModel,
+              canManageReviewAssignments,
+              reviewAssignments: integration.github_installation_id
+                ? (reviewAssignmentsByInstallationId.get(integration.github_installation_id) ?? [])
+                : [],
             };
           })
         ),
       };
     }),
 
-  getUserAuthorization: baseProcedure.query(({ ctx }) =>
-    getGitHubUserAuthorizationStatus(ctx.user.id)
-  ),
+  getUserAuthorization: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
+    .query(({ ctx }) => getGitHubUserAuthorizationStatus(ctx.user.id)),
 
-  connectUserAuthorization: baseProcedure.mutation(async ({ ctx }) => {
-    const authorization = await getGitHubUserAuthorizationStatus(ctx.user.id);
-    if (authorization.connected) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: 'Disconnect your current GitHub identity before connecting another account',
+  connectUserAuthorization: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
+    .mutation(async ({ ctx }) => {
+      const authorization = await getGitHubUserAuthorizationStatus(ctx.user.id);
+      // A live connection that never bound a `git-forge` grant (a connection that predates the
+      // cutover) cannot mint a token, so re-authorizing it is the repair: the consent flow runs
+      // again and the callback binds the new grant to the same identity. Replacing it with
+      // another account still requires a disconnect first.
+      if (authorization.connected && authorization.grantBound) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Disconnect your current GitHub identity before connecting another account',
+        });
+      }
+      const credentials = await getGitHubAppCredentials('standard');
+      if (!credentials.clientId) {
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'GitHub App is not configured',
+        });
+      }
+      const { state, codeChallenge } = await createGitHubUserAuthorizationState(ctx.user.id, {
+        authorizationId: authorization.authorizationId,
+        credentialVersion: authorization.credentialVersion,
       });
-    }
-    const credentials = await getGitHubAppCredentials('standard');
-    if (!credentials.clientId) {
-      throw new TRPCError({
-        code: 'INTERNAL_SERVER_ERROR',
-        message: 'GitHub App is not configured',
-      });
-    }
-    const { state, codeChallenge } = await createGitHubUserAuthorizationState(ctx.user.id, {
-      authorizationId: authorization.authorizationId,
-      credentialVersion: authorization.credentialVersion,
-    });
-    const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
-    authorizeUrl.searchParams.set('client_id', credentials.clientId);
-    authorizeUrl.searchParams.set(
-      'redirect_uri',
-      new URL('/api/integrations/github/user-connect/callback', APP_URL).toString()
-    );
-    authorizeUrl.searchParams.set('state', state);
-    authorizeUrl.searchParams.set('code_challenge', codeChallenge);
-    authorizeUrl.searchParams.set('code_challenge_method', 'S256');
-    return { authorizationUrl: authorizeUrl.toString() };
-  }),
+      const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
+      authorizeUrl.searchParams.set('client_id', credentials.clientId);
+      authorizeUrl.searchParams.set(
+        'redirect_uri',
+        new URL('/api/integrations/github/user-connect/callback', APP_URL).toString()
+      );
+      authorizeUrl.searchParams.set('state', state);
+      authorizeUrl.searchParams.set('code_challenge', codeChallenge);
+      authorizeUrl.searchParams.set('code_challenge_method', 'S256');
+      return { authorizationUrl: authorizeUrl.toString() };
+    }),
 
   disconnectUserAuthorization: baseProcedure
     .input(GitHubIdentityPreconditionSchema)
@@ -388,6 +676,26 @@ export const githubAppsRouter = createTRPCRouter({
       return { success: true };
     }),
 
+  generateUserSigningKey: baseProcedure
+    .input(GenerateUserSigningKeyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await generateGitHubUserSigningKey(ctx.user.id, input);
+      } catch (error) {
+        throw signingKeyTRPCError(error);
+      }
+    }),
+
+  removeUserSigningKey: baseProcedure
+    .input(RemoveUserSigningKeyInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      try {
+        return await removeGitHubUserSigningKey(ctx.user.id, input);
+      } catch (error) {
+        throw signingKeyTRPCError(error);
+      }
+    }),
+
   provideUserToken: baseProcedure
     .use(async ({ next }) => {
       const result = await next();
@@ -399,7 +707,11 @@ export const githubAppsRouter = createTRPCRouter({
     .input(ProvidedGitHubTokenInputSchema)
     .mutation(async ({ ctx, input }) => {
       try {
-        const result = await connectProvidedGitHubToken(ctx.user.id, input);
+        const result = await connectProvidedGitHubToken(
+          ctx.user.id,
+          input,
+          githubForgeGrantConsent(ctx.headersList, ctx.user.id)
+        );
         if (result.status !== 'connected')
           throw new TRPCError({ code: 'CONFLICT', message: result.status });
         return result;
@@ -426,7 +738,17 @@ export const githubAppsRouter = createTRPCRouter({
         returnTo: z.string().optional(),
       })
     )
+    .use(async ({ ctx, input, next }) => {
+      // A tenant-bound credential may not mint a personal install state: the target is either its
+      // own organization or none at all.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .mutation(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        // Its live SSO policy decides the named organization before an install state exists.
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
       // The app shell's own start route mints through the same helper, so both
       // entry points enforce the same owner check and installation slot rule.
       const { token } = await beginGitHubAppInstall(ctx, {
@@ -553,6 +875,7 @@ export const githubAppsRouter = createTRPCRouter({
 
   // Uninstall GitHub App
   uninstallApp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsIntegrationsWrite })
     .input(
       z
         .object({
@@ -624,7 +947,25 @@ export const githubAppsRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
       const owner = resolveOwner(ctx, input.organizationId);
-      return githubAppsService.listBranches(owner, input.integrationId, input.repositoryFullName);
+      try {
+        return await githubAppsService.listBranches(
+          owner,
+          input.integrationId,
+          input.repositoryFullName
+        );
+      } catch (error) {
+        if (!isGitHubIpAllowListDenial(error)) throw error;
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github.list_branches_ip_allow_list_denied',
+            reason: GITHUB_IP_ALLOW_LIST_ERROR,
+          })
+        );
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: GITHUB_BRANCHES_IP_ALLOW_LIST_MESSAGE,
+        });
+      }
     }),
 
   // Cancel one pending installation request, named by its integration id so a
@@ -637,31 +978,53 @@ export const githubAppsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const role = input.organizationId
-        ? await ensureOrganizationAccess(ctx, input.organizationId)
-        : null;
-      const owner = resolveOwner(ctx, input.organizationId);
+      const organizationId = input.organizationId;
+      const access = organizationId ? await resolveOrganizationAccess(ctx, organizationId) : null;
+      const owner = resolveOwner(ctx, organizationId);
       const integration = await getGitHubIntegrationById(owner, input.integrationId);
       if (!integration) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Pending installation not found' });
       }
+      // A synthesized `owner` role from a staff admission is not a membership,
+      // so only a real owner, admin or the requester cancels as an ordinary
+      // caller.
       const ordinaryCanCancel =
-        !input.organizationId ||
-        role === 'owner' ||
-        role === 'admin' ||
+        organizationId === undefined ||
+        (access?.kind === 'member' && (access.role === 'owner' || access.role === 'admin')) ||
         integration.kilo_requester_user_id === ctx.user.id;
       if (!ordinaryCanCancel) {
-        if (!input.organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
-          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
-        }
-        // Staff cancelling another requester's install needs a verified grant.
-        await requireOrganizationStaffAuthority(ctx, input.organizationId);
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
       }
-      const result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
 
-      if (input.organizationId) {
+      // Only a caller below the ordinary owner, admin and requester rule, or a
+      // staff admission that is not a real membership, writes an admin audit
+      // row. Every ordinary caller runs the unchanged service call.
+      let result: { success: boolean };
+      if (organizationId !== undefined && (!ordinaryCanCancel || access?.kind !== 'member')) {
+        const entry = {
+          action: 'github_app.pending_installation.cancel' as const,
+          target: organizationActionTarget(organizationId),
+          message: 'Cancelled pending GitHub App installation request via staff authority',
+          metadata: { integrationId: input.integrationId },
+        };
+        try {
+          result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
+          await recordAdminAction(ctx, entry);
+        } catch (error) {
+          await recordAdminAction(ctx, {
+            ...entry,
+            outcome: 'failure',
+            errorCode: adminAuditErrorCode(error),
+          });
+          throw error;
+        }
+      } else {
+        result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
+      }
+
+      if (organizationId) {
         await createAuditLog({
-          organization_id: input.organizationId,
+          organization_id: organizationId,
           action: 'organization.settings.change',
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
@@ -702,11 +1065,48 @@ export const githubAppsRouter = createTRPCRouter({
           message: 'No GitHub integration found',
         });
       }
+      // `bindGitHubIntegrationToCanonicalInstallation` writes only an
+      // association that has a connection role and no local disconnect, and
+      // throws when it matches no row. The read above applies neither
+      // condition, so a page that was loaded before a disconnect, or a legacy
+      // row that no writer completed, would otherwise fail there with an
+      // opaque error after a needless GitHub request and lifecycle write.
+      // Answer the recoverable state here; the bind keeps reporting genuine
+      // invariant violations.
+      const disconnected = integration.github_disconnected_at != null;
+      const connectionRole = integration.github_connection_role;
+      if (disconnected || (connectionRole !== 'workflow' && connectionRole !== 'agent_only')) {
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github.refresh_installation_inactive',
+            reason: disconnected ? 'github_disconnected' : 'github_connection_role_missing',
+          })
+        );
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: GITHUB_REFRESH_INSTALLATION_INACTIVE_MESSAGE,
+        });
+      }
 
       const installationId = integration.platform_installation_id;
       const appType = integration.github_app_type || 'standard';
 
-      const installationDetails = await fetchGitHubInstallationDetails(installationId, appType);
+      let installationDetails;
+      try {
+        installationDetails = await fetchGitHubInstallationDetails(installationId, appType);
+      } catch (error) {
+        if (!isGitHubIpAllowListDenial(error)) throw error;
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github.refresh_installation_ip_allow_list_denied',
+            reason: GITHUB_IP_ALLOW_LIST_ERROR,
+          })
+        );
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE,
+        });
+      }
       if (!installationDetails.account.id || !installationDetails.account.login) {
         throw new TRPCError({
           code: 'BAD_GATEWAY',
@@ -760,6 +1160,180 @@ export const githubAppsRouter = createTRPCRouter({
         });
       }
 
+      return { success: true };
+    }),
+
+  /**
+   * The installation's Code Review repository assignments. The installation
+   * holder, its parent (when the holder is a sub-organization), and the
+   * parent's live direct children are the assignable organizations.
+   */
+  listReviewRepositoryAssignments: baseProcedure
+    .input(z.object({ organizationId: z.string().uuid(), integrationId: z.string().uuid() }))
+    .query(async ({ ctx, input }) => {
+      const { integration, holderOrganizationId, family } = await requireReviewAssignmentAuthority(
+        ctx,
+        input
+      );
+      const delegatedOrganization = delegatedAssignmentOrganization(ctx);
+      const visibleOrganizationIds =
+        delegatedOrganization === undefined
+          ? family.organizationIds
+          : family.organizationIds.filter(
+              organizationId => organizationId === delegatedOrganization
+            );
+      const familyOrganizations = await db
+        .select({ id: organizations.id, name: organizations.name })
+        .from(organizations)
+        .where(inArray(organizations.id, [...visibleOrganizationIds]));
+      const byId = new Map(
+        familyOrganizations.map(organization => [organization.id, organization])
+      );
+      const assignments = (
+        await listGitHubReviewRepositoryAssignments(integration.github_installation_id as string)
+      ).filter(
+        assignment =>
+          delegatedOrganization === undefined ||
+          assignment.organization_id === delegatedOrganization
+      );
+      return {
+        installationId: integration.github_installation_id as string,
+        holderOrganizationId,
+        organizations: visibleOrganizationIds.flatMap(organizationId => {
+          const organization = byId.get(organizationId);
+          return organization
+            ? [{ ...organization, isInstallationOwner: organizationId === holderOrganizationId }]
+            : [];
+        }),
+        repositories: (requireNumericPlatformRepositories(integration.repositories) ?? []).map(
+          repository => ({
+            id: repository.id,
+            name: repository.name,
+            fullName: repository.full_name,
+            private: repository.private,
+          })
+        ),
+        assignments: assignments.map(assignment => ({
+          repositoryId: assignment.repository_id,
+          organizationId: assignment.organization_id,
+        })),
+      };
+    }),
+
+  assignReviewRepository: baseProcedure
+    .input(
+      z.object({
+        organizationId: z.string().uuid(),
+        integrationId: z.string().uuid(),
+        repositoryId: z.number().int().positive(),
+        targetOrganizationId: z.string().uuid(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { integration, holderOrganizationId, family } = await requireReviewAssignmentAuthority(
+        ctx,
+        input
+      );
+      if (input.targetOrganizationId !== input.organizationId) {
+        assertSignedOrganizationTarget(ctx, input.targetOrganizationId);
+        await ensureOrganizationAccess(ctx, input.targetOrganizationId, ORGANIZATION_MANAGE_ROLES);
+      }
+      const admission = await assertExistingAssignmentTenant(
+        ctx,
+        integration.github_installation_id as string,
+        input.repositoryId
+      );
+      if (!family.organizationIds.includes(input.targetOrganizationId)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Repositories can only be assigned within the installation organization family',
+        });
+      }
+      const repositories = requireNumericPlatformRepositories(integration.repositories) ?? [];
+      if (
+        repositories.length === 0 ||
+        !repositories.some(repository => repository.id === input.repositoryId)
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Repository is not part of this GitHub installation',
+        });
+      }
+      if (
+        input.targetOrganizationId !== holderOrganizationId &&
+        !(await getHealthyOrganizationLinkForInstallation(
+          input.targetOrganizationId,
+          integration.github_installation_id as string
+        ))
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message:
+            'The target organization must connect this GitHub installation before repositories can be assigned to it',
+        });
+      }
+
+      const assigned = await assignGitHubReviewRepository({
+        githubInstallationId: integration.github_installation_id as string,
+        repositoryId: input.repositoryId,
+        organizationId: input.targetOrganizationId,
+        createdBy: ctx.user.id,
+        ...(admission === undefined ? {} : { expectedOrganizationId: admission.organizationId }),
+      });
+      if (assigned === null) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Repository assignment changed; retry',
+        });
+      }
+      await createAuditLog({
+        organization_id: holderOrganizationId,
+        action: 'organization.settings.change',
+        actor_id: ctx.user.id,
+        actor_email: ctx.user.google_user_email,
+        actor_name: ctx.user.google_user_name,
+        message: `Assigned GitHub repository ${input.repositoryId} to organization ${input.targetOrganizationId} for Code Review`,
+      });
+      return { success: true };
+    }),
+
+  unassignReviewRepository: baseProcedure
+    .input(
+      z.object({
+        organizationId: z.string().uuid(),
+        integrationId: z.string().uuid(),
+        repositoryId: z.number().int().positive(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { integration, holderOrganizationId } = await requireReviewAssignmentAuthority(
+        ctx,
+        input
+      );
+      const admission = await assertExistingAssignmentTenant(
+        ctx,
+        integration.github_installation_id as string,
+        input.repositoryId
+      );
+      if (admission?.exists === false) return { success: true };
+      const removed = await unassignGitHubReviewRepository(
+        integration.github_installation_id as string,
+        input.repositoryId,
+        admission?.organizationId
+      );
+      if (!removed && admission?.exists) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Repository assignment changed; retry' });
+      }
+      if (removed) {
+        await createAuditLog({
+          organization_id: holderOrganizationId,
+          action: 'organization.settings.change',
+          actor_id: ctx.user.id,
+          actor_email: ctx.user.google_user_email,
+          actor_name: ctx.user.google_user_name,
+          message: `Removed the Code Review organization assignment for GitHub repository ${input.repositoryId}`,
+        });
+      }
       return { success: true };
     }),
 

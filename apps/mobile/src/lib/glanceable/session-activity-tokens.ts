@@ -1,4 +1,7 @@
+import { Platform } from 'react-native';
+
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -9,7 +12,11 @@ import { trpcClient } from '@/lib/trpc';
 
 import { getGlanceableDelivery, type GlanceableActivity } from './sink-registry';
 import { enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import {
+  deleteActivityTokens,
+  noteObservedRegistration,
+  readUnregisterAuthToken,
+} from './unregister-session';
 
 /**
  * The push tokens of the followed session cards (`ios_session_activity`,
@@ -49,6 +56,7 @@ function isCurrent(activityId: string, registration: Registration): boolean {
   return (
     registration.epoch === epoch &&
     isCurrentAuthEpoch(registration.authEpoch) &&
+    !isSignOutActive() &&
     registrations.get(activityId) === registration
   );
 }
@@ -86,13 +94,14 @@ async function registerToken(
       }
       sessionActivityTokens.add(token);
       const previous = registration.registeredToken;
-      await trpcClient.user.registerActivityToken.mutate({
+      const answer = await trpcClient.user.registerActivityToken.mutate({
         token,
         kind: 'ios_session_activity',
         platform: 'ios',
         organizationId: registration.organizationId,
         sessionId: registration.sessionId,
       });
+      noteObservedRegistration(token, registration.sessionId, answer.registration);
       registration.registeredToken = token;
       return previous;
     });
@@ -117,6 +126,9 @@ export function registerSessionActivityToken(
   activity: GlanceableActivity,
   scope: SessionActivityScope
 ): void {
+  if (isSignOutActive()) {
+    return;
+  }
   const existing = registrations.get(activityId);
   if (existing !== undefined && isCurrent(activityId, existing)) {
     if (existing.token !== null) {
@@ -227,7 +239,9 @@ export async function collectSessionScopeTokens(): Promise<void> {
   }
   let instances: GlanceableActivity[] = [];
   try {
-    instances = getSessionLiveActivity().getInstances(true);
+    if (Platform.OS === 'ios') {
+      instances = getSessionLiveActivity().getInstances(true);
+    }
   } catch {
     // The recorded tokens still cover every card this process observed.
   }

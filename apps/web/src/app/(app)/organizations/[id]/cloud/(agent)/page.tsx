@@ -1,5 +1,4 @@
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { NewSessionPanel } from '@/components/cloud-agent-next/NewSessionPanel';
 
 export default async function OrganizationCloudPage({
@@ -7,16 +6,12 @@ export default async function OrganizationCloudPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const { id } = await params;
-  const organizationId = decodeURIComponent(id);
-  await getUserFromAuthOrRedirect(
-    `/users/sign_in?callbackPath=${encodeURIComponent(`/organizations/${organizationId}/cloud`)}`
-  );
-
   return (
     <OrganizationByPageLayout
       params={params}
-      render={({ organization }) => <NewSessionPanel organizationId={organization.id} />}
+      render={({ organization, auth }) => (
+        <NewSessionPanel userId={auth.user.id} organizationId={organization.id} />
+      )}
     />
   );
 }

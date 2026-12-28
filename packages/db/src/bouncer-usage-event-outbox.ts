@@ -23,6 +23,18 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { BouncerCreditEventOutboxDatabase } from './bouncer-credit-event-outbox';
 import {
+  DEFAULT_OUTBOX_MAX_ATTEMPTS,
+  DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS,
+  outboxClaimFence,
+  outboxDeliveredSet,
+  outboxFailedSet,
+  outboxRetryOutcome,
+  outboxRetrySet,
+  purgeTerminalOutboxPair,
+  staleSendingClaimSql,
+  type OutboxRetryOutcome,
+} from './outbox-retention';
+import {
   bouncer_usage_event_outbox,
   type BouncerUsageEventOutboxPayload,
   type BouncerUsageEventOutboxRow,
@@ -31,10 +43,11 @@ import {
 // ----- constants -----------------------------------------------------------
 
 /** A row fails terminally after this many delivery attempts. */
-export const BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS = 8;
+export const BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS = DEFAULT_OUTBOX_MAX_ATTEMPTS;
 
 /** A `sending` claim older than this is stale and gets reclaimed. */
-export const BOUNCER_USAGE_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS = 5 * 60 * 1000;
+export const BOUNCER_USAGE_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS =
+  DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS;
 
 /**
  * Retry backoff. A spend bucket is debited by these events, so retries stay closer together than
@@ -57,9 +70,7 @@ export type BouncerUsageEventOutboxDatabase = BouncerCreditEventOutboxDatabase;
 
 // ----- result types -----------------------------------------------------------
 
-export type BouncerUsageEventOutboxRetryResult =
-  | { outcome: 'retried'; row: BouncerUsageEventOutboxRow }
-  | { outcome: 'failed'; row: BouncerUsageEventOutboxRow };
+export type BouncerUsageEventOutboxRetryResult = OutboxRetryOutcome<BouncerUsageEventOutboxRow>;
 
 export type PurgeBouncerUsageEventOutboxResult = {
   deliveredPurged: number;
@@ -85,8 +96,10 @@ export async function enqueueBouncerUsageEvent(
 // ----- claim ------------------------------------------------------------------
 
 /**
- * Claims due `pending` rows in a bounded batch, oldest first, `FOR UPDATE SKIP LOCKED` so
- * concurrent drainers never double-claim. A row is due when `next_attempt_at` is null or past.
+ * Claims due `pending` rows in a bounded batch, `FOR UPDATE SKIP LOCKED` so concurrent drainers
+ * never double-claim. A row is due when `next_attempt_at` is null or past. First-attempt rows
+ * (`next_attempt_at` null) come first, then due retries ordered by `next_attempt_at`, with
+ * `created_at` and `id` as tie-breakers.
  */
 export async function claimDueBouncerUsageEvents(
   database: BouncerUsageEventOutboxDatabase,
@@ -100,7 +113,7 @@ export async function claimDueBouncerUsageEvents(
       FROM ${bouncer_usage_event_outbox}
       WHERE ${bouncer_usage_event_outbox.status} = 'pending'
         AND coalesce(${bouncer_usage_event_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${bouncer_usage_event_outbox.created_at} ASC, ${bouncer_usage_event_outbox.id} ASC
+      ORDER BY coalesce(${bouncer_usage_event_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${bouncer_usage_event_outbox.created_at} ASC, ${bouncer_usage_event_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)
@@ -153,14 +166,6 @@ export async function bouncerUsageEventInFlight(
 
 // ----- terminal marks -----------------------------------------------------------
 
-function claimFence(input: { id: string; claimedAt: string }) {
-  return and(
-    eq(bouncer_usage_event_outbox.id, input.id),
-    eq(bouncer_usage_event_outbox.status, 'sending'),
-    eq(bouncer_usage_event_outbox.claimed_at, input.claimedAt)
-  );
-}
-
 /** Marks a claimed row delivered, fenced on the claim; a stale mark returns null. */
 export async function markBouncerUsageEventDelivered(
   database: BouncerUsageEventOutboxDatabase,
@@ -168,8 +173,8 @@ export async function markBouncerUsageEventDelivered(
 ): Promise<BouncerUsageEventOutboxRow | null> {
   const [updated] = await database
     .update(bouncer_usage_event_outbox)
-    .set({ status: 'delivered', delivered_at: sql`now()`, next_attempt_at: null, claimed_at: null })
-    .where(claimFence(input))
+    .set(outboxDeliveredSet())
+    .where(outboxClaimFence(bouncer_usage_event_outbox, input))
     .returning();
   return updated ?? null;
 }
@@ -184,22 +189,21 @@ export async function markBouncerUsageEventRetry(
 ): Promise<BouncerUsageEventOutboxRetryResult | null> {
   const [row] = await database
     .update(bouncer_usage_event_outbox)
-    .set({
-      attempts: sql`${bouncer_usage_event_outbox.attempts} + 1`,
-      status: sql`case when ${bouncer_usage_event_outbox.attempts} + 1 >= ${BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS} then 'failed' else 'pending' end`,
-      next_attempt_at: sql`case
-        when ${bouncer_usage_event_outbox.attempts} + 1 >= ${BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS} then null
-        else now() + (least(${BOUNCER_USAGE_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS} * pow(2.0, ${bouncer_usage_event_outbox.attempts}::float8), ${BOUNCER_USAGE_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS}) * interval '1 millisecond')
-      end`,
-      claimed_at: null,
-      last_error: input.error ?? null,
-    })
-    .where(claimFence(input))
+    .set(
+      outboxRetrySet(
+        bouncer_usage_event_outbox,
+        {
+          maxAttempts: BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS,
+          initialBackoffMs: BOUNCER_USAGE_EVENT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
+          maxBackoffMs: BOUNCER_USAGE_EVENT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+        },
+        input.error ?? null
+      )
+    )
+    .where(outboxClaimFence(bouncer_usage_event_outbox, input))
     .returning();
   if (!row) return null;
-  return row.attempts >= BOUNCER_USAGE_EVENT_OUTBOX_MAX_ATTEMPTS
-    ? { outcome: 'failed', row }
-    : { outcome: 'retried', row };
+  return outboxRetryOutcome(row);
 }
 
 /** Force-marks a claimed row failed for a non-retryable outcome, fenced on the claim. */
@@ -209,14 +213,8 @@ export async function markBouncerUsageEventFailed(
 ): Promise<BouncerUsageEventOutboxRow | null> {
   const [updated] = await database
     .update(bouncer_usage_event_outbox)
-    .set({
-      status: 'failed',
-      attempts: sql`${bouncer_usage_event_outbox.attempts} + 1`,
-      next_attempt_at: null,
-      claimed_at: null,
-      last_error: input.error ?? null,
-    })
-    .where(claimFence(input))
+    .set(outboxFailedSet(bouncer_usage_event_outbox, input.error ?? null))
+    .where(outboxClaimFence(bouncer_usage_event_outbox, input))
     .returning();
   return updated ?? null;
 }
@@ -228,7 +226,7 @@ export async function deleteBouncerUsageEvent(
 ): Promise<boolean> {
   const deleted = await database
     .delete(bouncer_usage_event_outbox)
-    .where(claimFence(input))
+    .where(outboxClaimFence(bouncer_usage_event_outbox, input))
     .returning({ id: bouncer_usage_event_outbox.id });
   return deleted.length > 0;
 }
@@ -240,9 +238,6 @@ export async function reclaimStaleBouncerUsageEvents(
   database: BouncerUsageEventOutboxDatabase,
   limit: number
 ): Promise<BouncerUsageEventOutboxRow[]> {
-  const staleBefore = new Date(
-    Date.now() - BOUNCER_USAGE_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS
-  ).toISOString();
   return database
     .update(bouncer_usage_event_outbox)
     .set({ status: 'pending', claimed_at: null })
@@ -250,7 +245,7 @@ export async function reclaimStaleBouncerUsageEvents(
       SELECT ${bouncer_usage_event_outbox.id}
       FROM ${bouncer_usage_event_outbox}
       WHERE ${bouncer_usage_event_outbox.status} = 'sending'
-        AND ${bouncer_usage_event_outbox.claimed_at} <= ${staleBefore}::timestamptz
+        AND ${staleSendingClaimSql(bouncer_usage_event_outbox.claimed_at, BOUNCER_USAGE_EVENT_OUTBOX_STALE_SENDING_WINDOW_MS)}
       ORDER BY ${bouncer_usage_event_outbox.claimed_at} ASC, ${bouncer_usage_event_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
@@ -265,29 +260,10 @@ export async function purgeExpiredBouncerUsageEvents(
   database: BouncerUsageEventOutboxDatabase,
   limit: number
 ): Promise<PurgeBouncerUsageEventOutboxResult> {
-  const delivered = await database
-    .delete(bouncer_usage_event_outbox)
-    .where(sql`${bouncer_usage_event_outbox.id} IN (
-      SELECT ${bouncer_usage_event_outbox.id}
-      FROM ${bouncer_usage_event_outbox}
-      WHERE ${bouncer_usage_event_outbox.status} = 'delivered'
-        AND ${bouncer_usage_event_outbox.delivered_at} < now() - make_interval(days => ${BOUNCER_USAGE_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS})
-      ORDER BY ${bouncer_usage_event_outbox.delivered_at} ASC
-      LIMIT ${limit}
-    )`)
-    .returning({ id: bouncer_usage_event_outbox.id });
-
-  const failed = await database
-    .delete(bouncer_usage_event_outbox)
-    .where(sql`${bouncer_usage_event_outbox.id} IN (
-      SELECT ${bouncer_usage_event_outbox.id}
-      FROM ${bouncer_usage_event_outbox}
-      WHERE ${bouncer_usage_event_outbox.status} = 'failed'
-        AND ${bouncer_usage_event_outbox.created_at} < now() - make_interval(days => ${BOUNCER_USAGE_EVENT_OUTBOX_FAILED_RETENTION_DAYS})
-      ORDER BY ${bouncer_usage_event_outbox.created_at} ASC
-      LIMIT ${limit}
-    )`)
-    .returning({ id: bouncer_usage_event_outbox.id });
-
-  return { deliveredPurged: delivered.length, failedPurged: failed.length };
+  return purgeTerminalOutboxPair(database, {
+    table: bouncer_usage_event_outbox,
+    deliveredRetentionDays: BOUNCER_USAGE_EVENT_OUTBOX_DELIVERED_RETENTION_DAYS,
+    failedRetentionDays: BOUNCER_USAGE_EVENT_OUTBOX_FAILED_RETENTION_DAYS,
+    limit,
+  });
 }

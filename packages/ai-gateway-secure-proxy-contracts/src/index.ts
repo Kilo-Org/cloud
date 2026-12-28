@@ -3,6 +3,45 @@ import * as z from 'zod';
 /** Request body key the AI gateway adds and apps/ai-gateway-secure-proxy reads and removes. */
 export const SECURE_PROXY_BODY_KEY = 'kilo_secure_proxy';
 
+/** Retry hints forwarded from upstream responses to the caller. */
+export const RETRY_HEADERS = ['retry-after', 'retry-after-ms'] as const;
+
+/** Upstream response headers passed through to the caller; all others are dropped. */
+export const FORWARDED_UPSTREAM_HEADERS = [
+  'date',
+  'content-type',
+  'request-id',
+  ...RETRY_HEADERS,
+] as const;
+
+/**
+ * Headers that prevent intermediaries from compressing or caching streamed upstream responses.
+ * `Content-Encoding: identity` is needed because Vercel modifies encoding/compression, and
+ * `no-transform` keeps a proxy in front of the gateway from buffering a stream.
+ */
+export const UPSTREAM_STREAMING_PROTECTION_HEADERS = {
+  'Content-Encoding': 'identity',
+  'Cache-Control': 'no-cache, no-transform',
+} as const;
+
+/**
+ * Builds the response headers forwarded from an upstream response: allowlisted headers only,
+ * plus the streaming-protection headers. Never mutates the source response headers.
+ */
+export function buildUpstreamOutputHeaders(response: Response): Headers {
+  const outputHeaders = new Headers();
+
+  for (const headerKey of FORWARDED_UPSTREAM_HEADERS) {
+    const value = response.headers.get(headerKey);
+    if (value) outputHeaders.set(headerKey, value);
+  }
+  for (const [headerKey, value] of Object.entries(UPSTREAM_STREAMING_PROTECTION_HEADERS)) {
+    outputHeaders.set(headerKey, value);
+  }
+
+  return outputHeaders;
+}
+
 export const SecureProxyUpstreamUrlSchema = z.url({ protocol: /^https$/ });
 
 /** `url` is the full upstream URL and `headers` are all upstream request headers. */
@@ -16,3 +55,20 @@ export type SecureProxyForward = z.infer<typeof SecureProxyForwardSchema>;
 export const SecureProxyRequestBodySchema = z.looseObject({
   [SECURE_PROXY_BODY_KEY]: SecureProxyForwardSchema,
 });
+
+export {
+  parseQueueTraceContext,
+  parseTraceContext,
+  parseTraceparent,
+  toQueueTraceCarrier,
+  traceHeaders,
+  traceLogFields,
+  validateTracestate,
+  type QueueTraceCarrier,
+  type TraceContext,
+  type TraceContextHeaders,
+} from './trace';
+
+export { isIpAddress, isPublicIp } from './ip-address';
+export { normalizeUpstreamHostname } from './upstream-hostname';
+export { matchesCanonicalSecureProxyOrigin, parseCanonicalSecureProxyOrigin } from './origin';

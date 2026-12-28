@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -6,13 +6,25 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
 } from '@kilocode/db/schema';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { parseRepoReference } from '@/lib/integrations/platforms/github/pr-link-identity';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import type { PullRequestPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
-import type { WebhookInstallationOwner } from './upsert-cli-session-pull-requests';
+import {
+  buildStackCacheConflictSet,
+  normalizeStackMetadata,
+  normalizeStackObservedAt,
+} from '@/lib/integrations/platforms/github/pr-stack-cache';
+import {
+  tenantCachePredicate,
+  tenantSessionPredicate,
+  tenantWorktreePredicate,
+  type WebhookInstallationOwner,
+} from './tenant-predicates';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2026-03-10';
@@ -43,10 +55,11 @@ export type StackLinkingParams = {
 type StackPullRequest = {
   number: number;
   baseRef: string | null;
+  updatedAt: string | null;
 };
 
 type StackApiResult =
-  | { kind: 'ok'; data: unknown }
+  | { kind: 'ok'; data: unknown; observedAt: string | null }
   | { kind: 'missing' }
   | { kind: 'soft'; status: number }
   | { kind: 'error'; error: unknown };
@@ -86,25 +99,51 @@ type PairArgs = {
   repoOwner: string;
   repoName: string;
   owner: WebhookInstallationOwner;
-  token: string;
+  getToken: () => Promise<string>;
+  triggerObservedAt: string | null;
   fetchImpl: typeof fetch;
   sleep: (milliseconds: number) => Promise<void>;
+  sessionsByWorktree: Map<string, VerifiedSession[]>;
+  cacheByPrNumber: Map<number, CacheRow>;
 };
+
+const MAX_POSTGRES_INTEGER = 2_147_483_647;
+
+function positiveStackInteger(value: unknown): number | null {
+  return typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= MAX_POSTGRES_INTEGER
+    ? value
+    : null;
+}
+
+/** Latest valid timestamp among the candidates, normalized to ISO UTC. */
+function latestObservedAt(...values: Array<string | null | undefined>): string | null {
+  let latest: string | null = null;
+  let latestMilliseconds = -Infinity;
+  for (const value of values) {
+    if (typeof value !== 'string') continue;
+    const milliseconds = Date.parse(value);
+    if (!Number.isFinite(milliseconds) || milliseconds <= latestMilliseconds) continue;
+    latestMilliseconds = milliseconds;
+    latest = new Date(milliseconds).toISOString();
+  }
+  return latest;
+}
+
+/**
+ * Fallback observation time when neither the stack operation response nor the
+ * triggering webhook carries a usable timestamp. Truncated to GitHub's
+ * second-precision resolution; production responses always carry a `Date`
+ * header, which is preferred over the local clock.
+ */
+function localSecondObservedAt(): string {
+  return new Date(Math.floor(Date.now() / 1_000) * 1_000).toISOString();
+}
 
 function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
-}
-
-function tenantSessionPredicate(owner: WebhookInstallationOwner) {
-  return owner.kind === 'organization'
-    ? eq(cli_sessions_v2.organization_id, owner.organizationId)
-    : and(isNull(cli_sessions_v2.organization_id), eq(cli_sessions_v2.kilo_user_id, owner.userId));
-}
-
-function tenantCachePredicate(owner: WebhookInstallationOwner) {
-  return owner.kind === 'organization'
-    ? eq(github_branch_pull_requests.owned_by_organization_id, owner.organizationId)
-    : eq(github_branch_pull_requests.owned_by_user_id, owner.userId);
 }
 
 function openOrDraft(state: string | null): boolean {
@@ -125,12 +164,13 @@ function branchesMatch(left: string | null, right: string | null): boolean {
 
 function parseStackData(data: unknown): {
   stackNumber: number | null;
+  observedAt: string | null;
   pullRequests: StackPullRequest[];
 } | null {
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
   const record = data as Record<string, unknown>;
-  const stackNumber =
-    typeof record.number === 'number' && Number.isInteger(record.number) ? record.number : null;
+  const stackNumber = positiveStackInteger(record.number);
+  const observedAt = normalizeStackObservedAt(record.updated_at);
   // The Stacks API response names the array `pull_requests`. There is no `size`
   // field to trust: the array length is the stack size.
   const raw = record.pull_requests;
@@ -139,13 +179,18 @@ function parseStackData(data: unknown): {
   for (const entry of raw) {
     if (typeof entry !== 'object' || entry === null) return null;
     const pr = entry as Record<string, unknown>;
-    if (typeof pr.number !== 'number' || !Number.isInteger(pr.number)) return null;
+    const number = positiveStackInteger(pr.number);
+    if (number === null) return null;
     const base =
       typeof pr.base === 'object' && pr.base !== null ? (pr.base as Record<string, unknown>) : null;
     const baseRef = base && typeof base.ref === 'string' ? base.ref : null;
-    pullRequests.push({ number: pr.number, baseRef });
+    pullRequests.push({
+      number,
+      baseRef,
+      updatedAt: normalizeStackObservedAt(pr.updated_at),
+    });
   }
-  return { stackNumber, pullRequests };
+  return { stackNumber, observedAt, pullRequests };
 }
 
 async function callStackApi(args: {
@@ -175,8 +220,9 @@ async function callStackApi(args: {
     }
 
     if (response.ok) {
+      const observedAt = normalizeStackObservedAt(response.headers.get('date'));
       try {
-        return { kind: 'ok', data: await response.json() };
+        return { kind: 'ok', data: await response.json(), observedAt };
       } catch (error) {
         return { kind: 'error', error };
       }
@@ -193,12 +239,15 @@ async function callStackApi(args: {
   }
 }
 
-async function readCache(
+async function readCacheByPrNumbers(
   gitUrl: string,
-  prNumber: number,
+  prNumbers: readonly number[],
   owner: WebhookInstallationOwner
-): Promise<CacheRow | null> {
-  const [row] = await db
+): Promise<Map<number, CacheRow>> {
+  const uniquePrNumbers = [...new Set(prNumbers)];
+  const byPrNumber = new Map<number, CacheRow>();
+  if (uniquePrNumbers.length === 0) return byPrNumber;
+  const rows = await db
     .select({
       prNumber: github_branch_pull_requests.pr_number,
       prState: github_branch_pull_requests.pr_state,
@@ -212,20 +261,25 @@ async function readCache(
     .where(
       and(
         eq(github_branch_pull_requests.git_url, gitUrl),
-        eq(github_branch_pull_requests.pr_number, prNumber),
+        inArray(github_branch_pull_requests.pr_number, uniquePrNumbers),
         tenantCachePredicate(owner)
       )
-    )
-    .limit(1);
-  return row ?? null;
+    );
+  for (const row of rows) {
+    if (row.prNumber !== null) byPrNumber.set(row.prNumber, row);
+  }
+  return byPrNumber;
 }
 
-async function readVerifiedSessions(args: {
-  worktreeId: string;
+async function readVerifiedSessionsByWorktrees(args: {
+  worktreeIds: readonly string[];
   gitUrl: string;
   owner: WebhookInstallationOwner;
-}): Promise<VerifiedSession[]> {
-  const rows = await db
+}): Promise<Map<string, VerifiedSession[]>> {
+  const uniqueWorktreeIds = [...new Set(args.worktreeIds)];
+  const byWorktree = new Map<string, VerifiedSession[]>();
+  if (uniqueWorktreeIds.length === 0) return byWorktree;
+  const ranked = db
     .select({
       sessionId: cli_sessions_v2.session_id,
       worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
@@ -234,11 +288,15 @@ async function readVerifiedSessions(args: {
       gitBranch: cli_sessions_v2.git_branch,
       kiloUserId: cli_sessions_v2.kilo_user_id,
       organizationId: cli_sessions_v2.organization_id,
+      updatedAt: cli_sessions_v2.updated_at,
+      rank: sql<number>`row_number() over (partition by ${cli_sessions_v2.cloud_agent_worktree_id} order by ${cli_sessions_v2.updated_at} desc)`.as(
+        'rank'
+      ),
     })
     .from(cli_sessions_v2)
     .where(
       and(
-        eq(cli_sessions_v2.cloud_agent_worktree_id, args.worktreeId),
+        inArray(cli_sessions_v2.cloud_agent_worktree_id, uniqueWorktreeIds),
         eq(cli_sessions_v2.git_url, args.gitUrl),
         isNotNull(cli_sessions_v2.pr_url),
         isNotNull(cli_sessions_v2.pr_number),
@@ -246,23 +304,36 @@ async function readVerifiedSessions(args: {
         tenantSessionPredicate(args.owner)
       )
     )
-    .orderBy(desc(cli_sessions_v2.updated_at))
-    .limit(8);
-  return rows.flatMap(row =>
-    row.worktreeId !== null && row.prNumber !== null
-      ? [
-          {
-            sessionId: row.sessionId,
-            worktreeId: row.worktreeId,
-            prNumber: row.prNumber,
-            prHeadRef: row.prHeadRef,
-            gitBranch: row.gitBranch,
-            kiloUserId: row.kiloUserId,
-            organizationId: row.organizationId,
-          },
-        ]
-      : []
-  );
+    .as('ranked_sessions');
+  const rows = await db
+    .select({
+      sessionId: ranked.sessionId,
+      worktreeId: ranked.worktreeId,
+      prNumber: ranked.prNumber,
+      prHeadRef: ranked.prHeadRef,
+      gitBranch: ranked.gitBranch,
+      kiloUserId: ranked.kiloUserId,
+      organizationId: ranked.organizationId,
+    })
+    .from(ranked)
+    .where(lte(ranked.rank, 8))
+    .orderBy(ranked.worktreeId, desc(ranked.updatedAt));
+  for (const row of rows) {
+    if (row.worktreeId === null || row.prNumber === null) continue;
+    const session: VerifiedSession = {
+      sessionId: row.sessionId,
+      worktreeId: row.worktreeId,
+      prNumber: row.prNumber,
+      prHeadRef: row.prHeadRef,
+      gitBranch: row.gitBranch,
+      kiloUserId: row.kiloUserId,
+      organizationId: row.organizationId,
+    };
+    const sessions = byWorktree.get(row.worktreeId);
+    if (sessions) sessions.push(session);
+    else byWorktree.set(row.worktreeId, [session]);
+  }
+  return byWorktree;
 }
 
 async function readWorktree(
@@ -281,12 +352,7 @@ async function readWorktree(
     .where(
       and(
         eq(cloud_agent_worktrees.worktree_id, worktreeId),
-        owner.kind === 'organization'
-          ? eq(cloud_agent_worktrees.organization_id, owner.organizationId)
-          : and(
-              isNull(cloud_agent_worktrees.organization_id),
-              eq(cloud_agent_worktrees.kilo_user_id, owner.userId)
-            ),
+        tenantWorktreePredicate(owner),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )
@@ -311,12 +377,7 @@ async function eligibleChildren(
     .where(
       and(
         eq(cloud_agent_worktrees.parent_worktree_id, parentWorktree.worktreeId),
-        owner.kind === 'organization'
-          ? eq(cloud_agent_worktrees.organization_id, owner.organizationId)
-          : and(
-              isNull(cloud_agent_worktrees.organization_id),
-              eq(cloud_agent_worktrees.kilo_user_id, parentWorktree.kiloUserId)
-            ),
+        tenantWorktreePredicate(owner),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )
@@ -330,27 +391,60 @@ async function persistStackMembership(args: {
   stackNumber: number | null;
   fallbackStackNumber: number | null;
   pullRequests: StackPullRequest[];
+  operationObservedAt: string | null;
+  fallbackObservedAt: string | null;
 }): Promise<void> {
   const stackNumber = args.stackNumber ?? args.fallbackStackNumber;
   if (stackNumber === null) return;
   // The array is bottom-to-top and its length is the stack size. Do not read a
   // `size` field from the response.
   const size = args.pullRequests.length;
+  // The successful stack operation is authoritative for every member as of the
+  // GitHub response. Prefer GitHub-issued evidence (response Date header, stack
+  // snapshot timestamps, triggering webhook updated_at) over the local clock;
+  // the local clock is only the last resort so skew cannot make newer updates
+  // look stale.
+  const observedAt =
+    latestObservedAt(args.operationObservedAt, args.fallbackObservedAt) ?? localSecondObservedAt();
   for (const [index, pullRequest] of args.pullRequests.entries()) {
+    const stack = normalizeStackMetadata(
+      { number: stackNumber, position: index + 1, size },
+      pullRequest.number
+    );
+    if (stack.number === null) continue;
+    const incomingBaseRef =
+      pullRequest.baseRef === null
+        ? sql`${github_branch_pull_requests.pr_base_ref}`
+        : sql`${pullRequest.baseRef}`;
+    const stackSet = buildStackCacheConflictSet({
+      stack,
+      observedAt,
+      incoming: {
+        number: sql`${stack.number}`,
+        position: sql`${stack.position}`,
+        size: sql`${stack.size}`,
+        baseRef: incomingBaseRef,
+        observations: sql`${github_branch_pull_requests.pr_observations}`,
+      },
+    });
     await db
       .update(github_branch_pull_requests)
       .set({
-        stack_number: stackNumber,
-        stack_position: index + 1,
-        stack_size: size,
-        ...(pullRequest.baseRef === null ? {} : { pr_base_ref: pullRequest.baseRef }),
+        stack_number: stackSet.stack_number,
+        stack_position: stackSet.stack_position,
+        stack_size: stackSet.stack_size,
+        pr_base_ref: stackSet.pr_base_ref,
+        pr_observations: stackSet.pr_observations,
         updated_at: sql`now()`,
       })
       .where(
         and(
           eq(github_branch_pull_requests.git_url, args.gitUrl),
           eq(github_branch_pull_requests.pr_number, pullRequest.number),
-          tenantCachePredicate(args.owner)
+          tenantCachePredicate(args.owner),
+          // Skip the whole write when the watermark guard rejects a stale stack
+          // observation so base ref and updated_at (used by refresh CAS) stay put.
+          stackSet.applies
         )
       );
   }
@@ -359,15 +453,11 @@ async function persistStackMembership(args: {
 type PairOutcome = 'linked' | 'skipped' | 'soft';
 
 async function attemptPair(args: PairArgs): Promise<PairOutcome> {
-  const childSessions = await readVerifiedSessions({
-    worktreeId: args.childWorktree.worktreeId,
-    gitUrl: args.gitUrl,
-    owner: args.owner,
-  });
+  const childSessions = args.sessionsByWorktree.get(args.childWorktree.worktreeId) ?? [];
   if (childSessions.length === 0) return 'skipped';
 
   const childSession = childSessions[0];
-  const childCache = await readCache(args.gitUrl, childSession.prNumber, args.owner);
+  const childCache = args.cacheByPrNumber.get(childSession.prNumber) ?? null;
   if (childCache === null) return 'skipped';
   // Already linked: skip regardless of what the parent cache says. A linked
   // child must never be linked twice.
@@ -377,14 +467,10 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
   const childBaseRef = normalizedBranch(childCache.prBaseRef ?? args.childWorktree.baseBranch);
   if (childBaseRef === null) return 'skipped';
 
-  const parentSessions = await readVerifiedSessions({
-    worktreeId: args.parentWorktree.worktreeId,
-    gitUrl: args.gitUrl,
-    owner: args.owner,
-  });
+  const parentSessions = args.sessionsByWorktree.get(args.parentWorktree.worktreeId) ?? [];
   let parent: { session: VerifiedSession; cache: CacheRow } | null = null;
   for (const session of parentSessions) {
-    const cache = await readCache(args.gitUrl, session.prNumber, args.owner);
+    const cache = args.cacheByPrNumber.get(session.prNumber) ?? null;
     if (cache === null || !openOrDraft(cache.prState)) continue;
     // The PR refresh writes the cache branch from the session, so the PR head ref is more exact.
     const parentHeadRef =
@@ -415,10 +501,17 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     ) {
       return 'skipped';
     }
+  }
+
+  // Only mint after every local eligibility check passes. The caller memoizes
+  // the promise so multiple eligible pairs in one delivery share a token.
+  const token = await args.getToken();
+
+  if (parentStackNumber !== null) {
     const current = await callStackApi({
       fetchImpl: args.fetchImpl,
       sleep: args.sleep,
-      token: args.token,
+      token,
       method: 'GET',
       path: `/repos/${encodeURIComponent(args.repoOwner)}/${encodeURIComponent(
         args.repoName
@@ -454,7 +547,7 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
   const result = await callStackApi({
     fetchImpl: args.fetchImpl,
     sleep: args.sleep,
-    token: args.token,
+    token,
     method: 'POST',
     path,
     body: { pull_requests: pullRequests },
@@ -487,12 +580,23 @@ async function attemptPair(args: PairArgs): Promise<PairOutcome> {
     return 'soft';
   }
 
+  // GitHub evidence of what the stack looks like right after the operation:
+  // the response Date header, any stack-level timestamp, or the member
+  // snapshots returned by the operation. Never derive member watermarks from
+  // only the triggering PR's earlier updated_at.
+  const operationObservedAt = latestObservedAt(
+    result.observedAt,
+    parsed.observedAt,
+    ...parsed.pullRequests.map(pullRequest => pullRequest.updatedAt)
+  );
   await persistStackMembership({
     gitUrl: args.gitUrl,
     owner: args.owner,
     stackNumber: parsed.stackNumber,
     fallbackStackNumber: parentStackNumber,
     pullRequests: parsed.pullRequests,
+    operationObservedAt,
+    fallbackObservedAt: args.triggerObservedAt,
   });
   logExceptInTest('stack link: linked', {
     repo: args.gitUrl,
@@ -551,7 +655,13 @@ export async function linkStackedPullRequestsFromWebhook(
     const currentWorktree = await readWorktree(sessionRow.worktreeId, owner);
     if (currentWorktree === null) return;
 
-    const tokenData = await generateGitHubInstallationToken(installationId, appType);
+    let installationTokenPromise: Promise<string> | null = null;
+    const getToken = (): Promise<string> => {
+      installationTokenPromise ??= generateGitHubInstallationToken(installationId, appType).then(
+        tokenData => tokenData.token
+      );
+      return installationTokenPromise;
+    };
     const fetchImpl = params.fetchImpl ?? fetch;
     const sleep = params.sleep ?? defaultSleep;
     const pairBase = {
@@ -559,18 +669,37 @@ export async function linkStackedPullRequestsFromWebhook(
       repoOwner: repo.owner,
       repoName: repo.repo,
       owner,
-      token: tokenData.token,
+      getToken,
+      triggerObservedAt: normalizeStackObservedAt(payload.pull_request.updated_at),
       fetchImpl,
       sleep,
     };
 
+    let currentSessions: VerifiedSession[] | null = null;
+
     if (currentWorktree.parentWorktreeId !== null) {
       const parentWorktree = await readWorktree(currentWorktree.parentWorktreeId, owner);
       if (parentWorktree !== null) {
+        const worktreeIds = [parentWorktree.worktreeId, currentWorktree.worktreeId];
+        const sessionsByWorktree = await readVerifiedSessionsByWorktrees({
+          worktreeIds,
+          gitUrl: repo.url,
+          owner,
+        });
+        currentSessions = sessionsByWorktree.get(currentWorktree.worktreeId) ?? [];
+        const prNumbers: number[] = [];
+        for (const worktreeId of worktreeIds) {
+          for (const session of sessionsByWorktree.get(worktreeId) ?? []) {
+            prNumbers.push(session.prNumber);
+          }
+        }
+        const cacheByPrNumber = await readCacheByPrNumbers(repo.url, prNumbers, owner);
         await attemptPair({
           ...pairBase,
           parentWorktree,
           childWorktree: currentWorktree,
+          sessionsByWorktree,
+          cacheByPrNumber,
         });
       }
     }
@@ -580,15 +709,54 @@ export async function linkStackedPullRequestsFromWebhook(
     // above this worktree. Bounded by MAX_ELIGIBLE_CHILDREN, and stop after a
     // successful link because the parent is no longer the stack top.
     const children = await eligibleChildren(currentWorktree, owner);
+    if (children.length === 0) return;
+    const childWorktreeIds = children.map(child => child.worktreeId);
+    const worktreeIds =
+      currentSessions === null
+        ? [currentWorktree.worktreeId, ...childWorktreeIds]
+        : childWorktreeIds;
+    const sessionsByWorktree = await readVerifiedSessionsByWorktrees({
+      worktreeIds,
+      gitUrl: repo.url,
+      owner,
+    });
+    if (currentSessions === null) {
+      currentSessions = sessionsByWorktree.get(currentWorktree.worktreeId) ?? [];
+    }
+    sessionsByWorktree.set(currentWorktree.worktreeId, currentSessions);
+    // Read the cache fresh after the parent-link pass: persisting that membership
+    // changes this worktree's stack number/position/size for its own children.
+    const prNumbers: number[] = [];
+    for (const worktreeId of [currentWorktree.worktreeId, ...childWorktreeIds]) {
+      for (const session of sessionsByWorktree.get(worktreeId) ?? []) {
+        prNumbers.push(session.prNumber);
+      }
+    }
+    const cacheByPrNumber = await readCacheByPrNumbers(repo.url, prNumbers, owner);
     for (const childWorktree of children) {
       const outcome = await attemptPair({
         ...pairBase,
         parentWorktree: currentWorktree,
         childWorktree,
+        sessionsByWorktree,
+        cacheByPrNumber,
       });
       if (outcome === 'linked') break;
     }
   } catch (error) {
+    // An installation token is minted when a stack link proceeds. A GitHub
+    // organization IP allow list refuses that token creation with a 403, so
+    // the link cannot run for that organization. It is a known external
+    // condition, not a defect: log it and keep it out of Sentry.
+    if (isGitHubIpAllowListDenial(error)) {
+      logExceptInTest(
+        JSON.stringify({
+          event: 'github.stack_linking_ip_allow_list_denied',
+          reason: GITHUB_IP_ALLOW_LIST_ERROR,
+        })
+      );
+      return;
+    }
     logExceptInTest('stack link: failed', {
       repo: repo.url,
       pr_number: payload.pull_request.number,

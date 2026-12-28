@@ -8,6 +8,7 @@ export const ImportContinuityProviderSchema = z.enum([
   'openai',
   'anaconda',
   'gitlab',
+  'linkedin',
 ]);
 export type ImportContinuityProvider = z.infer<typeof ImportContinuityProviderSchema>;
 
@@ -44,7 +45,9 @@ export type AccountImportContinuity = z.infer<typeof AccountImportContinuitySche
 export type AccountImportContinuityRead =
   | { status: 'read'; registrations: AccountImportContinuity }
   | { status: 'unavailable'; retryAfterMs: number }
-  | { status: 'invalid' };
+  | { status: 'invalid' }
+  // The caller's deadline ended the readback; the receiver was never answered.
+  | { status: 'budget_exhausted' };
 
 export function sameImportRegistration(a: ImportRegistration, b: ImportRegistration): boolean {
   return a.issuer === b.issuer && a.clientId === b.clientId && a.teamId === b.teamId;

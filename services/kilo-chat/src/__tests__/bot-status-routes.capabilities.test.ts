@@ -1,3 +1,4 @@
+import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
 import { Hono } from 'hono';
@@ -36,8 +37,9 @@ const SECRET = 'test-gateway-secret';
 
 function makeEnv(pushEvent?: ReturnType<typeof vi.fn>): Env {
   const baseEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
-    GATEWAY_TOKEN_SECRET: { get: () => Promise.resolve(SECRET) },
+    STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }),
   } as unknown as Env;
   if (!pushEvent) return baseEnv;
   return {

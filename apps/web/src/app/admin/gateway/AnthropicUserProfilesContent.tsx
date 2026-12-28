@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -11,6 +11,8 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { AlertTriangle } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Table,
@@ -47,25 +49,25 @@ const ID_FIELDS: readonly {
   {
     key: 'optedInUserIds',
     label: 'Opted-in users',
-    description: 'Users that get profiles before the start date.',
+    description: 'These users get profiles as soon as the feature is enabled.',
     placeholder: 'user-id',
   },
   {
     key: 'optedInOrganizationIds',
     label: 'Opted-in organizations',
-    description: 'Organizations that get profiles before the start date.',
+    description: 'These organizations get profiles as soon as the feature is enabled.',
     placeholder: '00000000-0000-0000-0000-000000000000',
   },
   {
     key: 'optedOutUserIds',
     label: 'Opted-out users',
-    description: 'Users that never get a profile or the header. Opt-out wins over opt-in.',
+    description: 'These users never get profiles, even if they also opted in.',
     placeholder: 'user-id',
   },
   {
     key: 'optedOutOrganizationIds',
     label: 'Opted-out organizations',
-    description: 'Organizations that never get a profile or the header. Opt-out wins over opt-in.',
+    description: 'These organizations never get profiles, even if they also opted in.',
     placeholder: '00000000-0000-0000-0000-000000000000',
   },
 ];
@@ -124,6 +126,52 @@ function formatAttempts(attemptCount: number, lastAttemptAt: string | null): str
   return `${attempts}, last ${formatDate(lastAttemptAt)}`;
 }
 
+function ConfigurationWarning() {
+  const trpc = useTRPC();
+  const { data, error } = useQuery(
+    trpc.admin.gatewayConfig.getAnthropicUserProfilesStatus.queryOptions()
+  );
+  if (error) {
+    return (
+      <Alert variant="warning">
+        <AlertTriangle />
+        <AlertTitle>Could not check the Anthropic user profile configuration</AlertTitle>
+        <AlertDescription>{error.message}</AlertDescription>
+      </Alert>
+    );
+  }
+  if (!data || (data.hashKeyConfigured && data.operatorConfigured)) return null;
+
+  return (
+    <Alert variant="warning">
+      <AlertTriangle />
+      <AlertTitle>The web app cannot create Anthropic user profiles</AlertTitle>
+      <AlertDescription>
+        <p>The web app&apos;s configuration is missing:</p>
+        <ul className="list-disc pl-5">
+          {!data.hashKeyConfigured && (
+            <li>
+              <code>ANTHROPIC_USER_PROFILE_HASH_KEY</code>, a base64 key of at least 32 bytes
+            </li>
+          )}
+          {!data.operatorConfigured && (
+            <li>
+              The Claude operator configuration (<code>CLAUDE_OPERATOR_*</code> and{' '}
+              <code>CLAUDE_FEDERATION_*</code>)
+            </li>
+          )}
+        </ul>
+        <p>
+          The AI gateway, which creates most profiles, reads its own configuration, so check it has
+          the same values. Wherever the values are missing, no new profiles are created and requests
+          from users and organizations without a profile go out unattributed. Existing profiles are
+          still sent.
+        </p>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 function ProfileDeletionsCard() {
   const trpc = useTRPC();
   const { data, isLoading, error, refetch } = useQuery(
@@ -135,10 +183,9 @@ function ProfileDeletionsCard() {
       <CardHeader>
         <CardTitle>Profile deletions</CardTitle>
         <CardDescription>
-          The daily cleanup deletes profiles that no user or organization uses anymore, and profiles
-          of users who have been blocked for at least 30 days. Profiles are detached first and then
-          deleted at Anthropic; the cleanup retries pending deletions. Shows pending deletions and
-          those completed in the last 30 days.
+          See pending deletions and those completed in the last 30 days. Each day, Kilo retries
+          pending deletions and asks Anthropic to delete unused profiles and profiles of users who
+          have been blocked for at least 30 days.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -216,6 +263,11 @@ function ProfileDeletionsCard() {
   );
 }
 
+type ProfileDraft = {
+  values: FormValues;
+  baseRevision: number;
+};
+
 export function AnthropicUserProfilesContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -224,23 +276,28 @@ export function AnthropicUserProfilesContent() {
     trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryOptions()
   );
 
-  const [values, setValues] = useState<FormValues | null>(null);
-  const [hasChanges, setHasChanges] = useState(false);
+  const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [conflictError, setConflictError] = useState<string | null>(null);
+  const [reloadError, setReloadError] = useState<string | null>(null);
+  const [isReloading, setIsReloading] = useState(false);
+  const draftVersionRef = useRef(0);
 
-  useEffect(() => {
-    if (data) {
-      setValues(toFormValues(data));
-      setHasChanges(false);
-      setConflictError(null);
-    }
-  }, [data]);
+  const savedValues = data ? toFormValues(data) : null;
+  const values = draft?.values ?? savedValues;
+  const hasChanges = draft !== null;
 
   const mutation = useMutation(
     trpc.admin.gatewayConfig.setAnthropicUserProfiles.mutationOptions({
-      onSuccess: () => {
-        setHasChanges(false);
+      onSuccess: savedConfig => {
+        queryClient.setQueryData(
+          trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryKey(),
+          savedConfig
+        );
+        setDraft(null);
+        setValidationError(null);
+        setConflictError(null);
+        setReloadError(null);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayConfig.getAnthropicUserProfiles.queryKey(),
         });
@@ -256,11 +313,13 @@ export function AnthropicUserProfilesContent() {
     })
   );
 
-  if (isLoading || (data && !values)) {
+  const isBusy = mutation.isPending || isReloading;
+
+  if (isLoading) {
     return <div className="text-muted-foreground py-8 text-sm">Loading...</div>;
   }
 
-  if (!values) {
+  if (!values || !data) {
     return (
       <div className="flex flex-col items-start gap-2 py-8 text-sm" role="alert">
         <p className="text-destructive">
@@ -274,17 +333,45 @@ export function AnthropicUserProfilesContent() {
   }
 
   function update(change: Partial<FormValues>) {
-    if (!values) return;
-    setValues({ ...values, ...change });
+    if (!values || !savedValues || !data || isBusy) return;
+    draftVersionRef.current += 1;
+    const next = { ...values, ...change };
+    const keys = Object.keys(next) as (keyof FormValues)[];
+    setDraft(
+      keys.every(key => next[key] === savedValues[key])
+        ? null
+        : { values: next, baseRevision: draft?.baseRevision ?? data.revision }
+    );
     setValidationError(null);
     setConflictError(null);
-    setHasChanges(true);
+    setReloadError(null);
+  }
+
+  async function handleDiscard() {
+    setReloadError(null);
+    setIsReloading(true);
+    const draftVersion = draftVersionRef.current;
+    try {
+      const result = await refetch();
+      if (result.error) {
+        setReloadError(result.error.message);
+        return;
+      }
+      if (draftVersionRef.current !== draftVersion) return;
+      setDraft(null);
+      setValidationError(null);
+      setConflictError(null);
+    } catch (error) {
+      setReloadError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsReloading(false);
+    }
   }
 
   function handleSave() {
-    if (!values || !data) return;
+    if (!values || !data || !draft || isBusy) return;
     const parsed = AnthropicUserProfilesSettingsInputSchema.safeParse(
-      toInput(values, data.revision)
+      toInput(values, draft.baseRevision)
     );
     if (!parsed.success) {
       setValidationError(formatZodError(parsed.error));
@@ -292,20 +379,20 @@ export function AnthropicUserProfilesContent() {
     }
     setValidationError(null);
     setConflictError(null);
+    setReloadError(null);
     mutation.mutate(parsed.data);
   }
 
   return (
     <div className="flex w-full flex-col gap-6">
+      <ConfigurationWarning />
       <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Anthropic user profiles</CardTitle>
           <CardDescription>
-            Attributes Kilo-paid Claude requests to an Anthropic user profile per user or
-            organization. Opted-in users and organizations get profiles once enabled. With a start
-            date, everyone else gets them from then on; without one, only opt-ins do. Opt-out wins
-            over opt-in. Bring-your-own-key, Claude billing, and ChatGPT routes never send the
-            header. Changes apply within about a minute.
+            Choose which users and organizations get an Anthropic profile for Claude requests paid
+            with Kilo credits. Requests that use a customer’s own API key, Claude billing, or
+            ChatGPT never use these profiles. Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-6">
@@ -313,6 +400,7 @@ export function AnthropicUserProfilesContent() {
             <Switch
               id="anthropic-user-profiles-enabled"
               checked={values.enabled}
+              disabled={isBusy}
               onCheckedChange={enabled => update({ enabled })}
             />
             <Label htmlFor="anthropic-user-profiles-enabled">Enabled</Label>
@@ -324,8 +412,8 @@ export function AnthropicUserProfilesContent() {
               id="anthropic-user-profiles-start-at-description"
               className="text-muted-foreground text-xs"
             >
-              Shown in your local time zone. Leave empty to limit profiles to opted-in users and
-              organizations.
+              Set a date in your local time zone to give profiles to everyone who hasn’t opted out.
+              Leave blank to limit profiles to users and organizations that opted in.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Input
@@ -333,13 +421,14 @@ export function AnthropicUserProfilesContent() {
                 aria-describedby="anthropic-user-profiles-start-at-description"
                 type="datetime-local"
                 value={values.startAt}
+                disabled={isBusy}
                 onChange={e => update({ startAt: e.target.value })}
                 className="w-auto"
               />
               <Button
                 variant="outline"
                 size="sm"
-                disabled={values.startAt === ''}
+                disabled={values.startAt === '' || isBusy}
                 onClick={() => update({ startAt: '' })}
               >
                 Clear
@@ -361,6 +450,7 @@ export function AnthropicUserProfilesContent() {
                     aria-describedby={`${id}-description`}
                     placeholder={field.placeholder}
                     value={values[field.key]}
+                    disabled={isBusy}
                     onChange={e => update({ [field.key]: e.target.value })}
                     rows={4}
                     className="font-mono text-sm"
@@ -385,14 +475,20 @@ export function AnthropicUserProfilesContent() {
               role="alert"
             >
               <p>{conflictError}</p>
-              <Button variant="outline" size="sm" onClick={() => void refetch()}>
-                Discard my edits and reload
+              {reloadError && <p>Could not reload settings: {reloadError}</p>}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isBusy}
+                onClick={() => void handleDiscard()}
+              >
+                {isReloading ? 'Reloading...' : 'Discard my edits and reload'}
               </Button>
             </div>
           )}
 
           <div>
-            <Button onClick={handleSave} disabled={mutation.isPending || !hasChanges} size="sm">
+            <Button onClick={handleSave} disabled={isBusy || !hasChanges} size="sm">
               {mutation.isPending ? 'Saving...' : 'Save'}
             </Button>
           </div>

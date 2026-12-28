@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import {
   GH_STACK_EXTENSIONS_ROOT,
 } from '../../../src/shared/runtime-distribution.js';
 import {
+  cleanupFailedKiloStartup,
   cleanupStaleKiloPidfiles,
   createKiloRuntime,
   createKiloRuntimes,
@@ -26,6 +28,7 @@ import {
   liveRuntimeClient,
   parseKiloPidfile,
   prepareKiloFilesystem,
+  watchKiloProcessExit,
   type KiloFeedCallbacks,
   type KiloProcess,
   type KiloProcessSpawner,
@@ -208,6 +211,8 @@ function createRuntime(options: {
   prepareFilesystem?: KiloRuntimeOptions['prepareFilesystem'];
   sandboxProvider?: KiloRuntimeOptions['sandboxProvider'];
   artifacts?: KiloRuntimeOptions['artifacts'];
+  workloadIdentity?: KiloRuntimeOptions['workloadIdentity'];
+  secretEnvKeys?: KiloRuntimeOptions['secretEnvKeys'];
   spawnKilo?: KiloProcessSpawner;
   timers?: ControlPlaneTimers;
   onRestart?: KiloRuntimeOptions['onRestart'];
@@ -247,6 +252,8 @@ function createRuntime(options: {
     prepareFilesystem: options.prepareFilesystem ?? (async () => {}),
     ...(options.sandboxProvider ? { sandboxProvider: options.sandboxProvider } : {}),
     ...(options.artifacts ? { artifacts: options.artifacts } : {}),
+    ...(options.workloadIdentity ? { workloadIdentity: options.workloadIdentity } : {}),
+    ...(options.secretEnvKeys ? { secretEnvKeys: options.secretEnvKeys } : {}),
     ...(options.sampleMemory ? { sampleMemory: options.sampleMemory } : {}),
     onMemoryHold: info => options.memoryHolds?.push(info.held),
     onRestart: info => {
@@ -406,7 +413,7 @@ describe('prepareKiloFilesystem', () => {
       feed: createFeedFactory(),
       scheduler: createScheduler(),
       probe: createProbe(true),
-      sandboxProvider: 'vercel',
+      sandboxProvider: 'aws-ec2',
       artifacts: true,
       prepareFilesystem: async (_env, _directory, sandboxProvider, enabled) => {
         providers.push(sandboxProvider);
@@ -414,9 +421,121 @@ describe('prepareKiloFilesystem', () => {
       },
     });
     await runtime.ensure();
-    expect(providers).toEqual(['vercel']);
+    expect(providers).toEqual(['aws-ec2']);
     expect(artifacts).toEqual([true]);
     await runtime.shutdown();
+  });
+
+  it('passes secretEnvKeys to spawnKilo for startup stderr redaction', async () => {
+    const spawnedSecretKeys: Array<readonly string[] | undefined> = [];
+    const spawner = createSpawner();
+    const { runtime } = createRuntime({
+      spawner: {
+        ...spawner,
+        spawn: async input => {
+          spawnedSecretKeys.push(input.secretEnvKeys);
+          return spawner.spawn(input);
+        },
+      },
+      feed: createFeedFactory(),
+      scheduler: createScheduler(),
+      probe: createProbe(true),
+      secretEnvKeys: ['DATABASE_URL'],
+    });
+    await runtime.ensure();
+    expect(spawnedSecretKeys).toEqual([['DATABASE_URL']]);
+    await runtime.shutdown();
+  });
+
+  it('passes workloadIdentity to both prepareFilesystem and spawnKilo', async () => {
+    const workloadIdentity = {
+      uid: 10001,
+      gid: 10001,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const preparedIdentities: unknown[] = [];
+    const spawnedIdentities: unknown[] = [];
+    const spawner = createSpawner();
+    const { runtime } = createRuntime({
+      spawner: {
+        ...spawner,
+        spawn: async input => {
+          spawnedIdentities.push(input.workloadIdentity);
+          return spawner.spawn(input);
+        },
+      },
+      feed: createFeedFactory(),
+      scheduler: createScheduler(),
+      probe: createProbe(true),
+      workloadIdentity,
+      prepareFilesystem: async (_env, _directory, _sandboxProvider, _artifacts, identity) => {
+        preparedIdentities.push(identity);
+      },
+    });
+    await runtime.ensure();
+    expect(preparedIdentities).toEqual([workloadIdentity]);
+    expect(spawnedIdentities).toEqual([workloadIdentity]);
+    await runtime.shutdown();
+  });
+
+  it('refuses symlinked rules, auth.json, and gh extensions paths instead of overwriting targets', async () => {
+    const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'kilo-prepare-symlink-'));
+    try {
+      const victim = path.join(root, 'victim.txt');
+      await fsp.writeFile(victim, 'preserve-me');
+
+      // 1. Symlinked cloud-agent.md
+      const rulesHome = path.join(root, 'rules-home');
+      await fsp.mkdir(path.join(rulesHome, '.kilocode', 'rules'), { recursive: true });
+      await fsp.symlink(victim, path.join(rulesHome, '.kilocode', 'rules', 'cloud-agent.md'));
+      let rulesThrew = false;
+      try {
+        await prepareKiloFilesystem({ HOME: rulesHome }, path.join(root, 'wt-rules'));
+      } catch {
+        rulesThrew = true;
+      }
+      expect(rulesThrew).toBe(true);
+      expect(await fsp.readFile(victim, 'utf8')).toBe('preserve-me');
+
+      // 2. Symlinked auth.json
+      const authHome = path.join(root, 'auth-home');
+      const authData = path.join(authHome, '.local', 'share');
+      await fsp.mkdir(path.join(authData, 'kilo'), { recursive: true });
+      await fsp.symlink(victim, path.join(authData, 'kilo', 'auth.json'));
+      let authThrew = false;
+      try {
+        await prepareKiloFilesystem(
+          { HOME: authHome, XDG_DATA_HOME: authData, KILO_AUTH_CONTENT: '{"pwn":true}' },
+          path.join(root, 'wt-auth')
+        );
+      } catch {
+        authThrew = true;
+      }
+      expect(authThrew).toBe(true);
+      expect(await fsp.readFile(victim, 'utf8')).toBe('preserve-me');
+
+      // 3. Symlinked gh/extensions directory
+      const ghHome = path.join(root, 'gh-home');
+      const ghData = path.join(ghHome, '.local', 'share');
+      const outside = path.join(root, 'outside');
+      await fsp.mkdir(path.join(ghData, 'gh'), { recursive: true });
+      await fsp.mkdir(outside, { recursive: true });
+      await fsp.symlink(outside, path.join(ghData, 'gh', 'extensions'), 'dir');
+      let ghThrew = false;
+      try {
+        await prepareKiloFilesystem(
+          { HOME: ghHome, XDG_DATA_HOME: ghData },
+          path.join(root, 'wt-gh')
+        );
+      } catch {
+        ghThrew = true;
+      }
+      expect(ghThrew).toBe(true);
+      expect(await fsp.readdir(outside)).toEqual([]);
+    } finally {
+      await fsp.rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -693,6 +812,90 @@ describe('Kilo startup lifecycle', () => {
   });
 });
 
+describe('Kilo catalog recovery restart', () => {
+  function setup(options: { idle?: () => boolean | Promise<boolean> } = {}) {
+    const spawner = createSpawner();
+    const feed = createFeedFactory();
+    const probe = createProbe(true);
+    const scheduler = createScheduler();
+    const created = createRuntime({
+      spawner,
+      feed,
+      probe,
+      scheduler,
+      isIdle: options.idle ?? (() => true),
+    });
+    return { ...created, spawner, feed };
+  }
+
+  it('restarts a healthy idle runtime with the catalog reason and diagnostic', async () => {
+    const h = setup();
+    const first = await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(true);
+    expect(h.spawner.spawnCount()).toBe(2);
+    expect(h.restarts).toEqual([{ reason: 'catalog' }]);
+    expect(h.nativeDiagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: { phase: 'kilo_restarting', kiloRestartReason: 'catalog' },
+    });
+    expect(h.nativeDiagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: { phase: 'kilo_restarted', kiloRestartReason: 'catalog' },
+    });
+    expect(h.logs.some(line => line.includes('reason=catalog'))).toBe(true);
+    const second = await h.runtime.ensure();
+    expect(second).not.toBe(first);
+    expect(h.runtime.isRetiredClient(first)).toBe(true);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses when the caller does not authorize the restart', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => false)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses while a terminal keeps the runtime busy', async () => {
+    const h = setup({ idle: () => false });
+    await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses while an observed session execution keeps the runtime busy', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    const feed = h.feed.feeds.at(-1);
+    if (!feed) throw new Error('feed was not opened');
+    feed.callbacks.onEvent({
+      type: 'session.status',
+      properties: { sessionID: 'ses_busy', status: { type: 'busy' } },
+      nativeRuntimeId: feed.nativeRuntimeId,
+    });
+    await waitFor(() => h.runtime.sessionState('ses_busy') !== undefined);
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses after the caller cancels', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    const controller = new AbortController();
+    controller.abort(new Error('Stopped'));
+    expect(await h.runtime.restartIdleCatalog(() => true, controller.signal)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+});
+
 describe('parseKiloPidfile', () => {
   it('accepts a well-formed record and rejects anything else', () => {
     expect(parseKiloPidfile('{"pid":12,"startTime":"345"}')).toEqual({ pid: 12, startTime: '345' });
@@ -700,6 +903,47 @@ describe('parseKiloPidfile', () => {
     expect(parseKiloPidfile('{"pid":0,"startTime":"1"}')).toBeUndefined();
     expect(parseKiloPidfile('{"pid":12,"startTime":"abc"}')).toBeUndefined();
     expect(parseKiloPidfile('{"pid":12}')).toBeUndefined();
+  });
+});
+
+describe('Kilo process environment cleanup', () => {
+  it('resolves the process exit when environment cleanup throws', async () => {
+    const watcher = new EventEmitter() as EventEmitter & { pid?: number };
+    let cleaned = 0;
+    const exited = watchKiloProcessExit(watcher, () => {
+      cleaned += 1;
+      throw new Error('cleanup failed');
+    });
+    watcher.emit('exit', 1, null);
+    await exited;
+    expect(cleaned).toBe(1);
+  });
+
+  it('resolves the process exit when spawn fails before a pid exists', async () => {
+    const watcher = new EventEmitter() as EventEmitter & { pid?: number };
+    let cleaned = 0;
+    const exited = watchKiloProcessExit(watcher, () => {
+      cleaned += 1;
+    });
+    watcher.emit('error', new Error('spawn failed'));
+    await exited;
+    expect(cleaned).toBe(1);
+  });
+
+  it('cleans the environment after a failed startup only when stop confirms exit', async () => {
+    let cleaned = 0;
+    const cleanup = (): void => {
+      cleaned += 1;
+    };
+    await cleanupFailedKiloStartup(Promise.resolve(false), cleanup);
+    expect(cleaned).toBe(0);
+    await cleanupFailedKiloStartup(Promise.reject(new Error('stop failed')), cleanup);
+    expect(cleaned).toBe(0);
+    await cleanupFailedKiloStartup(Promise.resolve(true), () => {
+      throw new Error('cleanup failed');
+    });
+    await cleanupFailedKiloStartup(Promise.resolve(true), cleanup);
+    expect(cleaned).toBe(1);
   });
 });
 
@@ -2664,6 +2908,36 @@ describe('createKiloRuntimes', () => {
     expect(runtimes.unavailable()).toBe(false);
   });
 
+  it('passes ensure secretEnvKeys into the created runtime spawn input', async () => {
+    const spawner = createSpawner();
+    let spawnedSecretKeys: readonly string[] | undefined;
+    const scheduler = createScheduler();
+    const feed = createFeedFactory();
+    const probe = createProbe(true);
+    const runtimes = createKiloRuntimes({
+      readSnapshot: async () => [],
+      timers: TEST_TIMERS,
+      pidfileDirectory: '/tmp/kilo-runtimes-test-pids',
+      scheduler: scheduler.scheduler,
+      spawnKilo: async input => {
+        spawnedSecretKeys = input.secretEnvKeys;
+        return spawner.spawn(input);
+      },
+      openFeed: feed.openFeed,
+      probeHealth: probe.probe,
+      readProcessStartTime: () => undefined,
+      log: () => undefined,
+    });
+    await runtimes.ensure({
+      key: 'dir',
+      directory: '/tmp/dir',
+      env: { DATABASE_URL: 'secret' },
+      secretEnvKeys: ['DATABASE_URL'],
+    });
+    expect(spawnedSecretKeys).toEqual(['DATABASE_URL']);
+    await runtimes.shutdown();
+  });
+
   it('carries the runtime key into onRestart, onUnavailable and onMemoryHold', async () => {
     const spawner = createSpawner();
     const scheduler = createScheduler();
@@ -2755,10 +3029,14 @@ describe('createKiloRuntimes', () => {
     const concurrent = await runtimes.ensure({ key: 'dir', directory: '/tmp/dir', env: {} });
     expect(concurrent).toBeDefined();
     expect(firstEnsureCalls).toBe(1);
+    const replacement = runtimes.get('dir');
+    expect(replacement).toBeDefined();
 
     releaseShutdown.resolve();
     await retire;
-    expect(runtimes.get('dir')).not.toBe(first);
+    // The retiring caller joins the replacement; a third runtime would orphan it.
+    expect(runtimes.get('dir')).toBe(replacement);
+    expect(created).toBe(2);
   });
 
   it('reports the port of each live Kilo server', async () => {

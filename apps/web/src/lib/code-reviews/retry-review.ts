@@ -11,7 +11,10 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
-import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
+import {
+  isLocalKiloManualCodeReview,
+  type CodeReviewTerminalReason,
+} from '@kilocode/db/schema-types';
 import { getAgentConfigForOwner, type AgentConfigRow } from '@/lib/agent-config/db/agent-configs';
 import {
   getCodeReviewActionRequiredCopy,
@@ -36,6 +39,7 @@ import {
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { createCheckRun, updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import {
   getValidGitLabProjectAccessToken,
@@ -75,11 +79,23 @@ const AUTOMATIC_RETRY_TERMINAL_REASON_LIST = [
   'wrapper_failed',
   'delivery_failed',
   'session_import_failed',
+  // A hard-expired trial is an account state that can be restored without a code
+  // change. The recovery sweep reads the current entitlement before it restarts,
+  // so a review that failed for this cause is retried only once the organization
+  // can run again; a restart while it is still blocked spends no attempt.
+  'organization_unavailable',
   // An upstream refusal is incident-scoped: the same request has a real chance
   // of finishing once the incident clears. The reason covers a managed and an
   // unattributed refusal alike, and the attempt cap bounds how many runs a
   // refusal that keeps repeating can spend.
   'assistant_unauthorized',
+  // A Kilo v2 turn that cannot load the model catalog fails on a transient
+  // `network` fault on the sandbox's path to the facade; the runtime already
+  // marks that detail retryable, and a new attempt loads the catalog afresh.
+  // The reason also covers a bounded `HTTP <status>`, schema and credential
+  // detail, so the attempt cap bounds a run that keeps repeating. Code review
+  // is the cohort: it has no other unattended retry.
+  'model_catalog_unavailable',
 ] as const satisfies readonly CodeReviewTerminalReason[];
 
 /**
@@ -92,6 +108,38 @@ export const AUTOMATIC_RETRY_TERMINAL_REASONS: ReadonlySet<string> = new Set(
 
 /** Attempts a review may carry: its first run plus two unattended retries. */
 export const AUTOMATIC_RETRY_ATTEMPT_LIMIT = 3;
+
+/** Spend fields of one failed session's measured usage. */
+export type FailedSessionUsageTotals = {
+  totalTokensIn: number;
+  totalTokensOut: number;
+  totalCostMusd: number;
+};
+
+export const MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY = 100_000;
+export const MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY = 200_000;
+
+export function failedSessionTokenCount(usage: FailedSessionUsageTotals): number {
+  return usage.totalTokensIn + usage.totalTokensOut;
+}
+
+/**
+ * Whether one unattended retry after a failed session stays inside the spend
+ * bound. The status callback and the recovery sweep both ask here, so a sweep
+ * restart cannot spend past the refusal the callback would apply.
+ */
+export function canRetryFailedSessionUsage(usage: FailedSessionUsageTotals): boolean {
+  if (usage.totalCostMusd >= MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY) {
+    return false;
+  }
+  // A session that billed nothing spent nothing the retry cap has to protect,
+  // so the token bound alone must not skip its single retry. This covers runs
+  // on a free model or a run the provider rate limited before it could bill.
+  if (usage.totalCostMusd === 0) {
+    return true;
+  }
+  return failedSessionTokenCount(usage) < MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY;
+}
 
 /**
  * Whether the failure itself can be retried, before the attempt count is read.
@@ -125,10 +173,20 @@ export type RetryCodeReviewOutcome =
   | { outcome: 'retried' }
   /** Another caller already reset this review; nothing was dispatched. */
   | { outcome: 'already_in_flight' }
+  /** Another review already holds this pull request's active publisher slot. */
+  | { outcome: 'active_review' }
   /** Reset and dispatched, but dispatch marked the new attempt failed. */
   | { outcome: 'still_failed'; errorMessage: string | null }
   /** The reviewer configuration cannot run this review, so nothing was reset. */
   | { outcome: 'refused'; reason: CodeReviewRetryRefusalReason };
+
+/** Atomic guard for an unattended restart claim. */
+export type CodeReviewRetryClaim = {
+  /** Latest attempt the caller checked; when set, a newer attempt refuses the reset. */
+  expectedLatestAttemptId?: string;
+  /** Attempt count must be below this before the restart creates another. */
+  attemptLimit: number;
+};
 
 export type CodeReviewRetryRefusalReason =
   /** The Code Reviewer configuration needs attention before it can run. */
@@ -143,6 +201,18 @@ export type CodeReviewRetryRefusalReason =
 
 /** The stored reviewer configuration row, as this module reads it. */
 export type ReviewerConfigRow = AgentConfigRow | null;
+
+/**
+ * A review cancelled by the late dispatch check because its pull request was
+ * closed unmerged. The same commit can be reopened, so both the webhook and a
+ * manual retry restart this row instead of treating it as superseded.
+ */
+export function isPullRequestClosedCancellation(review: {
+  status: string;
+  terminal_reason: string | null | undefined;
+}): boolean {
+  return review.status === 'cancelled' && review.terminal_reason === 'pull_request_closed';
+}
 
 /**
  * Whether the Code Reviewer configuration allows this review to run at all.
@@ -163,7 +233,7 @@ async function getRetryRefusal(
   if (review.terminal_reason === 'superseded') return 'superseded';
 
   const manualConfig = getManualCodeReviewConfig(review);
-  if (manualConfig?.outputMode === 'kilo' && !isLocalCodeReviewDevelopmentEnabled()) {
+  if (isLocalKiloManualCodeReview(manualConfig) && !isLocalCodeReviewDevelopmentEnabled()) {
     return 'local_development_only';
   }
   if (manualConfig) return null;
@@ -191,6 +261,11 @@ async function getRetryRefusal(
  * A zero-row reset can also mean a newer push superseded the review between
  * the caller's read and this write; the re-read below tells the two apart.
  *
+ * The reset can also be refused because another review already holds the pull
+ * request's one active provider-publishing slot. That is reported as
+ * `active_review`: the pull request is already being reviewed, so a person
+ * cannot start a second review over it.
+ *
  * A caller that already read the reviewer configuration for its own gate passes
  * it as `agentConfig`, so one restart reads the configuration once.
  */
@@ -199,9 +274,10 @@ export async function retryFailedCodeReview(params: {
   owner: Owner;
   retryReason: string;
   agentConfig?: ReviewerConfigRow;
+  claim?: CodeReviewRetryClaim;
 }): Promise<RetryCodeReviewOutcome> {
   let review = params.review;
-  const { owner, retryReason, agentConfig } = params;
+  const { owner, retryReason, agentConfig, claim } = params;
 
   const refusal = await getRetryRefusal(review, owner, agentConfig);
   if (refusal !== null) {
@@ -219,8 +295,13 @@ export async function retryFailedCodeReview(params: {
 
   const currentAttempt = await ensureCurrentCodeReviewAttemptFromReview(review);
 
-  const resetCount = await resetCodeReviewForRetry(review.id);
-  if (resetCount === 0) {
+  const reset = claim
+    ? await resetCodeReviewForRetry(review.id, claim)
+    : await resetCodeReviewForRetry(review.id);
+  if (reset.outcome === 'active_publisher_conflict') {
+    return { outcome: 'active_review' };
+  }
+  if (reset.count === 0) {
     // A zero-row reset races either a concurrent retrigger that already reset
     // the review or a newer push that superseded it. Re-read and report which,
     // so a person is not told a superseded review is merely in flight.
@@ -356,13 +437,21 @@ async function finalizeRetryGateCheck(
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
     const instanceUrl = review.gitlab_instance_url;
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       cancelled ? 'canceled' : 'failed',
-      { targetUrl: detailsUrl, description: summary },
+      { targetUrl: detailsUrl, description: summary, ref },
       instanceUrl
     );
   }
@@ -437,13 +526,21 @@ async function recreatePRGateCheck(review: CloudAgentCodeReview, actor: GitLabCr
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
     const instanceUrl = review.gitlab_instance_url;
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'pending',
-      { targetUrl: detailsUrl, description: 'Kilo Code Review queued' },
+      { targetUrl: detailsUrl, description: 'Kilo Code Review queued', ref },
       instanceUrl
     );
     logExceptInTest(

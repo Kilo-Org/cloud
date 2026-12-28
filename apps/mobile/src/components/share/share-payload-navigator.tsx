@@ -1,4 +1,10 @@
-import { type Href, usePathname, useRootNavigationState, useRouter } from 'expo-router';
+import {
+  type Href,
+  useNavigationContainerRef,
+  usePathname,
+  useRootNavigationState,
+  useRouter,
+} from 'expo-router';
 import { useEffect, useRef } from 'react';
 
 import {
@@ -15,7 +21,7 @@ import { useRootNavigationReady } from '@/lib/navigation-ready';
  * Invisible mount: when a pending share navigation exists and the gate route
  * is absent from the navigation state, take it and route to the destination.
  * - Target not focused → router.push(href)
- * - Target already focused → router.setParams({ shareId, organizationId }) only
+ * - Target already focused → router.setParams({ shareId, organizationId, autoSend: undefined }) only
  * Never cross-presentation replace; back stack stays intact.
  *
  * Both `push` and `setParams` reach the readiness assert (queued ROUTER_LINK
@@ -28,12 +34,18 @@ export function SharePayloadNavigator(): null {
   const router = useRouter();
   const pathname = usePathname();
   const rootState = useRootNavigationState();
+  const navigationRef = useNavigationContainerRef();
   const navigationReady = useRootNavigationReady();
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
 
   useEffect(() => {
-    if (!navigationReady) {
+    // `navigationReady` is a state boolean: it can still read true in the
+    // commit where the container detached, because its effect only schedules
+    // `setReady(false)` for the next render. Re-read the container's own
+    // ready bit before consuming a pending share, or `setParams`/`push`
+    // asserts "Attempted to navigate before mounting the Root Layout".
+    if (!navigationReady || !navigationRef.isReady()) {
       return;
     }
     if (navigationContainsShareGate(rootState)) {
@@ -46,7 +58,7 @@ export function SharePayloadNavigator(): null {
     }
 
     deliver(pending, router, pathnameRef.current);
-  }, [navigationReady, rootState, router]);
+  }, [navigationReady, navigationRef, rootState, router]);
 
   return null;
 }
@@ -65,9 +77,12 @@ function deliver(
     }
     // Committed href's org is the destination identity; path-only focus is
     // about the screen, not its params. undefined clears a stale org param.
+    // A share-gate delivery never auto-sends, so clear any stale autoSend from
+    // an older share in the same param update that names the newer share.
     router.setParams({
       shareId: pending.shareId,
       organizationId: parseShareHrefParams(pending.href).organizationId,
+      autoSend: undefined,
     });
     return;
   }

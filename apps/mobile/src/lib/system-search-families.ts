@@ -37,6 +37,11 @@ export function canonicalSystemSearchId(id: string): string {
 /** The app-scheme prefix every deeplink carries. */
 export const APP_SCHEME = 'kiloapp://';
 
+/** Whether a raw link carries the app scheme. A scheme has no case, so the OS can deliver any. */
+export function hasAppScheme(url: string): boolean {
+  return url.slice(0, APP_SCHEME.length).toLowerCase() === APP_SCHEME;
+}
+
 /** The group segment a deeplink drops: `(app)`. */
 const APP_GROUP_PREFIX = '/(app)/';
 
@@ -63,9 +68,13 @@ export const INDEXED_LINK_PREFIXES: readonly string[] = [
  * to whichever account happens to be signed in when it opens.
  */
 export function isSystemSearchFamilyLink(url: string): boolean {
-  if (!url.startsWith(APP_SCHEME)) {
+  if (!hasAppScheme(url)) {
     return false;
   }
   const path = url.slice(APP_SCHEME.length).replace(/^\/+/, '');
-  return INDEXED_LINK_PREFIXES.some(prefix => path.startsWith(prefix));
+  // An id indexed before its family moved is still delivered at its old route.
+  return (
+    INDEXED_LINK_PREFIXES.some(prefix => path.startsWith(prefix)) ||
+    MOVED_HREF_PREFIXES.some(([from]) => `/${path}`.startsWith(from))
+  );
 }

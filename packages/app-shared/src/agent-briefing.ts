@@ -5,6 +5,7 @@ import {
   sessionLivePlanSchema,
 } from '@kilocode/session-ingest-contracts/session-live-summary';
 import { z } from 'zod';
+import { isCredentialKeyName, splitCredentialKeyTokens } from './credential-keys';
 
 export const BRIEFING_MAX_SESSIONS = 32;
 export const BRIEFING_MAX_SOURCES = 256;
@@ -20,6 +21,7 @@ export const BRIEFING_MAX_TITLE_BYTES = BRIEFING_MAX_TITLE_LENGTH;
 export const BRIEFING_MAX_URL_LENGTH = 2048;
 export const BRIEFING_MAX_EXCERPT_BYTES = 1024;
 export const BRIEFING_MAX_SNAPSHOT_BYTES = 48 * 1024;
+export const BRIEFING_MAX_DURATION_SECONDS = 600;
 
 /**
  * An amount of money in microdollars, one millionth of a US dollar. Every producer of these
@@ -27,8 +29,12 @@ export const BRIEFING_MAX_SNAPSHOT_BYTES = 48 * 1024;
  * this contract can receive.
  */
 const microdollarsSchema = z.number().int();
-/** A duration in whole seconds. */
-const secondsSchema = z.number().int();
+/** A briefing generation duration in whole seconds, from 1 through the shared ceiling. */
+export const briefingMaxDurationSecondsSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(BRIEFING_MAX_DURATION_SECONDS);
 
 export const briefingContextSchema = z.object({
   id: z.string(),
@@ -131,7 +137,7 @@ export const briefingEstimateSchema = z.object({
   model: z.string(),
   estimatedCostMicrodollars: microdollarsSchema,
   maximumCostMicrodollars: microdollarsSchema,
-  maxDurationSeconds: secondsSchema,
+  maxDurationSeconds: briefingMaxDurationSecondsSchema,
   estimateToken: z.string(),
   canGenerate: z.boolean(),
   unavailableReason: briefingSummaryErrorSchema.nullable(),
@@ -140,9 +146,71 @@ export const briefingContextPreferencesSchema = z.object({
   context: briefingContextSchema,
   enabled: z.boolean(),
   model: z.string(),
-  maxDurationSeconds: secondsSchema,
+  maxDurationSeconds: briefingMaxDurationSecondsSchema,
   maxSpendMicrodollars: microdollarsSchema,
 });
+export const BRIEFING_WALL_CLOCK_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Whether the runtime can format an instant in this IANA time zone. Client and
+ * server share this check so a schedule the device accepts is one the server
+ * accepts too.
+ */
+export function isBriefingTimezoneValid(timezone: string): boolean {
+  if (timezone.length === 0 || timezone.length > 100) return false;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: timezone }).format();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const briefingTimezoneSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .refine(isBriefingTimezoneValid, 'Invalid timezone');
+export const briefingWallClockSchema = z.string().regex(BRIEFING_WALL_CLOCK_RE);
+
+/** The first reason a schedule's three wall-clock times cannot be saved. */
+export type BriefingTimeRefusal = 'format' | 'emptyNight' | 'emptyMorning' | 'fullDay';
+
+export type BriefingScheduleTimes = {
+  nightStart: string;
+  morningStart: string;
+  morningEnd: string;
+};
+
+/**
+ * The night runs from `nightStart` to `morningStart` and the morning from
+ * `morningStart` to `morningEnd`, so the two periods must both be non-empty and
+ * together cover less than a full day. Each refusal names the one window the
+ * person has to change, and the first refusal found is the one reported.
+ */
+export function briefingTimesRefusal({
+  nightStart,
+  morningStart,
+  morningEnd,
+}: BriefingScheduleTimes): BriefingTimeRefusal | null {
+  if (![nightStart, morningStart, morningEnd].every(time => BRIEFING_WALL_CLOCK_RE.test(time))) {
+    return 'format';
+  }
+  if (nightStart === morningStart) {
+    return 'emptyNight';
+  }
+  if (morningStart === morningEnd) {
+    return 'emptyMorning';
+  }
+  const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+  const night = minutes(nightStart);
+  const morning = minutes(morningStart);
+  const end = minutes(morningEnd);
+  return ((morning - night + 1440) % 1440) + ((end - morning + 1440) % 1440) >= 1440
+    ? 'fullDay'
+    : null;
+}
+
 export const briefingPreferencesSchema = z.object({
   timezone: z.string(),
   nightStart: z.string(),
@@ -168,10 +236,23 @@ export const DEFAULT_BRIEFING_SCHEDULE = {
   morningStart: '08:00',
   morningEnd: '12:00',
 } as const;
-export const DEFAULT_BRIEFING_MAX_DURATION_SECONDS = 600;
+export const DEFAULT_BRIEFING_MAX_DURATION_SECONDS = BRIEFING_MAX_DURATION_SECONDS;
 export const DEFAULT_BRIEFING_MAX_SPEND_MICRODOLLARS = 2_000_000;
 export function briefingHasActivity(scorecard: BriefingScorecard): boolean {
   return scorecard.sessions > 0;
+}
+/**
+ * Persisted snapshot facts may carry only the scorecard sessions count. The activity
+ * decision derives its session contract from `briefingScorecardSchema` so the dispatch
+ * gate and the briefing report contract cannot drift apart.
+ */
+export const briefingActiveFactsSchema = z.object({
+  scorecard: z.object({
+    sessions: briefingScorecardSchema.shape.sessions.int().positive(),
+  }),
+});
+export function briefingFactsHaveActivity(facts: unknown): boolean {
+  return briefingActiveFactsSchema.safeParse(facts).success;
 }
 export function isBriefingVisible(report: BriefingReport, now = Date.now()): boolean {
   return (
@@ -182,87 +263,26 @@ export function isBriefingVisible(report: BriefingReport, now = Date.now()): boo
     briefingHasActivity(report.scorecard)
   );
 }
-// A key name is a credential key when one of its tokens is a credential word, or
-// when a credential word inside a token is preceded immediately by a qualifier.
-// Tokens split at separators, digits, and camelCase humps, so ordinary words that
-// merely contain those letters stay intact. This policy matches
-// packages/auto-routing-contracts/src/normalize.ts, which screens provider-hint
-// keys the same way; it is repeated here because this package is bundled into the
-// mobile app and must not depend on the server routing package.
-const CREDENTIAL_KEY_WORDS = [
-  'apikey',
-  'authorization',
-  'cookie',
-  'credential',
-  'key',
-  'keyid',
-  'pass',
-  'passkey',
-  'passphrase',
-  'passwd',
-  'password',
-  'pwd',
-  'secret',
-  'token',
-];
-// A credential word that ends the token still names a credential when a product or
-// vendor prefix precedes it (`mysqlpassword`, `mytoken`); generic words are excluded
-// so `turnkey`, `monkey` and `hockey` stay ordinary.
-const CREDENTIAL_SUFFIX_WORDS = [
-  'apikey',
-  'credential',
-  'passphrase',
-  'passwd',
-  'password',
-  'pwd',
-  'secret',
-  'token',
-];
-// A vendor name joined directly to a short password word (`dbpass`, `pgpass`,
-// `mongopass`) is a credential key only when the vendor is listed here, because a
-// broader rule would also classify ordinary words that end in `pass`, such as
-// `compass`. The list holds the products whose clients ship such a key name.
-const CREDENTIAL_KEY_QUALIFIERS = [
-  'access',
-  'account',
-  'api',
-  'app',
-  'auth',
-  'client',
-  'db',
-  'encryption',
-  'master',
-  'mongo',
-  'mssql',
-  'mysql',
-  'oracle',
-  'pg',
-  'postgres',
-  'postgresql',
-  'private',
-  'public',
-  'redis',
-  'root',
-  'secret',
-  'service',
-  'session',
-  'signing',
-  'sql',
-  'subscription',
-];
-const CREDENTIAL_QUALIFIER_WINDOW = Math.max(
-  ...CREDENTIAL_KEY_QUALIFIERS.map(qualifier => qualifier.length)
-);
-const PRIVATE_KEY_BLOCK = /-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/g;
+// A block whose end marker is missing (a truncated paste) runs to the end of the text.
+// The label also covers `PGP PRIVATE KEY BLOCK`.
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN[^-\n]{0,64}PRIVATE KEY[^-\n]{0,64}-----[\s\S]*?(?:-----END[^-\n]{0,64}PRIVATE KEY[^-\n]{0,64}-----|$)/g;
+// A key marker that is left once whole blocks are replaced, such as the tail of a block.
+const PRIVATE_KEY_MARKER = /-----(?:BEGIN|END)[^-\n]{0,64}PRIVATE KEY/;
 const BEARER_VALUE = /\bbearer\s+[^\s,;"}]+/gi;
 // A key name and its assignment separator. Key names are scanned on their own, apart
 // from the value they assign. `(?![=>])` keeps comparison operators and arrows from
 // being read as an assignment, and a quote between the name and the separator belongs
-// to a quoted key, bare or escaped (`{"password":`, `{\"password\":`).
+// to a quoted key, bare or escaped (`{"password":`, `{\"password\":`). The lookbehind
+// starts each match at the start of a name, so a name of any length is read whole and
+// the scan stays linear.
 const CREDENTIAL_KEY = new RegExp(
-  String.raw`([A-Za-z_$][\w$.-]{0,63})\\?["']?\s*(?::=|[:=])(?![=>])\s*`,
+  String.raw`(?<![\w$.-])([\w$.-]+)\\?["']?\s*(?::=|[:=])(?![=>])\s*`,
   'g'
 );
+// The header of a YAML block scalar (`password: |`), whose value is the indented lines
+// that follow it. Tags and anchors may precede the indicator.
+const YAML_BLOCK_HEADER = /^(?:[!&]\S*[ \t]+)*[|>][-+0-9]{0,2}[ \t]*(?:#[^\n]*)?(?=\r?\n)/;
 // The value a scanned key assigns, at the position the key ended. A quoted value may
 // escape a quote with a backslash, and it ends on its line. A shell command that
 // embeds JSON escapes the quotes themselves (`{\"password\":\"...\"}`), so a value may
@@ -311,6 +331,12 @@ const CREDENTIAL_VALUE_SHAPES: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 const EMAIL_ADDRESS = /[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g;
 const URL_QUERY = /(https?:\/\/[^\s?]+)\?[^\s]+/g;
+// The userinfo of a URI of any scheme. An earlier pass may already have replaced part of
+// it with a placeholder, which contains a space.
+const URI_USERINFO = /([a-z][a-z0-9+.-]{0,31}:\/\/)(?:\[redacted [a-z]+\]|[^\s/?#"'<>])+@/gi;
+// Userinfo whose password holds an unescaped `/`, `?` or `#`, so its end is ambiguous. A
+// numeric port is not a password.
+const UNRESOLVED_URI_USERINFO = /:\/\/[^\s/?#@:]*:(?!\d+(?:[/?#\s]|$))[^\s"'<>]*@/;
 const REDACTION_PLACEHOLDER = /^\s*["']?\[redacted/;
 const REDACTED_CREDENTIAL = '[redacted credential]';
 // A token that continues a credential past the value screening replaces is treated as
@@ -327,41 +353,47 @@ const RESIDUAL_OPAQUE_TOKEN = new RegExp(
     String.raw`)$`
 );
 
-function splitCredentialKeyTokens(key: string): string[] {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .filter(token => token.length > 0);
-}
-
-function isCredentialToken(token: string): boolean {
-  const singular = token.endsWith('s') ? token.slice(0, -1) : token;
-  if (CREDENTIAL_KEY_WORDS.some(word => word === token || word === singular)) return true;
-  for (const word of CREDENTIAL_KEY_WORDS) {
-    for (let index = token.indexOf(word); index !== -1; index = token.indexOf(word, index + 1)) {
-      if (CREDENTIAL_SUFFIX_WORDS.includes(word) && index + word.length === token.length)
-        return true;
-      // A qualifier counts only when it ends immediately before the occurrence, so
-      // the scan before each occurrence never needs more than the longest qualifier.
-      const window = token.slice(Math.max(0, index - CREDENTIAL_QUALIFIER_WINDOW), index);
-      if (CREDENTIAL_KEY_QUALIFIERS.some(qualifier => window.endsWith(qualifier))) return true;
-    }
-  }
-  return false;
-}
-
-function isCredentialKeyName(key: string): boolean {
-  return splitCredentialKeyTokens(key).some(isCredentialToken);
+function lineIndent(text: string, lineStart: number): number {
+  let end = lineStart;
+  while (text[end] === ' ' || text[end] === '\t') end += 1;
+  return end - lineStart;
 }
 
 /**
- * The value that screening replaces for a credential key at `from`. An authorization
- * header carries an authentication scheme and its payload as one value, so it may
- * span whitespace.
+ * The end of the last line after `from` that is indented deeper than the line holding
+ * `keyStart`, or `from` when the next line is not. Blank lines do not end the run.
  */
-function credentialValue(name: string, text: string, from: number): string | undefined {
+function indentedBlockEnd(text: string, keyStart: number, from: number): number {
+  const indent = lineIndent(text, text.lastIndexOf('\n', keyStart) + 1);
+  let end = from;
+  let newline = text.indexOf('\n', from);
+  while (newline !== -1) {
+    const lineStart = newline + 1;
+    newline = text.indexOf('\n', lineStart);
+    const lineEnd = newline === -1 ? text.length : newline;
+    const depth = lineIndent(text, lineStart);
+    if (text.slice(lineStart + depth, lineEnd).trim() === '') continue;
+    if (depth <= indent) break;
+    end = lineEnd;
+  }
+  return end;
+}
+
+/**
+ * The value that screening replaces for a credential key at `from`. A YAML block scalar
+ * includes its indented lines. An authorization header carries an authentication scheme
+ * and its payload as one value, so it may span whitespace.
+ */
+function credentialValue(
+  name: string,
+  text: string,
+  keyStart: number,
+  from: number
+): string | undefined {
+  const block = YAML_BLOCK_HEADER.exec(text.slice(from))?.[0];
+  if (block !== undefined) {
+    return text.slice(from, indentedBlockEnd(text, keyStart, from + block.length));
+  }
   const pattern = splitCredentialKeyTokens(name).includes('authorization')
     ? HEADER_VALUE
     : ASSIGNMENT_VALUE;
@@ -379,11 +411,13 @@ function credentialAssignmentSites(
 ): Array<{ start: number; valueStart: number; value: string | undefined }> {
   const sites: Array<{ start: number; valueStart: number; value: string | undefined }> = [];
   for (const match of text.matchAll(CREDENTIAL_KEY)) {
-    const name = match[1];
+    const run = match[1] ?? '';
+    // Leading digits, dots and dashes (`--password=`) are not part of the name.
+    const name = run.replace(/^[^A-Za-z_$]+/, '');
     if (!name || !isCredentialKeyName(name)) continue;
-    const start = match.index ?? 0;
-    const valueStart = start + match[0].length;
-    sites.push({ start, valueStart, value: credentialValue(name, text, valueStart) });
+    const start = match.index + run.length - name.length;
+    const valueStart = match.index + match[0].length;
+    sites.push({ start, valueStart, value: credentialValue(name, text, start, valueStart) });
   }
   return sites;
 }
@@ -422,10 +456,21 @@ function briefingExcerptCarriesCredential(text: string): boolean {
   };
   const isOpaque = (tail: string): boolean =>
     RESIDUAL_OPAQUE_TOKEN.test((tail.split(/\s+/)[0] ?? '').split('=')[0] ?? '');
-  for (const { valueStart, value } of credentialAssignmentSites(text)) {
-    const tail = tailAfter(valueStart + (value?.length ?? 0));
-    if (tail === undefined) continue;
-    if (value === undefined || isOpaque(tail)) return true;
+  if (PRIVATE_KEY_MARKER.test(text.replace(PRIVATE_KEY_BLOCK, ''))) return true;
+  if (UNRESOLVED_URI_USERINFO.test(text.replace(URI_USERINFO, '$1'))) return true;
+  for (const { start, valueStart, value } of credentialAssignmentSites(text)) {
+    const valueEnd = valueStart + (value?.length ?? 0);
+    const tail = tailAfter(valueEnd);
+    if (tail !== undefined && (value === undefined || isOpaque(tail))) return true;
+    // A plain YAML value may continue on deeper-indented lines.
+    const continuation = text.slice(valueEnd, indentedBlockEnd(text, start, valueEnd));
+    if (
+      continuation
+        .split('\n')
+        .slice(1)
+        .some(line => isOpaque(line.trim()))
+    )
+      return true;
   }
   for (const { valueStart, value } of credentialFlagSites(text)) {
     const tail = tailAfter(valueStart + value.length);
@@ -478,6 +523,7 @@ export function redactBriefingExcerpt(
     .replace(PRIVATE_KEY_BLOCK, '[redacted key]')
     .replace(BEARER_VALUE, REDACTED_CREDENTIAL);
   redacted = redactCredentialAssignments(redactCredentialFlags(redacted));
+  redacted = redacted.replace(URI_USERINFO, '$1[redacted]@');
   for (const [shape, replacement] of CREDENTIAL_VALUE_SHAPES) {
     redacted = redacted.replace(shape, replacement);
   }

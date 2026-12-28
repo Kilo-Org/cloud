@@ -1,9 +1,18 @@
-import { eq, desc, and, isNull, gt, notExists, or, notLike } from 'drizzle-orm';
+import { eq, desc, and, isNull, gt, exists, inArray, notExists, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, readDb, sql } from './drizzle';
 import type { Organization } from '@kilocode/db/schema';
 import { credit_transactions, kilo_pass_issuance_items, kilocode_users } from '@kilocode/db/schema';
 import { isPaidCreditReportingSql, paidCreditPrincipalSql } from './paidCreditReporting';
+import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE } from '../types/pagination';
+import { excludeOrganizationConsumptionTransactionsSql } from '@kilocode/worker-utils/organization-consumption';
+
+export {
+  ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_PREFIX,
+  ORGANIZATION_CONSUMPTION_CREDIT_CATEGORY_LIKE_PATTERN,
+  isOrganizationConsumptionCreditCategory,
+  excludeOrganizationConsumptionTransactionsSql,
+} from '@kilocode/worker-utils/organization-consumption';
 
 export type CreditSummary = {
   total_promotional_musd: number;
@@ -53,7 +62,7 @@ export async function getCreditTransactionsSummaryForOrganization(
       count(*) as credit_transaction_count
     from public.credit_transactions
     where organization_id = ${organizationId}
-      and (credit_category is null or credit_category not like 'kpo:consumption:%')
+      and ${excludeOrganizationConsumptionTransactionsSql()}
   `
   );
   const result = rows[0] as {
@@ -95,6 +104,10 @@ export async function summarizeUserPayments(kiloUserId: string, fromDb: typeof d
               .select({ id: kilo_pass_issuance_items.id })
               .from(kilo_pass_issuance_items)
               .where(eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id))
+          ),
+          or(
+            isNull(credit_transactions.stripe_payment_id),
+            sql`NOT starts_with(${credit_transactions.stripe_payment_id}, 'kilo-pass-base-upgrade-topup:')`
           )
         )
       )
@@ -131,17 +144,14 @@ export async function getCreditTransactionsForOrganization(organizationId: Organ
     .where(
       and(
         eq(credit_transactions.organization_id, organizationId),
-        or(
-          isNull(credit_transactions.credit_category),
-          notLike(credit_transactions.credit_category, 'kpo:consumption:%')
-        )
+        excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
       )
     )
     .orderBy(desc(credit_transactions.created_at))
     .limit(100);
 }
 
-const CREDIT_TRANSACTIONS_PAGE_SIZE = 25;
+const CREDIT_TRANSACTIONS_PAGE_SIZE = DEFAULT_PAGE_SIZE;
 
 type OrganizationCreditTransaction = Awaited<
   ReturnType<typeof getCreditTransactionsForOrganization>
@@ -221,6 +231,10 @@ function decodeLedgerCursor(cursor: string): { createdAt: string; id: string } |
   return { createdAt, id };
 }
 
+export function isValidCreditTransactionsCursor(cursor: string): boolean {
+  return decodeLedgerCursor(cursor) !== null;
+}
+
 export async function getCreditTransactionsForOrganizationPage(
   organizationId: Organization['id'],
   cursor?: string | null
@@ -266,10 +280,7 @@ export async function getCreditTransactionsForOrganizationPage(
           // rows run out, which can be before the organization's total row
           // count. That is intended, not a lost page. The paid-history checks
           // below are outside this rule and read the table unfiltered.
-          or(
-            isNull(credit_transactions.credit_category),
-            notLike(credit_transactions.credit_category, 'kpo:consumption:%')
-          ),
+          excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category),
           // Row-value comparison in the same (created_at desc, id desc) order,
           // so later pages stay disjoint from the ones already shown.
           decoded
@@ -283,14 +294,148 @@ export async function getCreditTransactionsForOrganizationPage(
   ]);
 
   const hasMore = transactions.length > CREDIT_TRANSACTIONS_PAGE_SIZE;
-  const entries = transactions.slice(0, CREDIT_TRANSACTIONS_PAGE_SIZE);
-  const lastEntry = entries.at(-1);
+  const rawEntries = transactions.slice(0, CREDIT_TRANSACTIONS_PAGE_SIZE);
+  const lastEntry = rawEntries.at(-1);
 
   return {
-    entries,
+    // Normalize Postgres timestamptz strings to ISO before they reach the
+    // browser: non-ISO output (e.g. `2026-10-22 10:49:31+00`) is not portable
+    // to client-side `new Date` parsing. The cursor keeps the raw value so its
+    // Postgres cast remains microsecond-exact.
+    entries: rawEntries.map(entry => ({
+      ...entry,
+      created_at: new Date(entry.created_at).toISOString(),
+      expiry_date: entry.expiry_date ? new Date(entry.expiry_date).toISOString() : null,
+    })),
     nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
     hasMore,
     summary,
+  };
+}
+
+export const ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE = DEFAULT_PAGE_SIZE;
+export const ADMIN_CREDIT_TRANSACTIONS_MAX_PAGE_SIZE = MAX_PAGE_SIZE;
+
+export type AdminUserCreditTransaction = {
+  id: string;
+  amount_microdollars: number;
+  expiration_baseline_microdollars_used: number | null;
+  is_free: boolean;
+  description: string | null;
+  stripe_payment_id: string | null;
+  credit_category: string | null;
+  expiry_date: string | null;
+  paid_credit_policy: string | null;
+  credit_source: string | null;
+  created_at: string;
+  created_by_kilo_user_id: string | null;
+  created_by_user_name: string | null;
+  created_by_user_email: string | null;
+};
+
+export type AdminCreditTransactionsSummary = {
+  total_count: number;
+  total_microdollars: number;
+};
+
+export type AdminCreditTransactionsPage = {
+  entries: AdminUserCreditTransaction[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  summary: AdminCreditTransactionsSummary;
+};
+
+export async function getAdminCreditTransactionsForUserPage(
+  kiloUserId: string,
+  options: { cursor?: string | null; limit?: number } = {}
+): Promise<AdminCreditTransactionsPage> {
+  const pageSize = options.limit ?? ADMIN_CREDIT_TRANSACTIONS_DEFAULT_PAGE_SIZE;
+  const decoded = options.cursor ? decodeLedgerCursor(options.cursor) : null;
+
+  // Bound the base table scan first, then join the creator only for the
+  // selected page rows so join work stays O(page) instead of O(history).
+  const pageRows = db
+    .select({
+      id: credit_transactions.id,
+      amount_microdollars: credit_transactions.amount_microdollars,
+      expiration_baseline_microdollars_used:
+        credit_transactions.expiration_baseline_microdollars_used,
+      is_free: credit_transactions.is_free,
+      description: credit_transactions.description,
+      stripe_payment_id: credit_transactions.stripe_payment_id,
+      credit_category: credit_transactions.credit_category,
+      expiry_date: credit_transactions.expiry_date,
+      paid_credit_policy: credit_transactions.paid_credit_policy,
+      credit_source: credit_transactions.credit_source,
+      created_at: credit_transactions.created_at,
+      created_by_kilo_user_id: credit_transactions.created_by_kilo_user_id,
+    })
+    .from(credit_transactions)
+    .where(
+      and(
+        eq(credit_transactions.kilo_user_id, kiloUserId),
+        isNull(credit_transactions.organization_id),
+        decoded
+          ? sql`(${credit_transactions.created_at}, ${credit_transactions.id}) < (${decoded.createdAt}::timestamptz, ${decoded.id}::uuid)`
+          : undefined
+      )
+    )
+    .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+    .limit(pageSize + 1)
+    .as('credit_transactions_page');
+
+  const [transactions, summaryRows] = await Promise.all([
+    db
+      .select({
+        id: pageRows.id,
+        amount_microdollars: pageRows.amount_microdollars,
+        expiration_baseline_microdollars_used: pageRows.expiration_baseline_microdollars_used,
+        is_free: pageRows.is_free,
+        description: pageRows.description,
+        stripe_payment_id: pageRows.stripe_payment_id,
+        credit_category: pageRows.credit_category,
+        expiry_date: pageRows.expiry_date,
+        paid_credit_policy: pageRows.paid_credit_policy,
+        credit_source: pageRows.credit_source,
+        created_at: pageRows.created_at,
+        created_by_kilo_user_id: pageRows.created_by_kilo_user_id,
+        created_by_user_name: kilocode_users.google_user_name,
+        created_by_user_email: kilocode_users.google_user_email,
+      })
+      .from(pageRows)
+      .leftJoin(kilocode_users, eq(pageRows.created_by_kilo_user_id, kilocode_users.id))
+      .orderBy(desc(pageRows.created_at), desc(pageRows.id)),
+    db
+      .select({
+        total_count: sql<number>`count(*)::int`,
+        total_microdollars: sql<number>`coalesce(sum(${credit_transactions.amount_microdollars}), 0)::float`,
+      })
+      .from(credit_transactions)
+      .where(
+        and(
+          eq(credit_transactions.kilo_user_id, kiloUserId),
+          isNull(credit_transactions.organization_id)
+        )
+      ),
+  ]);
+
+  const hasMore = transactions.length > pageSize;
+  const rawEntries = transactions.slice(0, pageSize);
+  const lastEntry = rawEntries.at(-1);
+  const summaryRow = summaryRows[0];
+
+  return {
+    entries: rawEntries.map(entry => ({
+      ...entry,
+      created_at: new Date(entry.created_at).toISOString(),
+      expiry_date: entry.expiry_date ? new Date(entry.expiry_date).toISOString() : null,
+    })),
+    nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
+    hasMore,
+    summary: {
+      total_count: Number(summaryRow?.total_count ?? 0),
+      total_microdollars: Number(summaryRow?.total_microdollars ?? 0),
+    },
   };
 }
 
@@ -320,10 +465,7 @@ export async function getAdminCreditTransactionsForOrganization(
     .where(
       and(
         eq(credit_transactions.organization_id, organizationId),
-        or(
-          isNull(credit_transactions.credit_category),
-          notLike(credit_transactions.credit_category, 'kpo:consumption:%')
-        )
+        excludeOrganizationConsumptionTransactionsSql(credit_transactions.credit_category)
       )
     )
     .orderBy(desc(credit_transactions.created_at))
@@ -336,26 +478,47 @@ export async function getAdminCreditTransactionsForOrganization(
   }));
 }
 
-export async function hasUserEverPaid(kiloUserId: string): Promise<boolean> {
-  const result = await db.query.credit_transactions.findFirst({
-    where: and(
-      eq(credit_transactions.kilo_user_id, kiloUserId),
-      eq(credit_transactions.is_free, false),
-      isNull(credit_transactions.organization_id)
-    ),
-    columns: { id: true },
-  });
-  return result !== undefined;
+function paidOrganizationCondition(organizationIds: readonly Organization['id'][]) {
+  return and(
+    inArray(credit_transactions.organization_id, [...organizationIds]),
+    eq(credit_transactions.is_free, false)
+  );
+}
+
+export async function hasUserPaidPersonallyWithNoPaidOrganization(
+  kiloUserId: string,
+  directOrganizationIds: readonly Organization['id'][]
+): Promise<boolean> {
+  const personalNonFreeTransaction = db
+    .select({ id: credit_transactions.id })
+    .from(credit_transactions)
+    .where(
+      and(
+        eq(credit_transactions.kilo_user_id, kiloUserId),
+        eq(credit_transactions.is_free, false),
+        isNull(credit_transactions.organization_id)
+      )
+    );
+  const noPaidOrganization =
+    directOrganizationIds.length === 0
+      ? sql`true`
+      : notExists(
+          db
+            .select({ id: credit_transactions.id })
+            .from(credit_transactions)
+            .where(paidOrganizationCondition(directOrganizationIds))
+        );
+  const { rows } = await db.execute(
+    sql`select (case when ${exists(personalNonFreeTransaction)} then ${noPaidOrganization} else false end) as "eligible"`
+  );
+  return z.object({ eligible: z.boolean() }).parse(rows[0]).eligible;
 }
 
 export async function hasOrganizationEverPaid(
   organizationId: Organization['id']
 ): Promise<boolean> {
   const result = await db.query.credit_transactions.findFirst({
-    where: and(
-      eq(credit_transactions.organization_id, organizationId),
-      eq(credit_transactions.is_free, false)
-    ),
+    where: paidOrganizationCondition([organizationId]),
     columns: { id: true },
   });
   return result !== undefined;

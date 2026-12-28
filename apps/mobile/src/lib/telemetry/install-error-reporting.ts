@@ -12,19 +12,20 @@
  * failures are never user-facing (see `isTelemetryHost`). An MCP client's
  * optional SSE probe, marked at its fetch boundary, is an expected answer
  * rather than a failure, so it leaves a breadcrumb and no event (see
- * `isMcpSseProbe`).
+ * `isExpectedMcpAnswer`).
  */
 
 import * as Sentry from '@sentry/react-native';
 
 import { LATENCY_INGEST_URL } from '@/lib/config';
 import { setBreadcrumbSink, setTelemetrySink } from '@/lib/telemetry/error-sink';
-import { isMcpSseProbe } from '@/lib/telemetry/mcp-sse-probe';
+import { isExpectedMcpAnswer } from '@/lib/telemetry/mcp-sse-probe';
 import { createNetworkErrorFetch } from '@/lib/telemetry/network-errors';
+import { TRPC_PATH } from '@/lib/telemetry/request-target';
+import { planSentryCapture } from '@/lib/telemetry/sentry-capture-plan';
 import { LATENCY_INGEST_URL_DEFAULT } from '@/lib/url-contract';
 
 const HTTP_URL_PATTERN = /^https?:\/\//iu;
-const TRPC_PATH = '/api/trpc';
 
 // Telemetry transports. The SDK must never observe itself: a failed Sentry
 // upload reported back to Sentry (or a PostHog flush) is an infinite loop.
@@ -99,21 +100,15 @@ function isReportableAppUrl(url: string): boolean {
 
 function installSentrySink(): void {
   setTelemetrySink(event => {
-    const options = {
-      level: event.level,
-      tags: event.tags,
-      contexts: event.contexts,
-      extra: event.extra,
-      // Sentry's CaptureContext wants a mutable `string[]`; TelemetryEvent's
-      // fingerprint is readonly, so copy it.
-      fingerprint: event.fingerprint === undefined ? undefined : [...event.fingerprint],
-    };
+    const plan = planSentryCapture(event);
     // The sink type returns void; call into Sentry without returning its id
     // (typescript-eslint/strict-void-return).
-    if (event.error !== undefined) {
-      Sentry.captureException(event.error, options);
+    if (plan.kind === 'exception') {
+      Sentry.captureException(plan.error, plan.options);
+    } else if (plan.kind === 'event') {
+      Sentry.captureEvent(plan.event);
     } else {
-      Sentry.captureMessage(event.message ?? 'Telemetry event', options);
+      Sentry.captureMessage(plan.message, plan.options);
     }
   });
   setBreadcrumbSink(breadcrumb => {
@@ -125,7 +120,7 @@ function installFetchWrapper(): void {
   const wrapped = createNetworkErrorFetch(globalThis.fetch, {
     source: 'fetch',
     shouldReport: isReportableAppUrl,
-    isExpectedAnswer: isMcpSseProbe,
+    isExpectedAnswer: isExpectedMcpAnswer,
   });
   try {
     globalThis.fetch = wrapped;

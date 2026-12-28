@@ -10,8 +10,11 @@ import {
 } from './voice-input-state';
 import {
   installVoiceInputListeners,
+  type VoiceInputActivePhase,
+  type VoiceInputPhase,
   type VoiceInputSession,
   type VoiceInputSessionController,
+  withFailedPhase,
 } from './voice-input-listeners';
 import {
   acquirePermission,
@@ -101,17 +104,22 @@ export function createVoiceInputController(native: VoiceInputNative) {
   let availability: VoiceInputAvailability = native.isRecognitionAvailable()
     ? 'available'
     : 'unavailable';
-  let owner: string | null = null;
-  let status: VoiceInputStatus = 'idle';
+  let phase: VoiceInputPhase = { kind: 'idle' };
   const subscribers = new Set<(snapshot: VoiceInputControllerSnapshot) => void>();
-  let session: VoiceInputSession | null = null;
   const startQueue = createVoiceInputStartQueue();
   const lifecycle: Lifecycle = { disposed: false };
 
-  let snapshot: VoiceInputControllerSnapshot = { availability, owner, status };
+  let snapshot: VoiceInputControllerSnapshot = { availability, owner: null, status: 'idle' };
+
+  const projectSnapshot = (): VoiceInputControllerSnapshot => {
+    if (phase.kind === 'idle') {
+      return { availability, owner: null, status: 'idle' };
+    }
+    return { availability, owner: phase.session.owner, status: phase.kind };
+  };
 
   const notify = (): void => {
-    const next: VoiceInputControllerSnapshot = { availability, owner, status };
+    const next = projectSnapshot();
     if (
       next.availability === snapshot.availability &&
       next.owner === snapshot.owner &&
@@ -124,6 +132,14 @@ export function createVoiceInputController(native: VoiceInputNative) {
       subscriber(snapshot);
     }
   };
+
+  const setPhase = (next: VoiceInputPhase): void => {
+    phase = next;
+    notify();
+  };
+
+  const isActiveStarted = (active: VoiceInputActivePhase): boolean =>
+    active.kind === 'stopping' ? active.started : active.kind !== 'starting';
 
   /**
    * Recompute `availability` from the current native binding and notify on
@@ -153,42 +169,48 @@ export function createVoiceInputController(native: VoiceInputNative) {
     onFeedback(feedback);
   };
 
-  const reportClientAndTerminalize = (current: VoiceInputSession): void => {
-    current.failed = true;
-    reportFeedback(classifyVoiceInputError('client'), current.onFeedback);
-    terminalize(true);
-  };
-
-  const terminalize = (failed: boolean): void => {
-    const current = session;
-    if (!current || current.terminalized) {
+  const markFailed = (current: VoiceInputSession): void => {
+    if (phase.kind === 'idle' || phase.session !== current || phase.failed) {
       return;
     }
-    current.terminalized = true;
-    const ok = !failed;
-    current.terminalResolve(ok);
-    session = null;
-    owner = null;
-    status = 'idle';
+    phase = withFailedPhase(phase);
+  };
+
+  const reportClientAndTerminalize = (current: VoiceInputSession): void => {
+    markFailed(current);
+    reportFeedback(classifyVoiceInputError('client'), current.onFeedback);
+    terminalize(current, true);
+  };
+
+  const terminalize = (current: VoiceInputSession, failed: boolean): void => {
+    if (phase.kind === 'idle' || phase.session !== current) {
+      return;
+    }
+    phase = { kind: 'idle' };
+    current.terminalResolve(!failed);
     notify();
   };
 
   const sessionController: VoiceInputSessionController = {
-    getSession: () => session,
-    notify,
+    getPhase: () => phase,
+    setPhase,
     reportFeedback,
-    setStatus: next => {
-      status = next;
-    },
     terminalize,
   };
 
   const subscriptions: { remove(): void }[] = installVoiceInputListeners(native, sessionController);
 
   const abortActive = (current: VoiceInputSession): void => {
-    current.expectedAbort = true;
-    status = 'stopping';
-    notify();
+    if (phase.kind === 'idle' || phase.session !== current) {
+      return;
+    }
+    setPhase({
+      kind: 'stopping',
+      session: current,
+      failed: phase.failed,
+      started: isActiveStarted(phase),
+      cancellation: 'abort',
+    });
     try {
       native.abort();
     } catch {
@@ -205,7 +227,7 @@ export function createVoiceInputController(native: VoiceInputNative) {
    */
   const releaseStalledSession = (current: VoiceInputSession, report: boolean): void => {
     if (report) {
-      current.failed = true;
+      markFailed(current);
       reportFeedback(classifyVoiceInputError('client'), current.onFeedback);
     }
     try {
@@ -213,11 +235,11 @@ export function createVoiceInputController(native: VoiceInputNative) {
     } catch {
       // Best-effort: releasing the recognizer must not stop the release below.
     }
-    terminalize(true);
+    terminalize(current, true);
   };
 
   const serializeOwnership = async (): Promise<boolean> => {
-    const previous = session;
+    const previous = phase.kind === 'idle' ? null : phase.session;
     if (!previous) {
       return true;
     }
@@ -262,22 +284,15 @@ export function createVoiceInputController(native: VoiceInputNative) {
     const terminal = createTerminal();
     const next: VoiceInputSession = {
       baseDraft: options.baseDraft,
-      expectedAbort: false,
-      failed: false,
       onDraftChange: options.onDraftChange,
       onFeedback: options.onFeedback,
       owner: options.owner,
       progressAt: Date.now(),
-      started: false,
       terminalPromise: terminal.promise,
       terminalResolve: terminal.resolve,
-      terminalized: false,
       transcriptState: createVoiceTranscriptState(),
     };
-    session = next;
-    owner = options.owner;
-    status = 'starting';
-    notify();
+    setPhase({ kind: 'starting', session: next, failed: false });
 
     try {
       native.start({
@@ -309,24 +324,45 @@ export function createVoiceInputController(native: VoiceInputNative) {
 
   const stop = async (ownerArg: string): Promise<boolean> => {
     startQueue.cancel(ownerArg);
-    const current = session;
-    if (!current || current.owner !== ownerArg) {
+    if (phase.kind === 'idle') {
       return true;
     }
-    status = 'stopping';
-    notify();
+    const current = phase.session;
+    if (current.owner !== ownerArg) {
+      return true;
+    }
+    const started = isActiveStarted(phase);
+    // An abort remains sticky: a follow-up stop must keep suppressing in-flight
+    // results, progress, and expected abort errors.
+    const cancellation =
+      phase.kind === 'stopping' && phase.cancellation === 'abort' ? 'abort' : 'stop';
+    setPhase({
+      kind: 'stopping',
+      session: current,
+      failed: phase.failed,
+      started,
+      cancellation,
+    });
     try {
       native.stop();
     } catch {
-      current.failed = true;
-      current.expectedAbort = true;
+      const failedPhase = sessionController.getPhase();
+      if (failedPhase.kind !== 'idle' && failedPhase.session === current) {
+        setPhase({
+          kind: 'stopping',
+          session: current,
+          failed: true,
+          started: isActiveStarted(failedPhase),
+          cancellation: 'abort',
+        });
+      }
       reportFeedback(classifyVoiceInputError('client'), current.onFeedback);
       try {
         native.abort();
       } catch {
         // abort may also throw; terminalize below
       }
-      terminalize(true);
+      terminalize(current, true);
       return false;
     }
     const outcome = await waitForTerminalOutcome(current, VOICE_INPUT_TERMINAL_TIMEOUT_MS);
@@ -341,20 +377,24 @@ export function createVoiceInputController(native: VoiceInputNative) {
 
   const abort = async (ownerArg?: string): Promise<boolean> => {
     startQueue.cancel(ownerArg);
-    const current = session;
-    if (!current) {
+    if (phase.kind === 'idle') {
       return true;
     }
+    const current = phase.session;
     if (ownerArg !== undefined && current.owner !== ownerArg) {
       return true;
     }
-    current.expectedAbort = true;
-    status = 'stopping';
-    notify();
+    setPhase({
+      kind: 'stopping',
+      session: current,
+      failed: phase.failed,
+      started: isActiveStarted(phase),
+      cancellation: 'abort',
+    });
     try {
       native.abort();
     } catch {
-      terminalize(true);
+      terminalize(current, true);
       return false;
     }
     const outcome = await waitForTerminalOutcome(current, VOICE_INPUT_TERMINAL_TIMEOUT_MS);
@@ -372,17 +412,21 @@ export function createVoiceInputController(native: VoiceInputNative) {
     }
     lifecycle.disposed = true;
     startQueue.cancel();
-    const current = session;
-    if (current) {
-      current.expectedAbort = true;
+    if (phase.kind !== 'idle') {
+      const current = phase.session;
+      phase = {
+        kind: 'stopping',
+        session: current,
+        failed: phase.failed,
+        started: isActiveStarted(phase),
+        cancellation: 'abort',
+      };
       try {
         native.abort();
       } catch {
         // abort may throw; force terminalize below
       }
-    }
-    if (current && !current.terminalized) {
-      terminalize(true);
+      terminalize(current, true);
     }
     for (const subscription of subscriptions) {
       subscription.remove();

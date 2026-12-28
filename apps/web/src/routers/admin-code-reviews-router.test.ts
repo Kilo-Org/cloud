@@ -1,14 +1,15 @@
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  admin_action_audit_logs,
   cloud_agent_code_review_attempts,
   cloud_agent_code_reviews,
   kilocode_users,
   organizations,
   type User,
 } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 const REPO = `test-org/admin-code-review-wait-${Date.now()}`;
 const START_DATE = '2035-01-01T00:00:00.000Z';
@@ -41,6 +42,54 @@ function timestamp(minutesFromDayStart: number): string {
 
 function minutesAgo(minutes: number): string {
   return new Date(Date.now() - minutes * 60 * 1000).toISOString();
+}
+
+type CapturedQuery = { text: string; params: unknown[] };
+
+function readCapturedQuery(call: unknown[]): CapturedQuery {
+  const first = call[0];
+  let text = '';
+  if (typeof first === 'string') {
+    text = first;
+  } else if (first && typeof first === 'object' && 'text' in first) {
+    text = (first as { text?: string }).text ?? '';
+  }
+
+  const second = call[1];
+  if (second !== undefined) return { text, params: second as unknown[] };
+  if (first && typeof first === 'object' && 'values' in first) {
+    return { text, params: (first as { values?: unknown[] }).values ?? [] };
+  }
+  return { text, params: [] };
+}
+
+type PlanNode = {
+  'Node Type'?: string;
+  'Relation Name'?: string;
+  Plans?: PlanNode[];
+};
+
+function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPlanNodes(item, nodes);
+    return nodes;
+  }
+  if (value === null || typeof value !== 'object') return nodes;
+  const record = value as Record<string, unknown>;
+  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+  for (const [key, child] of Object.entries(record)) {
+    if (key !== 'Node Type') collectPlanNodes(child, nodes);
+  }
+  return nodes;
+}
+
+function countRelationScans(nodes: PlanNode[], relation: string): number {
+  return nodes.filter(
+    node =>
+      node['Relation Name'] === relation &&
+      typeof node['Node Type'] === 'string' &&
+      node['Node Type'].includes('Scan')
+  ).length;
 }
 
 describe('adminCodeReviewsRouter', () => {
@@ -145,6 +194,11 @@ describe('adminCodeReviewsRouter', () => {
         owner: personalOwner,
         status: 'pending',
         createdAt: timestamp(840),
+      }),
+      reviewValues({
+        owner: personalOwner,
+        status: 'pending',
+        createdAt: minutesAgo(120),
       }),
       reviewValues({
         owner: personalOwner,
@@ -339,6 +393,102 @@ describe('adminCodeReviewsRouter', () => {
     });
     expect(exportRows[0]).toHaveProperty('attempt_id');
     expect(exportRows[0]).toHaveProperty('attempt_status');
+
+    const auditRows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.action, 'code_review.export_data.view'),
+          eq(admin_action_audit_logs.actor_id, adminUser.id)
+        )
+      );
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]).toMatchObject({ target_type: null, target_id: null });
+  });
+
+  it('returns ordered all-attempts export rows in one attempt-filtered query', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+
+    const [reviewA, reviewB] = await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({ owner, status: 'completed', createdAt: timestamp(600) }),
+        reviewValues({ owner, status: 'completed', createdAt: timestamp(610) }),
+      ])
+      .returning({ id: cloud_agent_code_reviews.id });
+    const [excludedReview] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(reviewValues({ owner, status: 'completed', createdAt: timestamp(620) }))
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await db.insert(cloud_agent_code_review_attempts).values([
+      {
+        code_review_id: reviewA.id,
+        attempt_number: 1,
+        status: 'failed',
+        created_at: timestamp(601),
+      },
+      {
+        code_review_id: reviewA.id,
+        attempt_number: 2,
+        status: 'completed',
+        created_at: timestamp(602),
+      },
+      {
+        code_review_id: reviewA.id,
+        attempt_number: 3,
+        status: 'completed',
+        created_at: timestamp(630),
+      },
+      {
+        code_review_id: reviewB.id,
+        attempt_number: 1,
+        status: 'failed',
+        created_at: timestamp(611),
+      },
+      {
+        code_review_id: reviewB.id,
+        attempt_number: 2,
+        status: 'completed',
+        created_at: timestamp(612),
+      },
+      {
+        code_review_id: excludedReview.id,
+        attempt_number: 1,
+        status: 'completed',
+        created_at: timestamp(590),
+      },
+    ]);
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const querySpy = jest.spyOn(pool, 'query');
+    let rows: Awaited<ReturnType<typeof caller.admin.codeReviews.getExportData>> = [];
+    let queries: CapturedQuery[] = [];
+    try {
+      rows = await caller.admin.codeReviews.getExportData(
+        filterInput({
+          retryAccountingMode: 'all_attempts',
+          startDate: timestamp(600),
+          endDate: timestamp(620),
+        })
+      );
+      queries = (querySpy.mock.calls as unknown as unknown[][])
+        .map(readCapturedQuery)
+        .filter(query => query.text.includes('cloud_agent_code_reviews'));
+    } finally {
+      querySpy.mockRestore();
+    }
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0].text).toMatch(/capped_review_ids/i);
+    const attemptRows = rows as unknown as Array<{ id: string; attempt_number: number }>;
+    expect(attemptRows.map(row => [row.id, row.attempt_number])).toEqual([
+      [reviewB.id, 2],
+      [reviewB.id, 1],
+      [reviewA.id, 2],
+      [reviewA.id, 1],
+    ]);
   });
 
   it('buckets sandbox capacity and delivery failures instead of Other', async () => {
@@ -895,5 +1045,468 @@ describe('adminCodeReviewsRouter', () => {
     const result = await caller.admin.codeReviews.searchOrganizations({ query: '   ' });
 
     expect(result).toEqual([]);
+  });
+
+  async function insertDashboardParityRows() {
+    const userOwner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const orgOwner = { type: 'org', id: testOrganizationId } satisfies ReviewOwner;
+
+    const reviews = await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({
+          owner: userOwner,
+          status: 'completed',
+          createdAt: timestamp(600),
+          startedAt: timestamp(602),
+          completedAt: timestamp(640),
+        }),
+        reviewValues({
+          owner: userOwner,
+          status: 'failed',
+          createdAt: timestamp(660),
+          startedAt: timestamp(665),
+          completedAt: timestamp(680),
+          errorMessage: 'Container shutdown: SIGTERM',
+          terminalReason: 'sandbox_error',
+        }),
+        reviewValues({
+          owner: orgOwner,
+          status: 'failed',
+          createdAt: timestamp(700),
+          startedAt: timestamp(705),
+          completedAt: timestamp(710),
+          errorMessage: 'Provider returned HTTP 429',
+        }),
+        reviewValues({
+          owner: orgOwner,
+          status: 'cancelled',
+          createdAt: timestamp(900),
+          terminalReason: 'user_cancelled',
+          errorMessage: 'User cancelled',
+        }),
+        reviewValues({
+          owner: userOwner,
+          status: 'failed',
+          createdAt: timestamp(1000),
+          errorMessage: 'Model not found: kilo/retired-model',
+        }),
+        reviewValues({
+          owner: orgOwner,
+          status: 'completed',
+          createdAt: timestamp(1100),
+          startedAt: timestamp(1102),
+          completedAt: timestamp(1160),
+        }),
+      ])
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await db.insert(cloud_agent_code_review_attempts).values([
+      {
+        code_review_id: reviews[0].id,
+        attempt_number: 1,
+        status: 'completed',
+        created_at: timestamp(601),
+        started_at: timestamp(602),
+        completed_at: timestamp(640),
+      },
+      {
+        code_review_id: reviews[1].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: 'Container shutdown: SIGTERM',
+        terminal_reason: 'sandbox_error',
+        created_at: timestamp(661),
+        started_at: timestamp(665),
+        completed_at: timestamp(680),
+      },
+      {
+        code_review_id: reviews[2].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: 'Provider returned HTTP 429',
+        created_at: timestamp(701),
+        started_at: timestamp(705),
+        completed_at: timestamp(710),
+      },
+      {
+        code_review_id: reviews[3].id,
+        attempt_number: 1,
+        status: 'cancelled',
+        terminal_reason: 'user_cancelled',
+        error_message: 'User cancelled',
+        created_at: timestamp(901),
+        started_at: timestamp(902),
+        completed_at: timestamp(903),
+      },
+      {
+        code_review_id: reviews[4].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: 'Model not found: kilo/retired-model',
+        created_at: timestamp(1001),
+        started_at: timestamp(1002),
+        completed_at: timestamp(1003),
+      },
+      {
+        code_review_id: reviews[5].id,
+        attempt_number: 1,
+        status: 'completed',
+        created_at: timestamp(1101),
+        started_at: timestamp(1102),
+        completed_at: timestamp(1160),
+      },
+    ]);
+  }
+
+  function sortRows<T>(rows: T[], key: (row: T) => string | null): T[] {
+    return [...rows].sort((a, b) => (key(a) ?? '').localeCompare(key(b) ?? ''));
+  }
+
+  it('returns dashboard stats with parity to the individual procedures across filters and modes', async () => {
+    await insertWaitMetricRows();
+    await insertDashboardParityRows();
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const inputs: FilterInput[] = [];
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      inputs.push(
+        filterInput({ retryAccountingMode }),
+        filterInput({ retryAccountingMode, ownershipType: 'personal' }),
+        filterInput({ retryAccountingMode, ownershipType: 'organization' }),
+        filterInput({ retryAccountingMode, userId: adminUser.id }),
+        filterInput({ retryAccountingMode, organizationId: testOrganizationId })
+      );
+    }
+
+    for (const input of inputs) {
+      const [
+        dashboard,
+        queueHealth,
+        overview,
+        daily,
+        performance,
+        waitTime,
+        cancellations,
+        errors,
+        segmentation,
+      ] = await Promise.all([
+        caller.admin.codeReviews.getDashboardStats(input),
+        caller.admin.codeReviews.getQueueHealthStats(input),
+        caller.admin.codeReviews.getOverviewStats(input),
+        caller.admin.codeReviews.getDailyStats(input),
+        caller.admin.codeReviews.getPerformanceStats(input),
+        caller.admin.codeReviews.getWaitTimeStats(input),
+        caller.admin.codeReviews.getCancellationAnalysis(input),
+        caller.admin.codeReviews.getErrorAnalysis(input),
+        caller.admin.codeReviews.getUserSegmentation(input),
+      ]);
+
+      const { oldestPendingAgeSeconds: expectedOldestAge, ...expectedQueueHealth } = queueHealth;
+      const { oldestPendingAgeSeconds: actualOldestAge, ...actualQueueHealth } =
+        dashboard.queueHealth!;
+      expect(actualQueueHealth).toEqual(expectedQueueHealth);
+      // Both procedures evaluate now() during separate concurrent queries, so
+      // allow for scheduling jitter under CI load.
+      expect(actualOldestAge).toBeGreaterThanOrEqual(0);
+      expect(Math.abs(actualOldestAge - expectedOldestAge)).toBeLessThan(60);
+      expect(dashboard.overview).toEqual(overview);
+      expect(sortRows(dashboard.daily, row => row.day)).toEqual(sortRows(daily, row => row.day));
+      expect(sortRows(dashboard.performance, row => row.day)).toEqual(
+        sortRows(performance, row => row.day)
+      );
+      expect(sortRows(dashboard.waitTime, row => `${row.day}|${row.ownershipType}`)).toEqual(
+        sortRows(waitTime, row => `${row.day}|${row.ownershipType}`)
+      );
+      expect(sortRows(dashboard.cancellations, row => row.reason)).toEqual(
+        sortRows(cancellations, row => row.reason)
+      );
+      expect(sortRows(dashboard.errors.categories, row => row.category)).toEqual(
+        sortRows(errors.categories, row => row.category)
+      );
+      expect(sortRows(dashboard.errors.details, row => `${row.category}|${row.errorType}`)).toEqual(
+        sortRows(errors.details, row => `${row.category}|${row.errorType}`)
+      );
+      expect(sortRows(dashboard.segmentation.ownershipBreakdown, row => row.type)).toEqual(
+        sortRows(segmentation.ownershipBreakdown, row => row.type)
+      );
+      expect(sortRows(dashboard.segmentation.topUsers, row => row.userId)).toEqual(
+        sortRows(segmentation.topUsers, row => row.userId)
+      );
+      expect(sortRows(dashboard.segmentation.topOrgs, row => row.orgId)).toEqual(
+        sortRows(segmentation.topOrgs, row => row.orgId)
+      );
+    }
+  });
+
+  it('supports queue health stats with scope-only inputs', async () => {
+    await insertWaitMetricRows();
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    const queueHealth = await caller.admin.codeReviews.getQueueHealthStats({
+      ownershipType: 'all',
+    });
+
+    expect(queueHealth.pendingReviewCount).toBe(2);
+  });
+
+  it('skips queue health aggregation when includeQueueHealth is false', async () => {
+    await insertWaitMetricRows();
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    const dashboard = await caller.admin.codeReviews.getDashboardStats({
+      ...filterInput(),
+      includeQueueHealth: false,
+    });
+    const defaultDashboard = await caller.admin.codeReviews.getDashboardStats(filterInput());
+
+    expect(dashboard.queueHealth).toBeNull();
+    expect(defaultDashboard.queueHealth?.pendingReviewCount).toBe(2);
+    expect(dashboard.overview).toEqual(defaultDashboard.overview);
+  });
+
+  it('returns empty dashboard stats for intervals without reviews', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const input = filterInput({
+        retryAccountingMode,
+        startDate: '2040-01-01T00:00:00.000Z',
+        endDate: '2040-01-05T00:00:00.000Z',
+      });
+      const [dashboard, overview, daily, performance, waitTime, cancellations, errors] =
+        await Promise.all([
+          caller.admin.codeReviews.getDashboardStats(input),
+          caller.admin.codeReviews.getOverviewStats(input),
+          caller.admin.codeReviews.getDailyStats(input),
+          caller.admin.codeReviews.getPerformanceStats(input),
+          caller.admin.codeReviews.getWaitTimeStats(input),
+          caller.admin.codeReviews.getCancellationAnalysis(input),
+          caller.admin.codeReviews.getErrorAnalysis(input),
+        ]);
+
+      expect(dashboard.overview).toEqual(overview);
+      expect(dashboard.daily).toEqual(daily);
+      expect(dashboard.performance).toEqual(performance);
+      expect(dashboard.waitTime).toEqual(waitTime);
+      expect(dashboard.cancellations).toEqual(cancellations);
+      expect(dashboard.errors).toEqual(errors);
+      expect(dashboard.segmentation).toEqual({
+        ownershipBreakdown: [],
+        topUsers: [],
+        topOrgs: [],
+      });
+    }
+  });
+
+  it('enforces date interval validation and admin access on dashboard stats', async () => {
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    await expect(
+      caller.admin.codeReviews.getDashboardStats(
+        filterInput({ startDate: timestamp(780), endDate: timestamp(780) })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.admin.codeReviews.getDashboardStats(
+        filterInput({
+          startDate: '2035-01-01T00:00:00.000Z',
+          endDate: '2035-04-02T00:00:00.000Z',
+        })
+      )
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    const regularCaller = await createSessionCallerForUser(regularUser.id);
+    await expect(regularCaller.admin.codeReviews.getDashboardStats(filterInput())).rejects.toThrow(
+      'Admin access required'
+    );
+  });
+
+  it('answers error analysis in a single query that scans failed reviews once per mode', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'failed',
+          createdAt: timestamp(600),
+          errorMessage: 'Timeout waiting for sandbox',
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    await db.insert(cloud_agent_code_review_attempts).values({
+      code_review_id: review.id,
+      attempt_number: 1,
+      status: 'failed',
+      error_message: 'Timeout waiting for sandbox',
+      created_at: timestamp(601),
+    });
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const querySpy = jest.spyOn(pool, 'query');
+      let categories: { category: string; count: number }[] = [];
+      let queries: CapturedQuery[] = [];
+      try {
+        const errors = await caller.admin.codeReviews.getErrorAnalysis(
+          filterInput({ retryAccountingMode })
+        );
+        categories = errors.categories;
+        queries = (querySpy.mock.calls as unknown as unknown[][])
+          .map(readCapturedQuery)
+          .filter(query => query.text.includes('cloud_agent_code_reviews'));
+      } finally {
+        querySpy.mockRestore();
+      }
+
+      expect(categories).toEqual([expect.objectContaining({ category: 'Timeout', count: 1 })]);
+      expect(queries).toHaveLength(1);
+
+      const query = queries[0];
+      expect(query.text).toMatch(/WITH grouped AS MATERIALIZED/i);
+
+      const { rows } = await pool.query({
+        text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+        values: query.params,
+      });
+      const raw = (rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const nodes = collectPlanNodes(parsed);
+
+      expect(countRelationScans(nodes, 'cloud_agent_code_reviews')).toBe(1);
+      expect(countRelationScans(nodes, 'cloud_agent_code_review_attempts')).toBe(
+        retryAccountingMode === 'all_attempts' ? 1 : 0
+      );
+    }
+  });
+
+  it('rolls up categories across all failed rows and deterministically orders the top 50 details', async () => {
+    const owner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const messages = [
+      'JSON parse failed for response',
+      'Timeout waiting for sandbox',
+      ...Array.from(
+        { length: 52 },
+        (_, index) => `ZZZ unrelated failure ${String(index).padStart(2, '0')}`
+      ),
+    ];
+
+    const insertedReviews = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        messages.map((errorMessage, index) =>
+          reviewValues({
+            owner,
+            status: 'failed',
+            createdAt: timestamp(600 + index),
+            errorMessage,
+          })
+        )
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+    await db.insert(cloud_agent_code_review_attempts).values(
+      messages.map((errorMessage, index) => ({
+        code_review_id: insertedReviews[index].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: errorMessage,
+        created_at: timestamp(600 + index),
+      }))
+    );
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+    const expectedDetails = [...messages].sort().slice(0, 50);
+
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const errors = await caller.admin.codeReviews.getErrorAnalysis(
+        filterInput({ retryAccountingMode })
+      );
+
+      expect(errors.details).toHaveLength(50);
+      expect(errors.details.map(detail => detail.errorType)).toEqual(expectedDetails);
+      expect(errors.categories.map(category => [category.category, category.count])).toEqual([
+        ['Other', 52],
+        ['Parse Error', 1],
+        ['Timeout', 1],
+      ]);
+    }
+  });
+
+  it('bounds dashboard error details to the top 50 distinct messages', async () => {
+    const personalOwner = { type: 'user', id: adminUser.id } satisfies ReviewOwner;
+    const repeatedMessage = 'Dynamic failure for request req-repeated';
+    const entries = [
+      { errorMessage: repeatedMessage, createdAt: timestamp(600) },
+      { errorMessage: repeatedMessage, createdAt: timestamp(900) },
+      ...Array.from({ length: 59 }, (_, index) => ({
+        errorMessage: `Dynamic failure for request req-${String(index).padStart(2, '0')}`,
+        createdAt: timestamp(610 + index),
+      })),
+    ];
+
+    const insertedReviews = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        entries.map(entry =>
+          reviewValues({
+            owner: personalOwner,
+            status: 'failed',
+            createdAt: entry.createdAt,
+            errorMessage: entry.errorMessage,
+          })
+        )
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    await db.insert(cloud_agent_code_review_attempts).values(
+      entries.map((entry, index) => ({
+        code_review_id: insertedReviews[index].id,
+        attempt_number: 1,
+        status: 'failed',
+        error_message: entry.errorMessage,
+        created_at: entry.createdAt,
+      }))
+    );
+
+    const caller = await createSessionCallerForUser(adminUser.id);
+
+    for (const retryAccountingMode of ['final_outcome', 'all_attempts'] as const) {
+      const input = filterInput({
+        retryAccountingMode,
+        userId: adminUser.id,
+        ownershipType: 'personal',
+      });
+      const [dashboard, errors] = await Promise.all([
+        caller.admin.codeReviews.getDashboardStats(input),
+        caller.admin.codeReviews.getErrorAnalysis(input),
+      ]);
+
+      expect(dashboard.errors.details).toHaveLength(50);
+      expect(dashboard.errors.details).not.toHaveLength(60);
+      expect(sortRows(dashboard.errors.details, row => `${row.category}|${row.errorType}`)).toEqual(
+        sortRows(errors.details, row => `${row.category}|${row.errorType}`)
+      );
+      expect(sortRows(dashboard.errors.categories, row => row.category)).toEqual(
+        sortRows(errors.categories, row => row.category)
+      );
+
+      const otherCategory = dashboard.errors.categories.find(row => row.category === 'Other');
+      expect(otherCategory?.count).toBe(61);
+      const repeatedDetail = dashboard.errors.details.find(
+        row => row.errorType === repeatedMessage
+      );
+      expect(repeatedDetail?.count).toBe(2);
+      const expectedOther = errors.categories.find(row => row.category === 'Other');
+      expect(otherCategory?.firstOccurrence).toBe(expectedOther?.firstOccurrence);
+      expect(otherCategory?.lastOccurrence).toBe(expectedOther?.lastOccurrence);
+      expect(repeatedDetail?.firstOccurrence).toBe(
+        errors.details.find(row => row.errorType === repeatedMessage)?.firstOccurrence
+      );
+      expect(repeatedDetail?.lastOccurrence).toBe(
+        errors.details.find(row => row.errorType === repeatedMessage)?.lastOccurrence
+      );
+    }
   });
 });

@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 import Animated, { FadeOut } from 'react-native-reanimated';
 import { useStyleSideInsets } from '@/lib/screen-insets';
+import { encodeRouteSegment } from '@/lib/route-params';
 
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { EmptyState, StateAction } from '@/components/empty-state';
@@ -16,7 +17,7 @@ import { ReviewListFooter, ReviewRow } from '@/components/code-reviewer/review-l
 import { useTabBarBottomPadding } from '@/components/tab-screen';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 
-import { canConnectAnyProvider } from '@/lib/code-reviewer-status';
+import { canConnectAnyProvider, classifyProviderError } from '@/lib/code-reviewer-status';
 import { isPersonal } from '@/lib/code-reviewer-config';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import {
@@ -25,12 +26,13 @@ import {
   useGitLabStatus,
 } from '@/lib/hooks/use-code-reviewer';
 import { useReviewList } from '@/lib/hooks/use-code-reviews';
+import { useReviewListFirstPageRefresh } from '@/lib/hooks/use-review-list-first-page-refresh';
 import { queryBodyFailure, useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import { useReviewerPermission } from '@/lib/hooks/use-reviewer-permission';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { dedupeById } from '@/lib/query/dedupe-by-id';
-import { isRetryableTrpcError, readTrpcErrorField, trpcErrorVariant } from '@/lib/trpc-error';
+import { isRetryableTrpcError } from '@/lib/trpc-error';
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
@@ -67,7 +69,8 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
     error,
     refetch,
   } = useReviewList(scope);
-  useRouteForegroundRefresh([[['codeReviews']]]);
+  const refreshFirstPage = useReviewListFirstPageRefresh(scope);
+  useRouteForegroundRefresh([[['codeReviews']]], { onRefresh: refreshFirstPage });
   const githubStatus = useGitHubStatus(scope);
   const gitlabStatus = useGitLabStatus(scope);
   // The manual-review action exists only for the platforms whose review it can
@@ -119,14 +122,15 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
     [pages]
   );
 
-  // A thrown NOT_FOUND/FORBIDDEN/UNAUTHORIZED can't be fixed by retrying — mirror
-  // the review-detail screen and show a permanent state with no retry. Any other
-  // thrown error (or the resolved success:false shape below) stays transient,
-  // and a request that ran out its deadline keeps its own slow-response state.
-  const errorCode = isError ? readTrpcErrorField(error, 'code') : undefined;
-  const isPermanentError =
-    errorCode === 'NOT_FOUND' || errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED';
-  const errorVariant = trpcErrorVariant(error);
+  // A terminal tRPC error can't be fixed by retrying — mirror the review-detail
+  // screen and show a permanent state with no retry. The domain classifier
+  // gives a terminal non-access refusal the unavailable copy instead of the
+  // server copy's retry-inviting sentence. Any other thrown error (or the
+  // resolved success:false shape below) stays transient, and a request that ran
+  // out its deadline keeps its own slow-response state.
+  const classifiedError = classifyProviderError(isError ? error : undefined);
+  const isPermanentError = classifiedError.permanent;
+  const errorVariant = classifiedError.variant;
 
   // A paused first read (`fetchStatus: 'paused'`, the online manager holding
   // queries while the device is offline) settles into none of the branches
@@ -156,7 +160,7 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
   const stalePaused = !listFailed && fetchStatus === 'paused';
   const staleNotice = stale ? (
     <QueryError
-      variant={stalePaused ? 'offline' : trpcErrorVariant(error)}
+      variant={stalePaused ? 'offline' : errorVariant}
       placement="top"
       inset="gutter"
       title={stalePaused ? t('queryError.offlineTitle') : t('common.somethingWentWrong')}
@@ -215,8 +219,8 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
               onPress={() => {
                 pushOnce(
                   (hasConnectedProvider
-                    ? `/(app)/code-reviewer/${scope}/manual-review`
-                    : `/(app)/code-reviewer/${scope}`) as Href
+                    ? `/(app)/code-reviewer/${encodeRouteSegment(scope)}/manual-review`
+                    : `/(app)/code-reviewer/${encodeRouteSegment(scope)}`) as Href
                 );
               }}
             />
@@ -282,7 +286,9 @@ export function ReviewListScreen({ scope }: Readonly<{ scope: string }>) {
             last={index === reviews.length - 1}
             now={now}
             onOpen={item => {
-              pushOnce(`/(app)/code-reviewer/${scope}/reviews/${item.id}` as Href);
+              pushOnce(
+                `/(app)/code-reviewer/${encodeRouteSegment(scope)}/reviews/${encodeRouteSegment(item.id)}` as Href
+              );
             }}
           />
         )}

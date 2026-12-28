@@ -1,78 +1,93 @@
+import { useId, useRef } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { Separator } from '@/components/ui/separator';
-import { RadioButtonGroup } from '@/components/ui/RadioGroup';
+import { cn } from '@/lib/utils';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
-import { CollapsibleFilterSection } from '@/components/models/CollapsibleFilterSection';
-import { CollapsibleCheckboxFilter } from '@/components/models/CollapsibleCheckboxFilter';
+import { ProviderCountry } from './ProviderCountry';
+import {
+  accessListCardClassNames,
+  accessListClassName,
+  accessListHeaderClassName,
+  AccessListToolbar,
+  useListTopOnFilterChange,
+} from './AccessListToolbar';
+import { ProviderFilters } from './ProviderFilters';
+import { ProviderLogo } from './ProviderLogo';
 import { Info } from 'lucide-react';
 import {
   BYOK_ONLY_DESCRIPTION,
-  ByokOnlyTag,
-  ProviderPolicyTag,
+  DataPrivacyCells,
+  ListPrivacyDescription,
+  PolicyExplanation,
+  RouteRequirements,
+  ProviderPolicyTags,
+  ZDR_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
+import { KILO_BYOK_ONLY_PROVIDER_DESCRIPTION } from '@/components/organizations/providers-and-models/kilo-byok-only-offerings';
 import type { ProviderRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
-import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
-
-const providerPolicyFilterOptions = [
-  { value: 'all', label: 'All' },
-  { value: 'yes', label: 'Yes' },
-  { value: 'no', label: 'No' },
-] satisfies Array<{ value: ProviderPolicyFilter; label: string }>;
-
-function parseProviderPolicyFilter(value: string): ProviderPolicyFilter | null {
-  if (value === 'all' || value === 'yes' || value === 'no') return value;
-  return null;
-}
+import type { PolicyFilters } from '@/components/organizations/providers-and-models/policyFilters';
 
 export function ProvidersTab({
   isLoading,
   canEdit,
+  isSaving = false,
   search,
   enabledOnly,
-  providerTrainsFilter,
-  providerRetainsPromptsFilter,
-  providerLocationsFilter,
-  providerLocationOptions,
+  filters,
+  providerHeadquartersFilter,
+  providerHeadquartersOptions,
   filteredProviderRows,
   enabledProviderSlugs,
   enabledModelCountByProviderSlug,
   onSearchChange,
   onEnabledOnlyChange,
-  onProviderTrainsFilterChange,
-  onProviderRetainsPromptsFilterChange,
-  onProviderLocationsFilterChange,
+  onFiltersChange,
+  onProviderHeadquartersFilterChange,
   onToggleProviderEnabled,
   onSetProvidersEnabled,
   onOpenProviderDetails,
   scope = 'organization',
   showDetails = true,
+  showOpenRouterRequired = false,
 }: {
   isLoading: boolean;
   canEdit: boolean;
+  isSaving?: boolean;
   search: string;
   enabledOnly: boolean;
-  providerTrainsFilter: ProviderPolicyFilter;
-  providerRetainsPromptsFilter: ProviderPolicyFilter;
-  providerLocationsFilter: string[];
-  providerLocationOptions: string[];
+  filters: PolicyFilters;
+  providerHeadquartersFilter: string[];
+  providerHeadquartersOptions: string[];
   filteredProviderRows: ReadonlyArray<ProviderRow>;
   enabledProviderSlugs: ReadonlySet<string>;
   enabledModelCountByProviderSlug: ReadonlyMap<string, number>;
   onSearchChange: (value: string) => void;
   onEnabledOnlyChange: (value: boolean) => void;
-  onProviderTrainsFilterChange: (value: ProviderPolicyFilter) => void;
-  onProviderRetainsPromptsFilterChange: (value: ProviderPolicyFilter) => void;
-  onProviderLocationsFilterChange: (value: string[]) => void;
+  onFiltersChange: (value: PolicyFilters) => void;
+  onProviderHeadquartersFilterChange: (value: string[]) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onSetProvidersEnabled: (providerSlugs: string[], nextEnabled: boolean) => void;
   onOpenProviderDetails: (providerSlug: string) => void;
   scope?: 'organization' | 'group';
   showDetails?: boolean;
+  showOpenRouterRequired?: boolean;
 }) {
+  const id = useId();
+  const listRef = useRef<HTMLDivElement>(null);
+  useListTopOnFilterChange(
+    listRef,
+    JSON.stringify([search, enabledOnly, filters, providerHeadquartersFilter])
+  );
   const providersToEnable = filteredProviderRows
-    .filter(row => !row.unavailableReason && !enabledProviderSlugs.has(row.providerSlug))
+    .filter(row => !enabledProviderSlugs.has(row.providerSlug))
     .map(row => row.providerSlug);
   const providersToDisable = filteredProviderRows
     .filter(row => enabledProviderSlugs.has(row.providerSlug))
@@ -83,16 +98,21 @@ export function ProvidersTab({
       <div className="text-muted-foreground space-y-1 text-sm">
         <p>
           {scope === 'organization'
-            ? 'Enable which providers organization members can use. A group policy in "Specific models and providers" mode gives its own members the providers it selects.'
-            : 'Grant models offered by enabled providers through this policy.'}
+            ? 'Choose which providers organization members can use.'
+            : 'An enabled provider grants every model it offers, including models the organization disabled.'}
         </p>
-        <p>
-          Provider policy badges and filters reflect provider defaults. Training and prompt
-          retention policies can differ for individual models.
-        </p>
-        {filteredProviderRows.some(row => row.byokOnly) ? (
-          <p>BYOK only: {BYOK_ONLY_DESCRIPTION}</p>
-        ) : null}
+        {!isLoading && !canEdit && (
+          <p>Only organization owners and admins can change provider access.</p>
+        )}
+        <PolicyExplanation>
+          {scope === 'organization' && (
+            <p>Group policies can also give their members access to other providers.</p>
+          )}
+          <ListPrivacyDescription list={scope === 'group' ? 'group-providers' : 'providers'} />
+          {filteredProviderRows.some(row => row.byokOnly) ? (
+            <p>BYOK required: {BYOK_ONLY_DESCRIPTION}</p>
+          ) : null}
+        </PolicyExplanation>
       </div>
 
       {isLoading ? (
@@ -101,196 +121,185 @@ export function ProvidersTab({
         </div>
       ) : (
         <LockableContainer>
-          <div className="flex flex-col gap-4 lg:flex-row">
-            <div className="shrink-0 lg:w-80">
-              <div className="rounded-lg border p-4">
-                <div className="text-sm font-medium">Filters</div>
-                <div className="mt-3 grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
-                  <div className="space-y-2">
-                    <div className="text-muted-foreground text-xs">Trains</div>
-                    <RadioButtonGroup
-                      options={providerPolicyFilterOptions}
-                      value={providerTrainsFilter}
-                      onChange={value => {
-                        const next = parseProviderPolicyFilter(value);
-                        if (next) {
-                          onProviderTrainsFilterChange(next);
-                        }
-                      }}
-                    />
-                  </div>
-                  <div className="space-y-2">
-                    <div className="text-muted-foreground text-xs">Retains prompts</div>
-                    <RadioButtonGroup
-                      options={providerPolicyFilterOptions}
-                      value={providerRetainsPromptsFilter}
-                      onChange={value => {
-                        const next = parseProviderPolicyFilter(value);
-                        if (next) {
-                          onProviderRetainsPromptsFilterChange(next);
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <Separator className="my-4" />
-
-                <CollapsibleFilterSection title="Provider location" defaultExpanded={false}>
-                  <CollapsibleCheckboxFilter
-                    options={providerLocationOptions}
-                    selected={providerLocationsFilter}
-                    onChange={onProviderLocationsFilterChange}
-                    maxVisible={12}
-                  />
-                </CollapsibleFilterSection>
+          <div className={cn('@container rounded-lg border', accessListCardClassNames[scope])}>
+            <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+              <div className="text-sm font-medium">Providers</div>
+              <div className="text-muted-foreground text-xs">
+                {enabledProviderSlugs.size} enabled • {filteredProviderRows.length} shown
               </div>
             </div>
 
-            <div className="min-w-0 flex-1">
-              <div className="rounded-lg border">
-                <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
-                  <div className="text-sm font-medium">Providers</div>
-                  <div className="text-muted-foreground text-xs">
-                    {enabledProviderSlugs.size} enabled • {filteredProviderRows.length} shown
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3 border-b px-4 py-3">
-                  <Input
-                    value={search}
-                    onChange={e => onSearchChange(e.target.value)}
-                    placeholder="Search providers…"
-                    aria-label="Search providers"
-                    className="min-w-40 flex-1"
-                  />
-                  <label className="flex shrink-0 items-center gap-2 text-sm">
-                    <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
-                    Show enabled only
-                  </label>
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={!canEdit || providersToEnable.length === 0}
-                      onClick={() => onSetProvidersEnabled(providersToEnable, true)}
+            <AccessListToolbar
+              search={search}
+              onSearchChange={onSearchChange}
+              label="Search providers"
+            >
+              <label className="flex shrink-0 items-center gap-2 text-sm">
+                <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
+                Show enabled only
+              </label>
+              <div className="flex flex-wrap gap-2 max-sm:w-full max-sm:*:flex-1 max-sm:*:px-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!canEdit || isSaving || providersToEnable.length === 0}
+                  onClick={() => onSetProvidersEnabled(providersToEnable, true)}
+                >
+                  Enable all shown ({providersToEnable.length})
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!canEdit || isSaving || providersToDisable.length === 0}
+                  onClick={() => onSetProvidersEnabled(providersToDisable, false)}
+                >
+                  Disable all shown ({providersToDisable.length})
+                </Button>
+              </div>
+            </AccessListToolbar>
+            <div className="border-b px-4 py-3">
+              <ProviderFilters
+                filters={filters}
+                onFiltersChange={onFiltersChange}
+                showOpenRouter={showOpenRouterRequired}
+                headquarters={{
+                  selected: providerHeadquartersFilter,
+                  options: providerHeadquartersOptions,
+                  onChange: onProviderHeadquartersFilterChange,
+                }}
+              />
+            </div>
+            <div ref={listRef} className={accessListClassName}>
+              <Table aria-label="Providers" className="table-fixed [&_td]:py-1">
+                <TableHeader className={accessListHeaderClassName}>
+                  <TableRow>
+                    <TableHead scope="col" className="w-11 pl-4">
+                      <span className="sr-only">Allowed</span>
+                    </TableHead>
+                    <TableHead scope="col">Provider</TableHead>
+                    <TableHead scope="col" className="hidden w-40 @2xl:table-cell">
+                      Headquarters
+                    </TableHead>
+                    <TableHead scope="col" className="hidden w-24 text-center @2xl:table-cell">
+                      No training
+                    </TableHead>
+                    <TableHead
+                      scope="col"
+                      className="hidden w-22 px-1 text-center @2xl:table-cell"
+                      title={ZDR_DESCRIPTION}
                     >
-                      Enable all shown ({providersToEnable.length})
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={!canEdit || providersToDisable.length === 0}
-                      onClick={() => onSetProvidersEnabled(providersToDisable, false)}
-                    >
-                      Disable all shown ({providersToDisable.length})
-                    </Button>
-                  </div>
-                </div>
-                <div className="max-h-[560px] overflow-y-auto">
+                      ZDR
+                    </TableHead>
+                    <TableHead scope="col" className="hidden w-18 text-right @2xl:table-cell">
+                      Models
+                    </TableHead>
+                    <TableHead scope="col" className="hidden w-18 text-right @2xl:table-cell">
+                      Enabled
+                    </TableHead>
+                    {showDetails && (
+                      <TableHead scope="col" className="w-14">
+                        <span className="sr-only">Details</span>
+                      </TableHead>
+                    )}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {filteredProviderRows.map(row => {
+                    const checkboxId = `${id}-${row.providerSlug}`;
                     const checked = enabledProviderSlugs.has(row.providerSlug);
-                    const modelLabel = row.modelCount === 1 ? 'model' : 'models';
                     const enabledModelCount =
                       enabledModelCountByProviderSlug.get(row.providerSlug) ?? 0;
-                    const unavailable = Boolean(row.unavailableReason);
 
                     return (
-                      <label
-                        key={row.providerSlug}
-                        className="hover:bg-muted/50 flex cursor-pointer items-start gap-3 border-b px-4 py-3 last:border-b-0"
-                      >
-                        <Checkbox
-                          checked={checked}
-                          disabled={!canEdit || (unavailable && !checked)}
-                          onCheckedChange={nextChecked => {
-                            onToggleProviderEnabled(row.providerSlug, Boolean(nextChecked));
-                          }}
-                          className="mt-1"
-                        />
-
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-start gap-2">
-                            <div className="mt-0.5 h-5 w-5 shrink-0">
-                              {row.providerIconUrl ? (
-                                <img
-                                  src={row.providerIconUrl}
-                                  alt=""
-                                  referrerPolicy="no-referrer"
-                                  className="h-5 w-5 object-contain"
-                                />
-                              ) : null}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                <div className="min-w-0 truncate text-sm font-medium">
+                      <TableRow key={row.providerSlug}>
+                        <TableCell className="pl-4">
+                          <Checkbox
+                            id={checkboxId}
+                            className="block"
+                            checked={checked}
+                            disabled={!canEdit || isSaving}
+                            onCheckedChange={nextChecked => {
+                              onToggleProviderEnabled(row.providerSlug, Boolean(nextChecked));
+                            }}
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <label
+                              htmlFor={checkboxId}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
+                            >
+                              <span className="size-5 shrink-0">
+                                <ProviderLogo provider={row} className="size-5" />
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm font-medium">
                                   {row.providerDisplayName}
-                                </div>
-                                <ByokOnlyTag value={row.byokOnly} />
-                                <ProviderPolicyTag value={row.trains} variant="trains" />
-                                <ProviderPolicyTag
-                                  value={row.retainsPrompts}
-                                  variant="retainsPrompts"
-                                />
-                              </div>
-                              <div className="text-muted-foreground mt-0.5 truncate text-xs">
-                                {row.providerSlug}
-                              </div>
-                              {row.unavailableReason && (
-                                <div className="type-label text-status-warning mt-1">
-                                  {row.unavailableReason}
-                                </div>
-                              )}
-                            </div>
+                                </span>
+                                <span className="text-muted-foreground block truncate text-xs">
+                                  {row.providerSlug}
+                                </span>
+                              </span>
+                            </label>
+                            <RouteRequirements
+                              openRouter={showOpenRouterRequired && row.openRouterRequired}
+                              byok={row.byokOnly || row.allModelsByokOnly}
+                              byokDescription={
+                                row.byokOnly ? undefined : KILO_BYOK_ONLY_PROVIDER_DESCRIPTION
+                              }
+                            />
                           </div>
-
-                          <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-2 text-xs">
-                            {showDetails && (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-5 w-5 shrink-0 p-0"
-                                aria-label="View provider details"
-                                onPointerDown={e => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                }}
-                                onMouseDown={e => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                }}
-                                onClick={e => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  onOpenProviderDetails(row.providerSlug);
-                                }}
-                              >
-                                <Info className="h-4 w-4" />
-                              </Button>
-                            )}
-
+                          <div className="text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs @2xl:hidden">
+                            <ProviderPolicyTags provider={row} />
+                            {row.headquarters && <ProviderCountry code={row.headquarters} />}
                             <span>
-                              Offers {row.modelCount} {modelLabel}
-                              {enabledModelCount > 0 ? <> • {enabledModelCount} enabled</> : null}
+                              {row.modelCount} {row.modelCount === 1 ? 'model' : 'models'} •{' '}
+                              {enabledModelCount} enabled
                             </span>
                           </div>
-                        </div>
-                      </label>
+                        </TableCell>
+                        <TableCell className="hidden truncate @2xl:table-cell">
+                          {row.headquarters ? (
+                            <ProviderCountry code={row.headquarters} />
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </TableCell>
+                        <DataPrivacyCells policy={row} className="hidden px-1 @2xl:table-cell" />
+                        <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+                          {row.modelCount}
+                        </TableCell>
+                        <TableCell className="hidden text-right tabular-nums @2xl:table-cell">
+                          {enabledModelCount}
+                        </TableCell>
+                        {showDetails && (
+                          <TableCell className="max-md:px-1.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-8 max-md:size-11"
+                              aria-label={`View details for ${row.providerDisplayName}`}
+                              onClick={() => onOpenProviderDetails(row.providerSlug)}
+                            >
+                              <Info className="size-4" />
+                            </Button>
+                          </TableCell>
+                        )}
+                      </TableRow>
                     );
                   })}
-                </div>
-              </div>
+                </TableBody>
+              </Table>
+              {filteredProviderRows.length === 0 && (
+                <p className="text-muted-foreground p-3 text-center text-sm">
+                  No matching providers
+                </p>
+              )}
             </div>
           </div>
-
-          {!canEdit ? (
-            <div className="text-muted-foreground text-sm">
-              Only organization owners can edit provider access.
-            </div>
-          ) : null}
         </LockableContainer>
       )}
     </div>

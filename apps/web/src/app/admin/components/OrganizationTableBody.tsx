@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useRouter } from 'next/navigation';
 import { formatDateOnly, formatMicrodollars, formatRelativeTime } from '@/lib/admin-utils';
+import { stripeCustomerDashboardUrl } from '@/lib/stripe/dashboard-urls';
 import type { AdminOrganizationSchema } from '@/types/admin';
 import type { z } from 'zod';
 import { ExternalLink } from 'lucide-react';
@@ -57,7 +58,7 @@ function LinksCell({ organization }: { organization: AdminOrganization }) {
     <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
       {organization.stripe_customer_id && (
         <a
-          href={`https://dashboard.stripe.com/customers/${organization.stripe_customer_id}`}
+          href={stripeCustomerDashboardUrl(organization.stripe_customer_id)}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 rounded-md bg-violet-100 px-2 py-0.5 text-xs font-medium text-violet-800 transition-colors hover:bg-violet-200"

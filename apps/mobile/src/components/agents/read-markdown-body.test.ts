@@ -80,6 +80,22 @@ describe('ReadMarkdownBody', () => {
     expect(findByType(root, 'Pressable')).toHaveLength(0);
   });
 
+  it('bounds an oversized document, closes its open fence and says it was cut', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ReadMarkdownBody({
+      body: { text: `\`\`\`\n${'x\n'.repeat(500_000)}`, footer: undefined },
+    }) as unknown as React.ReactElement;
+    const first = findByType(root, 'ChatMarkdownText')[0];
+    expect(first).toBeDefined();
+    const value = (first?.props as { value?: string } | undefined)?.value ?? '';
+    expect(value.length).toBeLessThan(51_000);
+    expect(value.endsWith('\n```')).toBe(true);
+    const texts = findByType(root, 'Text');
+    expect(texts.some(el => (el.props as { children?: unknown }).children === 'Truncated')).toBe(
+      true
+    );
+  });
+
   it('renders the footer text when present', () => {
     const footer = 'lines 201–400 of 1,450';
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call

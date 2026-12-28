@@ -4,7 +4,8 @@ import {
   type AccountImportRequest,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
-  UTS_AUTHORITY_PATH_PREFIX,
+  UTS_AUTHORITY_READINESS_CHECK_PATH,
+  UTS_AUTHORITY_READINESS_HEARTBEAT_PATH,
   UTS_AUTHORITY_SCOPE,
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
@@ -16,8 +17,8 @@ assert(base.protocol === 'http:' && base.href === `${base.origin}/` && isLoopbac
 const database = new pg.Client({
   connectionString: localDatabaseUrl('UTS_E2E_ADMIN_URL').toString(),
 });
-const readyPath = '/internal/authority/readiness/check';
-const pulsePath = '/internal/authority/readiness/heartbeat';
+const readyPath = UTS_AUTHORITY_READINESS_CHECK_PATH;
+const pulsePath = UTS_AUTHORITY_READINESS_HEARTBEAT_PATH;
 const notReady = { status: 503, payload: { error: 'bulk_import_not_ready' } };
 
 async function post(path: string, body: object, scope: string, workload = 'web') {
@@ -84,20 +85,21 @@ try {
     status: 409,
     payload: { outcome: 'refused', error: 'unsupported_provider' },
   });
-  const setup = await post(
-    `${UTS_AUTHORITY_PATH_PREFIX}sso-organization`,
-    {
-      operation_id: randomUUID(),
-      actor: 'system:local-test',
-      source_version: 1,
-      app_organization_id: randomUUID(),
-      workos_organization_id: 'local-test-org',
-      workos_connection_ids: [],
-      verified_domains: [companyDomain],
-      enforcement: 'required',
-    },
-    UTS_AUTHORITY_SCOPE
-  );
+  const setup = await fetch(new URL('/__dev/authority/organizations', base), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify([
+      {
+        id: randomUUID(),
+        enforcement: 'required',
+        workosOrganizationId: 'local-test-org',
+        workosConnectionIds: [],
+        verifiedDomains: [companyDomain],
+        members: [],
+      },
+    ]),
+    signal: AbortSignal.timeout(5000),
+  });
   assert.equal(setup.status, 200, 'synthetic SSO authority recorded');
   assert.deepEqual(await post(UTS_ACCOUNT_IMPORT_PATH, sso, UTS_ACCOUNT_IMPORT_SCOPE), {
     status: 409,

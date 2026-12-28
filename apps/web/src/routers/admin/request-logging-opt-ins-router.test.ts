@@ -13,6 +13,16 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function futureIso(days: number) {
+  return new Date(Date.now() + days * DAY_MS).toISOString();
+}
+
+const ONE_DAY_EXPIRY = futureIso(1);
+const TWO_DAY_EXPIRY = futureIso(2);
+const OVER_LIMIT_EXPIRY = futureIso(31);
+
 let admin: User;
 let nonAdmin: User;
 
@@ -39,6 +49,7 @@ beforeEach(async () => {
   await cleanupDbForTest();
   admin = await insertTestUser({
     is_admin: true,
+    can_export_api_request_logs: true,
     google_user_email: 'request-logging-admin@example.com',
     google_user_name: 'Request Logging Admin',
   });
@@ -59,6 +70,35 @@ describe('admin.requestLoggingOptIns', () => {
         target_type: 'account',
         target_id: nonAdmin.id,
         reason: 'Investigate errors',
+        expires_at: futureIso(1),
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.admin.requestLoggingOptIns.delete({ id: existing.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(await getRequestLoggingOptIns()).toEqual([existing]);
+    expect(await successAudits()).toEqual([]);
+  });
+
+  it('requires API request log exporter permission for list, create, and delete without changing state or auditing success', async () => {
+    const existing = makeOptIn();
+    await db.insert(ai_gateway_request_logging_opt_ins).values({ opt_ins: [existing] });
+    const basicAdmin = await insertTestUser({
+      is_admin: true,
+      google_user_email: 'basic-admin@example.com',
+    });
+    const caller = await createSessionCallerForUser(basicAdmin.id);
+
+    await expect(caller.admin.requestLoggingOptIns.list()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.admin.requestLoggingOptIns.create({
+        target_type: 'account',
+        target_id: nonAdmin.id,
+        reason: 'Investigate errors',
+        expires_at: futureIso(1),
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(
@@ -83,15 +123,18 @@ describe('admin.requestLoggingOptIns', () => {
       const targetId =
         targetType === 'account' ? 'oauth/request-logging-target' : crypto.randomUUID();
       const reason = 'Private support details for customer@example.com';
-      const expiresAt =
+      const startsAt =
         targetType === 'organization'
-          ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+          ? new Date(Date.now() + 60 * 60 * 1000).toISOString()
           : undefined;
+      const expiresAt = futureIso(1);
       const created = await caller.admin.requestLoggingOptIns.create({
         target_type: targetType,
         target_id: ` ${targetId} `,
         reason: ` ${reason} `,
-        ...(targetType === 'organization' ? { errors_only: true, expires_at: expiresAt } : {}),
+        errors_only: targetType === 'organization',
+        ...(targetType === 'organization' ? { starts_at: startsAt } : {}),
+        expires_at: expiresAt,
       });
 
       expect(created).toEqual({
@@ -102,6 +145,7 @@ describe('admin.requestLoggingOptIns', () => {
         added_by_email: admin.google_user_email,
         added_at: expect.any(String),
         errors_only: targetType === 'organization',
+        starts_at: startsAt,
         expires_at: expiresAt,
       });
       expect(await getRequestLoggingOptIns()).toEqual([created]);
@@ -110,7 +154,8 @@ describe('admin.requestLoggingOptIns', () => {
       const metadata = {
         opt_in_id: created.id,
         errors_only: targetType === 'organization',
-        expires_at: expiresAt ?? null,
+        starts_at: startsAt ?? null,
+        expires_at: expiresAt,
       };
       const createAudits = await db.select().from(admin_action_audit_logs);
       expect(createAudits).toHaveLength(1);
@@ -127,6 +172,7 @@ describe('admin.requestLoggingOptIns', () => {
 
       const deletingAdmin = await insertTestUser({
         is_admin: true,
+        can_export_api_request_logs: true,
         google_user_email: 'request-logging-deleting-admin@example.com',
         google_user_name: 'Deleting Admin',
       });
@@ -155,10 +201,42 @@ describe('admin.requestLoggingOptIns', () => {
     }
   );
 
+  it('accepts an expiry near the 30-day limit', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const expiresAt = futureIso(29);
+
+    const created = await caller.admin.requestLoggingOptIns.create({
+      target_type: 'account',
+      target_id: nonAdmin.id,
+      reason: 'Investigate errors',
+      expires_at: expiresAt,
+    });
+
+    expect(created.expires_at).toBe(expiresAt);
+    expect(await getRequestLoggingOptIns()).toEqual([created]);
+  });
+
+  it('rejects a missing expiry without persisting an opt-in or success audit', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      // @ts-expect-error expires_at is required and rejected at runtime
+      caller.admin.requestLoggingOptIns.create({
+        target_type: 'account',
+        target_id: nonAdmin.id,
+        reason: 'Investigate errors',
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(await db.select().from(ai_gateway_request_logging_opt_ins)).toEqual([]);
+    expect(await successAudits()).toEqual([]);
+  });
+
   it.each([
     ['invalid', 'not-a-date'],
     ['non-ISO', '2099-01-01'],
     ['past', '2020-01-01T00:00:00.000Z'],
+    ['over the 30-day limit', OVER_LIMIT_EXPIRY],
   ])(
     'rejects an %s expiry without persisting an opt-in or success audit',
     async (_label, expiresAt) => {
@@ -169,6 +247,31 @@ describe('admin.requestLoggingOptIns', () => {
           target_type: 'account',
           target_id: nonAdmin.id,
           reason: 'Investigate errors',
+          expires_at: expiresAt,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(await db.select().from(ai_gateway_request_logging_opt_ins)).toEqual([]);
+      expect(await successAudits()).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['invalid', 'not-a-date', ONE_DAY_EXPIRY],
+    ['non-ISO', '2099-01-01', ONE_DAY_EXPIRY],
+    ['equal to the expiry', ONE_DAY_EXPIRY, ONE_DAY_EXPIRY],
+    ['after the expiry', TWO_DAY_EXPIRY, ONE_DAY_EXPIRY],
+  ])(
+    'rejects a start %s without persisting an opt-in or success audit',
+    async (_label, startsAt, expiresAt) => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.requestLoggingOptIns.create({
+          target_type: 'account',
+          target_id: nonAdmin.id,
+          reason: 'Investigate errors',
+          starts_at: startsAt,
           expires_at: expiresAt,
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -189,6 +292,7 @@ describe('admin.requestLoggingOptIns', () => {
         target_id: existing.target_id,
         reason: 'A different investigation',
         errors_only: false,
+        expires_at: futureIso(1),
       })
     ).rejects.toMatchObject({ code: 'CONFLICT' });
 
@@ -206,14 +310,27 @@ describe('admin.requestLoggingOptIns', () => {
         target_type: 'account',
         target_id: nonAdmin.id,
         reason: 'Investigate errors',
+        expires_at: futureIso(1),
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
-      message: 'The limit of 10 active request logging opt-ins has been reached.',
+      message: 'The limit of 10 active or scheduled request logging opt-ins has been reached.',
     });
 
     expect(await getRequestLoggingOptIns()).toEqual(existing);
     expect(await successAudits()).toEqual([]);
+  });
+
+  it('lists and deletes legacy opt-ins without an expiry', async () => {
+    const legacy = makeOptIn();
+    await db.insert(ai_gateway_request_logging_opt_ins).values({ opt_ins: [legacy] });
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(caller.admin.requestLoggingOptIns.list()).resolves.toEqual([legacy]);
+    await expect(caller.admin.requestLoggingOptIns.delete({ id: legacy.id })).resolves.toEqual({
+      id: legacy.id,
+    });
+    expect(await getRequestLoggingOptIns()).toEqual([]);
   });
 
   it.each([false, true])(

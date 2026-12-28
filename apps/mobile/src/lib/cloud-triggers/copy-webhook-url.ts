@@ -14,7 +14,10 @@ import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 export async function copyWebhookUrl(url: string): Promise<void> {
   try {
-    await Clipboard.setStringAsync(url);
+    const copied = await Clipboard.setStringAsync(url);
+    if (!copied) {
+      throw new Error('Clipboard rejected webhook URL');
+    }
     announcingToast.success(i18n.t('cloudAgent.triggers.urlCopied'));
   } catch {
     toast.error(i18n.t('common.couldNotCopyToClipboard'));

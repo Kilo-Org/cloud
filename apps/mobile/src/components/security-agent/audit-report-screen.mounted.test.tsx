@@ -3,7 +3,7 @@
 // the org billing-gate denial (FORBIDDEN/UNAUTHORIZED) is non-retryable with
 // an explanation and no Retry; an empty period shows EmptyState.
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
   findByType,
@@ -12,7 +12,10 @@ import {
   renderScreen,
   resetQueryMocks,
   setQueryState,
+  unmountScreens,
 } from './audit-report-screen.test-helpers';
+
+afterEach(unmountScreens);
 
 describe('AuditReportScreen states', () => {
   beforeEach(resetQueryMocks);

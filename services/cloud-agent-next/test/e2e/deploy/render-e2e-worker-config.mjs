@@ -8,9 +8,11 @@ const packageDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..
 const sourceConfigPath = join(packageDir, 'wrangler.jsonc');
 const targetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-test.jsonc');
 const localTargetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-local.jsonc');
+const e2eWorkersTestTargetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-workers.jsonc');
 const localDevVarsPath = join(packageDir, '.wrangler', '.dev.vars.e2e-local');
 const e2eEntryPath = '../src/e2e-entry.ts';
 const E2E_WORKER_NAME = 'cloud-agent-e2e-test';
+const E2E_WORKERS_TEST_WORKER_NAME = 'cloud-agent-e2e-workers-test';
 const fakeLlmSourceConfigPath = join(packageDir, 'test', 'e2e', 'wrangler.fake-llm.jsonc');
 const fakeLlmTargetConfigPath = join(
   packageDir,
@@ -216,6 +218,52 @@ function callbackQueueOnly(queues) {
 }
 
 /**
+ * Render the Worker test suite config used by `vitest.e2e-workers.config.ts`.
+ * Runtime settings that must match production are derived from `wrangler.jsonc`
+ * so the test Worker cannot drift when production adds compatibility flags,
+ * SQL rules, Durable Object bindings or migrations. Only the test-only name,
+ * vars and local Hyperdrive placeholder id stay explicit; account resources
+ * such as services, queues, R2 bindings and Secrets Store bindings are omitted.
+ */
+export function buildE2eWorkersTestConfig(sourceConfig) {
+  const source = structuredClone(sourceConfig);
+  /** @type {Record<string, any>} */
+  const config = {
+    $schema: '../node_modules/wrangler/config-schema.json',
+    name: E2E_WORKERS_TEST_WORKER_NAME,
+    main: e2eEntryPath,
+    compatibility_date: source.compatibility_date,
+    compatibility_flags: [...(source.compatibility_flags ?? ['nodejs_compat'])],
+    rules: source.rules,
+    vars: {
+      // The e2e entry skips its Cloudflare Access check only in development; the
+      // Access gate itself is covered by src/e2e-surface/access-gate.test.ts.
+      ENVIRONMENT: 'development',
+      CLOUD_WAKEUP_ORG_IDS: '',
+      NEXTAUTH_SECRET: 'cloud-agent-e2e-workers-test-secret',
+      INTERNAL_API_SECRET: 'cloud-agent-e2e-workers-test-internal-secret',
+    },
+    hyperdrive: (source.hyperdrive ?? []).map(entry => ({
+      binding: entry.binding,
+      id: '00000000000000000000000000000000',
+      localConnectionString: entry.localConnectionString,
+    })),
+    durable_objects: withCallbackBinding(source.durable_objects),
+    migrations: insertCallbackMigration(source.migrations),
+  };
+  withStrictlyPublicFetch(config);
+  return config;
+}
+
+export function renderE2eWorkersTest() {
+  const source = parse(readFileSync(sourceConfigPath, 'utf8'));
+  const rendered = buildE2eWorkersTestConfig(source);
+  mkdirSync(dirname(e2eWorkersTestTargetConfigPath), { recursive: true });
+  writeFileSync(e2eWorkersTestTargetConfigPath, `${JSON.stringify(rendered, null, 2)}\n`);
+  return e2eWorkersTestTargetConfigPath;
+}
+
+/**
  * Render the deployed e2e Worker. It owns its Durable Objects, container and
  * callback queue, binds only the development signing key, and has no public
  * address: `workers.dev` and preview URLs are off, and the only possible route is
@@ -330,7 +378,6 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   const vars = {
     ...source.vars,
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
-    RUNTIME_TOKEN_AUDIENCE_MODE: 'combined',
     // The e2e stack validates its models against the fake Worker, which serves
     // the same route shape as the official backend. Production never sets this.
     E2E_MODEL_VALIDATION_BASE_URL: fakeLlmUrl,
@@ -361,12 +408,8 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
     vars.E2E_ACCESS_AUD = verifiedAccess.aud;
     vars.E2E_ACCESS_TEAM_DOMAIN = verifiedAccess.teamDomain;
   }
-  // Q9 admission observation is production-only; the e2e Worker never inherits it.
-  delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
-  // Production service bindings are not copied, so the E2E Worker has no UTS feed.
-  delete vars.USER_BEARER_ACCEPT;
-  delete vars.CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST;
-  delete vars.CALLBACK_SENDER_AUTH_CODE_REVIEW;
+  // Production service bindings are not copied, so the E2E Worker has no UTS feed to authorize a
+  // UTS bearer against.
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];
@@ -443,10 +486,8 @@ export function buildLocalE2eWorkerConfig(sourceConfig) {
     dev.vars = {
       ...dev.vars,
       SECRETS_SOURCE: 'sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
-      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
     };
     dev.services = [
       ...(dev.services ?? []).filter(binding => binding.binding !== 'STS'),

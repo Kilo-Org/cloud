@@ -1,10 +1,5 @@
 import 'server-only';
-import crypto from 'node:crypto';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import {
-  PAGES_AUDIENCE,
-  PAGES_DEV_AUDIENCE,
-} from '@kilocode/worker-utils/internal-service-token-audiences';
+import { PAGES_DEPLOYMENTS } from '@kilocode/sts-contracts';
 
 /**
  * Where a Pages deployment receives the browser back, on its own site. The
@@ -13,10 +8,7 @@ import {
  */
 export const PAGES_AUTH_CALLBACK_PATH = '/api/auth/kilo/callback';
 
-/** Shortest secret a deployment may be configured with. */
-const MIN_SECRET_LENGTH = 32;
-
-type PagesAuthClient = {
+export type PagesAuthDeployment = {
   /**
    * Names the deployment on the wire: in the sign-in link, the exchange body, and
    * the `aud` of tokens minted for it.
@@ -24,63 +16,45 @@ type PagesAuthClient = {
   audience: string;
   /** Where the deployment is served; never accepted from a caller. */
   baseUrl: string;
-  /** What the deployment presents at the exchange. */
-  secret: string;
+  /** The STS workload identity that authenticates this deployment's server calls. */
+  workload: string;
+  /** The UTS scope accepted by this deployment's token exchange. */
+  utsScope: string;
 };
 
 /**
- * The Pages deployments that may sign people in with their Kilo session. A
- * deployment is live only while its secret is configured: without one, its
- * audience is refused at both the sign-in page and the exchange.
+ * The Pages deployments that may sign people in with their Kilo session. Each
+ * deployment is bound to its own STS workload identity and UTS scope.
  */
-const PAGES_AUTH_CLIENTS: readonly Omit<PagesAuthClient, 'secret'>[] = [
-  {
-    audience: PAGES_AUDIENCE,
-    baseUrl: 'https://pages.kiloapps.io',
-  },
-  {
-    audience: PAGES_DEV_AUDIENCE,
-    baseUrl: 'https://pages-dev.kiloapps.io',
-  },
-];
+const PAGES_AUTH_DEPLOYMENTS: ReadonlyMap<string, PagesAuthDeployment> = new Map(
+  Object.values(PAGES_DEPLOYMENTS).map(deployment => {
+    const entry: PagesAuthDeployment = {
+      audience: deployment.audience,
+      baseUrl: deployment.origin,
+      workload: deployment.workload,
+      utsScope: deployment.utsScope,
+    };
+    return [deployment.audience, entry] as const;
+  })
+);
 
-async function findPagesAuthClient(audience: string): Promise<PagesAuthClient | null> {
-  const client = PAGES_AUTH_CLIENTS.find(candidate => candidate.audience === audience);
-  if (!client) return null;
-  const secret = await readServerSecret(
-    audience === PAGES_DEV_AUDIENCE ? 'PAGES_DEV_AUTH_SECRET' : 'PAGES_AUTH_SECRET'
-  );
-  return secret.length >= MIN_SECRET_LENGTH ? { ...client, secret } : null;
+/** The deployment `audience` names, or null. */
+export function pagesAuthDeployment(audience: string): PagesAuthDeployment | null {
+  return PAGES_AUTH_DEPLOYMENTS.get(audience) ?? null;
 }
 
-/** Whether `audience` names a Pages deployment that people may sign in to. */
-export async function isPagesAuthAudience(audience: string): Promise<boolean> {
-  return (await findPagesAuthClient(audience)) !== null;
+/** Whether `audience` names a Pages deployment people may sign in to. */
+export function isPagesAuthAudience(audience: string): boolean {
+  return pagesAuthDeployment(audience) !== null;
 }
 
 /**
- * Whether `secret` is the one configured for the Pages deployment `audience`
- * names. Both sides are hashed first, so the comparison is over equal lengths
- * and in constant time.
- */
-export async function isPagesAuthClient(audience: string, secret: string | null): Promise<boolean> {
-  const client = await findPagesAuthClient(audience);
-  if (!client || !secret) return false;
-  const digest = (value: string) => crypto.createHash('sha256').update(value).digest();
-  return crypto.timingSafeEqual(digest(secret), digest(client.secret));
-}
-
-/**
- * The address on the Pages deployment `audience` names that finishes a sign-in,
+ * The parameter-free callback address on the Pages deployment `audience` names
+ * that receives the `form_post` handoff (`code` and `state` in the POST body),
  * or null when `audience` is not a live deployment.
  */
-export async function pagesAuthCallbackUrl(
-  audience: string,
-  params: { code: string; state: string }
-): Promise<string | null> {
-  const client = await findPagesAuthClient(audience);
-  if (!client) return null;
-  const url = new URL(PAGES_AUTH_CALLBACK_PATH, client.baseUrl);
-  url.search = new URLSearchParams(params).toString();
-  return url.toString();
+export function pagesAuthCallbackAction(audience: string): string | null {
+  const deployment = pagesAuthDeployment(audience);
+  if (!deployment) return null;
+  return new URL(PAGES_AUTH_CALLBACK_PATH, deployment.baseUrl).toString();
 }

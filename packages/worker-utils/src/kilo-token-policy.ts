@@ -6,10 +6,10 @@ import {
   KILO_TOKEN_VERSION,
   assertKiloTokenLifetimeWithinCap,
   kiloTokenPayload,
+  ssoOrganizationIdSchema,
 } from './kilo-token';
 import type { KiloTokenPayload } from './kilo-token';
 import { validateCloudAgentAuthorityClaims } from './cloud-agent-authority';
-import { observeSharedVerifierAdmission } from './kilo-token-admission-observation';
 import {
   assertKiloTokenIssuedAt,
   checkKiloTokenAuthorityClaims,
@@ -45,16 +45,6 @@ const policyClaims = kiloTokenPayload
     credentialExchange: z.boolean().optional(),
   })
   .superRefine((claims, ctx) => {
-    if (claims.cloudAgentAuthority !== undefined) {
-      const serialized = Object.fromEntries(
-        Object.entries(claims).filter(([, value]) => value !== undefined)
-      );
-      try {
-        validateCloudAgentAuthorityClaims(serialized);
-      } catch {
-        ctx.addIssue({ code: 'custom', message: 'Invalid Cloud Agent authority claims' });
-      }
-    }
     if (claims.exp <= claims.iat) {
       ctx.addIssue({ code: 'custom', message: 'Expiration must follow issuance', path: ['exp'] });
     }
@@ -104,6 +94,41 @@ const policyClaims = kiloTokenPayload
         path: ['credentialExchange'],
       });
     }
+    if (claims.ssoOrganizationId !== undefined) {
+      if (
+        claims.tokenPurpose !== 'human-api' ||
+        claims.credentialExchange !== false ||
+        claims.aud === undefined ||
+        (Array.isArray(claims.aud) && claims.aud.length !== 1) ||
+        claims.deviceSessionId !== undefined
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'SSO organization provenance requires a sole-audience non-exchangeable human-api control token',
+          path: ['ssoOrganizationId'],
+        });
+      }
+    }
+    if (
+      claims.relayGrantSsoAuthenticated !== undefined ||
+      claims.relayGrantSsoOrganizationId !== undefined
+    ) {
+      if (
+        claims.tokenPurpose !== 'internal-service' ||
+        claims.credentialExchange !== false ||
+        claims.relayGrant === undefined ||
+        (claims.relayGrantSsoOrganizationId !== undefined &&
+          claims.relayGrantSsoAuthenticated !== true)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message:
+            'Relay grant SSO provenance requires an authenticated internal-service relay grant',
+          path: ['relayGrantSsoAuthenticated'],
+        });
+      }
+    }
   });
 
 export type KiloTokenPolicyClaims = z.infer<typeof policyClaims>;
@@ -113,17 +138,39 @@ export type KiloResourceAudiencePolicy = {
   mode: 'required' | 'allow-legacy';
 };
 
+function isValidAudienceName(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value;
+}
+
+function isParsedKiloTokenAudienceAllowed(
+  audience: string | readonly string[] | undefined,
+  policy: KiloResourceAudiencePolicy
+): boolean {
+  if (!isValidAudienceName(policy.audience)) return false;
+  if (audience === undefined) return policy.mode === 'allow-legacy';
+  return typeof audience === 'string'
+    ? audience === policy.audience
+    : audience.includes(policy.audience);
+}
+
 export function isKiloResourceAudienceAllowed(
   audience: unknown,
   policy: KiloResourceAudiencePolicy
 ): boolean {
-  if (!audienceName.safeParse(policy.audience).success) return false;
+  if (!isValidAudienceName(policy.audience)) return false;
   if (audience === undefined) return policy.mode === 'allow-legacy';
-  const parsed = audienceClaim.safeParse(audience);
-  if (!parsed.success) return false;
-  return typeof parsed.data === 'string'
-    ? parsed.data === policy.audience
-    : parsed.data.includes(policy.audience);
+  if (typeof audience === 'string') {
+    return isValidAudienceName(audience) && audience === policy.audience;
+  }
+  if (!Array.isArray(audience) || audience.length === 0) return false;
+  const seen = new Set<string>();
+  let matched = false;
+  for (const value of audience) {
+    if (!isValidAudienceName(value) || seen.has(value)) return false;
+    seen.add(value);
+    if (value === policy.audience) matched = true;
+  }
+  return matched;
 }
 
 function assertKiloTokenAudience(
@@ -143,11 +190,9 @@ export async function verifyKiloTokenForResource(
   const { payload } = await verifyKiloTokenSignature(token, secret);
   assertKiloTokenAudience(payload.aud, audiencePolicy);
   if (checkKiloTokenAuthorityClaims(payload)) {
-    policyClaims.parse(payload);
     assertKiloTokenIssuedAt(payload.iat, Math.floor(Date.now() / 1000));
   }
   const verified = kiloTokenPayload.parse(payload);
-  observeSharedVerifierAdmission('resource', audiencePolicy.audience, payload);
   return verified;
 }
 
@@ -161,7 +206,7 @@ function freezeClaimValue(value: unknown): void {
   Object.freeze(value);
 }
 
-type VerifiedKiloBearerContext = {
+export type VerifiedKiloBearerContext = {
   readonly [verifiedAuth]: true;
   readonly type: 'bearer';
   readonly userId: string;
@@ -181,6 +226,19 @@ export type VerifiedKiloAuthContext = VerifiedKiloBearerContext | VerifiedKiloSe
 // object identity so copied, serialized, or fabricated contexts cannot qualify.
 const verifiedContexts = new WeakSet<VerifiedKiloAuthContext>();
 
+/**
+ * Whether `value` is a credential context this module's verifier created. A copied,
+ * serialized, or fabricated context fails the WeakSet membership check.
+ */
+export function isVerifiedKiloBearerContext(value: unknown): value is VerifiedKiloBearerContext {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    verifiedContexts.has(value as VerifiedKiloAuthContext) &&
+    (value as VerifiedKiloAuthContext).type === 'bearer'
+  );
+}
+
 export async function verifyKiloTokenForPolicy(
   token: string,
   secret: string,
@@ -191,7 +249,9 @@ export async function verifyKiloTokenForPolicy(
   const claims = policyClaims.parse(payload);
   checkKiloTokenAuthorityClaims(payload);
   assertKiloTokenIssuedAt(claims.iat, Math.floor(currentDate.getTime() / 1000));
-  assertKiloTokenAudience(claims.aud, audiencePolicy);
+  if (!isParsedKiloTokenAudienceAllowed(claims.aud, audiencePolicy)) {
+    throw new Error('Unexpected token audience');
+  }
   freezeClaimValue(claims);
   const auth = Object.freeze({
     [verifiedAuth]: true,
@@ -201,7 +261,6 @@ export async function verifyKiloTokenForPolicy(
     claimNames: Object.freeze(Object.keys(payload)),
   } satisfies VerifiedKiloBearerContext);
   verifiedContexts.add(auth);
-  observeSharedVerifierAdmission('policy', audiencePolicy.audience, payload);
   return auth;
 }
 
@@ -230,24 +289,57 @@ export const LEGACY_API_TOKEN_LIFETIMES_SECONDS = [
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
 ] as const;
 
+/**
+ * Lifetimes a legacy device-bound credential may carry: the one-hour access
+ * lifetime, the 30-day long-term lifetime, and the five-year lifetime minted
+ * before the 30-day cap.
+ */
+export const LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS = [
+  60 * 60,
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
+  157_680_000,
+] as const;
+
 export type KiloCredentialExchangeEligibilityPolicy = {
   legacy: 'deny' | 'five-year-api';
 };
 
-export const KILO_EXCHANGE_SAFE_CLAIM_NAMES: ReadonlySet<string> = new Set([
+const BASE_CREDENTIAL_CLAIM_NAMES = [
   'version',
   'kiloUserId',
   'apiTokenPepper',
   'env',
   'iat',
   'exp',
+] as const satisfies (keyof KiloTokenPolicyClaims)[];
+
+const MODERN_POLICY_CLAIM_NAMES = [
   'aud',
   'tokenPurpose',
   'credentialExchange',
+] as const satisfies (keyof KiloTokenPolicyClaims)[];
+
+export const KILO_EXCHANGE_SAFE_CLAIM_NAMES: ReadonlySet<string> = new Set([
+  ...BASE_CREDENTIAL_CLAIM_NAMES,
+  ...MODERN_POLICY_CLAIM_NAMES,
   'deviceAuthRequestCode',
 ] satisfies (keyof KiloTokenPolicyClaims)[]);
 
-const legacyExchangeSafeClaimNames: ReadonlySet<string> = new Set([
+export const KILO_LEGACY_CREDENTIAL_CLAIM_NAMES: ReadonlySet<string> = new Set([
+  ...BASE_CREDENTIAL_CLAIM_NAMES,
+  'deviceAuthRequestCode',
+  'deviceSessionId',
+] satisfies (keyof KiloTokenPolicyClaims)[]);
+
+export const KILO_DEVICE_ACCESS_CLAIM_NAMES: ReadonlySet<string> = new Set([
+  ...BASE_CREDENTIAL_CLAIM_NAMES,
+  ...MODERN_POLICY_CLAIM_NAMES,
+  'deviceSessionId',
+] satisfies (keyof KiloTokenPolicyClaims)[]);
+
+// deviceSessionId is recognized here so human-api delegation reports it as not exchangeable
+// rather than as an unexpected restricted claim.
+const HUMAN_API_DELEGATION_CLAIM_NAMES: ReadonlySet<string> = new Set([
   ...KILO_EXCHANGE_SAFE_CLAIM_NAMES,
   'deviceSessionId',
 ]);
@@ -256,9 +348,35 @@ function hasOnlyExchangeSafeClaims(claimNames: readonly string[]): boolean {
   return claimNames.every(name => KILO_EXCHANGE_SAFE_CLAIM_NAMES.has(name));
 }
 
-function hasSoleKiloApiAudience(audience: unknown): boolean {
-  if (typeof audience === 'string') return audience === KILO_API_AUDIENCE;
-  return Array.isArray(audience) && audience.length === 1 && audience[0] === KILO_API_AUDIENCE;
+function hasSoleAudience(audience: unknown, expectedAudience: string): boolean {
+  if (typeof audience === 'string') return audience === expectedAudience;
+  return Array.isArray(audience) && audience.length === 1 && audience[0] === expectedAudience;
+}
+
+const verifiedControlTokenSsoSchema = z
+  .object({
+    aud: audienceClaim,
+    tokenPurpose: z.literal('human-api'),
+    credentialExchange: z.literal(false),
+    deviceSessionId: z.unknown().optional(),
+    ssoOrganizationId: ssoOrganizationIdSchema,
+  })
+  .refine(claims => claims.deviceSessionId === undefined);
+
+/**
+ * Extracts verified WorkOS SSO organization provenance from an already signature-verified
+ * non-exchangeable `human-api` control token bound solely to `expectedAudience`. Returns
+ * `undefined` for legacy tokens, device tokens, exchangeable API keys, or other audiences.
+ */
+export function readVerifiedControlTokenSsoOrganizationId(
+  claims: unknown,
+  expectedAudience: string
+): string | undefined {
+  const parsed = verifiedControlTokenSsoSchema.safeParse(claims);
+  if (!parsed.success) return undefined;
+  return hasSoleAudience(parsed.data.aud, expectedAudience)
+    ? parsed.data.ssoOrganizationId
+    : undefined;
 }
 
 function hasExchangeSafeCredentialClaims(
@@ -283,15 +401,111 @@ export function isKiloCredentialExchangeEligible(
     return (
       claims.tokenPurpose === 'human-api' &&
       claims.credentialExchange === true &&
-      hasSoleKiloApiAudience(claims.aud)
+      hasSoleAudience(claims.aud, KILO_API_AUDIENCE)
     );
   }
-  if (!auth.claimNames.every(name => legacyExchangeSafeClaimNames.has(name))) return false;
+  if (!auth.claimNames.every(name => KILO_LEGACY_CREDENTIAL_CLAIM_NAMES.has(name))) return false;
   return (
     policy.legacy === 'five-year-api' &&
     claims.aud === undefined &&
     LEGACY_API_TOKEN_LIFETIMES_SECONDS.some(lifetime => claims.exp - claims.iat === lifetime)
   );
+}
+
+export type KiloDelegationCredentialKind = 'human-api' | 'device-access';
+
+export type KiloDelegationCredentialFailureReason =
+  | 'unverified'
+  | 'expired'
+  | 'missing_pepper'
+  | 'unsupported_purpose'
+  | 'invalid_audience'
+  | 'restricted_claims'
+  | 'not_exchangeable'
+  | 'missing_device_session'
+  | 'unsupported_legacy';
+
+export type KiloDelegationCredentialClassification =
+  | {
+      eligible: true;
+      credentialKind: KiloDelegationCredentialKind;
+      legacy: boolean;
+      deviceSessionId?: string;
+    }
+  | { eligible: false; reason: KiloDelegationCredentialFailureReason };
+
+/**
+ * Classifies a verified bearer for resource delegation and credential exchange. Both layers share
+ * these claim allowlists and eligibility rules so their decisions cannot drift.
+ */
+export function classifyKiloDelegationCredential(
+  auth: VerifiedKiloBearerContext
+): KiloDelegationCredentialClassification {
+  const verified: VerifiedKiloAuthContext = auth;
+  if (!verifiedContexts.has(verified) || verified.type !== 'bearer') {
+    return { eligible: false, reason: 'unverified' };
+  }
+  const { claims, claimNames } = verified;
+  const now = Math.floor(Date.now() / 1000);
+  if (claims.iat > now || claims.exp <= now || claims.exp <= claims.iat) {
+    return { eligible: false, reason: 'expired' };
+  }
+  if (claims.apiTokenPepper === undefined) {
+    return { eligible: false, reason: 'missing_pepper' };
+  }
+
+  if (claims.tokenPurpose !== undefined) {
+    if (claims.tokenPurpose !== 'human-api' && claims.tokenPurpose !== 'device-access') {
+      return { eligible: false, reason: 'unsupported_purpose' };
+    }
+    if (!hasSoleAudience(claims.aud, KILO_API_AUDIENCE)) {
+      return { eligible: false, reason: 'invalid_audience' };
+    }
+    if (claims.tokenPurpose === 'human-api') {
+      if (!claimNames.every(name => HUMAN_API_DELEGATION_CLAIM_NAMES.has(name))) {
+        return { eligible: false, reason: 'restricted_claims' };
+      }
+      if (!isKiloCredentialExchangeEligible(verified, { legacy: 'deny' })) {
+        return { eligible: false, reason: 'not_exchangeable' };
+      }
+      return { eligible: true, credentialKind: 'human-api', legacy: false };
+    }
+    if (!claimNames.every(name => KILO_DEVICE_ACCESS_CLAIM_NAMES.has(name))) {
+      return { eligible: false, reason: 'restricted_claims' };
+    }
+    if (typeof claims.deviceSessionId !== 'string' || claims.deviceSessionId.length === 0) {
+      return { eligible: false, reason: 'missing_device_session' };
+    }
+    return {
+      eligible: true,
+      credentialKind: 'device-access',
+      legacy: false,
+      deviceSessionId: claims.deviceSessionId,
+    };
+  }
+
+  if (!claimNames.every(name => KILO_LEGACY_CREDENTIAL_CLAIM_NAMES.has(name))) {
+    return { eligible: false, reason: 'unsupported_legacy' };
+  }
+  if (claims.deviceSessionId !== undefined) {
+    if (
+      !LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.some(
+        lifetime => lifetime === claims.exp - claims.iat
+      )
+    ) {
+      return { eligible: false, reason: 'unsupported_legacy' };
+    }
+    return {
+      eligible: true,
+      credentialKind: 'device-access',
+      legacy: true,
+      deviceSessionId: claims.deviceSessionId,
+    };
+  }
+  if (!isKiloCredentialExchangeEligible(verified, { legacy: 'five-year-api' })) {
+    return { eligible: false, reason: 'unsupported_legacy' };
+  }
+  return { eligible: true, credentialKind: 'human-api', legacy: true };
 }
 
 const modernTokenExtra = kiloTokenPayload
@@ -323,12 +537,22 @@ const modernClaims = policyClaims
   })
   .and(modernPurpose)
   .superRefine((claims, ctx) => {
+    if (claims.cloudAgentAuthority !== undefined) {
+      const serialized = Object.fromEntries(
+        Object.entries(claims).filter(([, value]) => value !== undefined)
+      );
+      try {
+        validateCloudAgentAuthorityClaims(serialized);
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'Invalid Cloud Agent authority claims' });
+      }
+    }
     if (!claims.credentialExchange) return;
     const serializedClaimNames = Object.entries(claims)
       .filter(([, value]) => value !== undefined)
       .map(([name]) => name);
     if (
-      !hasSoleKiloApiAudience(claims.aud) ||
+      !hasSoleAudience(claims.aud, KILO_API_AUDIENCE) ||
       !hasExchangeSafeCredentialClaims(claims, serializedClaimNames)
     ) {
       ctx.addIssue({

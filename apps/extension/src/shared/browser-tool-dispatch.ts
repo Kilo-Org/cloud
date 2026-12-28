@@ -1,6 +1,8 @@
+/* eslint-disable import/max-dependencies, max-lines -- One dispatch table owns handler coverage, contract validation and backend routing, and shares its agent frame and screenshot helpers across tool families; splitting it would scatter the tool boundary. */
 import { BROWSER_TOOL_CONTRACT, KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type { BrowserToolContractEntry } from './browser-tool-contract';
 import {
+  browserDropPathsRefusal,
   INTERACT_BROWSER_TOOL_NAMES,
   runInteractBrowserTool,
 } from './browser-tool-interact-actions';
@@ -14,10 +16,20 @@ import type {
 import { READ_BROWSER_TOOL_NAMES, runReadBrowserTool } from './browser-tool-read-actions';
 import type { BrowserReadToolOptions } from './browser-tool-read-actions';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
-import { createAgentFrameReader } from './browser-agent-frames';
+import { toolGrantClass } from './browser-agent-checks';
+import { createAgentFrameReader, mainFrameOf, readAgentFrames } from './browser-agent-frames';
 import type { AgentFrameInventory, AgentReadScope } from './browser-agent-frames';
-import { maskIsolatedAgentScreenshot } from './browser-agent-isolated-probe';
-import type { BrowserToolInteractSession } from './browser-tool-interact-actions';
+import {
+  mergeIsolatedScreenshotBoxes,
+  maskIsolatedScreenshotData,
+  readIsolatedScreenshotGeometry,
+} from './browser-agent-isolated-probe';
+import type { IsolatedScreenshotGeometry } from './browser-agent-isolated-probe';
+import { MASK_FAILED_ERROR } from './browser-screenshot-masking';
+import type {
+  BrowserInteractAgentGuard,
+  BrowserToolInteractSession,
+} from './browser-tool-interact-actions';
 import type { BrowserToolSession } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
 import { z } from 'zod';
@@ -27,8 +39,10 @@ import { z } from 'zod';
  * tools' page session, the page/lifecycle tools' session (dialog, dispose,
  * file chooser), the session's own platform gate and the backend selector
  * with its `callTool` entry point. The family handlers speak the debugger
- * protocol, so on the scripting backend they are unreachable; `backend` /
- * `callTool` let the dispatch route there instead. A full `BrowserToolSession`
+ * protocol, so on the scripting backend they are unreachable except for the
+ * tab-only tools (`browser_close`, `browser_tabs`), whose page-family handlers
+ * use the tabs API and run on every backend; `backend` / `callTool` let the
+ * dispatch route the remaining tools there instead. A full `BrowserToolSession`
  * from the session module factory satisfies it structurally, so the
  * background can pass the factory product unchanged.
  */
@@ -43,6 +57,10 @@ export type BrowserToolDispatchSession = BrowserToolPageSession &
  * clock override, and the WebMCP runtime hooks for the two WebMCP tools.
  */
 export interface BrowserToolDispatchOptions {
+  /** Present for CLI agent `act` calls; binds preflight targets and enforces pre-dispatch sensitivity re-checks. */
+  readonly agentInteractGuard?: BrowserInteractAgentGuard | undefined;
+  /** Whether the call redeemed an upload or download approval and may hand local file paths to `browser_drop`; absent for panel and workflow callers. */
+  readonly allowLocalFilePaths?: boolean | undefined;
   /** The agent caller's grants and group, so the tab actions enforce D9; absent for the panel and workflow callers. */
   readonly agentAccess?: BrowserAgentAccess | undefined;
   /** Records a tab the page tools opened, with its opener tab. */
@@ -71,7 +89,7 @@ export type BrowserToolHandler = (
 
 const dispatchArgumentsSchema = z.record(z.string(), z.unknown());
 
-const toUpstreamToolName = (name: string): string =>
+export const toUpstreamToolName = (name: string): string =>
   name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
 
 const readToolOptions = (options: BrowserToolDispatchOptions): BrowserReadToolOptions => ({
@@ -98,7 +116,7 @@ const readEntries: [string, BrowserToolHandler][] = READ_BROWSER_TOOL_NAMES.map(
 
 const interactEntries: [string, BrowserToolHandler][] = INTERACT_BROWSER_TOOL_NAMES.map(name => [
   name,
-  (args, session) => runInteractBrowserTool(name, args, session),
+  (args, session, options) => runInteractBrowserTool(name, args, session, options),
 ]);
 
 const pageEntries: [string, BrowserToolHandler][] = PAGE_BROWSER_TOOL_NAMES.map(name => [
@@ -106,18 +124,17 @@ const pageEntries: [string, BrowserToolHandler][] = PAGE_BROWSER_TOOL_NAMES.map(
   (args, session, options) => runPageBrowserTool(name, args, session, pageToolOptions(options)),
 ]);
 
-/**
- * One handler per upstream `browser_*` tool, keyed by the upstream name. The
- * read, interact and page families each contribute their tools; the page
- * family's `browser_webmcp_list`, which reads the live page, overrides the read
- * family's variant, which is what collapses 8 + 8 + 11 family entries onto
- * the contract's 26 tools.
- */
-export const BROWSER_TOOL_HANDLERS: Record<string, BrowserToolHandler> = Object.fromEntries([
-  ...readEntries,
-  ...interactEntries,
-  ...pageEntries,
-]);
+/** One handler per upstream `browser_*` tool; overlapping family registrations throw. */
+export const BROWSER_TOOL_HANDLERS: Record<string, BrowserToolHandler> = (() => {
+  const handlers = new Map<string, BrowserToolHandler>();
+  for (const [name, handler] of [...readEntries, ...interactEntries, ...pageEntries]) {
+    if (handlers.has(name)) {
+      throw new Error(`Duplicate handler for browser tool: ${name}.`);
+    }
+    handlers.set(name, handler);
+  }
+  return Object.fromEntries(handlers);
+})();
 
 export interface BrowserToolHandlerCoverage {
   /** Contract tools no handler implements. */
@@ -201,6 +218,11 @@ const contractEntryFor = (upstreamName: string): BrowserToolContractEntry | unde
  */
 const TAB_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(['browser_close', 'browser_tabs']);
 
+const ISOLATED_FRAME_LIST_UNREADABLE_ERROR =
+  'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
+const ISOLATED_MAIN_FRAME_CHANGED_ERROR =
+  'The tab’s page changed while the screenshot was being captured, so no screenshot was returned. Try again once the page has loaded.';
+
 export interface RunKiloBrowserToolInput {
   /** The model's verbatim tool arguments; absent arguments are treated as `{}`. */
   readonly arguments?: unknown;
@@ -214,10 +236,12 @@ export interface RunKiloBrowserToolInput {
 /**
  * Dispatches one browser tool: looks the handler up in the registry, gates on
  * the session's platform availability, validates the arguments against the
- * contract schema and runs the handler. Returns `{ ok: true, value }` or
- * `{ ok: false, error }` — a missing handler, a validation failure naming the
- * tool and the offending field, or a thrown handler error are all tool
- * errors, never a rejection.
+ * contract schema, checks `browserDropPathsRefusal` for local file paths, and
+ * runs the handler. On the scripting backend, non-tab-only tools route through
+ * `session.callTool`; scoped agent screenshot captures use isolated probes
+ * around the call. Returns `{ ok: true, value }` or `{ ok: false, error }` — a
+ * missing handler, unavailable platform, invalid arguments, drop-path refusal,
+ * or a thrown handler error are all tool errors, never a rejection.
  */
 export const runKiloBrowserTool = async ({
   arguments: args,
@@ -251,6 +275,12 @@ export const runKiloBrowserTool = async ({
     return { error: validationError, ok: false };
   }
 
+  const refusedDrop = browserDropPathsRefusal(toolName, parsedArgs.data, options);
+
+  if (refusedDrop !== undefined) {
+    return refusedDrop;
+  }
+
   try {
     /*
      * The family handlers drive `session.send`, whose scripting backend throws
@@ -263,24 +293,107 @@ export const runKiloBrowserTool = async ({
     if (session.backend === 'scripting' && !TAB_ONLY_TOOL_NAMES.has(upstreamName)) {
       const scope = options?.agentScope;
       const readFrames = options?.readFrames ?? createAgentFrameReader(session);
-      const result = await session.callTool(
-        toolName,
-        parsedArgs.data,
-        scope === undefined ? undefined : { ...scope, readFrames }
-      );
+      const access = options?.agentAccess;
+      const navigateOrigins = access?.navigateOrigins;
+      // The document a script runs in must still hold the grant the gate checked; a navigation leaves its document.
+      const scriptOrigins = {
+        act: access?.actOrigins,
+        navigate: undefined,
+        read: access?.readableOrigins,
+      }[toolGrantClass(upstreamName)];
+      const approvedSensitive = options?.agentInteractGuard?.approvedSensitive;
+      const baseScope =
+        scope === undefined
+          ? undefined
+          : {
+              ...scope,
+              ...(approvedSensitive === undefined ? {} : { approvedSensitive }),
+              ...(navigateOrigins === undefined ? {} : { navigateOrigins }),
+              ...(scriptOrigins === undefined ? {} : { scriptOrigins }),
+            };
+      const callScope = baseScope === undefined ? undefined : { ...baseScope, readFrames };
 
-      // The capture shows every frame and field on the page; an agent sees only what it may read.
       if (upstreamName !== 'browser_take_screenshot' || scope === undefined) {
+        return await session.callTool(toolName, parsedArgs.data, callScope);
+      }
+
+      // Agent captures never share the preflight frame inventory: a frame may attach or navigate while the capture runs.
+      const probe = session.isolatedProbe;
+      const probeFresh = async (): Promise<
+        | { readonly inventory: AgentFrameInventory; readonly geometry: IsolatedScreenshotGeometry }
+        | { readonly error: string }
+      > => {
+        const inventory = await readAgentFrames(session);
+
+        if (!inventory.complete) {
+          return { error: ISOLATED_FRAME_LIST_UNREADABLE_ERROR };
+        }
+
+        if (probe === undefined) {
+          return { error: MASK_FAILED_ERROR };
+        }
+
+        const geometry = await readIsolatedScreenshotGeometry(
+          probe,
+          inventory.frames,
+          scope.readableOrigins
+        );
+
+        return 'error' in geometry ? geometry : { geometry, inventory };
+      };
+      // The pre-capture probe overlaps the capture; the post-capture probe runs once the pixels exist.
+      const prePromise = probeFresh();
+      const capturePromise = session.callTool(toolName, parsedArgs.data, baseScope);
+      const postPromise = (async () => {
+        await capturePromise;
+
+        return probeFresh();
+      })();
+      const [result, pre, post] = await Promise.all([capturePromise, prePromise, postPromise]);
+
+      if (!result.ok) {
         return result;
       }
 
-      const inventory = await readFrames();
+      if ('error' in pre) {
+        return { error: pre.error, ok: false };
+      }
 
-      return await maskIsolatedAgentScreenshot({
+      if ('error' in post) {
+        return { error: post.error, ok: false };
+      }
+
+      const preMain = mainFrameOf(pre.inventory.frames);
+      const postMain = mainFrameOf(post.inventory.frames);
+
+      if (
+        preMain === undefined ||
+        postMain === undefined ||
+        preMain.id !== postMain.id ||
+        preMain.origin !== postMain.origin
+      ) {
+        return { error: ISOLATED_MAIN_FRAME_CHANGED_ERROR, ok: false };
+      }
+
+      const boxes = mergeIsolatedScreenshotBoxes(pre.geometry.boxes, post.geometry.boxes);
+      const preViewport = pre.geometry.viewport;
+      const postViewport = post.geometry.viewport;
+      const compatibleViewport =
+        preViewport !== undefined &&
+        postViewport !== undefined &&
+        preViewport.width === postViewport.width &&
+        preViewport.height === postViewport.height
+          ? postViewport
+          : undefined;
+
+      if (boxes.length > 0 && compatibleViewport === undefined) {
+        return { error: MASK_FAILED_ERROR, ok: false };
+      }
+
+      return await maskIsolatedScreenshotData({
+        boxes,
         capture: result,
-        frames: inventory.complete ? inventory.frames : [],
-        probe: inventory.complete ? session.isolatedProbe : undefined,
-        readableOrigins: scope.readableOrigins,
+        viewport: compatibleViewport,
       });
     }
 

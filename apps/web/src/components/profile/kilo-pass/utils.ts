@@ -4,13 +4,7 @@ import {
   getMonthlyPriceUsd,
 } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
-import { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
-
-export function getTierName(tier: KiloPassTier): string {
-  if (tier === KiloPassTier.Tier19) return 'Starter';
-  if (tier === KiloPassTier.Tier49) return 'Pro';
-  return 'Expert';
-}
+import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
 export function formatPercent(value: number): string {
   return `${Math.round(value * 100)}%`;

@@ -5,11 +5,16 @@ import { randomUUID } from 'crypto';
 import { TRPCError } from '@trpc/server';
 
 import {
+  bouncerAccountId,
   chargeDecide,
   type ChargeDecideResponse,
   type CreditFlow,
 } from '@kilocode/web-shared/lib/bouncer/client';
-import { organizationBouncerAccountId } from '@kilocode/web-shared/lib/bouncer/credit-events';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 
 /**
  * The refusal a checkout procedure returns when bouncer's charge standing blocks the payer. It says
@@ -28,6 +33,8 @@ export type ChargeStandingRequest = {
   ip?: string | null;
   ja4?: string | null;
   flow?: CreditFlow;
+  /** The payer family's established-organization answer; absent for a personal payer. */
+  trustedOrganization?: boolean;
 };
 
 /**
@@ -62,6 +69,8 @@ export type ChargeCheckoutGateParams = {
   ja4?: string | null;
   /** An id for bouncer's audit log; defaults to a fresh id for this attempt. */
   requestId?: string;
+  /** The payer family when the caller already resolved it; `null` means none was found. */
+  payerFamily?: OrganizationPayerFamily | null | undefined;
 };
 
 /**
@@ -72,14 +81,23 @@ export type ChargeCheckoutGateParams = {
 export async function decideCheckoutCharge(
   params: ChargeCheckoutGateParams
 ): Promise<ChargeDecideResponse | null> {
+  const family = params.organizationId
+    ? params.payerFamily !== undefined
+      ? params.payerFamily
+      : await findOrganizationPayerFamily(db, params.organizationId)
+    : null;
   return chargeStanding({
     stage: 'checkout',
     requestId: params.requestId ?? `checkout:${randomUUID()}`,
-    accountId: await organizationBouncerAccountId(params.userId, params.organizationId),
+    accountId: bouncerAccountId(
+      params.userId,
+      family?.payerRootOrganizationId ?? params.organizationId
+    ),
     userId: params.userId,
     ip: params.ip,
     ja4: params.ja4,
     flow: params.flow,
+    trustedOrganization: family?.payerTrustedOrganization,
   });
 }
 

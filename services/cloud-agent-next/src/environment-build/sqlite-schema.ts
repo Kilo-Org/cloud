@@ -6,6 +6,12 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
+import {
+  ENVIRONMENT_BUILD_OUTCOMES,
+  ENVIRONMENT_BUILD_PUBLIC_STATES,
+  type EnvironmentBuildOutcome,
+  type EnvironmentBuildPublicState,
+} from '../shared/environment-build-status.js';
 
 /**
  * Durable SQLite of one `EnvironmentBuild` Durable Object (one per environment
@@ -14,24 +20,18 @@ import {
  * snapshot descriptor. Nothing here is mirrored to PostgreSQL.
  */
 
-export const BUILD_STATES = [
-  'queued',
-  'preparing',
-  'capturing',
-  'publishing',
-  'stopping',
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-] as const;
-export type BuildState = (typeof BUILD_STATES)[number];
+export const BUILD_STATES = ENVIRONMENT_BUILD_PUBLIC_STATES;
+export type BuildState = EnvironmentBuildPublicState;
 
-export const BUILD_OUTCOMES = ['succeeded', 'failed', 'canceled', 'obsolete'] as const;
-export type BuildOutcome = (typeof BUILD_OUTCOMES)[number];
+export const BUILD_OUTCOMES = ENVIRONMENT_BUILD_OUTCOMES;
+export type BuildOutcome = EnvironmentBuildOutcome;
 
 export const BUILD_TRIGGERS = ['manual', 'session'] as const;
 export type BuildTrigger = (typeof BUILD_TRIGGERS)[number];
+
+/** Who admitted a build's compute. A `sandbox_v1` build rechecks its entitlement while it runs. */
+export const BUILD_ADMISSIONS = ['sandbox_v1'] as const;
+export type BuildAdmission = (typeof BUILD_ADMISSIONS)[number];
 
 /**
  * One build. `state` is the single execution state; while `stopping`, `outcome`
@@ -75,11 +75,15 @@ export const builds = sqliteTable(
     capture_result: text('capture_result'),
     /**
      * JSON of non-secret provider reconciliation markers for a builder whose
-     * provider keeps no per-build record of its own (Vercel). Null for native.
+     * provider keeps no per-build record of its own (AWS EC2). Null for native.
      */
     provider_state: text('provider_state'),
     /** JSON of a V2 build: the commit and branch each repository was cloned at, for display. */
     pin_group: text('pin_group'),
+    /** The `/v1` admission that entitled this build, or null for a legacy caller. */
+    admission: text('admission', { enum: BUILD_ADMISSIONS }),
+    /** JSON of the fresh billing admission recorded when the build launched. */
+    billing_admission: text('billing_admission'),
     cleanup_attempts: integer('cleanup_attempts').notNull(),
     cleanup_error: text('cleanup_error'),
     next_cleanup_at: integer('next_cleanup_at'),
@@ -98,6 +102,17 @@ export const builds = sqliteTable(
     index('builds_created_at').on(table.created_at),
   ]
 );
+
+/**
+ * Every accepted build request, including a request coalesced onto an active build. The
+ * ledger's request id must find its build after a restart, a lost acknowledgement or the
+ * build's own history pruning.
+ */
+export const buildRequests = sqliteTable('build_requests', {
+  request_id: text('request_id').primaryKey(),
+  build_id: text('build_id').notNull(),
+  created_at: integer('created_at').notNull(),
+});
 
 /** Redacted output lines of one build, bounded per build. */
 export const buildLogs = sqliteTable(
@@ -136,3 +151,19 @@ export const environmentRecord = sqliteTable('environment', {
   environment_id: text('environment_id').notNull(),
   deleted_at: integer('deleted_at'),
 });
+
+/**
+ * A recent session start's read of this environment's network secrets. Cleanup keeps the
+ * environment's SSM parameters while a marker is live, so a read that has not registered its
+ * session yet cannot lose its secrets. One row per owner; the alarm deletes it at expiry, so an
+ * environment that never runs a build still cleans itself up.
+ */
+export const secretReads = sqliteTable(
+  'secret_reads',
+  {
+    owner_type: text('owner_type', { enum: ['user', 'organization'] }).notNull(),
+    owner_id: text('owner_id').notNull(),
+    expires_at: integer('expires_at').notNull(),
+  },
+  table => [primaryKey({ columns: [table.owner_type, table.owner_id] })]
+);

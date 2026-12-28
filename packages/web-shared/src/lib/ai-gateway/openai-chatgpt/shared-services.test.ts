@@ -13,10 +13,25 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { openAiChatGptConnectorGone } from './connector';
 import {
+  openAiChatGptConnectorCacheGeneration,
+  openAiChatGptConnectorCacheKey,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from './connector-cache';
+import {
+  openAiChatGptLiveConnectionCacheGeneration,
+  readOpenAiChatGptLiveConnectionCache,
+  resetOpenAiChatGptLiveConnectionCacheForTest,
+  writeOpenAiChatGptLiveConnectionCache,
+} from './live-connection-cache';
+import {
   clearOpenAiChatGptConnection,
+  clearOpenAiChatGptConnectionIfCreatedBy,
   clearOpenAiChatGptUsageLimit,
   getOpenAiChatGptStoredConnection,
   getOpenAiChatGptStoredConnectionFromPrimary,
+  openAiChatGptOwnerKey,
   openAiChatGptOwnerWhere,
   openAiChatGptSharedServicesOwner,
   readOpenAiChatGptConnectionRow,
@@ -551,5 +566,37 @@ describe('openai-chatgpt shared-services connection (real database)', () => {
     expect((await getOpenAiChatGptStoredConnection(memberOwner))?.connection.email).toBe(
       'member@example.com'
     );
+  });
+
+  it('deletes the shared row only while the caller still connected it and invalidates only after a deletion', async () => {
+    resetOpenAiChatGptConnectorCacheForTest();
+    resetOpenAiChatGptLiveConnectionCacheForTest();
+    const shared = openAiChatGptSharedServicesOwner(organization.id);
+    const connector = await insertTestUser({
+      google_user_email: `shared-services-owned-delete-${randomUUID()}@example.com`,
+    });
+    const other = await insertTestUser({
+      google_user_email: `shared-services-other-delete-${randomUUID()}@example.com`,
+    });
+    await saveOpenAiChatGptConnection(shared, connection('owned-delete@example.com'), connector.id);
+
+    const connectorKey = openAiChatGptConnectorCacheKey(connector.id, organization.id);
+    const liveKey = openAiChatGptOwnerKey(shared);
+    writeOpenAiChatGptConnectorCache(connectorKey, false, openAiChatGptConnectorCacheGeneration());
+    writeOpenAiChatGptLiveConnectionCache(
+      liveKey,
+      true,
+      openAiChatGptLiveConnectionCacheGeneration()
+    );
+
+    await expect(clearOpenAiChatGptConnectionIfCreatedBy(shared, other.id)).resolves.toBe(false);
+    expect(await getOpenAiChatGptStoredConnection(shared)).not.toBeNull();
+    expect(readOpenAiChatGptConnectorCache(connectorKey)).toBe(false);
+    expect(readOpenAiChatGptLiveConnectionCache(liveKey)).toBe(true);
+
+    await expect(clearOpenAiChatGptConnectionIfCreatedBy(shared, connector.id)).resolves.toBe(true);
+    expect(await getOpenAiChatGptStoredConnection(shared)).toBeNull();
+    expect(readOpenAiChatGptConnectorCache(connectorKey)).toBeNull();
+    expect(readOpenAiChatGptLiveConnectionCache(liveKey)).toBeNull();
   });
 });

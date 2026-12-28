@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -27,7 +28,9 @@ import { createKilo2Lifecycle } from '../control-plane/kilo2-lifecycle.js';
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import type { ControlPlaneWrapperFrame } from '../../../src/shared/control-plane-protocol.js';
 import { buildWorktreeKiloEnvironment } from './worktree-runtime.js';
+import { collectControlFileLogArchive } from './file-log-archive.js';
 import { createControlFileLogUploader, type ControlFileLogUploader } from './file-log-uploader.js';
+import { createSandboxTransferClient } from './sandbox-transfer-client.js';
 
 const directories: string[] = [];
 const uploaders: ControlFileLogUploader[] = [];
@@ -443,4 +446,300 @@ describe('control-plane file log archive', () => {
       expect(requests).toBe(1);
     }
   );
+
+  it('delivers the final archive when storage answers slower than the old five-second cap', async () => {
+    const files = await fixture();
+    let delivered = false;
+    let abortedBeforeDelivery = false;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            delivered = true;
+            resolve(new Response(null, { status: 204 }));
+          }, 5_600);
+          init.signal?.addEventListener(
+            'abort',
+            () => {
+              if (delivered) return;
+              abortedBeforeDelivery = true;
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true }
+          );
+        }),
+    });
+    uploaders.push(uploader);
+
+    await uploader.finalize();
+
+    expect(abortedBeforeDelivery).toBe(false);
+    expect(delivered).toBe(true);
+  }, 15_000);
+
+  it('lets an in-flight upload finish at finalize instead of starting another', async () => {
+    const files = await fixture();
+    let requests = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async () => {
+        requests += 1;
+        await Bun.sleep(30);
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+    const inFlight = uploader.uploadNow();
+
+    await uploader.finalize(1_000);
+
+    expect(requests).toBe(1);
+    await inFlight;
+  });
+
+  it('lets an in-flight PUT outlive its periodic budget at finalize', async () => {
+    const files = await fixture();
+    const started = Promise.withResolvers<void>();
+    let requests = 0;
+    let delivered = false;
+    let abortedBeforeDelivery = false;
+    const client = createSandboxTransferClient({
+      baseUrl: 'https://control.example',
+      grant: 'synthetic-grant',
+      attempts: 1,
+      timeoutMs: 30_000,
+      fetch: (_url, init) =>
+        new Promise<Response>((resolve, reject) => {
+          requests += 1;
+          started.resolve();
+          const timer = setTimeout(() => {
+            delivered = true;
+            resolve(new Response(null, { status: 204 }));
+          }, 2_500);
+          init.signal?.addEventListener(
+            'abort',
+            () => {
+              if (delivered) return;
+              abortedBeforeDelivery = true;
+              clearTimeout(timer);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true }
+          );
+        }),
+    });
+    const uploader = createControlFileLogUploader({
+      client,
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      uploadTimeoutMs: 1_000,
+    });
+    uploaders.push(uploader);
+    const inFlight = uploader.uploadNow();
+    await Promise.race([started.promise, Bun.sleep(500)]);
+
+    await uploader.finalize(6_000);
+
+    expect(requests).toBe(1);
+    expect(abortedBeforeDelivery).toBe(false);
+    expect(delivered).toBe(true);
+    await inFlight;
+  }, 15_000);
+
+  it('makes one final attempt when the in-flight upload fails at finalize', async () => {
+    const files = await fixture();
+    let requests = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async () => {
+        requests += 1;
+        if (requests === 1) {
+          await Bun.sleep(20);
+          throw new Error('storage unavailable');
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+    const inFlight = uploader.uploadNow();
+
+    await uploader.finalize(1_000);
+
+    expect(requests).toBe(2);
+    await inFlight;
+  });
+
+  it('bounds a final attempt that storage never answers', async () => {
+    const files = await fixture();
+    const started = Promise.withResolvers<AbortSignal>();
+    let requests = 0;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: (_url, init) => {
+        requests += 1;
+        if (!init.signal) throw new Error('Missing abort signal');
+        started.resolve(init.signal);
+        return new Promise<Response>(() => {});
+      },
+    });
+    uploaders.push(uploader);
+    const startedAt = performance.now();
+
+    await uploader.finalize(50);
+
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+    expect((await started.promise).aborted).toBe(true);
+    await uploader.uploadNow();
+    expect(requests).toBe(1);
+  });
+
+  it('skips leading-dash homes and log filenames without invoking tar option injection', async () => {
+    const files = await fixture();
+    const dashHomeLogDir = path.join(
+      files.homeRoot,
+      '--checkpoint=1',
+      '.local',
+      'share',
+      'kilo2',
+      'log'
+    );
+    const execHomeLogDir = path.join(
+      files.homeRoot,
+      '--checkpoint-action=exec=touch tar-pwned',
+      '.local',
+      'share',
+      'kilo2',
+      'log'
+    );
+    await mkdir(dashHomeLogDir, { recursive: true });
+    await mkdir(execHomeLogDir, { recursive: true });
+    await writeFile(path.join(dashHomeLogDir, 'evil.log'), 'dash home\n');
+    await writeFile(path.join(execHomeLogDir, 'evil.log'), 'exec home\n');
+    await writeFile(path.join(files.nativeLogDir, '--use-compress-program=sh'), 'dash file\n');
+    await writeFile(path.join(files.nativeLogDir, 'legit.log'), 'legitimate native log\n');
+
+    const body = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    expect(body).toBeDefined();
+    if (!body) throw new Error('Expected archive');
+    const archive = await extract(Buffer.from(body), files.root);
+    const legitName = path.relative(files.homeRoot, path.join(files.nativeLogDir, 'legit.log'));
+    expect(archive.get(legitName)?.toString()).toBe('legitimate native log\n');
+    expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+      'control-plane session started\n'
+    );
+    expect([...archive.keys()].some(name => name.includes('--checkpoint'))).toBe(false);
+    expect([...archive.keys()].some(name => name.includes('--use-compress-program'))).toBe(false);
+  });
+
+  it('rejects untrusted home roots with mismatched uid, world-writable mode, or symlinked root', async () => {
+    const files = await fixture();
+    await writeFile(path.join(files.nativeLogDir, 'opencode.log'), 'sensitive native log\n');
+
+    const mismatchedUidBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+      expectedUid: (process.getuid?.() ?? 0) + 1,
+    });
+    expect(mismatchedUidBody).toBeUndefined();
+
+    const symlinkRoot = path.join(files.root, 'symlink-homes');
+    await symlink(files.homeRoot, symlinkRoot);
+    const symlinkBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [symlinkRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(symlinkBody).toBeDefined();
+    if (!symlinkBody) throw new Error('Expected wrapper-only archive for symlink root');
+    const symlinkArchive = await extract(Buffer.from(symlinkBody), files.root);
+    expect([...symlinkArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
+
+    await chmod(files.nativeLogDir, 0o777);
+    const worldWritableSubdirBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(worldWritableSubdirBody).toBeDefined();
+    if (!worldWritableSubdirBody) {
+      throw new Error('Expected wrapper-only archive for world-writable log subdirectory');
+    }
+    const worldWritableSubdirArchive = await extract(
+      Buffer.from(worldWritableSubdirBody),
+      files.root
+    );
+    expect([...worldWritableSubdirArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
+    await chmod(files.nativeLogDir, 0o755);
+
+    await chmod(files.homeRoot, 0o777);
+    const worldWritableBody = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(worldWritableBody).toBeDefined();
+    if (!worldWritableBody)
+      throw new Error('Expected wrapper-only archive for world-writable root');
+    const worldWritableArchive = await extract(Buffer.from(worldWritableBody), files.root);
+    expect([...worldWritableArchive.keys()]).toEqual(['kilocode-control-wrapper.log']);
+  });
+
+  it('accepts native logs owned by workloadUid while keeping wrapper log ownership separate', async () => {
+    const files = await fixture();
+    await writeFile(path.join(files.nativeLogDir, 'kilo.log'), 'workload native log\n');
+    const currentUid = process.getuid?.() ?? 0;
+
+    const withWorkloadUid = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+      expectedUid: currentUid,
+      workloadUid: currentUid + 1,
+    });
+    expect(withWorkloadUid).toBeDefined();
+    if (!withWorkloadUid) throw new Error('Expected archive');
+    const archive = await extract(Buffer.from(withWorkloadUid), files.root);
+    const nativeName = path.relative(files.homeRoot, path.join(files.nativeLogDir, 'kilo.log'));
+    expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+      'control-plane session started\n'
+    );
+    expect(archive.get(nativeName)?.toString()).toBe('workload native log\n');
+
+    const foreignWrapperOnly = await collectControlFileLogArchive({
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      redact: text => text,
+      signal: AbortSignal.timeout(10_000),
+      expectedUid: currentUid + 1,
+      workloadUid: currentUid,
+    });
+    // Home root and wrapper log must still match expectedUid (wrapper), not workloadUid.
+    expect(foreignWrapperOnly).toBeUndefined();
+  });
 });

@@ -23,6 +23,10 @@ vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
 }));
 
+vi.mock('./ingest/staged-upload-completion', () => ({
+  markStagedUploadProcessed: async () => {},
+}));
+
 vi.mock('./dos/SessionIngestDO', () => ({
   getSessionIngestDO: vi.fn(),
 }));
@@ -106,7 +110,7 @@ async function runQueue(items: Item[], ingest: ReturnType<typeof vi.fn>) {
       messages: [
         {
           body: {
-            r2Key: 'staging/budget',
+            r2Key: `ingest/usr_budget/${sessionId}/budget`,
             kiloUserId: 'usr_budget',
             sessionId,
             ingestVersion: 1,

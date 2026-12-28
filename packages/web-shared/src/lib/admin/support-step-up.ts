@@ -6,20 +6,22 @@ import {
   StepUpRequiredError,
   type AdminStepUpDecision,
   type AdminStepUpState,
-  type PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { staffRefusalTrpcError } from '@kilocode/web-shared/lib/admin/admin-guard';
 import { runStepUpGuard, stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import {
   isOperationStepUpClass,
   stepUpPolicyFor,
 } from '@kilocode/web-shared/lib/admin/step-up-policy';
-import type {
-  SupportActionClass,
-  SupportStepUpCredential,
-  SupportStepUpPort,
-  SupportSurface,
+import {
+  supportApprovalTargetId,
+  supportEmergencyIssueTargetId,
+  type SupportActionClass,
+  type SupportStepUpCredential,
+  type SupportStepUpPort,
+  type SupportSurface,
 } from '@kilocode/web-shared/lib/admin/support-access';
+
+export { supportApprovalTargetId, supportEmergencyIssueTargetId };
 
 function refuse(actionClass: SupportActionClass): never {
   const policy = stepUpPolicyFor(actionClass);
@@ -36,33 +38,25 @@ function refuse(actionClass: SupportActionClass): never {
 }
 
 /**
- * The request's credential as a support step-up names it. A UTS browser session carries no staff
- * authority until design 5.12 is built for it, so it is refused by name, as `admitStaff` refuses
- * it, whatever `ADMIN_STEP_UP_ENABLED` says. It is never passed on as another credential.
- */
-export function supportStepUpCredential(
-  credential: PrivilegedCredentialKind | undefined
-): SupportStepUpCredential | undefined {
-  if (credential === 'uts_session') throw staffRefusalTrpcError({ kind: 'uts_session' });
-  return credential;
-}
-
-/**
  * Step-up for support access changes.
  *
  * A support write needs a passkey proof minted for that one write against that
  * one organization, and the guard spends it. That requirement does not depend
- * on `ADMIN_STEP_UP_ENABLED`: with the switch off a support write is refused
+ * on the deployment step-up switch: with step-up off a support write is refused
  * rather than allowed without a proof.
  *
  * A support read grant only needs a live session proof, exactly like the other
- * session-class actions, and it is skipped while the switch is off.
+ * session-class actions, and it is skipped while step-up is off.
  *
  * A missing credential is treated as non-session, so bearer or unknown callers
  * are refused rather than silently assumed to have a passkey.
  */
+
 export const supportStepUpPort: SupportStepUpPort = {
   async requireFresh(params) {
+    if (params.action === 'support_approval' && params.approval === undefined) {
+      throw new Error('A support approval proof must name the grant and its window');
+    }
     const enabled = isAdminStepUpEnabled();
     if (!enabled && isOperationStepUpClass(params.actionClass)) {
       refuse(params.actionClass);
@@ -71,10 +65,20 @@ export const supportStepUpPort: SupportStepUpPort = {
 
     await runStepUpGuard({
       userId: params.userId,
+
       credential: params.credential ?? 'human_bearer',
       webSessionId: params.webSessionId ?? null,
+      utsPasskeyVerifiedAt: params.utsPasskeyVerifiedAt,
       actionClass: params.actionClass,
-      target: { kind: 'organization', id: params.organizationId },
+      target: {
+        kind: 'organization',
+        id:
+          params.approval !== undefined
+            ? supportApprovalTargetId(params.organizationId, params.approval)
+            : params.action === 'support_emergency_issue'
+              ? supportEmergencyIssueTargetId(params.organizationId, params.durationSeconds)
+              : params.organizationId,
+      },
       enabled: true,
       route: params.route ?? null,
       method: params.method ?? null,
@@ -86,7 +90,7 @@ export const supportStepUpPort: SupportStepUpPort = {
 /**
  * Step-up for a use of an already-issued support write grant.
  *
- * With the switch off a support write is still refused.
+ * With step-up off a support write is still refused.
  */
 export async function requireSupportWriteUseStepUp(params: {
   userId: string;

@@ -1,4 +1,9 @@
-import { z } from 'zod';
+import {
+  isNeedsInputAttentionKind,
+  needsInputAttentionKindForStatus,
+  type NeedsInputAttentionKind,
+} from '@kilocode/notifications';
+import { storedAssistantMessageSchema, storedTextPartSchema } from './stored-session-items';
 
 export type AttentionSignalKind = 'completed' | 'needs_input' | 'agent_notification';
 
@@ -14,7 +19,7 @@ export type AttentionSignal =
        * on `needs_input` signals whose status did not name the kind; the app then falls back to
        * its `unknown` action set.
        */
-      attentionKind?: 'question' | 'permission';
+      attentionKind?: NeedsInputAttentionKind;
     }
   | {
       kind: 'agent_notification';
@@ -24,11 +29,9 @@ export type AttentionSignal =
       message: string;
     };
 
-const NEEDS_INPUT_STATUSES = new Set(['question', 'permission']);
-
 /** Statuses that mean the session is waiting for the user to answer a question or approve a permission. */
 export function isNeedsInputStatus(status: string | null | undefined): boolean {
-  return status !== null && status !== undefined && NEEDS_INPUT_STATUSES.has(status);
+  return isNeedsInputAttentionKind(status);
 }
 
 /**
@@ -38,8 +41,8 @@ export function isNeedsInputStatus(status: string | null | undefined): boolean {
  */
 export function attentionKindForNeedsInputStatus(
   status: string | null | undefined
-): 'question' | 'permission' {
-  return status === 'question' ? 'question' : 'permission';
+): NeedsInputAttentionKind {
+  return needsInputAttentionKindForStatus(status, 'permission');
 }
 
 /**
@@ -51,12 +54,6 @@ export function isCompletedStatus(status: string | null | undefined): boolean {
   return status === 'idle';
 }
 
-const CompletedAssistantMessageSchema = z.object({
-  id: z.string().min(1),
-  role: z.literal('assistant'),
-  time: z.object({ completed: z.number() }),
-});
-
 /**
  * Returns the message id when a message item's stored `item_data` JSON is a completed assistant
  * message (role `assistant` with `time.completed`). Used to pair an idle transition with the
@@ -64,19 +61,19 @@ const CompletedAssistantMessageSchema = z.object({
  */
 export function completedAssistantMessageIdFromItemData(itemDataJson: string): string | undefined {
   try {
-    const parsed = CompletedAssistantMessageSchema.safeParse(JSON.parse(itemDataJson));
-    return parsed.success ? parsed.data.id : undefined;
+    const parsed = storedAssistantMessageSchema.safeParse(JSON.parse(itemDataJson));
+    if (!parsed.success) return undefined;
+    const { id, time } = parsed.data;
+    return id !== undefined && time?.completed !== undefined ? id : undefined;
   } catch {
     return undefined;
   }
 }
 
-const TextPartSchema = z.object({ type: z.literal('text'), text: z.string() });
-
 /** Extracts the text of a `part` item's stored `item_data` JSON, or undefined if it isn't a text part. */
 export function extractTextFromPartItemData(itemDataJson: string): string | undefined {
   try {
-    const parsed = TextPartSchema.safeParse(JSON.parse(itemDataJson));
+    const parsed = storedTextPartSchema.safeParse(JSON.parse(itemDataJson));
     return parsed.success ? parsed.data.text : undefined;
   } catch {
     return undefined;

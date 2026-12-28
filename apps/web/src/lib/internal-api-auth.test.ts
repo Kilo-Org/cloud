@@ -1,7 +1,12 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createStsSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
+import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
-import { authorizeInternalApiRequest } from './internal-api-auth';
+import {
+  authorizeInternalApiRequest,
+  authorizeInternalServiceRequest,
+  authorizeInternalStsOnlyRequest,
+} from './internal-api-auth';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
@@ -10,7 +15,9 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 const DELIVERED = 'sts-delivered-secret';
-const readSts = jest.fn<Promise<string>, [string]>();
+const readSts = Object.assign(jest.fn<Promise<string>, [string]>(), {
+  readMany: jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>(),
+});
 let observed: jest.SpyInstance;
 
 function request(headers: Record<string, string>): Request {
@@ -114,5 +121,119 @@ describe('authorizeInternalApiRequest observation (design 9.4 item 9)', () => {
 
     expect(await statusOf({ 'x-internal-api-key': DELIVERED })).toBeNull();
     expect(observed).not.toHaveBeenCalled();
+  });
+});
+
+describe('STS-only receivers refuse legacy credentials outside production', () => {
+  it.each([
+    'dispatch_health',
+    'kiloclaw_billing_side_effects',
+    'kiloclaw_instance_ready',
+    'kiloclaw_scheduled_action_side_effects',
+  ] as const)('%s rejects the legacy secret in previews without reading it', async edge => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
+    try {
+      const req = request({ 'x-internal-secret': DELIVERED });
+      const refusal = await authorizeInternalStsOnlyRequest(req, edge, edge);
+      if (!(refusal instanceof Response)) {
+        throw new Error(`expected ${edge} to refuse the legacy credential`);
+      }
+      expect(refusal.status).toBe(503);
+      expect(readSts).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+});
+
+describe('a dual-phase edge keeps its Infisical-backed external bearer in production', () => {
+  const edges = ['uptime_probe', 'code_review_health'] as const;
+
+  beforeEach(() => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+  });
+
+  afterEach(() => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+  });
+
+  it.each(edges)('admits the external bearer on %s in production', async edge => {
+    const legacy = jest.fn(async () => null);
+
+    expect(
+      await authorizeInternalServiceRequest(
+        request({ authorization: 'Bearer legacy-secret' }),
+        edge,
+        edge,
+        legacy
+      )
+    ).toEqual({ credential: 'legacy' });
+    expect(legacy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(edges)(
+    'answers a bearer that cannot be an STS token on %s with the legacy refusal',
+    async edge => {
+      const legacy = jest.fn(
+        async () =>
+          new Response(JSON.stringify({ error: 'Unauthorized' }), {
+            status: 401,
+            headers: { 'cache-control': 'no-store' },
+          })
+      );
+
+      const refusal = await authorizeInternalServiceRequest(
+        request({ authorization: `Bearer not-${edge}` }),
+        edge,
+        edge,
+        legacy
+      );
+
+      // A stale shared secret keeps the route's exact answer, never a deployment verdict.
+      if (!(refusal instanceof Response)) throw new Error('expected the legacy refusal');
+      expect(refusal.status).toBe(401);
+      expect(refusal.headers.get('cache-control')).toBe('no-store');
+      await expect(refusal.json()).resolves.toEqual({ error: 'Unauthorized' });
+      expect(legacy).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each(edges)('answers an opaque dotted bearer on %s with the legacy refusal', async edge => {
+    const legacy = jest.fn(async () => new Response(null, { status: 401 }));
+
+    const refusal = await authorizeInternalServiceRequest(
+      request({ authorization: `Bearer ${['aaa', 'bbb', 'ccc'].join('.')}` }),
+      edge,
+      edge,
+      legacy
+    );
+
+    // Three dotted values are not an STS access token: the route's own answer stays.
+    if (!(refusal instanceof Response)) throw new Error('expected the legacy refusal');
+    expect(refusal.status).toBe(401);
+    expect(legacy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(edges)('sends an STS access-token envelope on %s to the STS arm', async edge => {
+    const header = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt', kid: 'route-test' }));
+    const legacy = jest.fn(async () => new Response(null, { status: 401 }));
+
+    const refusal = await authorizeInternalServiceRequest(
+      request({ authorization: `Bearer ${header}.payload.signature` }),
+      edge,
+      edge,
+      legacy
+    );
+
+    // No STS deployment in this fixture, so the STS arm answers 503 instead of the legacy 401.
+    if (!(refusal instanceof Response)) throw new Error('expected the edge to refuse the bearer');
+    expect(refusal.status).toBe(503);
+    expect(legacy).toHaveBeenCalledTimes(1);
   });
 });

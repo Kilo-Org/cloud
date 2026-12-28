@@ -1,6 +1,12 @@
 import { callerLabel, observeInternalAuth } from './internal-auth-observation';
 
-const CALLBACK_TOKEN_HEX_PATTERN = /^[0-9a-f]{64}$/;
+const CALLBACK_TOKEN_HEX_PATTERN = /^v2\.[0-9a-f]{96}$/;
+
+/** Wire contract for code-review status callback authentication. */
+export const CALLBACK_TOKEN_HEADER = 'X-Callback-Token';
+export const CODE_REVIEW_ATTEMPT_PROOF_HEADER = 'X-Code-Review-Attempt-Proof';
+export const CODE_REVIEW_STATUS_CALLBACK_SCOPE = 'code-review-status-callback';
+export const CODE_REVIEW_ATTEMPT_PROOF_SCOPE = 'code-review-attempt-proof';
 
 export type CallbackTokenParams = {
   secret: string | null | undefined;
@@ -19,10 +25,6 @@ export type VerifyCallbackTokenParams = CallbackTokenParams & {
 
 function encodeResourceParts(resourceParts: readonly string[]): string {
   return resourceParts.map(part => `${part.length}:${part}`).join('');
-}
-
-function buildCallbackTokenMessage(params: Omit<CallbackTokenParams, 'secret'>): string {
-  return `callback:v1:${params.scope}:${encodeResourceParts(params.resourceParts)}`;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -56,23 +58,21 @@ export async function deriveCallbackToken(params: CallbackTokenParams): Promise<
   const key = await crypto.subtle.importKey(
     'raw',
     encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
+    { name: 'HMAC', hash: 'SHA-384' },
     false,
     ['sign']
   );
   const signature = await crypto.subtle.sign(
     'HMAC',
     key,
-    encoder.encode(
-      buildCallbackTokenMessage({ scope: params.scope, resourceParts: params.resourceParts })
-    )
+    encoder.encode(`callback:v2:${params.scope}:${encodeResourceParts(params.resourceParts)}`)
   );
 
-  return bytesToHex(new Uint8Array(signature));
+  return `v2.${bytesToHex(new Uint8Array(signature))}`;
 }
 
 export async function verifyCallbackToken(params: VerifyCallbackTokenParams): Promise<boolean> {
-  if (!params.token || !CALLBACK_TOKEN_HEX_PATTERN.test(params.token)) {
+  if (typeof params.token !== 'string' || !CALLBACK_TOKEN_HEX_PATTERN.test(params.token)) {
     return false;
   }
   if (!hasCallbackTokenSecret(params.secret)) {

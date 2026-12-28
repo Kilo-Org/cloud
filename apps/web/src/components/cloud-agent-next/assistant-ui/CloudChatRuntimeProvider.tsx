@@ -38,6 +38,8 @@ export function CloudChatRuntimeProvider({
   const {
     messages,
     messageGroups,
+    groupingMode,
+    presentationMode,
     isStreaming,
     pendingMessages,
     sendingMessageIds,
@@ -50,6 +52,8 @@ export function CloudChatRuntimeProvider({
         ? project({
             messages,
             messageGroups,
+            groupingMode,
+            presentationMode,
             isStreaming,
             pendingMessages,
             sendingMessageIds,
@@ -62,6 +66,8 @@ export function CloudChatRuntimeProvider({
       project,
       messages,
       messageGroups,
+      groupingMode,
+      presentationMode,
       isStreaming,
       pendingMessages,
       sendingMessageIds,

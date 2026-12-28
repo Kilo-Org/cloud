@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
-import { randomUUID } from 'node:crypto';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
-import { localDb } from '@/scripts/lib/local-database';
+import { localDb, localPool } from '@/scripts/lib/local-database';
+import { deleteUsageRows, mirrorInsertedUsage } from '@kilocode/db/microdollar-usage-v2';
 import {
   microdollar_usage,
   microdollar_usage_metadata,
@@ -45,7 +45,6 @@ function generateRandomUsage(
   const totalCost = inputCost + outputCost;
 
   const id = createUsageId();
-  const messageId = randomUUID();
 
   const core: CoreUsage = {
     id,
@@ -69,15 +68,21 @@ function generateRandomUsage(
   // In production, processUsage.ts uses CTEs to populate the lookup tables
   const metadata: typeof microdollar_usage_metadata.$inferInsert = {
     id,
-    message_id: messageId,
-    system_prompt_length: randomInt(100, 1000),
-    max_tokens: randomInt(1000, 4000),
   };
 
   return { core, metadata };
 }
 
 export async function run(...args: string[]) {
+  try {
+    await runBody(...args);
+  } finally {
+    // Close the dedicated local database pool on both success and error paths.
+    await localPool.end();
+  }
+}
+
+async function runBody(...args: string[]) {
   const [orgId] = args;
   assert(orgId, 'Organization ID is required');
 
@@ -93,7 +98,13 @@ export async function run(...args: string[]) {
   }
 
   console.log(`Found organization: ${org.name}`);
-  await cliConfirm(`This will seed fake usage data for organization ${org.name}. Are you sure?`);
+  if (
+    !(await cliConfirm(
+      `This will seed fake usage data for organization ${org.name}. Are you sure?`
+    ))
+  ) {
+    return;
+  }
 
   // 2. Get all users in the organization
   const orgMembers = await localDb
@@ -115,25 +126,8 @@ export async function run(...args: string[]) {
     console.log(`  - ${member.userName} (${member.userEmail})`);
   });
 
-  // 3. Delete existing microdollar_usage and metadata for this organization
-  console.log('Deleting existing usage records for organization...');
-
-  // Delete metadata using IN subquery (single SQL query with database optimizer)
-  await localDb.execute(sql`
-    DELETE FROM microdollar_usage_metadata
-    WHERE id IN (
-      SELECT id FROM microdollar_usage WHERE organization_id = ${orgId}
-    )
-  `);
-
-  // Delete usage records
-  await localDb.delete(microdollar_usage).where(eq(microdollar_usage.organization_id, orgId));
-
-  console.log(`Deleted existing usage records`);
-
-  // 4. Generate random usage data for the past 30 days
-  const coreRecords: CoreUsage[] = [];
-  const metadataRecords: (typeof microdollar_usage_metadata.$inferInsert)[] = [];
+  // 3. Generate random usage data for the past 30 days
+  const records: ReturnType<typeof generateRandomUsage>[] = [];
   const today = new Date();
   let totalCost = 0;
 
@@ -176,57 +170,55 @@ export async function run(...args: string[]) {
         const recordDate = new Date(date);
         recordDate.setMinutes(recordDate.getMinutes() + randomInt(0, 480)); // Spread throughout the day
 
-        const { core, metadata } = generateRandomUsage(member.userId, orgId, recordDate);
-        coreRecords.push(core);
-        metadataRecords.push(metadata);
-        totalCost += core.cost;
+        const record = generateRandomUsage(member.userId, orgId, recordDate);
+        records.push(record);
+        totalCost += record.core.cost;
       }
     }
   }
 
   console.log(
-    `Generated ${coreRecords.length} usage records with total cost: ${totalCost} microdollars`
+    `Generated ${records.length} usage records with total cost: ${totalCost} microdollars`
   );
 
-  // 5. Update total_microdollars_acquired to cover the new usage plus some buffer
+  // 4. Update total_microdollars_acquired to cover the new usage plus some buffer
   const currentBalance = Number(org.total_microdollars_acquired) - Number(org.microdollars_used);
   const newBalance = Math.max(currentBalance, totalCost + 1000000); // Add 1M microdollars buffer ($1)
 
-  console.log(`Updating organization balance from ${currentBalance} to ${newBalance} microdollars`);
-
-  await localDb
-    .update(organizations)
-    .set({
-      total_microdollars_acquired: sql`${organizations.microdollars_used} + ${newBalance}`,
-      microdollars_balance: newBalance,
-    })
-    .where(eq(organizations.id, orgId));
-
-  // 6. Insert the usage records in batches
-  console.log('Inserting usage records...');
   const batchSize = 100;
-
-  // Insert core records
-  for (let i = 0; i < coreRecords.length; i += batchSize) {
-    const batch = coreRecords.slice(i, i + batchSize);
-    await localDb.insert(microdollar_usage).values(batch);
+  await localDb.transaction(async tx => {
     console.log(
-      `Inserted core batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(coreRecords.length / batchSize)}`
+      `Updating organization balance from ${currentBalance} to ${newBalance} microdollars`
     );
-  }
+    await tx
+      .update(organizations)
+      .set({
+        total_microdollars_acquired: sql`${organizations.microdollars_used} + ${newBalance}`,
+        microdollars_balance: newBalance,
+      })
+      .where(eq(organizations.id, orgId));
 
-  // Insert metadata records (simplified - not using CTE deduplication for seed data)
-  console.log('Inserting metadata records...');
-  for (let i = 0; i < metadataRecords.length; i += batchSize) {
-    const batch = metadataRecords.slice(i, i + batchSize);
-    await localDb.insert(microdollar_usage_metadata).values(batch);
-    console.log(
-      `Inserted metadata batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(metadataRecords.length / batchSize)}`
-    );
-  }
+    // 5. Replace existing usage in batches within the balance transaction.
+    console.log('Deleting existing usage records for organization...');
+    await deleteUsageRows(tx, eq(microdollar_usage.organization_id, orgId));
+
+    console.log('Inserting usage records...');
+    for (let i = 0; i < records.length; i += batchSize) {
+      const batch = records.slice(i, i + batchSize);
+      await tx.insert(microdollar_usage).values(batch.map(record => record.core));
+      await tx.insert(microdollar_usage_metadata).values(batch.map(record => record.metadata));
+      await mirrorInsertedUsage(
+        tx,
+        batch.map(record => record.core.id)
+      );
+      console.log(
+        `Inserted usage batch ${Math.floor(i / batchSize) + 1}/${Math.ceil(records.length / batchSize)}`
+      );
+    }
+  });
 
   console.log(
-    `✅ Successfully seeded ${coreRecords.length} usage records for organization ${org.name}`
+    `✅ Successfully seeded ${records.length} usage records for organization ${org.name}`
   );
   console.log(`💰 Organization balance updated to ${newBalance} microdollars`);
   console.log(

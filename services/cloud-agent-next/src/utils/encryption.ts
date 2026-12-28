@@ -1,9 +1,5 @@
-import type { EncryptedEnvelope } from '@kilocode/encryption';
-
 export {
   decryptWithPrivateKey,
-  decryptSecrets,
-  mergeEnvVarsWithSecrets,
   encryptWithPublicKey,
   EncryptionConfigurationError,
   EncryptionFormatError,
@@ -16,5 +12,3 @@ export {
   EncryptionFormatError as DecryptionFormatError,
 } from '@kilocode/encryption';
 export type { EncryptedEnvelope as EncryptedSecretEnvelope } from '@kilocode/encryption';
-
-export type EncryptedSecrets = Record<string, EncryptedEnvelope>;

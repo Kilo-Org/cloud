@@ -47,8 +47,13 @@ import {
   usePrReviewViewedFiles,
 } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
-import { filterNavigatorFiles } from '@/lib/pr-review/diff/navigator-file-filter';
-import { useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
+import { isPrReviewFileListTruncated } from '@/lib/pr-review/diff/pr-review-truncation';
+import { countViewedFiles } from '@/lib/pr-review/diff/viewed-files-store';
+import {
+  filterPreparedNavigatorFiles,
+  prepareNavigatorFiles,
+} from '@/lib/pr-review/diff/navigator-file-filter';
+import { isProviderRecoveryPlatform, useProviderPrScope } from '@/lib/pr-review/provider-pr-ref';
 import { PrReviewUnavailableActions } from '@/components/pr-review/pr-review-unavailable-actions';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useSideInsetMarginStyle, useSideInsetStyle } from '@/lib/screen-insets';
@@ -72,16 +77,6 @@ type PrDiffFileNavigatorProps = {
   readonly onDismiss?: () => void;
   readonly header?: ReactNode;
 };
-
-function countViewed(files: PrReviewFile[], isViewed: (path: string) => boolean): number {
-  let count = 0;
-  for (const file of files) {
-    if (isViewed(file.path)) {
-      count += 1;
-    }
-  }
-  return count;
-}
 
 export function PrDiffFileNavigator({
   owner,
@@ -158,16 +153,19 @@ export function PrDiffFileNavigator({
     fetchAll.failure,
   ]);
 
+  // Fold the file paths once per list update; a search keystroke only folds
+  // the query string and scans the already-folded paths.
+  const preparedFiles = useMemo(() => prepareNavigatorFiles(files), [files]);
   const filtered = useMemo(
-    () => filterNavigatorFiles(files, searchRef.current),
+    () => filterPreparedNavigatorFiles(preparedFiles, searchRef.current),
     // `searchVersion` is the only thing that signals "the ref changed",
-    // so it has to be in the dep list even though `files` is the only
+    // so it has to be in the dep list even though `preparedFiles` is the only
     // real data input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [files, searchVersion]
+    [preparedFiles, searchVersion]
   );
 
-  const viewedCount = useMemo(() => countViewed(files, viewed.isViewed), [files, viewed]);
+  const viewedCount = useMemo(() => countViewedFiles(files, viewed.isViewed), [files, viewed]);
 
   const handleSelectFile = useCallback(
     (path: string) => {
@@ -237,7 +235,7 @@ export function PrDiffFileNavigator({
     // GitLab folds its connection failures into the same NOT_FOUND a deleted
     // merge request produces, so provider scopes offer the read retry and the
     // connection check instead of a dead end (GitHub keeps the terminal copy).
-    const isProviderScope = scope.ref.platform !== 'github';
+    const isProviderScope = isProviderRecoveryPlatform(scope.ref.platform);
     body = (
       <CenteredState>
         <View className="items-center px-4">
@@ -364,7 +362,12 @@ export function PrDiffFileNavigator({
   const retryAction = showLoadAllRetry ? fetchAll.run : query.fetchNextPage;
   // Truncated when pagination hasn't finished, errored, or GitHub's 3,000-file
   // listing cap left fewer listed files than the overview's changed-file count.
-  const isTruncated = query.hasNextPage || fetchAll.failure !== null || changedFiles > files.length;
+  const isTruncated = isPrReviewFileListTruncated({
+    hasNextPage: query.hasNextPage,
+    fetchAllFailed: fetchAll.failure !== null,
+    changedFiles,
+    listedCount: files.length,
+  });
 
   // Two direct children only: react-native-screens honors a formSheet's pinned
   // header when the content is `[header, scroll view]`, so the header and the

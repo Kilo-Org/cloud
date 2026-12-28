@@ -1,6 +1,7 @@
 const { withDangerousMod, withStringsXml } = require('expo/config-plugins');
 
 const { writeLocaleStrings } = require('./android-strings-helpers.js');
+const { widgetStringResourceName } = require('./android-widget-contract.js');
 
 // Localizes the Android widget-picker entry.
 //
@@ -18,9 +19,6 @@ const { writeLocaleStrings } = require('./android-strings-helpers.js');
 // mods run in reverse registration order, so the earlier entry runs last and
 // sees the resources that plugin has already written.
 
-/** The library derives both resource names from the widget name, lowercased. */
-const stringName = (widgetName, suffix) => `widget_${widgetName.toLowerCase()}_${suffix}`;
-
 module.exports = function withAndroidWidgetLocalizations(config, options) {
   const languages = options?.languages ?? [];
   const copy = options?.copy ?? {};
@@ -28,8 +26,8 @@ module.exports = function withAndroidWidgetLocalizations(config, options) {
   if (!widgetName || languages.length === 0) {
     throw new Error('withAndroidWidgetLocalizations requires `widgetName` and `languages`.');
   }
-  const labelName = stringName(widgetName, 'label');
-  const descriptionName = stringName(widgetName, 'description');
+  const labelName = widgetStringResourceName(widgetName, 'label');
+  const descriptionName = widgetStringResourceName(widgetName, 'description');
 
   // The default resources. The label is a plain string the receiver references
   // as `@string/…` (see widget-config.json); the description already exists,

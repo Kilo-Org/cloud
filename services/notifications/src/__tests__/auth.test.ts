@@ -11,6 +11,11 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import {
+  STS_UTS_FEED_WIDGET_READ,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
+import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_CLIENT,
   createUtsFixture,
@@ -19,6 +24,8 @@ import {
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   authMiddleware,
+  badgeRoutes,
+  checkWidgetGrantRevocations,
   createAuthMiddleware,
   notificationsUserGate,
   type AuthContext,
@@ -27,9 +34,48 @@ import { okBundle, stsBinding } from './sts-bundle';
 
 type MockEnv = {
   STS: BundleBinding;
+  STS_BROKER_CALLER_HMAC_KEY: string;
   HYPERDRIVE: { connectionString: string };
   WORKER_ENV: string;
 };
+
+it('uses the widget-read STS scope to check production widget revocations', async () => {
+  const sid = '00000000-0000-4000-8000-000000000001';
+  const token = 'widget-read-service-token';
+  const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+    status: 'ok',
+    tokens: request.tokens.map(scope => ({
+      ...scope,
+      status: 'issued',
+      token,
+      jti: crypto.randomUUID(),
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  }));
+  const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [sid] }));
+  const result = await checkWidgetGrantRevocations(
+    {
+      WORKER_ENV: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-widget-broker-key',
+      STS: { mintTokens },
+      UTS_FEED: {
+        head: async () => null,
+        list: async () => null,
+        bootstrap: async () => null,
+        jwks: async () => null,
+        widgetRevocations,
+      },
+    },
+    [sid]
+  );
+
+  expect(result).toEqual({ status: 'ok', revoked: [sid] });
+  expect(mintTokens).toHaveBeenCalledExactlyOnceWith(
+    { tokens: [STS_UTS_FEED_WIDGET_READ] },
+    expect.any(String)
+  );
+  expect(widgetRevocations).toHaveBeenCalledExactlyOnceWith([sid], { held: true }, token);
+});
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const dbState = vi.hoisted(() => ({ lookupCount: 0, fails: false }));
@@ -40,13 +86,22 @@ const userRow = vi.hoisted(() => ({
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(() => ({
-    select: () => ({
+    select: (fields: Record<string, unknown> = {}) => ({
       from: () => ({
         where: () => ({
           limit: async () => {
             dbState.lookupCount++;
             if (dbState.fails) throw new Error('connection refused');
-            return [{ api_token_pepper: userRow.pepper, blocked_reason: userRow.blockedReason }];
+            return [
+              {
+                api_token_pepper: userRow.pepper,
+                blocked_at: null,
+                blocked_reason: userRow.blockedReason,
+                ...('device_session_active' in fields
+                  ? { device_session_active: true, checked_at: new Date() }
+                  : {}),
+              },
+            ];
           },
         }),
       }),
@@ -57,6 +112,7 @@ vi.mock('@kilocode/db/client', () => ({
 // Production reads the signer from the STS bundle; one shared binding serves the whole file.
 const defaultEnv: MockEnv = {
   STS: stsBinding(okBundle({ NEXTAUTH_SECRET: TEST_JWT_SECRET })).binding,
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
   HYPERDRIVE: { connectionString: 'postgres://test' },
   WORKER_ENV: 'production',
 };
@@ -167,7 +223,7 @@ describe('authMiddleware', () => {
           extra: {
             tokenSource: 'kilo-chat',
             botId: 'bot-123',
-            deviceSessionId: 'device-123',
+            deviceSessionId: '11111111-1111-4111-8111-111111111111',
           },
         }),
     ],
@@ -266,6 +322,23 @@ describe('authMiddleware', () => {
   });
 });
 
+it('derives every badge route from one canonical definition', () => {
+  expect(badgeRoutes).toEqual({
+    badgesRead: {
+      methods: ['GET', 'HEAD'],
+      path: '/v1/badges',
+      guard: 'badges',
+      uts: { scope: 'notifications:badges.read', requiresSession: true, org: 'forbidden' },
+    },
+    badgesWrite: {
+      methods: ['POST'],
+      path: '/v1/badges/mark-read',
+      guard: 'badges_mark_read',
+      uts: { scope: 'notifications:badges.write', requiresSession: true, org: 'forbidden' },
+    },
+  });
+});
+
 describe('UTS bearer on the badge routes', () => {
   const READ = 'notifications:badges.read';
   const WRITE = 'notifications:badges.write';
@@ -293,7 +366,6 @@ describe('UTS bearer on the badge routes', () => {
   async function utsRequest(
     token: string | null,
     {
-      mode = 'legacy-and-uts',
       method = 'GET',
       path = '/v1/badges',
       feed = undefined as unknown,
@@ -318,7 +390,6 @@ describe('UTS bearer on the badge routes', () => {
       ...defaultEnv,
       WORKER_ENV: 'development',
       NEXTAUTH_SECRET: { get: async () => TEST_JWT_SECRET },
-      USER_BEARER_ACCEPT: mode,
       UTS_FEED: feed === undefined ? fixtureFeed : feed,
       ...overrides,
     } as unknown as Env;
@@ -350,12 +421,6 @@ describe('UTS bearer on the badge routes', () => {
     const read = await utsRequest(await mint(), { method: 'POST', path: '/v1/badges/mark-read' });
     expect(read.response.status).toBe(403);
     expect(read.downstreamCalls).toBe(0);
-  });
-
-  it('leaves a UTS token to the legacy verifier, which refuses it, in legacy-only mode', async () => {
-    const { response, downstreamCalls } = await utsRequest(await mint(), { mode: 'legacy-only' });
-    expect(response.status).toBe(401);
-    expect(downstreamCalls).toBe(0);
   });
 
   // A feed binding that fails the test on any use: a missing bearer must reach no feed.
@@ -392,64 +457,68 @@ describe('UTS bearer on the badge routes', () => {
     }
   );
 
-  it('answers a missing bearer in uts-only with the gate challenge, reading no feed or database', async () => {
-    const { feed, touched } = untouchableFeed();
-    const { response } = await utsRequest(null, { mode: 'uts-only', feed });
-    expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe(METADATA_CHALLENGE);
-    expect(touched).not.toHaveBeenCalled();
-    expect(dbState.lookupCount).toBe(0);
-  });
-
-  it.each([
-    ['unset', { USER_BEARER_ACCEPT: undefined }],
-    ['legacy-only', { USER_BEARER_ACCEPT: 'legacy-only' }],
-  ])('keeps the exact legacy missing-bearer 401 when the mode is %s', async (_name, env) => {
-    const { feed, touched } = untouchableFeed();
-    // `env` overrides the mode, since an `undefined` option would take the default.
-    const { response } = await utsRequest(null, { feed, env });
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ error: 'Unauthorized' });
-    expect(response.headers.get('www-authenticate')).toBeNull();
-    expect(touched).not.toHaveBeenCalled();
-    expect(dbState.lookupCount).toBe(0);
-  });
-
-  it('names no metadata on a missing bearer while legacy-and-uts has no feed binding', async () => {
+  it('names no metadata on a missing bearer while the deployment has no feed binding', async () => {
     const { response } = await utsRequest(null, { env: { UTS_FEED: undefined } });
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toBeNull();
   });
 
-  it('keeps the closed-stage refusal with no signer and no mode, before any database read', async () => {
-    for (const token of [null, await mint()]) {
-      const { response, downstreamCalls } = await utsRequest(token, {
-        env: {
-          WORKER_ENV: 'staging',
-          USER_BEARER_ACCEPT: undefined,
-          NEXTAUTH_SECRET: undefined,
-          UTS_FEED: undefined,
-        },
-      });
-      expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({ error: 'Unauthorized' });
-      expect(response.headers.get('www-authenticate')).toBeNull();
-      expect(dbState.lookupCount).toBe(0);
-      expect(downstreamCalls).toBe(0);
-    }
-  });
-
-  it('refuses a legacy token in uts-only mode before the database', async () => {
-    const legacy = await signToken({ audience: NOTIFICATIONS_AUDIENCE, env: 'development' });
-    const { response, downstreamCalls } = await utsRequest(legacy, { mode: 'uts-only' });
+  it('keeps the legacy refusal for a missing bearer with no signer, before any database read', async () => {
+    const { response, downstreamCalls } = await utsRequest(null, {
+      env: {
+        WORKER_ENV: 'development',
+        NEXTAUTH_SECRET: undefined,
+        UTS_FEED: undefined,
+      },
+    });
     expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(response.headers.get('www-authenticate')).toBeNull();
     expect(dbState.lookupCount).toBe(0);
     expect(downstreamCalls).toBe(0);
   });
 
-  it('refuses a request with no registered UTS route in uts-only mode', async () => {
+  it('answers 503 with Retry-After when production cannot read the signer, never 401', async () => {
+    const token = await signToken({ audience: NOTIFICATIONS_AUDIENCE, env: 'production' });
+    const unavailable = stsBinding({
+      status: 'unavailable',
+      reason: 'manager_unreachable_no_copy',
+      retryAfterSeconds: 5,
+    });
+    vi.useFakeTimers();
+    try {
+      const pending = utsRequest(token, {
+        env: { STS: unavailable.binding, WORKER_ENV: 'production' },
+      });
+      await vi.advanceTimersByTimeAsync(25_000);
+      const { response, downstreamCalls } = await pending;
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'Signer is temporarily unavailable' });
+      expect(response.headers.get('retry-after')).toBe('5');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(downstreamCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('answers 500 for a UTS bearer while the deployment has no UTS configuration', async () => {
     const { response, downstreamCalls } = await utsRequest(await mint(), {
-      mode: 'uts-only',
+      env: {
+        WORKER_ENV: 'development',
+        NEXTAUTH_SECRET: undefined,
+        UTS_FEED: undefined,
+      },
+    });
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'server_misconfigured' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('refuses a UTS token on a path with no registered UTS route', async () => {
+    const { response, downstreamCalls } = await utsRequest(await mint(), {
       path: '/v1/other',
     });
     expect(response.status).toBe(401);
@@ -457,7 +526,7 @@ describe('UTS bearer on the badge routes', () => {
     expect(downstreamCalls).toBe(0);
   });
 
-  it('still admits a legacy token in legacy-and-uts mode', async () => {
+  it('admits a legacy token', async () => {
     const legacy = await signToken({ audience: NOTIFICATIONS_AUDIENCE, env: 'development' });
     const { response } = await utsRequest(legacy);
     expect(response.status).toBe(200);
@@ -491,8 +560,8 @@ describe('UTS bearer on the badge routes', () => {
     expect(response.headers.get('retry-after')).toBe('5');
   });
 
-  it('serves no protected-resource metadata while UTS is off', () => {
-    const env = { mode: undefined, environment: 'production', feed: undefined };
+  it('serves no protected-resource metadata while UTS is unconfigured', () => {
+    const env = { environment: 'production', feed: undefined };
     expect(notificationsUserGate.metadata(env).status).toBe(404);
   });
 });

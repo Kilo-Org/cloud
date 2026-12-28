@@ -50,6 +50,11 @@ describe('parseComposerParams', () => {
     expect(parseComposerParams(valid({ path: '' }))).toBeNull();
   });
 
+  it('rejects a path longer than 1024 characters, matching the server limit', () => {
+    expect(parseComposerParams(valid({ path: 'a'.repeat(1025) }))).toBeNull();
+    expect(parseComposerParams(valid({ path: 'a'.repeat(1024) }))).not.toBeNull();
+  });
+
   it('rejects an invalid side', () => {
     expect(parseComposerParams(valid({ side: 'MIDDLE' }))).toBeNull();
     expect(parseComposerParams(valid({ side: undefined }))).toBeNull();

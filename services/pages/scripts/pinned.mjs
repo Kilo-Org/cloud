@@ -1,26 +1,28 @@
-// The Pages release that `source.json` pins, downloaded and checked once for
-// every Worker built from it.
+// Shared release download and verification helpers for Pages Workers
+// (`services/pages`, `services/pages-prod`, and `services/pages-output`).
 //
-// Two folders deploy from this one pin: this one deploys the package's Worker
-// and browser assets, and `services/pages-output` deploys its output shell
-// from `output/`. Both builds call `withPinnedPackage`, so a release reaches
-// either Worker only after the same digest, archive and layout checks, and a
-// pull request that moves the pin moves both.
+// Each Pages Worker pins its own `source.json` (`services/pages/source.json`
+// for `pages-dev`, `services/pages-prod/source.json` for production `pages`
+// and `services/pages-output`). All builds call `withPinnedPackage`, so a
+// release reaches any Worker only after the same digest, archive, and layout
+// checks.
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  OUTPUT,
   SHA256,
   TAG,
   archiveName,
+  configProblems,
   packageFileProblems,
   printable,
   readArchive,
 } from './package.mjs';
 
-/** The pin both Workers build from. */
+/** The default pin (`services/pages/source.json`) that `pages-dev` builds from. */
 export const SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../source.json');
 const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
 
@@ -28,8 +30,8 @@ export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 /** The pinned release: a repository, a `pages-<build_id>` tag and the sha256
  * of its archive. The digest is the pin: the tag only says where to look. */
-export function readSource() {
-  const source = JSON.parse(readFileSync(SOURCE, 'utf8'));
+export function readSource(sourcePath = SOURCE) {
+  const source = JSON.parse(readFileSync(sourcePath, 'utf8'));
   if (typeof source.repository !== 'string' || !REPOSITORY.test(source.repository))
     throw new Error('source.json repository must be OWNER/NAME');
   if (typeof source.tag !== 'string' || !TAG.test(source.tag))
@@ -104,13 +106,48 @@ export async function openPackage(archive, source, use) {
   }
 }
 
-/** `openPackage` on the release `source.json` pins. `localArchive` reads a
+/** `openPackage` on the release `sourcePath` pins. `localArchive` reads a
  * file instead of downloading, for a package built by hand; the digest check
  * still applies. */
-export async function withPinnedPackage(localArchive, use) {
-  const source = readSource();
+export async function withPinnedPackage(localArchive, use, sourcePath = SOURCE) {
+  const source = readSource(sourcePath);
   const archive = localArchive ? readFileSync(localArchive) : await download(source);
   return openPackage(archive, source, use);
+}
+
+/** Fill `<service>/dist/` with `worker/`, `public/`, and `build-receipt.json`
+ * from the pinned release after checking its structural `wrangler.json` fields
+ * against `committed`. */
+export async function buildPagesWorker({
+  service,
+  committed,
+  localArchive,
+  sourcePath = path.join(service, 'source.json'),
+}) {
+  return withPinnedPackage(
+    localArchive,
+    ({ staged, source, receipt }) => {
+      const packaged = packageJson(staged, 'wrangler.json');
+      const config = configProblems(packaged, committed);
+      if (config.length) throw new Error(config.join('\n'));
+
+      const output = path.join(service, OUTPUT);
+      rmSync(output, { recursive: true, force: true });
+      mkdirSync(output);
+      for (const entry of ['worker', 'public', 'build-receipt.json'])
+        cpSync(path.join(staged, entry), path.join(output, entry), { recursive: true });
+
+      return {
+        worker: committed.name,
+        repository: source.repository,
+        tag: source.tag,
+        build_id: receipt.build_id,
+        source_commit: receipt.source_sha,
+        document_formats: receipt.document_formats,
+      };
+    },
+    sourcePath
+  );
 }
 
 /** The command line both builds take: no arguments, or `--archive FILE`.

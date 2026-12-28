@@ -23,7 +23,6 @@ function makePromptSubmission(
 function makeCleanup() {
   return {
     clearDraft: vi.fn(),
-    resetAttachments: vi.fn(),
     dismiss: vi.fn(),
   };
 }
@@ -87,7 +86,6 @@ describe('executeChatComposerSubmission', () => {
       expect(handlers.onSendCommand).toHaveBeenCalledWith('review', 'main');
       expect(cleanup.clearDraft).toHaveBeenCalledTimes(1);
       expect(cleanup.dismiss).toHaveBeenCalledTimes(1);
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('preserves draft and dismisses nothing when the command is rejected', async () => {
@@ -109,7 +107,6 @@ describe('executeChatComposerSubmission', () => {
 
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('propagates rejection without cleanup when the command throws', async () => {
@@ -131,7 +128,6 @@ describe('executeChatComposerSubmission', () => {
 
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
   });
 
@@ -173,7 +169,6 @@ describe('executeChatComposerSubmission', () => {
       ).rejects.toThrow('rate limited');
 
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
     });
   });

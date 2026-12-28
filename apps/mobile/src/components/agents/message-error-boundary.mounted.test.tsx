@@ -39,15 +39,22 @@ function BenignChild(): ReactNode {
   return null;
 }
 
+function RecoveredChild(): ReactNode {
+  return createElement('Text', null, 'Recovered');
+}
+
 async function mountBoundary(
   child: ReactNode,
-  boundaryRef?: BoundaryRef
+  boundaryRef?: BoundaryRef,
+  resetKey?: unknown
 ): Promise<BoundaryRenderer> {
   const holder: { current: BoundaryRenderer | undefined } = { current: undefined };
   await act(async () => {
     await Promise.resolve();
     holder.current = TestRenderer.create(
-      <MessageErrorBoundary ref={boundaryRef}>{child}</MessageErrorBoundary>
+      <MessageErrorBoundary ref={boundaryRef} resetKey={resetKey}>
+        {child}
+      </MessageErrorBoundary>
     );
   });
   const renderer = holder.current;
@@ -100,6 +107,23 @@ function textsOf(renderer: BoundaryRenderer): string[] {
 }
 
 describe('MessageErrorBoundary — telemetry reporting', () => {
+  it('renders healthy content again when resetKey changes after a render error', async () => {
+    const renderer = await mountBoundary(createElement(ThrowingChild), undefined, 'part-a');
+    expect(textsOf(renderer)).toContain(FAILED_TO_RENDER_COPY);
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        <MessageErrorBoundary resetKey="part-b">
+          {createElement(RecoveredChild)}
+        </MessageErrorBoundary>
+      );
+    });
+
+    expect(textsOf(renderer)).not.toContain(FAILED_TO_RENDER_COPY);
+    expect(textsOf(renderer)).toContain('Recovered');
+  });
+
   it('reports one event with subsystem/operation tags and a component stack when a part render throws', async () => {
     const renderer = await mountBoundary(createElement(ThrowingChild));
 
@@ -150,6 +174,18 @@ describe('MessageErrorBoundary — telemetry reporting', () => {
       'error.operation': 'render_part',
     });
     expect(events[1]?.fingerprint).toEqual(events[0]?.fingerprint);
+  });
+
+  it('keeps a token and an unbounded message out of the fingerprint', async () => {
+    const boundary = await mountBoundaryInstance();
+    const opaque = ['abcdefghij', 'klmnopqrst'].join('');
+
+    boundary.componentDidCatch(new Error(`part ${opaque} ${'text '.repeat(5000)}`), {});
+
+    const message = firstEvent().fingerprint?.[3] ?? '';
+    expect(message).toContain('part [redacted]');
+    expect(message).not.toContain(opaque);
+    expect(message.length).toBeLessThan(1000);
   });
 
   it('reports a non-Error throw instead of dropping it', async () => {

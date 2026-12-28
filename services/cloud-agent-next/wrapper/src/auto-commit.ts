@@ -3,9 +3,17 @@ import type { IngestEvent } from '../../src/shared/protocol.js';
 import { FULL_COMMIT_HASH, immutableGit, readCommitObject } from './commit-objects.js';
 import type { WrapperCommitCoAuthor } from '../../src/shared/wrapper-bootstrap.js';
 import type { WrapperKiloClient } from './kilo-api.js';
-import { git, getCurrentBranch, hasGitUpstream, logToFile as writeLog } from './utils.js';
+import {
+  hardenedWorkloadGitOptions,
+  withWrapperNetwork,
+  type WorkloadIdentity,
+} from './control-plane/workload-identity.js';
+import { getCurrentBranch, git, logToFile as writeLog } from './utils.js';
 import { createWorktreeGitExecutor, pushFailureReason } from './control/worktree-git-operations.js';
+import { gitSigningEnvironmentActive } from '../../src/shared/runtime-environment.js';
 import { createSecretRedactor } from './redact-output.js';
+import { publishSignedCommit } from './github-signed-commit.js';
+import { credentialFreeGitUrl } from './control/git-credentials.js';
 
 /** Timeout for local git operations (status, add, commit) */
 const GIT_LOCAL_TIMEOUT_MS = 30_000;
@@ -15,6 +23,151 @@ const GIT_PUSH_TIMEOUT_MS = 60_000;
 const COMMIT_MESSAGE_TIMEOUT_MS = 30_000;
 const worktreeAutoCommits = new Map<string, Promise<void>>();
 const COMMIT_EVIDENCE_TIMEOUT_MS = 5_000;
+
+/** The shim marks every refusal with this prefix, so a signing failure stays identifiable. */
+const GIT_SIGN_SHIM_DENIAL_MARKER = 'kilo-git-sign:';
+
+function isGitSigningDenial(stderr: string): boolean {
+  return stderr.includes(GIT_SIGN_SHIM_DENIAL_MARKER);
+}
+
+const INVALID_BRANCH_NAME_CHARACTERS = new Set(['~', '^', ':', '?', '*', '[', '\\']);
+
+function hasInvalidBranchNameCharacter(name: string): boolean {
+  for (const character of name) {
+    const code = character.charCodeAt(0);
+    if (code <= 32 || code === 127 || INVALID_BRANCH_NAME_CHARACTERS.has(character)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnsafeUrlCharacter(value: string): boolean {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+/**
+ * Rejects branch names that git would treat as an option or that would inject
+ * a second refspec (or otherwise fail check-ref-format). Branch names are used
+ * as git arguments and as refspec components, so they must never be trusted
+ * from repository state alone.
+ */
+function isValidBranchName(name: string): boolean {
+  if (name.length === 0 || name.startsWith('-') || name === '@' || name === 'HEAD') return false;
+  if (hasInvalidBranchNameCharacter(name)) return false;
+  if (name.includes('..') || name.includes('@{')) return false;
+  if (name.startsWith('/') || name.endsWith('/') || name.includes('//')) return false;
+  if (name.endsWith('.')) return false;
+  return !name.split('/').some(part => part.startsWith('.') || part.endsWith('.lock'));
+}
+
+function isProtectedBranchName(name: string): boolean {
+  return name === 'main' || name === 'master';
+}
+
+type BranchStatus = { dirty: boolean; upstream: string | undefined };
+
+/**
+ * Reads the worktree state and branch tracking target from a single
+ * `git status --porcelain=v2 --branch` invocation.
+ */
+function parseBranchStatus(stdout: string): BranchStatus {
+  let upstream: string | undefined;
+  let dirty = false;
+  for (const line of stdout.split('\n')) {
+    if (line.startsWith('# branch.upstream ')) {
+      const value = line.slice('# branch.upstream '.length).trim();
+      if (value !== '') upstream = value;
+    } else if (line !== '' && !line.startsWith('# ')) {
+      dirty = true;
+    }
+  }
+  return { dirty, upstream };
+}
+
+function allowsProtectedBranch(
+  target: string,
+  currentBranch: string,
+  requestedBranch: string | undefined
+): boolean {
+  return (
+    isProtectedBranchName(target) && requestedBranch === currentBranch && currentBranch === target
+  );
+}
+
+/**
+ * The push Git runs for an auto-commit. The explicit URL, source commit,
+ * target refspec and non-force mode are pinned: a checkout can carry a push
+ * remote, a push URL, a URL rewrite, a push refspec or a force setting that the
+ * origin check does not see.
+ */
+function pinnedPushArgs(
+  url: string,
+  sourceCommit: string,
+  targetBranch: string,
+  setUpstream: boolean
+): string[] {
+  const refspec = `${sourceCommit}:refs/heads/${targetBranch}`;
+  return ['push', '--no-force', ...(setUpstream ? ['-u'] : []), '--', url, refspec];
+}
+
+type PushDestination = { url: string } | { aborted: true } | { error: string };
+
+type ConfigEntry = { key: string; value: string };
+
+function parseNullConfigEntries(output: string): ConfigEntry[] | undefined {
+  const entries: ConfigEntry[] = [];
+  for (const raw of output.split('\0')) {
+    if (raw === '') continue;
+    const separator = raw.indexOf('\n');
+    if (separator === 0) return undefined;
+    entries.push(
+      separator < 0
+        ? { key: raw, value: '' }
+        : { key: raw.slice(0, separator), value: raw.slice(separator + 1) }
+    );
+  }
+  return entries;
+}
+
+/**
+ * Resolves the destination for the auto-commit push and rejects any configured
+ * URL rewrite that would send the trusted origin URL somewhere else. The push
+ * passes the URL explicitly, so `remote.origin.url` and `remote.origin.pushurl`
+ * cannot redirect it.
+ */
+function configRemoteShadowsUrl(url: string, entries: readonly ConfigEntry[]): boolean {
+  for (const { key } of entries) {
+    if (!key.startsWith('remote.')) continue;
+    const nameAndVariable = key.slice('remote.'.length);
+    const separator = nameAndVariable.lastIndexOf('.');
+    if (separator <= 0) continue;
+    if (nameAndVariable.slice(0, separator) === url) return true;
+  }
+  return false;
+}
+
+function rewriteRedirectsUrl(url: string, entries: readonly ConfigEntry[]): boolean {
+  for (const { key, value } of entries) {
+    if (!key.startsWith('url.')) continue;
+    const lowerKey = key.toLowerCase();
+    const suffix = lowerKey.endsWith('.pushinsteadof')
+      ? '.pushinsteadof'
+      : lowerKey.endsWith('.insteadof')
+        ? '.insteadof'
+        : undefined;
+    if (suffix === undefined) continue;
+    const base = key.slice('url.'.length, key.length - suffix.length);
+    if (value !== '' && !url.startsWith(value)) continue;
+    if (`${base}${url.slice(value.length)}` !== url) return true;
+  }
+  return false;
+}
 
 type CommitEvidence = {
   commitHash: string;
@@ -59,9 +212,25 @@ export type AutoCommitOptions = {
    *  committing to that branch even if it is main/master. Protection is only bypassed
    *  when the current branch matches this value exactly. */
   upstreamBranch?: string;
+  /** The trusted clone URL of this workspace root, used as the auto-commit push
+   *  destination instead of the agent-writable repository remote configuration. */
+  remoteUrl?: string;
   commitCoAuthor?: WrapperCommitCoAuthor;
   signal?: AbortSignal;
+  /**
+   * Final authorization before staging, committing, and pushing. Runs after the
+   * read-only preparation (branch/status reads and commit-message generation), so
+   * preparation can overlap other finalization I/O and is discarded if the turn
+   * has been superseded.
+   */
+  beforeCommit?: (signal: AbortSignal | undefined) => Promise<boolean>;
   env?: NodeJS.ProcessEnv;
+  /** The wrapper's launch proxy and CA trust, for git that keeps the wrapper's identity. */
+  wrapperNetwork?: Record<string, string>;
+  /** Unprivileged workload identity to drop privileges to when invoking git. */
+  workload?: WorkloadIdentity;
+  /** Optional git runner seam for unit tests. */
+  runGit?: typeof git;
   /** Env key names whose values must be redacted even when the name is not secret-like. */
   secretEnvKeys?: readonly string[];
 };
@@ -103,6 +272,53 @@ function emitCompleted(
 
 export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommitResult> {
   const { workspacePath, onEvent, kiloClient, messageId, userMessageId, signal, env } = opts;
+  const runGitImpl = opts.runGit ?? git;
+  const {
+    workload,
+    configArgs: gitConfigArgs,
+    spawn: workloadSpawn,
+    env: hardenedBaseEnv,
+  } = hardenedWorkloadGitOptions(env, opts.workload);
+  const wrapperGitEnv = withWrapperNetwork(hardenedBaseEnv, opts.wrapperNetwork, workload);
+  const commitConfigArgs = gitConfigArgs.filter(
+    (arg, index) =>
+      arg !== 'core.hooksPath=/dev/null' &&
+      !(arg === '-c' && gitConfigArgs[index + 1] === 'core.hooksPath=/dev/null')
+  );
+  const canRunRepoCommitHooks = workload !== undefined || process.getuid?.() !== 0;
+  const runAutoGit = (
+    args: string[],
+    timeoutMs: number,
+    extraEnv?: NodeJS.ProcessEnv,
+    allowRepoHooks = false
+  ) => {
+    // Repository commit hooks are agent code, so they never see the wrapper's proxy.
+    const baseEnv = allowRepoHooks ? hardenedBaseEnv : wrapperGitEnv;
+    return runGitImpl(args, {
+      cwd: workspacePath,
+      configArgs: allowRepoHooks && canRunRepoCommitHooks ? commitConfigArgs : gitConfigArgs,
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+      env: extraEnv === undefined ? baseEnv : { ...baseEnv, ...extraEnv },
+      inheritEnv: false,
+      timeoutMs,
+      signal,
+    });
+  };
+  const readCurrentBranch = async (): Promise<string> => {
+    if (opts.runGit !== undefined) {
+      const result = await runAutoGit(['branch', '--show-current'], GIT_LOCAL_TIMEOUT_MS);
+      if (result.terminationReason === 'abort') throw new Error('git branch aborted');
+      if (result.terminationReason === 'timeout') throw new Error('git branch timed out');
+      return result.exitCode === 0 ? result.stdout.trim() : '';
+    }
+    return getCurrentBranch(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, hardenedBaseEnv, {
+      configArgs: gitConfigArgs,
+      ...(workloadSpawn === undefined ? {} : { spawn: workloadSpawn }),
+    });
+  };
+  // The environment the wrapper pins for the runtime; personal signing is on
+  // only when it carries the facade endpoint.
+  const personalSigning = gitSigningEnvironmentActive(env ?? process.env);
   let locallyCommitted = false;
   let evidence: CommitEvidence | undefined;
   let pushStatus: PushStatus = 'not_attempted';
@@ -123,13 +339,12 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   async function commit(args: string[]) {
     const action = `kilo-autocommit-${randomUUID()}`;
     try {
-      const result = await git(args, {
-        cwd: workspacePath,
-        env: { ...(env ?? process.env), GIT_REFLOG_ACTION: action },
-        inheritEnv: false,
-        timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-        signal,
-      });
+      const result = await runAutoGit(
+        args,
+        GIT_LOCAL_TIMEOUT_MS,
+        { GIT_REFLOG_ACTION: action },
+        true
+      );
       locallyCommitted ||= result.exitCode === 0;
       return result;
     } finally {
@@ -151,7 +366,12 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
           'HEAD',
           '--',
         ],
-        { timeoutMs: COMMIT_EVIDENCE_TIMEOUT_MS, maxOutputBytes: 256 }
+        {
+          timeoutMs: COMMIT_EVIDENCE_TIMEOUT_MS,
+          maxOutputBytes: 256,
+          ...(workload === undefined ? {} : { workload }),
+        },
+        runGitImpl
       );
       const hashes = result.stdoutBytes?.toString('utf8').trim().split('\n');
       if (
@@ -166,9 +386,15 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       locallyCommitted = true;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return;
-      const metadata = await readCommitObject(workspacePath, evidence.commitHash, {
-        timeoutMs: remaining,
-      });
+      const metadata = await readCommitObject(
+        workspacePath,
+        evidence.commitHash,
+        {
+          timeoutMs: remaining,
+          ...(workload === undefined ? {} : { workload }),
+        },
+        runGitImpl
+      );
       evidence = {
         ...evidence,
         commitMessage: metadata.commitMessage,
@@ -199,24 +425,122 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     return { success: true };
   }
 
-  async function rememberPushedRemote(branch: string, trackingUpstream: boolean): Promise<void> {
+  /** Replaces local evidence with the signed commit GitHub created. */
+  async function adoptPublishedCommit(commitOid: string, message: string): Promise<void> {
+    try {
+      const metadata = await readCommitObject(
+        workspacePath,
+        commitOid,
+        {
+          timeoutMs: COMMIT_EVIDENCE_TIMEOUT_MS,
+          ...(workload === undefined ? {} : { workload }),
+        },
+        runGitImpl
+      );
+      evidence = {
+        commitHash: commitOid,
+        commitMessage: metadata.commitMessage,
+        committedAt: metadata.committedAt,
+        ...(metadata.commitMessageTruncated === true ? { commitMessageTruncated: true } : {}),
+      };
+    } catch {
+      evidence = {
+        commitHash: commitOid,
+        ...(message === '' ? {} : { commitMessage: message }),
+      };
+    }
+    locallyCommitted = true;
+  }
+
+  async function resolvePushDestination(): Promise<PushDestination> {
+    if (signal?.aborted) return { aborted: true };
+    let rawUrl: string;
+    if (opts.remoteUrl !== undefined) {
+      rawUrl = opts.remoteUrl.trim();
+    } else {
+      const origin = await runAutoGit(
+        ['config', '--get-all', 'remote.origin.url'],
+        GIT_LOCAL_TIMEOUT_MS
+      );
+      if (origin.terminationReason === 'abort' || signal?.aborted) return { aborted: true };
+      if (origin.exitCode !== 0 || origin.terminationReason || origin.stdoutTruncated) {
+        return { error: 'could not resolve the origin remote URL' };
+      }
+      const urls = origin.stdout
+        .split('\n')
+        .map(line => line.trim())
+        .filter(line => line !== '');
+      if (urls.length !== 1) {
+        return { error: 'could not resolve the origin remote URL' };
+      }
+      rawUrl = urls[0];
+    }
+    const url = credentialFreeGitUrl(rawUrl);
+    if (url === '' || url.startsWith('-') || hasUnsafeUrlCharacter(url)) {
+      return { error: 'the origin remote URL is not valid' };
+    }
+    const rewrites = await runAutoGit(
+      ['config', '--null', '--get-regexp', '^(remote\\.|url\\..*\\.(push)?insteadof$)'],
+      GIT_LOCAL_TIMEOUT_MS
+    );
+    if (rewrites.terminationReason === 'abort' || signal?.aborted) return { aborted: true };
+    if (
+      rewrites.terminationReason ||
+      rewrites.stdoutTruncated ||
+      (rewrites.exitCode !== 0 && rewrites.exitCode !== 1)
+    ) {
+      return { error: 'could not check the origin push URL' };
+    }
+    if (rewrites.exitCode === 0) {
+      const entries = parseNullConfigEntries(rewrites.stdout);
+      if (
+        entries === undefined ||
+        configRemoteShadowsUrl(url, entries) ||
+        rewriteRedirectsUrl(url, entries)
+      ) {
+        return { error: 'the origin push URL is redirected by local configuration' };
+      }
+    }
+    return { url };
+  }
+
+  async function recordPushTracking(
+    sourceBranch: string,
+    targetBranch: string,
+    setUpstream: boolean,
+    pushedCommit: string
+  ): Promise<void> {
+    try {
+      const update = await runAutoGit(
+        ['update-ref', `refs/remotes/origin/${targetBranch}`, pushedCommit],
+        GIT_LOCAL_TIMEOUT_MS
+      );
+      if (update.exitCode !== 0 || update.terminationReason) {
+        logToFile('auto-commit: could not update the origin tracking ref');
+      }
+      if (setUpstream) {
+        const upstream = await runAutoGit(
+          ['branch', `--set-upstream-to=origin/${targetBranch}`, '--', sourceBranch],
+          GIT_LOCAL_TIMEOUT_MS
+        );
+        if (upstream.exitCode !== 0 || upstream.terminationReason) {
+          logToFile('auto-commit: could not record the origin upstream');
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logToFile(`auto-commit: could not record the pushed branch tracking: ${message}`);
+    }
+  }
+
+  async function rememberPushedRemote(branch: string, remoteBranch: string): Promise<void> {
     try {
       const executor = createWorktreeGitExecutor({
         directory: workspacePath,
         ...(env ? { env } : {}),
+        ...(workload === undefined ? {} : { workload }),
+        ...(opts.runGit === undefined ? {} : { runGit: opts.runGit }),
       });
-      let remoteBranch = branch;
-      if (trackingUpstream) {
-        const upstream = await executor.exec([
-          'rev-parse',
-          '--abbrev-ref',
-          '--symbolic-full-name',
-          '@{u}',
-        ]);
-        const name = upstream.exitCode === 0 ? upstream.stdout.trim() : '';
-        if (!name.startsWith('origin/')) return;
-        remoteBranch = name.slice('origin/'.length);
-      }
       await executor.rememberPushedRemote(branch, remoteBranch);
       logToFile(`auto-commit: recorded last known remote for ${branch}`);
     } catch {
@@ -238,7 +562,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     signal?.throwIfAborted();
     // Check current branch (agent may have switched branches during execution)
-    const branch = await getCurrentBranch(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, env);
+    const branch = await readCurrentBranch();
     logToFile(`auto-commit: branch=${branch || '(detached HEAD)'}`);
     if (!branch) {
       logToFile('auto-commit: skipping - detached HEAD state');
@@ -254,10 +578,24 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { success: true, skipped: true };
     }
 
+    if (!isValidBranchName(branch)) {
+      logToFile('auto-commit: skipping - invalid branch name');
+      emitCompleted(
+        onEvent,
+        {
+          success: true,
+          message: 'Skipped: invalid branch name',
+          skipped: true,
+        },
+        messageId
+      );
+      return { success: true, skipped: true };
+    }
+
     // Branch protection: block auto-commit to main/master unless the user
     // explicitly targeted this exact branch via the upstreamBranch API param.
-    if (branch === 'main' || branch === 'master') {
-      if (opts.upstreamBranch !== branch) {
+    if (isProtectedBranchName(branch)) {
+      if (!allowsProtectedBranch(branch, branch, opts.upstreamBranch)) {
         logToFile(`auto-commit: skipping - protected branch ${branch}`);
         emitCompleted(
           onEvent,
@@ -275,17 +613,9 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       );
     }
 
-    // Check actual git upstream (not stale config) to decide push strategy
-    const trackingUpstream = await hasGitUpstream(workspacePath, GIT_LOCAL_TIMEOUT_MS, signal, env);
-    logToFile(`auto-commit: hasGitUpstream=${trackingUpstream}`);
-
-    // Check for uncommitted changes
-    const status = await git(['status', '--porcelain'], {
-      cwd: workspacePath,
-      ...(env ? { env, inheritEnv: false } : {}),
-      timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-      signal,
-    });
+    // Check for uncommitted changes and the upstream target in one call: a
+    // clean worktree skips without any additional Git subprocess.
+    const status = await runAutoGit(['status', '--porcelain=v2', '--branch'], GIT_LOCAL_TIMEOUT_MS);
     if (status.terminationReason === 'abort') {
       const msg = 'git status aborted';
       logToFile(`auto-commit: ${msg} (exit 124)`);
@@ -299,7 +629,8 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { success: false, error: msg };
     }
     logToFile(`auto-commit: git status exitCode=${status.exitCode}`);
-    if (!status.stdout.trim()) {
+    const branchStatus = parseBranchStatus(status.stdout);
+    if (!branchStatus.dirty) {
       logToFile('auto-commit: skipping - no uncommitted changes');
       emitCompleted(
         onEvent,
@@ -307,6 +638,52 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
         messageId
       );
       return { success: true, skipped: true };
+    }
+
+    const resolveUpstreamBranch = async (): Promise<string | undefined> => {
+      const upstream = await runAutoGit(
+        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+        GIT_LOCAL_TIMEOUT_MS
+      );
+      if (upstream.exitCode !== 0) return undefined;
+      return upstream.stdout.trim() || undefined;
+    };
+
+    // Check actual git upstream (not stale config) to decide push strategy.
+    const upstreamName = branchStatus.upstream;
+    let trackingUpstream = upstreamName !== undefined;
+    logToFile(`auto-commit: hasGitUpstream=${trackingUpstream}`);
+    if (upstreamName !== undefined && upstreamName.startsWith('origin/')) {
+      const upstreamBranch = upstreamName.slice('origin/'.length);
+      if (!isValidBranchName(upstreamBranch)) {
+        logToFile('auto-commit: skipping - invalid upstream branch name');
+        emitCompleted(
+          onEvent,
+          {
+            success: true,
+            message: 'Skipped: invalid upstream branch name',
+            skipped: true,
+          },
+          messageId
+        );
+        return { success: true, skipped: true };
+      }
+      if (
+        isProtectedBranchName(upstreamBranch) &&
+        !allowsProtectedBranch(upstreamBranch, branch, opts.upstreamBranch)
+      ) {
+        logToFile(`auto-commit: skipping - protected upstream branch ${upstreamName}`);
+        emitCompleted(
+          onEvent,
+          {
+            success: true,
+            message: `Skipped: cannot commit to ${upstreamName}`,
+            skipped: true,
+          },
+          messageId
+        );
+        return { success: true, skipped: true };
+      }
     }
 
     emitStarted(onEvent, 'Generating commit message...', messageId);
@@ -339,16 +716,25 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     signal?.throwIfAborted();
     commitMessage = appendCommitCoAuthor(commitMessage, opts.commitCoAuthor);
 
+    if (opts.beforeCommit !== undefined) {
+      const proceed = await opts.beforeCommit(signal);
+      if (!proceed) {
+        logToFile('auto-commit: skipped - commit authorization was withdrawn');
+        emitCompleted(
+          onEvent,
+          { success: true, message: 'Auto-commit skipped', skipped: true },
+          messageId
+        );
+        return { success: true, skipped: true };
+      }
+      signal?.throwIfAborted();
+    }
+
     emitStarted(onEvent, 'Committing changes...', messageId);
 
     // Stage all changes
     logToFile('auto-commit: staging changes');
-    const addResult = await git(['add', '-A'], {
-      cwd: workspacePath,
-      ...(env ? { env, inheritEnv: false } : {}),
-      timeoutMs: GIT_LOCAL_TIMEOUT_MS,
-      signal,
-    });
+    const addResult = await runAutoGit(['add', '-A'], GIT_LOCAL_TIMEOUT_MS);
     if (addResult.exitCode !== 0) {
       const msg = `git add failed: ${redact(addResult.stderr.trim())}`;
       logToFile(`auto-commit: ${msg}`);
@@ -356,9 +742,20 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { success: false, error: msg };
     }
 
-    // Commit — retry with --no-verify if pre-commit hook fails
+    // Commit — retry with --no-verify if a pre-commit hook fails. A definitive
+    // personal signing denial is not retried: skipping hooks cannot sign it.
     logToFile('auto-commit: committing');
     let commitResult = await commit(['commit', '-m', commitMessage]);
+    if (
+      !locallyCommitted &&
+      personalSigning &&
+      isGitSigningDenial(`${commitResult.stderr}\n${commitResult.stdout}`)
+    ) {
+      const msg = `git commit failed: ${redact(commitResult.stderr.trim())}`;
+      logToFile(`auto-commit: personal commit signing denied; ${msg}`);
+      emitCompleted(onEvent, { success: false, message: msg }, messageId);
+      return { success: false, error: msg };
+    }
     if (!locallyCommitted) {
       logToFile('auto-commit: commit failed, retrying with --no-verify');
       commitResult = await commit(['commit', '--no-verify', '-m', commitMessage]);
@@ -375,17 +772,146 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return completeLocalCommit('Changes committed (push not attempted)');
     }
 
-    // Push
-    const pushArgs = trackingUpstream ? ['push'] : ['push', '-u', 'origin', branch];
-    logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
-
+    // Publish. Only Kilo-Org requires signed commits, so only there does the
+    // wrapper ask GitHub to create the commit; every other repository keeps the
+    // plain Git push it always had. A personally signed commit is already
+    // signed locally, so the GraphQL replay would replace it with a locally
+    // unsigned commit; it is pushed directly instead. That push also sends any
+    // earlier unpushed commit, and a signature-required branch rejects the
+    // whole push when one of them is unsigned; the failure is reported and the
+    // local history is never rewritten.
     pushStatus = 'unknown';
-    const pushResult = await git(pushArgs, {
-      cwd: workspacePath,
-      ...(env ? { env, inheritEnv: false } : {}),
-      timeoutMs: GIT_PUSH_TIMEOUT_MS,
-      signal,
-    });
+    // Re-check the branch and its tracking target after the commit: a hook or
+    // local git config may have changed them while the commit was being created.
+    const currentBranch = await readCurrentBranch();
+    if (!currentBranch || !isValidBranchName(currentBranch)) {
+      const msg = 'Changes committed (push failed: current branch is no longer valid)';
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    if (isProtectedBranchName(currentBranch) && opts.upstreamBranch !== currentBranch) {
+      const msg = `Changes committed (push failed: protected branch ${currentBranch})`;
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    if (currentBranch !== branch) {
+      const msg = 'Changes committed (push failed: current branch changed before push)';
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    const committedUpstreamName = await resolveUpstreamBranch();
+    trackingUpstream = committedUpstreamName !== undefined;
+    logToFile(`auto-commit: hasGitUpstream=${trackingUpstream} after commit`);
+    let pushTarget = currentBranch;
+    if (committedUpstreamName !== undefined) {
+      const upstreamName = committedUpstreamName;
+      if (!upstreamName.startsWith('origin/')) {
+        const msg = 'Changes committed (push failed: the branch tracks a remote other than origin)';
+        logToFile(`auto-commit: ${msg}`);
+        pushStatus = 'failed';
+        return completeLocalCommit(msg);
+      }
+      const upstreamBranch = upstreamName.slice('origin/'.length);
+      if (!isValidBranchName(upstreamBranch)) {
+        const msg = 'Changes committed (push failed: invalid upstream branch name)';
+        logToFile(`auto-commit: ${msg}`);
+        pushStatus = 'failed';
+        return completeLocalCommit(msg);
+      }
+      if (
+        isProtectedBranchName(upstreamBranch) &&
+        !allowsProtectedBranch(upstreamBranch, currentBranch, opts.upstreamBranch)
+      ) {
+        const msg = `Changes committed (push failed: protected branch ${upstreamBranch})`;
+        logToFile(`auto-commit: ${msg}`);
+        pushStatus = 'failed';
+        return completeLocalCommit(msg);
+      }
+      pushTarget = upstreamBranch;
+    }
+
+    // Resolve the trusted destination before publication: the signed-commit
+    // path also reads from and publishes to this URL, never to the repository's
+    // mutable remote configuration.
+    if (signal?.aborted) return completeLocalCommit('Changes committed (push not attempted)');
+    const destination = await resolvePushDestination();
+    if ('aborted' in destination) {
+      return completeLocalCommit('Changes committed (push not attempted)');
+    }
+    if ('error' in destination) {
+      const msg = `Changes committed (push failed: ${destination.error})`;
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+
+    if (personalSigning) {
+      logToFile('auto-commit: personal signing is active; pushing the signed commit');
+    } else {
+      const publication = await publishSignedCommit({
+        workspacePath,
+        remoteUrl: destination.url,
+        branch,
+        upstream: committedUpstreamName,
+        ...(env === undefined ? {} : { env }),
+        ...(workload === undefined ? {} : { workload }),
+        ...(signal === undefined ? {} : { signal }),
+        log: logToFile,
+      });
+      if (publication.kind === 'committed') {
+        logToFile(`auto-commit: published signed commit ${publication.commitOid}`);
+        await adoptPublishedCommit(publication.commitOid, publication.commitMessage);
+        await rememberPushedRemote(branch, pushTarget);
+        logToFile('auto-commit: push command completed');
+        logToFile('auto-commit: completed successfully');
+        return completeLocalCommit('Changes committed; push command completed');
+      }
+      if (publication.kind === 'not_required') {
+        logToFile('auto-commit: repository does not require signed commits; pushing with git');
+      } else {
+        // Kilo-Org blocks an unsigned commit, so a Git push would only produce a
+        // rejection loop. Report the failure and keep the local commit.
+        const publicationError = redact(publication.reason);
+        logToFile(`auto-commit: signed commit unavailable: ${publicationError}`);
+        pushStatus = publication.kind === 'failed' && publication.unknown ? 'unknown' : 'failed';
+        return completeLocalCommit(
+          `Changes committed (push failed: ${publicationError})`,
+          publication.kind === 'failed' && publication.remoteBranchChanged
+            ? 'remote_branch_changed'
+            : undefined
+        );
+      }
+    }
+
+    // Push. Every push uses the resolved origin URL as an explicit destination,
+    // pinned to the exact commit and target refspec, without force, so local
+    // push settings cannot redirect it or overwrite another branch.
+    let sourceCommit = evidence?.commitHash;
+    if (sourceCommit === undefined) {
+      const tip = await runAutoGit(
+        ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`],
+        GIT_LOCAL_TIMEOUT_MS
+      );
+      if (tip.terminationReason === 'abort' || signal?.aborted) {
+        return completeLocalCommit('Changes committed (push not attempted)');
+      }
+      const value = tip.exitCode === 0 ? tip.stdout.trim() : '';
+      if (!tip.terminationReason && !tip.stdoutTruncated && FULL_COMMIT_HASH.test(value)) {
+        sourceCommit = value;
+      }
+    }
+    if (sourceCommit === undefined) {
+      const msg = 'Changes committed (push failed: could not resolve the commit to push)';
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    const pushArgs = pinnedPushArgs(destination.url, sourceCommit, pushTarget, !trackingUpstream);
+    logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
+    const pushResult = await runAutoGit(pushArgs, GIT_PUSH_TIMEOUT_MS);
     if (pushResult.exitCode !== 0) {
       // Push failure is non-fatal — changes are committed locally
       const sanitizedPushError = redact(pushResult.stderr.trim());
@@ -400,7 +926,8 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       );
     }
 
-    await rememberPushedRemote(branch, trackingUpstream);
+    await recordPushTracking(branch, pushTarget, !trackingUpstream, sourceCommit);
+    await rememberPushedRemote(branch, pushTarget);
     logToFile('auto-commit: push command completed');
     logToFile('auto-commit: completed successfully');
     return completeLocalCommit('Changes committed; push command completed');

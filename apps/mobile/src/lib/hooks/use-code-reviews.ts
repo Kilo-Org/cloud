@@ -13,6 +13,7 @@ import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
 import { withInfiniteRetention } from '@/lib/query/infinite-retention';
+import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 function isPersonal(scope: string) {
@@ -44,16 +45,18 @@ export const REVIEW_LIST_MAX_PAGES = 10;
 const REVIEW_POLL_INTERVAL_MS = 5000;
 
 /**
- * Consecutive failed polls the page-one probe tolerates before its interval
- * stops.
+ * Consecutive failed polls a review query tolerates before its interval stops
+ * (the page-one list probe and the review detail poll).
  *
  * The interval must survive a failed poll: one transient error must not stop
  * live updates for the rest of the review. It must not re-arm forever either —
- * `probing` is derived from the list's cached page one, and only a delivered
- * probe page updates that page, so a probe whose endpoint keeps failing can
- * never turn itself off. Past this bound the poll stops until an external
- * refresh (foreground/route invalidate, pull-to-refresh, cancel/retrigger)
- * brings it back. See AGENTS.md "Failure UX": retry within a bound.
+ * a cached in-flight review keeps the poll's condition true even when every
+ * fetch fails. Past this bound the poll stops until an external refresh
+ * (foreground/route refresh, Retry, or a mutation invalidate) brings it back.
+ * For the list, `probing` is derived from the cached page one and only a
+ * delivered probe page updates that page, so a probe whose endpoint keeps
+ * failing can never turn itself off. See AGENTS.md "Failure UX": retry within
+ * a bound.
  */
 export const REVIEW_POLL_MAX_CONSECUTIVE_FAILURES = 3;
 
@@ -82,10 +85,10 @@ type ReviewListPage = Awaited<ReturnType<typeof trpcClient.codeReviews.listForUs
 /** One recent-review row the list renders, as the successful page shape carries it. */
 export type ReviewListItem = Extract<ReviewListPage, { success: true }>['reviews'][number];
 
-type ReviewListData = InfiniteData<ReviewListPage, number>;
+export type ReviewListData = InfiniteData<ReviewListPage, number>;
 
 /** Fetch one page of the recent-reviews list at `offset` (personal or org scope). */
-async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
+export async function fetchReviewListPage(scope: string, offset: number): Promise<ReviewListPage> {
   const page = isPersonal(scope)
     ? await trpcClient.codeReviews.listForUser.query({ limit: REVIEW_PAGE_SIZE, offset })
     : await trpcClient.codeReviews.listForOrganization.query({
@@ -363,18 +366,71 @@ export function useReviewList(scope: string) {
   return list;
 }
 
-export function useReviewDetail(reviewId: string) {
-  const trpc = useTRPC();
-  return useQuery({
+type ReviewDetailResult = Awaited<ReturnType<typeof trpcClient.codeReviews.get.query>>;
+
+type ReviewDetailPollBudget = number | { failedPolls?: number };
+
+/**
+ * Build the review-detail query options. Kept as a pure builder so the poll
+ * cadence and failure bound are testable without mounting the hook.
+ *
+ * @param poll Consecutive failed polls so far, counted by `useReviewDetail`;
+ *   the interval stops at `REVIEW_POLL_MAX_CONSECUTIVE_FAILURES` even while
+ *   cached data still holds an in-flight review. A delivered detail resets the
+ *   count, so a foreground refresh or the screen's Retry resumes live polling.
+ */
+export function buildReviewDetailQueryOptions(
+  trpc: ReturnType<typeof useTRPC>,
+  reviewId: string,
+  poll: ReviewDetailPollBudget = 0
+) {
+  const failedPolls = Number.isInteger(poll)
+    ? Number(poll)
+    : ((poll as { failedPolls?: number }).failedPolls ?? 0);
+  return {
     ...trpc.codeReviews.get.queryOptions({ reviewId }),
-    refetchInterval: query => {
+    refetchInterval: (query: { state: { data?: ReviewDetailResult } }) => {
+      if (failedPolls >= REVIEW_POLL_MAX_CONSECUTIVE_FAILURES) {
+        return false;
+      }
       const data = query.state.data;
       if (!data?.success) {
         return false;
       }
       return isInFlightReviewStatus(data.review.status) ? REVIEW_POLL_INTERVAL_MS : false;
     },
-  });
+  };
+}
+
+export function useReviewDetail(reviewId: string) {
+  const trpc = useTRPC();
+
+  // Consecutive failed polls for this review. React Query keeps the last
+  // successful detail across a failed refetch, so without this bound the
+  // interval would keep re-arming while the review still looks in flight.
+  const [failedDetailPolls, setFailedDetailPolls] = useState(0);
+  const detail = useQuery(
+    buildReviewDetailQueryOptions(trpc, reviewId, { failedPolls: failedDetailPolls })
+  );
+
+  const detailBudgetKey = `${reviewId}|${detail.dataUpdatedAt}`;
+  const detailBudgetRef = useRef(detailBudgetKey);
+  const detailDataUpdatedAt = detail.dataUpdatedAt;
+  const detailErrorUpdatedAt = detail.errorUpdatedAt;
+  useEffect(() => {
+    const budgetChanged = detailBudgetRef.current !== detailBudgetKey;
+    detailBudgetRef.current = detailBudgetKey;
+    setFailedDetailPolls(previous =>
+      budgetChanged
+        ? 0
+        : nextReviewPollFailureStreak(previous, {
+            dataUpdatedAt: detailDataUpdatedAt,
+            errorUpdatedAt: detailErrorUpdatedAt,
+          })
+    );
+  }, [detailBudgetKey, detailDataUpdatedAt, detailErrorUpdatedAt]);
+
+  return detail;
 }
 
 function useInvalidateReviews(scope: string) {
@@ -389,6 +445,26 @@ function useInvalidateReviews(scope: string) {
   };
 }
 
+type CodeReviewRefusalOperation = 'cancel' | 'retrigger';
+
+/**
+ * The business-refusal error a code-review mutation throws when the server
+ * answers `{ success: false }`. The throw itself is load-bearing (React
+ * Query runs `onError`, which owns the toast). The telemetry declaration
+ * demotes the MutationCache report from the catch-all `error`-level issue
+ * to one warning-level event under a stable fingerprint: a domain refusal
+ * is expected, but this shape also covers worker failures, so it still
+ * reports. The `Error` instance and `.message` are unchanged.
+ */
+function handledReviewRefusalError(operation: CodeReviewRefusalOperation, message: string): Error {
+  const telemetry: TelemetryDescription = {
+    level: 'warning',
+    fingerprint: ['code-reviews-refusal', operation],
+    tags: { 'error.subsystem': 'code-reviews', 'error.operation': operation },
+  };
+  return Object.assign(new Error(message), { [TELEMETRY_DESCRIPTION_KEY]: telemetry });
+}
+
 export async function cancelReviewMutationFn(vars: { reviewId: string }) {
   // `success` is typed as `boolean` (not a `true` literal), so a domain
   // failure here must not be treated as a resolved mutation — throwing
@@ -398,7 +474,7 @@ export async function cancelReviewMutationFn(vars: { reviewId: string }) {
   // the domain reason instead of a generic literal.
   const result = await trpcClient.codeReviews.cancel.mutate({ reviewId: vars.reviewId });
   if (!result.success) {
-    throw new Error(result.error);
+    throw handledReviewRefusalError('cancel', result.error);
   }
   return result;
 }
@@ -425,7 +501,10 @@ export async function retriggerReviewMutationFn(vars: { reviewId: string }) {
   // server sentence. The detail screen owns the reason, localized from the row.
   const result = await trpcClient.codeReviews.retrigger.mutate({ reviewId: vars.reviewId });
   if (!result.success) {
-    throw new Error(i18n.t('codeReviewer.reviewDetail.retryNotStarted'));
+    throw handledReviewRefusalError(
+      'retrigger',
+      i18n.t('codeReviewer.reviewDetail.retryNotStarted')
+    );
   }
   return result;
 }
@@ -452,25 +531,17 @@ type RouterInputs = inferRouterInputs<MobileRouter>;
 type CreateManualReviewInput = RouterInputs['personalReviewAgent']['createManualReviewJob'];
 
 export async function createManualReviewMutationFn(scope: string, vars: CreateManualReviewInput) {
-  // Same typed-error pattern: a domain failure throws so the screen's
-  // per-call onSuccess (haptic + router.replace to the new review)
-  // does not run with `reviewId` undefined. The full success payload
-  // (including `reviewId`) still resolves on real success so caller
-  // navigation keeps working.
+  // The create router resolves with the job result directly or throws, so a
+  // domain failure rejects before the screen's per-call onSuccess (haptic +
+  // router.replace to the new review) can run with `reviewId` undefined. The
+  // full success payload (including `reviewId`) still resolves on real
+  // success so caller navigation keeps working.
   const result = isPersonal(scope)
     ? await trpcClient.personalReviewAgent.createManualReviewJob.mutate(vars)
     : await trpcClient.organizations.reviewAgent.createManualReviewJob.mutate({
         ...vars,
         organizationId: scope,
       });
-  // The create router resolves with the job result directly (no
-  // `{success, error}` envelope) or throws. Keep a narrow defensive guard
-  // in case the mutation ever returns the `{success: false, error}` shape
-  // used by other code-reviews mutations, so a domain failure still routes
-  // to onError without treating a real success payload as a failure.
-  if ((result as { success?: boolean }).success === false) {
-    throw new Error((result as { error?: string }).error ?? i18n.t('codeReviewer.unknownError'));
-  }
   return result;
 }
 

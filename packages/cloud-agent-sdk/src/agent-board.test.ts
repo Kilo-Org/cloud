@@ -1,6 +1,7 @@
 import type { AgentBoard } from '@kilocode/session-ingest-contracts';
 import { createAgentBoardReader, type AgentBoardState } from './agent-board';
 import { createConversationSourceReader } from './conversation-source';
+import { createDebouncedReader } from './debounced-reader';
 import type { CloudAgentEvent } from './cloud-conversation-schemas';
 
 const board: AgentBoard = {
@@ -102,6 +103,31 @@ describe('agent board reader', () => {
     reader.invalidate();
     await jest.advanceTimersByTimeAsync(5000);
     expect(read).not.toHaveBeenCalled();
+  });
+});
+
+describe('debounced reader', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  test('bounds failed reads to the configured retries until invalidated', async () => {
+    const read = jest.fn().mockRejectedValue(new Error('offline'));
+    const handleValue = jest.fn().mockReturnValue(true);
+    const reader = createDebouncedReader({
+      maxRetries: 2,
+      dirtyDelay: 1000,
+      read,
+      handleValue,
+    });
+    reader.start();
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    read.mockResolvedValue({ ok: true });
+    reader.invalidate();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(handleValue).toHaveBeenCalledWith({ ok: true });
+    reader.stop();
   });
 });
 

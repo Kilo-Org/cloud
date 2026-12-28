@@ -6,7 +6,10 @@ import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
-import { STS_GIT_TOKEN_SERVICE_ROUTES } from '@kilocode/sts-contracts';
+import {
+  GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+  STS_GIT_TOKEN_SERVICE_ROUTES,
+} from '@kilocode/sts-contracts';
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
   readGitAssertionSigningKey,
@@ -17,15 +20,13 @@ import {
   GIT_TOKEN_USER_ASSERTION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { internalAssertionMaxLifetimeSeconds } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   generateBoundedInternalServiceToken,
   generateInternalServiceToken,
-  TOKEN_EXPIRY,
 } from '@/lib/auth/kilo-token-signing';
 
-const SENDER_AUTH = 'GIT_TOKEN_SERVICE_SENDER_AUTH';
 const SIGNING_KEY_NAME = 'GIT_TOKEN_SERVICE_WEB_ASSERTION_KEY';
-const PRODUCTION_ORIGIN = 'https://git-token-service.kilosessions.ai';
 
 const readBundleSecret = createVercelStsSecretReader(new Set([SIGNING_KEY_NAME]));
 
@@ -34,37 +35,27 @@ export async function gitTokenServiceAuth(
   kiloUserId: string,
   organizationId?: string,
   body?: string,
-  utsBearer?: string
+  utsBearer?: string,
+  options: { unenrolledFallback?: boolean } = {}
 ): Promise<{ headers: Record<string, string>; redirect?: 'error' }> {
   const sender = resolveServiceSenderAuth({
-    auth: process.env[SENDER_AUTH],
+    localSts: true,
     url: GIT_TOKEN_SERVICE_API_URL,
+    productionOrigin: GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
     runtime: process.env,
   });
   if (utsBearer !== undefined && sender.kind !== 'sts') {
     throw new Error('Git token service browser issuer requires STS workload authentication');
   }
-  if (sender.kind === 'sts') {
-    const url = new URL(GIT_TOKEN_SERVICE_API_URL);
-    if (
-      url.username ||
-      url.password ||
-      url.pathname !== '/' ||
-      url.search ||
-      url.hash ||
-      (sender.environment === 'production' && url.origin !== PRODUCTION_ORIGIN)
-    )
-      throw new Error('Invalid Git token service STS destination');
-  }
   const headers = await serviceSenderHeaders({
     sender,
-    variable: SENDER_AUTH,
+    variable: 'GIT_TOKEN_SERVICE_API_URL',
     label: 'Git token service',
     request: STS_GIT_TOKEN_SERVICE_ROUTES[path],
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
     legacyHeaders: async () => {
       const options = {
-        expiresIn: TOKEN_EXPIRY.fiveMinutes,
+        expiresIn: internalAssertionMaxLifetimeSeconds(GIT_TOKEN_LEGACY_AUDIENCES[path]),
         organizationId,
       };
       const legacy =
@@ -90,7 +81,11 @@ export async function gitTokenServiceAuth(
     headers[GIT_TOKEN_USER_ASSERTION_HEADER] = await signGitUserAssertion(
       key,
       { kiloUserId, organizationId },
-      { route: path, environment: sender.environment === 'development' ? 'staging' : 'production' },
+      {
+        route: path,
+        environment: sender.environment,
+        ...(options.unenrolledFallback ? { fallback: 'unenrolled' as const } : {}),
+      },
       new TextEncoder().encode(body ?? '')
     );
   } catch {

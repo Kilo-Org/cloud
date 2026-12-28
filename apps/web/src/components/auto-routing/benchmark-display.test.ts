@@ -11,8 +11,14 @@ import { TRPCClientError } from '@trpc/client';
 import type { RootRouter } from '@/routers/root-router';
 import {
   applyCasePage,
+  BENCHMARK_ACTIVE_POLL_INTERVAL_MS,
+  BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS,
+  BENCHMARK_PROGRESS_POLL_INTERVAL_MS,
   beginCasePage,
+  benchmarkProgressRefetchInterval,
   benchmarkRequestErrorCopy,
+  benchmarkRetryDelay,
+  trpcRetryAfterMs,
   blockedModelCopy,
   casePageState,
   failCasePage,
@@ -31,6 +37,21 @@ import {
 function clientError(code: TRPC_ERROR_CODE_KEY, message: string) {
   return TRPCClientError.from<RootRouter>({
     error: { code: -32600, message, data: { code, httpStatus: 400, zodError: null } },
+  });
+}
+
+function retryAfterClientError(seconds: number) {
+  return TRPCClientError.from<RootRouter>({
+    error: {
+      code: -32603,
+      message: 'Benchmark service is temporarily overloaded.',
+      data: {
+        code: 'SERVICE_UNAVAILABLE',
+        httpStatus: 503,
+        zodError: null,
+        retryAfterSeconds: seconds,
+      },
+    },
   });
 }
 
@@ -69,7 +90,8 @@ const REQUEST_ID = '00000000-0000-4000-8000-000000000002';
 
 function progress(
   status: Exclude<PaidBenchmarkProgress['status'], 'empty'>,
-  counts: CaseCounts = {}
+  counts: CaseCounts = {},
+  pendingModelRequests?: number
 ): PaidBenchmarkProgress {
   const fields = {
     id: REQUEST_ID,
@@ -79,6 +101,7 @@ function progress(
     billedModelRequests: 0,
     kiloCoveredModelRequests: 0,
     kiloCoveredMicrodollars: 0,
+    ...(pendingModelRequests === undefined ? {} : { pendingModelRequests }),
     counts: { ...ZERO_CASE_COUNTS, ...counts },
     cases: [] as PaidBenchmarkCase[],
     nextCursor: null,
@@ -223,15 +246,6 @@ describe('start failure copy', () => {
     expect(keepStartNotice(REQUEST_ID, undefined, true)).toBe(false);
   });
 
-  it('treats a pre-flag worker status as the same join notice', () => {
-    const copy = startFailureCopy({
-      status: 'already_in_progress',
-      request: progress('active', {}),
-    });
-    expect(copy?.title).toBe('A benchmark is already running for this pool');
-    expect(copy?.retryable).toBe(false);
-  });
-
   it('keeps the server retryability of a blocked request', () => {
     expect(
       startFailureCopy({ status: 'blocked', reason: 'Busy', retryable: true })?.retryable
@@ -262,17 +276,19 @@ describe('benchmarkRequestErrorCopy', () => {
     expect(copy.description).not.toContain('benchmark again');
   });
 
-  it('asks for a fresh estimate when the pool outgrew the quote', () => {
+  it('asks for a fresh estimate when the pool outgrew the quote without claiming no charge', () => {
     const copy = benchmarkRequestErrorCopy(clientError('CONFLICT', 'The pool changed.'));
     expect(copy.title).toBe('This estimate is no longer valid');
     expect(copy.retryable).toBe(false);
-    expect(copy.description).toContain('Nothing was charged');
+    expect(copy.description).toContain('fresh estimate');
+    expect(copy.description).not.toContain('Nothing was charged');
   });
 
   it('offers the same request again after a timeout or a busy service', () => {
     const retryableCodes: TRPC_ERROR_CODE_KEY[] = [
       'TIMEOUT',
       'TOO_MANY_REQUESTS',
+      'SERVICE_UNAVAILABLE',
       'INTERNAL_SERVER_ERROR',
     ];
     for (const code of retryableCodes) {
@@ -492,5 +508,58 @@ describe('route reasons', () => {
     expect(rows[0]?.reason).toContain('Best accuracy per dollar');
     expect(rows[1]?.candidates).toBeNull();
     expect(rows[1]?.reason).toContain('falls back to its default model (vendor/default)');
+  });
+});
+
+describe('benchmark progress refetch interval', () => {
+  it('does not poll without a request or for an empty pool', () => {
+    expect(benchmarkProgressRefetchInterval(undefined)).toBe(false);
+    expect(benchmarkProgressRefetchInterval({ status: 'empty' })).toBe(false);
+  });
+
+  it('polls staging quickly and an active run slowly', () => {
+    expect(benchmarkProgressRefetchInterval(progress('preparing'))).toBe(
+      BENCHMARK_PROGRESS_POLL_INTERVAL_MS
+    );
+    expect(benchmarkProgressRefetchInterval(progress('active'))).toBe(
+      BENCHMARK_ACTIVE_POLL_INTERVAL_MS
+    );
+  });
+
+  it('stops polling a settled request with no admitted call awaiting a receipt', () => {
+    for (const status of ['completed', 'failed', 'paused'] as const) {
+      expect(benchmarkProgressRefetchInterval(progress(status, {}, 0))).toBe(false);
+    }
+  });
+
+  it('keeps polling a settled request while an admitted call awaits a receipt', () => {
+    for (const status of ['completed', 'failed', 'paused'] as const) {
+      expect(benchmarkProgressRefetchInterval(progress(status, {}, 2))).toBe(
+        BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS
+      );
+    }
+  });
+});
+
+describe('worker Retry-After backoff', () => {
+  it('reads the typed wait from the error data only', () => {
+    expect(trpcRetryAfterMs(retryAfterClientError(5))).toBe(5_000);
+    expect(trpcRetryAfterMs(clientError('SERVICE_UNAVAILABLE', 'busy'))).toBeNull();
+    expect(trpcRetryAfterMs(new Error('busy'))).toBeNull();
+  });
+
+  it('waits at least the worker Retry-After before retrying', () => {
+    expect(benchmarkRetryDelay(0, retryAfterClientError(5))).toBe(5_000);
+    expect(benchmarkRetryDelay(3, retryAfterClientError(5))).toBe(8_000);
+    expect(benchmarkRetryDelay(0, clientError('SERVICE_UNAVAILABLE', 'busy'))).toBe(1_000);
+  });
+
+  it('raises a fast progress poll to the worker wait during an overload', () => {
+    expect(
+      benchmarkProgressRefetchInterval(progress('preparing'), { error: retryAfterClientError(5) })
+    ).toBe(5_000);
+    expect(benchmarkProgressRefetchInterval(progress('preparing'))).toBe(
+      BENCHMARK_PROGRESS_POLL_INTERVAL_MS
+    );
   });
 });

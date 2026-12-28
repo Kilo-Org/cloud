@@ -10,13 +10,16 @@
  */
 
 import { CancelledError } from '@tanstack/react-query';
+import { readTrpcErrorEnvelopeField } from '@kilocode/app-shared/control-plane';
 import { z } from 'zod';
 
 import {
   captureTelemetry,
   TELEMETRY_DESCRIPTION_KEY,
   type TelemetryDescription,
+  TelemetryDescriptionSchema,
 } from '@/lib/telemetry/error-sink';
+import { isRequestDeadlineError } from '@/lib/telemetry/abort-classification';
 import { isTransportFailure } from '@/lib/telemetry/network-errors';
 import { fingerprintMessage } from '@/lib/telemetry/sentry-scrub';
 
@@ -28,44 +31,27 @@ export type AppErrorContext = {
 };
 
 const TRPC_CLIENT_ERROR_NAME = 'TRPCClientError';
-const REQUEST_DEADLINE_ERROR_NAME = 'RequestDeadlineError';
 
 const NamedErrorSchema = z.looseObject({ name: z.string() });
 const StringValueSchema = z.string();
 const JsonTextSchema = z.string();
 
-// The self-description a typed domain error carries. Validated before use so a
-// hostile or half-built value can never reach the Sentry options.
-const TelemetryDescriptionSchema = z.looseObject({
-  fingerprint: z.array(z.string()).min(1),
-  level: z.enum(['warning', 'error']).optional(),
-  report: z.enum(['event', 'none']).optional(),
-  tags: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-  contexts: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
-  extra: z.record(z.string(), z.unknown()).optional(),
-});
-
 const DeclaredTelemetrySchema = z.looseObject({
   [TELEMETRY_DESCRIPTION_KEY]: TelemetryDescriptionSchema,
 });
-
-// A tRPC error carries its code inside a `data` envelope (`data.code` for a
-// v11 client error, `shape.data.code` for a server-shaped one). A bare
-// top-level `code` is not tRPC-specific: filesystem, transport, and domain
-// errors carry one too, and treating it as tRPC would silently drop their
-// report.
-const TrpcCodeEnvelopeSchema = z.union([
-  z.looseObject({ data: z.looseObject({ code: z.string() }) }),
-  z.looseObject({ shape: z.looseObject({ data: z.looseObject({ code: z.string() }) }) }),
-]);
 
 function hasErrorName(error: unknown, name: string): boolean {
   const parsed = NamedErrorSchema.safeParse(error);
   return parsed.success && parsed.data.name === name;
 }
 
+// A tRPC error carries its code inside a `data` envelope (`data.code` for a
+// v11 client error, `shape.data.code` for a server-shaped one). A bare
+// top-level `code` is not tRPC-specific: filesystem, transport, and domain
+// errors carry one too, and treating it as tRPC would silently drop their
+// report.
 function hasTrpcErrorCode(error: unknown): boolean {
-  return TrpcCodeEnvelopeSchema.safeParse(error).success;
+  return StringValueSchema.safeParse(readTrpcErrorEnvelopeField(error, 'code')).success;
 }
 
 function isNetworkLayerError(error: unknown): boolean {
@@ -81,7 +67,7 @@ function isNetworkLayerError(error: unknown): boolean {
   if (isTransportFailure(error)) {
     return true;
   }
-  return hasErrorName(error, REQUEST_DEADLINE_ERROR_NAME);
+  return isRequestDeadlineError(error);
 }
 
 /**

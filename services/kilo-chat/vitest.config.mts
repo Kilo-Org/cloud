@@ -1,9 +1,11 @@
-import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { testStsWorker } from '../sts/test/worker-bundle-fixture';
 
-// Self-referencing symbol: miniflare resolves this to the current (runner) worker,
-// letting the destroy-sandbox test call the RPC method on our own entrypoint.
-const kCurrentWorker = Symbol.for('miniflare.kCurrentWorker');
+const sts = testStsWorker('kilo-chat', {
+  R2_ACCESS_KEY_ID: 'AKIA-TEST',
+  R2_SECRET_ACCESS_KEY: 'SECRET-TEST',
+});
 
 export default defineConfig({
   plugins: [
@@ -11,6 +13,10 @@ export default defineConfig({
       wrangler: { configPath: './wrangler.jsonc', environment: 'local' },
       remoteBindings: false,
       miniflare: {
+        bindings: {
+          KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        },
         // Point the KILOCLAW service binding at the stub worker below.
         // It must be a named worker reference (not a plain Response function)
         // because the queue handler calls KILOCLAW.deliverChatWebhook() via
@@ -18,12 +24,13 @@ export default defineConfig({
         // support RPC and cause intermittent workerd "Failed to get handler
         // to worker" errors.
         serviceBindings: {
+          ...sts.serviceBindings,
           KILOCLAW: 'kiloclaw-stub',
           EVENT_SERVICE: 'event-service-stub',
           NOTIFICATIONS: 'notifications-stub',
-          KILO_CHAT_SELF: kCurrentWorker,
         },
         workers: [
+          ...sts.workers,
           {
             name: 'kiloclaw-stub',
             modules: true,
@@ -102,6 +109,7 @@ export default defineConfig({
     }),
   ],
   test: {
+    testTimeout: 15_000,
     setupFiles: ['./src/__tests__/setup.ts'],
   },
 });

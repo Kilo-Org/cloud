@@ -8,21 +8,19 @@ jest.mock('@kilocode/web-shared/lib/admin/step-up-store', () => {
   return { ...actual, evaluateStepUp: jest.fn() };
 });
 
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 import type {
   requireSupportWriteUseStepUp as RequireSupportWriteUseStepUpValue,
-  supportStepUpCredential as SupportStepUpCredentialValue,
+  supportEmergencyIssueTargetId as SupportEmergencyIssueTargetIdValue,
   supportStepUpPort as SupportStepUpPortValue,
 } from '@kilocode/web-shared/lib/admin/support-step-up';
-import type { staffRefusalKind as StaffRefusalKindValue } from '@kilocode/web-shared/lib/admin/admin-guard';
 
 let supportStepUpPort: typeof SupportStepUpPortValue;
 let requireSupportWriteUseStepUp: typeof RequireSupportWriteUseStepUpValue;
-let supportStepUpCredential: typeof SupportStepUpCredentialValue;
-let staffRefusalKind: typeof StaffRefusalKindValue;
+let supportEmergencyIssueTargetId: typeof SupportEmergencyIssueTargetIdValue;
 beforeAll(async () => {
-  ({ requireSupportWriteUseStepUp, supportStepUpCredential, supportStepUpPort } =
+  ({ requireSupportWriteUseStepUp, supportStepUpPort, supportEmergencyIssueTargetId } =
     await import('@kilocode/web-shared/lib/admin/support-step-up'));
-  ({ staffRefusalKind } = await import('@kilocode/web-shared/lib/admin/admin-guard'));
 });
 
 const mockedEvaluate = (
@@ -30,19 +28,27 @@ const mockedEvaluate = (
     evaluateStepUp: jest.Mock<(...args: unknown[]) => Promise<unknown>>;
   }
 ).evaluateStepUp;
-const originalAdminStepUp = process.env.ADMIN_STEP_UP_ENABLED;
+function setStepUpEnabled(enabled: boolean): void {
+  setAdminStepUpEnabledForTest(enabled);
+}
+
+function restoreRuntimeEnv(): void {
+  setAdminStepUpEnabledForTest(undefined);
+}
 
 function requireFresh(
-  credential?: 'session' | 'human_bearer',
-  actionClass: SupportActionClass = 'support_write'
+  credential?: 'session' | 'uts_session' | 'human_bearer',
+  actionClass: SupportActionClass = 'support_write',
+  utsPasskeyVerifiedAt?: Date | null
 ) {
   return supportStepUpPort.requireFresh({
     userId: 'user-1',
-    action: 'support_write_request',
+    action: actionClass === 'support_read' ? 'support_read_request' : 'support_write_request',
     actionClass,
     organizationId: 'organization-1',
     credential,
     webSessionId: 'session-1',
+    utsPasskeyVerifiedAt,
     route: 'admin.supportAccess.request',
     method: 'mutation',
     surface: 'trpc',
@@ -62,13 +68,12 @@ async function stepUpCode(promise: Promise<unknown>): Promise<string | undefined
 
 describe('support step-up adapter', () => {
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
     mockedEvaluate.mockReset();
   });
 
   afterEach(() => {
-    if (originalAdminStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = originalAdminStepUp;
+    restoreRuntimeEnv();
   });
 
   test('a missing credential is treated as non-session', async () => {
@@ -84,6 +89,64 @@ describe('support step-up adapter', () => {
   test('a stale or missing proof is MFA_REQUIRED', async () => {
     mockedEvaluate.mockResolvedValue({ state: { status: 'required' } } as never);
     expect(await stepUpCode(requireFresh('session'))).toBe('MFA_REQUIRED');
+  });
+
+  test('a UTS browser session is checked against the proof bound to its own session', async () => {
+    mockedEvaluate.mockResolvedValue({ state: { status: 'fresh' } } as never);
+    await expect(requireFresh('uts_session', 'support_read')).resolves.toBeUndefined();
+    expect(mockedEvaluate).toHaveBeenCalledWith(
+      expect.objectContaining({ webSessionId: 'session-1', actionClass: 'support_read' })
+    );
+  });
+
+  test('a UTS browser session with a fresh UTS passkey satisfies support_read without a Web proof, but never support_write', async () => {
+    const verifiedAt = new Date(Date.now() - 60_000);
+    await expect(requireFresh('uts_session', 'support_read', verifiedAt)).resolves.toBeUndefined();
+    expect(mockedEvaluate).not.toHaveBeenCalled();
+
+    mockedEvaluate.mockResolvedValue({ state: { status: 'required' } } as never);
+    expect(await stepUpCode(requireFresh('uts_session', 'support_write', verifiedAt))).toBe(
+      'MFA_REQUIRED'
+    );
+    expect(mockedEvaluate).toHaveBeenCalledTimes(1);
+  });
+  test('binds an emergency-issue proof to the defaulted or clamped window', async () => {
+    expect(supportEmergencyIssueTargetId('organization-1')).toBe('organization-1/duration/900s');
+    expect(supportEmergencyIssueTargetId('organization-1', 300)).toBe(
+      'organization-1/duration/300s'
+    );
+    expect(supportEmergencyIssueTargetId('organization-1', 99999)).toBe(
+      'organization-1/duration/900s'
+    );
+
+    for (const durationSeconds of [undefined, 300, 99999]) {
+      mockedEvaluate.mockReset();
+      mockedEvaluate.mockResolvedValue({ state: { status: 'required' } } as never);
+      const expected = supportEmergencyIssueTargetId('organization-1', durationSeconds);
+      expect(
+        await stepUpCode(
+          supportStepUpPort.requireFresh({
+            userId: 'user-1',
+            action: 'support_emergency_issue',
+            actionClass: 'support_write',
+            organizationId: 'organization-1',
+            durationSeconds,
+            credential: 'session',
+            webSessionId: 'session-1',
+            route: 'admin.supportAccess.emergencyIssue',
+            method: 'mutation',
+            surface: 'trpc',
+          })
+        )
+      ).toBe('MFA_REQUIRED');
+      expect(mockedEvaluate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: expect.objectContaining({
+            target: { kind: 'organization', id: expected },
+          }),
+        })
+      );
+    }
   });
 
   test('binds the proof to the organization it acts on', async () => {
@@ -109,13 +172,13 @@ describe('support step-up adapter', () => {
   });
 
   test('step-up disabled refuses write authority with MFA_REQUIRED', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     expect(await stepUpCode(requireFresh('session'))).toBe('MFA_REQUIRED');
     expect(mockedEvaluate).not.toHaveBeenCalled();
   });
 
   test('step-up disabled skips the read-class requirement', async () => {
-    delete process.env.ADMIN_STEP_UP_ENABLED;
+    setStepUpEnabled(false);
     await expect(requireFresh('session', 'support_read')).resolves.toBeUndefined();
     expect(mockedEvaluate).not.toHaveBeenCalled();
   });
@@ -138,14 +201,13 @@ describe('support write use', () => {
   };
 
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
     mockedEvaluate.mockReset();
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
-    if (originalAdminStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = originalAdminStepUp;
+    restoreRuntimeEnv();
   });
 
   test('a support write use needs a decision for its own class and organization', async () => {
@@ -190,36 +252,5 @@ describe('support write use', () => {
     ).resolves.toBe(true);
 
     expect(requireFreshSpy).not.toHaveBeenCalled();
-  });
-});
-
-describe('support step-up credential', () => {
-  afterEach(() => {
-    if (originalAdminStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = originalAdminStepUp;
-  });
-
-  test.each(['true', 'false'])(
-    'a UTS browser session is refused by name with step-up %s',
-    enabled => {
-      process.env.ADMIN_STEP_UP_ENABLED = enabled;
-      let refusal: unknown;
-      try {
-        supportStepUpCredential('uts_session');
-      } catch (error) {
-        refusal = error;
-      }
-      expect(refusal).toBeInstanceOf(TRPCError);
-      expect((refusal as TRPCError).code).toBe('FORBIDDEN');
-      expect(staffRefusalKind(refusal)).toBe('uts_session');
-    }
-  );
-
-  test('every other credential passes unchanged', () => {
-    expect(supportStepUpCredential('session')).toBe('session');
-    expect(supportStepUpCredential('human_bearer')).toBe('human_bearer');
-    expect(supportStepUpCredential('delegated_workload')).toBe('delegated_workload');
-    expect(supportStepUpCredential('service_assertion')).toBe('service_assertion');
-    expect(supportStepUpCredential(undefined)).toBeUndefined();
   });
 });

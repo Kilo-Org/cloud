@@ -1,144 +1,34 @@
 /* eslint-disable max-lines -- one suite for the thread card's collapsed/expanded states, its resolve action, its CTA scope and the own-comment row wiring */
-import { createElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
+// The module-mock harness, fixtures, and render/query helpers live in
+// discussion-thread.test-helpers. That import MUST stay first: the helper
+// registers the module mocks while it is evaluated.
+import {
+  baseProps,
+  commentRowRenders,
+  findCommentRow,
+  findNode,
+  findPressableByA11yLabel,
+  hookCounts,
+  makeComment,
+  makeThread,
+  reactionState,
+  render,
+  resetDiscussionThreadMocks,
+  resolveMutate,
+  unresolveMutate,
+} from './discussion-thread.test-helpers';
+import { createElement, Fragment } from 'react';
+import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DiscussionMutationsProvider } from './discussion-mutations';
 import { DiscussionThread } from './discussion-thread';
-import { type ReviewThread } from '@/lib/pr-review/discussion/review-discussion-types';
+import { type ReviewComment } from '@/lib/pr-review/discussion/review-discussion-types';
+import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
 
-// ── Fixture ──────────────────────────────────────────────────────────
-
-function makeThread(overrides: Partial<ReviewThread> = {}): ReviewThread {
-  return {
-    threadId: 'T1',
-    isResolved: false,
-    isOutdated: false,
-    subjectType: 'LINE',
-    path: 'src/index.ts',
-    line: 10,
-    startLine: null,
-    originalLine: null,
-    originalStartLine: null,
-    diffSide: 'RIGHT',
-    diffHunk: null,
-    comments: [
-      {
-        commentId: 1,
-        nodeId: 'C1',
-        author: { login: 'alice', avatarUrl: 'https://example.com/a.png' },
-        bodyMarkdown: 'hello',
-        createdAt: '2024-01-01T00:00:00Z',
-        reactions: [{ content: 'THUMBS_UP', count: 2, viewerHasReacted: false }],
-      },
-    ],
-    ...overrides,
-  };
-}
-
-const baseProps = {
-  owner: 'octocat',
-  repo: 'hello',
-  number: 1,
-  expanded: false,
-  onToggleExpand: vi.fn<() => void>(),
-};
-
-// ── Mocks ────────────────────────────────────────────────────────────
-
-const { resolveMutate, unresolveMutate } = vi.hoisted(() => ({
-  resolveMutate: vi.fn(),
-  unresolveMutate: vi.fn(),
-}));
-
-vi.mock('react-native', () => ({
-  Pressable: 'Pressable',
-  View: 'View',
-}));
-
-vi.mock('expo-haptics', () => ({
-  selectionAsync: vi.fn(),
-}));
-
-vi.mock('@/components/ui/icons', () => ({
-  Check: 'Check',
-  CheckCheck: 'CheckCheck',
-  ChevronDown: 'ChevronDown',
-  ChevronUp: 'ChevronUp',
-}));
-
-vi.mock('@/components/pr-review/discussion/comment-row', () => ({
-  CommentRow: 'CommentRow',
-}));
-
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
-  ReplyInput: 'ReplyInput',
-}));
-
-vi.mock('@/components/pr-review/discussion/thread-diff-snippet', () => ({
-  ThreadDiffSnippet: 'ThreadDiffSnippet',
-}));
-
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({
-    foreground: '#000000',
-    mutedForeground: '#6F6A61',
-    good: '#22C55E',
-    destructive: '#EF4444',
-    warn: '#F59E0B',
-  }),
-}));
-
-vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
-  useAddReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useRemoveReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useReplyToCommentMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useResolveThreadMutation: () => ({ mutate: resolveMutate, isPending: false }),
-  useUnresolveThreadMutation: () => ({ mutate: unresolveMutate, isPending: false }),
-}));
-
-// ── Helpers ──────────────────────────────────────────────────────────
-
-async function render(element: React.ReactElement): Promise<TestRenderer.ReactTestRenderer> {
-  let renderer: TestRenderer.ReactTestRenderer | null = null;
-  await act(async () => {
-    await Promise.resolve();
-    renderer = TestRenderer.create(element);
-  });
-  // Runtime safety: act() could theoretically fail without assigning.
-  // eslint-disable-next-line typescript-eslint/no-unnecessary-condition
-  if (!renderer) {
-    throw new Error('Failed to create test renderer');
-  }
-  return renderer;
-}
-
-function findNode(
-  root: TestRenderer.ReactTestInstance,
-  type: string,
-  match: (props: Record<string, unknown>) => boolean
-): TestRenderer.ReactTestInstance | undefined {
-  return root.find(
-    node =>
-      typeof node.type === 'string' &&
-      (node.type as string) === type &&
-      match(node.props as Record<string, unknown>)
-  );
-}
-
-function findPressableByA11yLabel(
-  root: TestRenderer.ReactTestInstance,
-  label: string
-): TestRenderer.ReactTestInstance | undefined {
-  return findNode(root, 'Pressable', p => p.accessibilityLabel === label);
-}
-
-function findCommentRow(renderer: TestRenderer.ReactTestRenderer): TestRenderer.ReactTestInstance {
-  return renderer.root.find(
-    node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
-  );
-}
+beforeEach(() => {
+  resetDiscussionThreadMocks();
+});
 
 // ── Tests ────────────────────────────────────────────────────────────
 
@@ -148,7 +38,13 @@ describe('DiscussionThread collapsed card', () => {
     const renderer = await render(
       createElement(DiscussionThread, { ...baseProps, thread, expanded: false })
     );
-    const node = renderer.root.children[0] as TestRenderer.ReactTestInstance;
+    const node = findPressableByA11yLabel(
+      renderer.root,
+      'Discussion thread src/index.ts L10 (Right side)'
+    );
+    if (!node) {
+      throw new Error('Collapsed thread root not found');
+    }
 
     expect(typeof node.type).toBe('string');
     expect(node.type).toBe('Pressable');
@@ -171,7 +67,13 @@ describe('DiscussionThread collapsed card', () => {
         onToggleExpand,
       })
     );
-    const rootNode = renderer.root.children[0] as TestRenderer.ReactTestInstance;
+    const rootNode = findPressableByA11yLabel(
+      renderer.root,
+      'Discussion thread src/index.ts L10 (Right side)'
+    );
+    if (!rootNode) {
+      throw new Error('Collapsed thread root not found');
+    }
 
     (rootNode.props.onPress as () => void)();
     expect(onToggleExpand).toHaveBeenCalledTimes(1);
@@ -184,10 +86,8 @@ describe('DiscussionThread collapsed card', () => {
     const renderer = await render(
       createElement(DiscussionThread, { ...baseProps, thread, expanded: false })
     );
-    const rootNode = renderer.root.children[0] as TestRenderer.ReactTestInstance;
-
     // The inner label row is a View, not a Pressable.
-    const expandPressables = rootNode.findAll(
+    const expandPressables = renderer.root.findAll(
       node =>
         typeof node.type === 'string' &&
         (node.type as string) === 'Pressable' &&
@@ -218,7 +118,13 @@ describe('DiscussionThread expanded card', () => {
     const renderer = await render(
       createElement(DiscussionThread, { ...baseProps, thread, expanded: true })
     );
-    const card = renderer.root.children[0] as TestRenderer.ReactTestInstance;
+    const card = renderer.root.find(
+      node =>
+        typeof node.type === 'string' &&
+        (node.type as string) === 'View' &&
+        (node.props as Record<string, unknown>).accessibilityLabel ===
+          'Discussion thread src/index.ts L10 (Right side)'
+    );
 
     expect(card.props.accessibilityLabel).toBe('Discussion thread src/index.ts L10 (Right side)');
 
@@ -376,12 +282,129 @@ describe('DiscussionThread resolve action', () => {
     if (!resolveButton) {
       throw new Error('Resolve thread button not found');
     }
-    (resolveButton.props.onPress as () => void)();
+    act(() => {
+      (resolveButton.props.onPress as () => void)();
+    });
 
     expect(resolveMutate).toHaveBeenCalledTimes(1);
     expect(resolveMutate).toHaveBeenCalledWith({ threadId: 'T1' });
     expect(unresolveMutate).not.toHaveBeenCalled();
     expect(onToggleExpand).not.toHaveBeenCalled();
+
+    renderer.unmount();
+  });
+});
+
+describe('DiscussionThread shared mutations (perf)', () => {
+  it('creates shared resolve/unresolve/reply mutations once per provider and reaction hooks only for expanded GitHub threads', async () => {
+    const renderer = await render(
+      createElement(
+        Fragment,
+        null,
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T1' }),
+          expanded: false,
+        }),
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T2' }),
+          expanded: false,
+        }),
+        createElement(DiscussionThread, {
+          ...baseProps,
+          thread: makeThread({ threadId: 'T3' }),
+          expanded: true,
+        })
+      )
+    );
+
+    expect(hookCounts.resolve).toBe(1);
+    expect(hookCounts.unresolve).toBe(1);
+    expect(hookCounts.reply).toBe(1);
+    expect(hookCounts.addReaction).toBe(1);
+    expect(hookCounts.removeReaction).toBe(1);
+
+    renderer.unmount();
+  });
+
+  it('mounts zero reaction hooks on an expanded non-GitHub thread', async () => {
+    const bitbucketRef: ProviderPrRef = {
+      platform: 'bitbucket',
+      workspace: 'acme',
+      repoSlug: 'api',
+      prId: 42,
+    };
+    const renderer = await render(
+      <ProviderPrScopeProvider value={{ ref: bitbucketRef, organizationId: null }}>
+        <DiscussionThread {...baseProps} thread={makeThread()} expanded />
+      </ProviderPrScopeProvider>
+    );
+
+    expect(hookCounts.addReaction).toBe(0);
+    expect(hookCounts.removeReaction).toBe(0);
+    expect(hookCounts.resolve).toBe(1);
+    expect(hookCounts.unresolve).toBe(1);
+    expect(hookCounts.reply).toBe(1);
+
+    renderer.unmount();
+  });
+});
+
+describe('DiscussionThread comment row re-render scoping (perf)', () => {
+  it('keeps comment rows from re-rendering when the thread re-renders with unchanged state', async () => {
+    const thread = makeThread({ comments: [makeComment('C1', 1), makeComment('C2', 2)] });
+    const props = {
+      ...baseProps,
+      thread,
+      expanded: true,
+      onEditComment: vi.fn<(comment: ReviewComment, kind: unknown) => void>(),
+      onDeleteComment: vi.fn<(comment: ReviewComment, kind: unknown) => void>(),
+    };
+    const renderer = await render(createElement(DiscussionThread, props));
+    expect(commentRowRenders.get('C1')).toBe(1);
+    expect(commentRowRenders.get('C2')).toBe(1);
+
+    act(() => {
+      renderer.update(
+        createElement(DiscussionMutationsProvider, null, createElement(DiscussionThread, props))
+      );
+    });
+
+    expect(commentRowRenders.get('C1')).toBe(1);
+    expect(commentRowRenders.get('C2')).toBe(1);
+
+    renderer.unmount();
+  });
+
+  it('passes reactionsDisabled only to the pending comment row', async () => {
+    const thread = makeThread({ comments: [makeComment('C1', 1), makeComment('C2', 2)] });
+    const props = { ...baseProps, thread, expanded: true };
+    const renderer = await render(createElement(DiscussionThread, props));
+    expect(commentRowRenders.get('C1')).toBe(1);
+    expect(commentRowRenders.get('C2')).toBe(1);
+
+    reactionState.addPending = true;
+    reactionState.addCommentNodeId = 'C1';
+    act(() => {
+      renderer.update(
+        createElement(DiscussionMutationsProvider, null, createElement(DiscussionThread, props))
+      );
+    });
+
+    const rows = renderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
+    );
+    const rowC1 = rows.find(
+      node => (node.props.comment as ReviewComment | undefined)?.nodeId === 'C1'
+    );
+    const rowC2 = rows.find(
+      node => (node.props.comment as ReviewComment | undefined)?.nodeId === 'C2'
+    );
+    expect(rowC1?.props.reactionsDisabled).toBe(true);
+    expect(rowC2?.props.reactionsDisabled).toBe(false);
+    expect(commentRowRenders.get('C1')).toBe(2);
+    expect(commentRowRenders.get('C2')).toBe(1);
 
     renderer.unmount();
   });

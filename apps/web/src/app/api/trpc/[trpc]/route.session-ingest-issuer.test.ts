@@ -71,10 +71,17 @@ jest.mock('@/lib/session-ingest-web-request', () => {
     },
   };
 });
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  );
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: (...args: unknown[]) => setup(...args),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
@@ -87,29 +94,22 @@ jest.mock('@/routers/root-router', () => {
 
 const issuer = 'http://localhost:8800';
 const ingest = 'http://localhost:8821';
-const readFlag = 'SESSION_INGEST_READ_TOKEN_ISSUER';
-const shareFlag = 'SESSION_INGEST_SHARE_TOKEN_ISSUER';
-const renameFlag = 'SESSION_INGEST_RENAME_NOTIFY_TOKEN_ISSUER';
-const deleteFlag = 'SESSION_INGEST_DELETE_TOKEN_ISSUER';
 
 const handle = 'A'.repeat(43);
 const sid = randomUUID();
-const headers = { cookie: 'fixture=browser-authority' };
+// A browser-session mutation must prove app origin, like a real page request.
+const headers = { cookie: 'fixture=browser-authority', 'sec-fetch-site': 'same-origin' };
 const personal = 'ses_00000000000000000000000001';
 const organization = 'ses_00000000000000000000000002';
 const foreign = 'ses_00000000000000000000000003';
-const originalRead = process.env[readFlag];
-const originalShare = process.env[shareFlag];
-const originalRename = process.env[renameFlag];
-const originalDelete = process.env[deleteFlag];
-
-type CurrentAuthority = Extract<
-  Awaited<ReturnType<typeof readBrowserAuthority>>,
-  { kind: 'current' }
->;
 
 let owner: User;
-let authority: CurrentAuthority;
+let utsBrowserSession: {
+  handle: string;
+  generation: string | null;
+  expiresAt: number;
+  reservationLive: boolean;
+};
 let claimsOverrides: Record<string, unknown>;
 let issuerStatus: number;
 let workerStatus: number;
@@ -144,12 +144,8 @@ function send(
 }
 
 beforeEach(async () => {
-  delete process.env[readFlag];
-  delete process.env[shareFlag];
-  delete process.env[renameFlag];
   mockAfterCallbacks.length = 0;
   mockScopedRequests.length = 0;
-  delete process.env[deleteFlag];
 
   issuerScopes.length = 0;
   workerCalls.length = 0;
@@ -172,40 +168,28 @@ beforeEach(async () => {
     { session_id: organization, kilo_user_id: owner.id, organization_id: org },
     { session_id: foreign, kilo_user_id: other.id },
   ]);
+  utsBrowserSession = {
+    handle,
+    generation: randomUUID(),
+    expiresAt: Math.floor(Date.now() / 1000) + 600,
+    reservationLive: false,
+  };
   mockGetUserFromAuth.mockResolvedValue({
     user: owner,
     authFailedResponse: null,
     browserSessionFamily: 'uts',
     scopedUtsBrowserSession: true,
+    utsBrowserSession,
     webSessionId: sid,
     webSessionPepper: null,
   });
   jest.mocked(readBrowserAuthority).mockReset();
-  authority = {
-    kind: 'current',
-    credential: `${handle}.none`,
-    authority: {
-      family: 'uts',
-      user_id: owner.id,
-      generation: randomUUID(),
-      state: 'live',
-      binding_hash: 'fixture-binding',
-      credential_hash: 'fixture-credential',
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
-      binding_expires_at: new Date(Date.now() + 60_000).toISOString(),
-      reservation_hash: null,
-      reservation_action: null,
-      reservation_rotated: false,
-      reservation_expires_at: null,
-      last_end_hash: null,
-    },
-  };
-  jest.mocked(readBrowserAuthority).mockResolvedValue(authority);
   const { privateKey } = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign']);
   const client = createKiloWebClient({
     issuer,
     environment: 'development',
-    signingKey: () => Promise.resolve({ status: 'ready', key: { privateKey, kid: 'fixture' } }),
+    signingKey: () =>
+      Promise.resolve({ status: 'ready', key: { privateKey, kid: 'fixture', alg: 'EdDSA' } }),
     fetch: (input, init) => globalThis.fetch(input, init),
   });
   jest.mocked(browserSessionSetup).mockReturnValue({
@@ -310,66 +294,48 @@ beforeEach(async () => {
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (originalRead === undefined) delete process.env[readFlag];
-  else process.env[readFlag] = originalRead;
-  if (originalShare === undefined) delete process.env[shareFlag];
-  else process.env[shareFlag] = originalShare;
-  if (originalRename === undefined) delete process.env[renameFlag];
-  else process.env[renameFlag] = originalRename;
-  if (originalDelete === undefined) delete process.env[deleteFlag];
-  else process.env[deleteFlag] = originalDelete;
 });
 
 it.each([
-  ['getSessionMessages', 'GET', 'export', readFlag, 'session-ingest:sessions.read'],
-  ['getSessionMessagesPage', 'GET', 'messages', readFlag, 'session-ingest:sessions.read'],
-  ['share', 'POST', 'share', shareFlag, 'session-ingest:sessions.share'],
-  ['unshare', 'POST', 'unshare', shareFlag, 'session-ingest:sessions.share'],
+  ['getSessionMessages', 'GET', 'export', 'session-ingest:sessions.read'],
+  ['getSessionMessagesPage', 'GET', 'messages', 'session-ingest:sessions.read'],
+  ['share', 'POST', 'share', 'session-ingest:sessions.share'],
+  ['unshare', 'POST', 'unshare', 'session-ingest:sessions.share'],
 ])(
-  'switches only the bearer for %s at its own exact scope and route',
-  async (procedure, method, endpoint, flag, scope) => {
-    process.env[flag === readFlag ? shareFlag : readFlag] = 'uts';
-    const legacy = await send(procedure);
-    expect(legacy.status).toBe(200);
-    expect(issuerScopes).toEqual([]);
-    process.env[flag] = 'uts';
-    const uts = await send(procedure);
-    expect(uts.status).toBe(200);
-    expect(await uts.text()).toBe(await legacy.text());
+  'sends the scoped browser bearer for %s at its own exact scope and route',
+  async (procedure, method, endpoint, scope) => {
+    const response = await send(procedure);
+    expect(response.status).toBe(200);
+    expect(readBrowserAuthority).not.toHaveBeenCalled();
     expect(issuerScopes).toEqual([scope]);
-    const path = `/api/session/${personal}/${endpoint}`;
     expect(workerCalls).toEqual([
-      { method, path, scope: undefined, redirect: undefined },
-      { method, path, scope, redirect: 'error' },
+      { method, path: `/api/session/${personal}/${endpoint}`, scope, redirect: 'error' },
     ]);
   }
 );
 
 it.each([
-  ['getSessionMessages', readFlag],
-  ['share', shareFlag],
-])('keeps %s on the legacy issuer for a nonexact selector', async (procedure, flag) => {
-  process.env[flag] = 'UTS';
-  expect((await send(procedure)).status).toBe(200);
-  expect(readBrowserAuthority).not.toHaveBeenCalled();
-  expect(issuerScopes).toEqual([]);
-  expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
-});
+  ['getSessionMessages', 'GET', 'export'],
+  ['share', 'POST', 'share'],
+] as const)(
+  'keeps %s on the legacy workload sender for a legacy browser cookie',
+  async (procedure, method, endpoint) => {
+    mockGetUserFromAuth.mockResolvedValue({ user: owner, authFailedResponse: null });
+    expect((await send(procedure)).status).toBe(200);
+    expect(readBrowserAuthority).not.toHaveBeenCalled();
+    expect(issuerScopes).toEqual([]);
+    expect(workerCalls).toEqual([
+      {
+        method,
+        path: `/api/session/${personal}/${endpoint}`,
+        scope: undefined,
+        redirect: undefined,
+      },
+    ]);
+  }
+);
 
-it('keeps a legacy browser cookie on legacy credentials when both switches are on', async () => {
-  process.env[readFlag] = 'uts';
-  process.env[shareFlag] = 'uts';
-  mockGetUserFromAuth.mockResolvedValue({ user: owner, authFailedResponse: null });
-  expect((await send('getSessionMessages')).status).toBe(200);
-  expect((await send('share')).status).toBe(200);
-  expect(readBrowserAuthority).not.toHaveBeenCalled();
-  expect(issuerScopes).toEqual([]);
-  expect(workerCalls.map(call => call.scope)).toEqual([undefined, undefined]);
-});
-
-it('keeps fixed-cookie UTS sessions on legacy credentials when both switches are on', async () => {
-  process.env[readFlag] = 'uts';
-  process.env[shareFlag] = 'uts';
+it('keeps fixed-cookie UTS sessions on the legacy workload sender', async () => {
   mockGetUserFromAuth.mockResolvedValue({
     user: owner,
     authFailedResponse: null,
@@ -385,7 +351,6 @@ it('keeps fixed-cookie UTS sessions on legacy credentials when both switches are
 });
 
 it('does not mint for organization rows, bearer requests, or an in-process caller with a browser context', async () => {
-  process.env[readFlag] = 'uts';
   expect((await send('getSessionMessages', organization)).status).toBe(200);
   expect(
     (await send('getSessionMessages', personal, { ...headers, authorization: 'Bearer fixture' }))
@@ -407,47 +372,58 @@ it('does not mint for organization rows, bearer requests, or an in-process calle
 });
 
 it('refuses a different owner before reading browser authority or minting', async () => {
-  process.env[shareFlag] = 'uts';
   expect((await send('share', foreign)).status).toBe(404);
   expect(readBrowserAuthority).not.toHaveBeenCalled();
   expect(issuerScopes).toEqual([]);
   expect(workerCalls).toEqual([]);
 });
 
-it('fails closed without a current scoped browser authority', async () => {
-  process.env[readFlag] = 'uts';
-  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
-  expect((await send('getSessionMessages')).status).toBe(401);
-  expect(issuerScopes).toEqual([]);
-  expect(workerCalls).toEqual([]);
-});
-
-it('refuses current browser authority for a different subject before minting', async () => {
-  process.env[shareFlag] = 'uts';
-  jest.mocked(readBrowserAuthority).mockResolvedValue({
-    ...authority,
-    authority: { ...authority.authority, user_id: randomUUID() },
-  });
-  expect((await send('share')).status).toBe(401);
-  expect(globalThis.fetch).not.toHaveBeenCalled();
-});
-
-it('refuses a credential bound to the previous browser-session pepper', async () => {
-  process.env[readFlag] = 'uts';
+it('fails closed without a resolved UTS browser session', async () => {
   mockGetUserFromAuth.mockResolvedValue({
     user: owner,
     authFailedResponse: null,
     browserSessionFamily: 'uts',
     scopedUtsBrowserSession: true,
     webSessionId: sid,
-    webSessionPepper: 'new-pepper',
+    webSessionPepper: null,
   });
   expect((await send('getSessionMessages')).status).toBe(401);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls).toEqual([]);
+});
+
+it('refuses a session with a live end reservation before minting', async () => {
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    scopedUtsBrowserSession: true,
+    utsBrowserSession: { ...utsBrowserSession, reservationLive: true },
+    webSessionId: sid,
+    webSessionPepper: null,
+  });
+  expect((await send('share')).status).toBe(401);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a session without a scoped generation before minting', async () => {
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    scopedUtsBrowserSession: true,
+    utsBrowserSession: { ...utsBrowserSession, generation: null },
+    webSessionId: sid,
+    webSessionPepper: null,
+  });
+  expect((await send('getSessionMessages')).status).toBe(401);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
   expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 
 it('refuses a worker origin that is not registered for the browser issuer environment', async () => {
-  process.env[readFlag] = 'uts';
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   if (setup === null) throw new Error('Missing browser-session fixture');
   jest.mocked(browserSessionSetup).mockReturnValueOnce({ ...setup, environment: 'production' });
@@ -462,7 +438,6 @@ it.each([
   { org: randomUUID() },
   { aud: 'kilo-chat' },
 ])('does not send a mismatched mint to Session Ingest: %j', async overrides => {
-  process.env[readFlag] = 'uts';
   claimsOverrides = overrides;
   expect((await send('getSessionMessagesPage')).status).toBe(503);
   expect(issuerScopes).toEqual(['session-ingest:sessions.read']);
@@ -470,7 +445,6 @@ it.each([
 });
 
 it('refuses a read envelope minted with only the share scope before any dispatch', async () => {
-  process.env[readFlag] = 'uts';
   // The envelope asks for the read scope; the JWT UTS signed carries the share
   // scope instead. The read must be refused, never dispatched with it.
   claimsOverrides = { scope: 'session-ingest:sessions.share' };
@@ -480,7 +454,6 @@ it('refuses a read envelope minted with only the share scope before any dispatch
 });
 
 it('does not fall back when either the issuer or the worker refuses', async () => {
-  process.env[readFlag] = 'uts';
   issuerStatus = 503;
   expect((await send('getSessionMessages')).status).toBe(503);
   expect(workerCalls).toEqual([]);
@@ -491,7 +464,6 @@ it('does not fall back when either the issuer or the worker refuses', async () =
 });
 
 it('keeps a worker 503 retryable with the worker Retry-After and no second request', async () => {
-  process.env[readFlag] = 'uts';
   workerStatus = 503;
   workerRetryAfter = '7';
   const response = await send('getSessionMessages');
@@ -503,13 +475,12 @@ it('keeps a worker 503 retryable with the worker Retry-After and no second reque
 it.each(['share', 'unshare'])(
   'keeps a UTS worker 401 typed and the legacy arm at 500 for %s',
   async procedure => {
-    process.env[shareFlag] = 'uts';
     workerStatus = 401;
     expect((await send(procedure)).status).toBe(401);
     expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
 
     workerCalls.length = 0;
-    delete process.env[shareFlag];
+    mockGetUserFromAuth.mockResolvedValue({ user: owner, authFailedResponse: null });
     expect((await send(procedure)).status).toBe(500);
     expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
   }
@@ -518,7 +489,6 @@ it.each(['share', 'unshare'])(
 it.each(['share', 'unshare'])(
   'keeps a UTS worker 503 retryable with its Retry-After for %s',
   async procedure => {
-    process.env[shareFlag] = 'uts';
     workerStatus = 503;
     workerRetryAfter = '9';
     const response = await send(procedure);
@@ -549,22 +519,6 @@ async function committedTitle(sessionId: string): Promise<string | null | undefi
 }
 
 it('commits the rename before mint or relay and never undoes it on refusal', async () => {
-  const legacy = await sendRename('Renamed from web');
-  expect(legacy.status).toBe(200);
-  expect(workerCalls).toHaveLength(0);
-  expect(issuerScopes).toHaveLength(0);
-  const legacyNotify = mockAfterCallbacks.shift();
-  expect(legacyNotify).toBeDefined();
-  await legacyNotify?.();
-  expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
-
-  process.env[renameFlag] = 'uts';
-  await db
-    .update(cli_sessions_v2)
-    .set({ title: 'Before scoped rename' })
-    .where(
-      and(eq(cli_sessions_v2.kilo_user_id, owner.id), eq(cli_sessions_v2.session_id, personal))
-    );
   workerStatus = 401;
   expect((await sendRename('Renamed from web')).status).toBe(200);
   expect(issuerScopes).toHaveLength(0);
@@ -586,7 +540,6 @@ it('commits the rename before mint or relay and never undoes it on refusal', asy
 });
 
 it('keeps an organization rename on the legacy workload sender', async () => {
-  process.env[renameFlag] = 'uts';
   expect((await sendRename('Organization rename', organization)).status).toBe(200);
   const notify = mockAfterCallbacks.shift();
   expect(notify).toBeDefined();
@@ -596,19 +549,11 @@ it('keeps an organization rename on the legacy workload sender', async () => {
   expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
 });
 
-it('opts personal delete in independently without changing the cleanup response', async () => {
-  process.env[readFlag] = 'uts';
-  const legacy = await send('delete');
-  expect(legacy.status).toBe(200);
-  expect(issuerScopes).toEqual([]);
-
-  process.env[deleteFlag] = 'uts';
+it('sends the personal delete with the scoped bearer and keeps the cleanup response', async () => {
   const scoped = await send('delete');
   expect(scoped.status).toBe(200);
-  expect(await scoped.json()).toEqual(await legacy.json());
   expect(issuerScopes).toEqual(['session-ingest:sessions.delete-personal']);
   expect(workerCalls).toEqual([
-    { method: 'DELETE', path: `/api/session/${personal}`, scope: undefined, redirect: undefined },
     {
       method: 'DELETE',
       path: `/api/session/${personal}`,
@@ -625,7 +570,6 @@ it('opts personal delete in independently without changing the cleanup response'
 });
 
 it('retries committed personal deletion with the scoped bearer when the row is gone', async () => {
-  process.env[deleteFlag] = 'uts';
   failDeleteCleanupOnce = true;
   const first = await send('delete');
   expect(first.status).toBe(503);
@@ -643,7 +587,7 @@ it('retries committed personal deletion with the scoped bearer when the row is g
     }))
   );
 
-  delete process.env[deleteFlag];
+  mockGetUserFromAuth.mockResolvedValue({ user: owner, authFailedResponse: null });
   expect((await send('delete')).status).toBe(200);
   expect(workerCalls.map(call => call.scope)).toEqual([
     'session-ingest:sessions.delete-personal',
@@ -653,7 +597,6 @@ it('retries committed personal deletion with the scoped bearer when the row is g
 });
 
 it('keeps a managed delete and a fixed-cookie session on the legacy sender', async () => {
-  process.env[deleteFlag] = 'uts';
   await db
     .update(cli_sessions_v2)
     .set({ cloud_agent_session_scope_id: 'fixture-scope' })

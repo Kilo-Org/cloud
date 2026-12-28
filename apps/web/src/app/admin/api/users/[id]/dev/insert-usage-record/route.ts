@@ -47,8 +47,16 @@ export const POST = auditedAdminRoute(
       return NextResponse.json({ error: `User not found: ${userId}` }, { status: 404 });
     }
 
-    const body = (await request.json()) as unknown;
-    const dollarAmount = (body as { dollarAmount?: unknown }).dollarAmount;
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    const dollarAmount =
+      typeof body === 'object' && body !== null
+        ? (body as { dollarAmount?: unknown }).dollarAmount
+        : undefined;
     if (typeof dollarAmount !== 'number' || !Number.isFinite(dollarAmount) || dollarAmount <= 0) {
       return NextResponse.json({ error: 'Invalid dollarAmount' }, { status: 400 });
     }
@@ -80,15 +88,12 @@ export const POST = auditedAdminRoute(
     const metadataFields: UsageMetaData = {
       ...RoutingUsageMetadataSchema.parse({}),
       id,
-      message_id: id,
       created_at,
       http_x_forwarded_for: null,
       http_x_vercel_ip_city: null,
       http_x_vercel_ip_country: null,
       http_x_vercel_ja4_digest: null,
-      system_prompt_length: null,
       http_user_agent: 'admin-dev-tools',
-      max_tokens: null,
       status_code: 200,
       finish_reason: null,
       latency: null,
@@ -103,6 +108,7 @@ export const POST = auditedAdminRoute(
       machine_id: null,
       feature: null,
       session_id: null,
+      client_request_id: null,
       mode: null,
       auto_model: null,
       reasoning_setting: null,

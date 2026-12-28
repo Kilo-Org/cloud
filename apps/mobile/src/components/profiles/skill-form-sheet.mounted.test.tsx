@@ -4,6 +4,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SkillFormSheet } from '@/components/profiles/skill-form-sheet';
 import { i18n } from '@/i18n';
+import {
+  booleanHandler,
+  changeText,
+  type ContainerLayout,
+  findAll,
+  findOne,
+  layoutField,
+  pressSheetCancel as pressCancel,
+  pressSheetDone as pressDone,
+} from '@/test/mounted-tree.test-helpers';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 import { resetFormDraftsForTests } from '@/lib/form-draft';
@@ -51,88 +61,6 @@ vi.mock('@/components/ui/dialog', () => ({
     dialog: null,
   }),
 }));
-
-/** A host stub keeps the component's own props untyped; these suites call one handler each. */
-function voidHandler(value: unknown): () => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => void;
-}
-
-/** The sheet's dismissal request answers whether it may close. */
-function booleanHandler(value: unknown): () => boolean {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => boolean;
-}
-
-/** A field stub's onChangeText arrives untyped from the host element. */
-function textHandler(value: unknown): (text: string) => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a text handler');
-  }
-  return value as (text: string) => void;
-}
-
-function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && node.type === type);
-}
-
-function findOne(root: ReactTestInstance, type: string): ReactTestInstance {
-  const node = findAll(root, type)[0];
-  if (!node) {
-    throw new Error(`${type} was not rendered`);
-  }
-  return node;
-}
-
-function changeText(root: ReactTestInstance, label: string, value: string): void {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  const onChangeText = textHandler(field.props.onChangeText);
-  act(() => {
-    onChangeText(value);
-  });
-}
-
-function pressCancel(root: ReactTestInstance): void {
-  const onCancel = voidHandler(findOne(root, 'SheetHeader').props.onCancel);
-  act(() => {
-    onCancel();
-  });
-}
-
-/** Save through the header's done control. */
-function pressDone(root: ReactTestInstance): void {
-  const onDone = voidHandler(findOne(root, 'SheetHeader').props.onDone);
-  act(() => {
-    onDone();
-  });
-}
-
-/** A host stub's layout prop, read from the renderer's untyped props. */
-type ContainerLayout = (event: { nativeEvent: { layout: { y: number } } }) => void;
-
-/** Register a field block's offset the way the scroll view reports it after layout. */
-function layoutField(root: ReactTestInstance, label: string, y: number): void {
-  const field = findAll(root, 'FormField').find(node => node.props.label === label);
-  if (!field) {
-    throw new Error(`field ${label} was not rendered`);
-  }
-  const handler: unknown = field.props.containerOnLayout;
-  if (typeof handler !== 'function') {
-    throw new TypeError(`field ${label} has no layout handler`);
-  }
-  // Checked to be a function above; the stub props carry no call signature.
-  const onLayout = handler as ContainerLayout;
-  act(() => {
-    onLayout({ nativeEvent: { layout: { y } } });
-  });
-}
 
 /** The name field as rendered after the latest prefill. */
 function nameField(root: ReactTestInstance): ReactTestInstance {

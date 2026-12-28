@@ -31,11 +31,11 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({ sendSignInCodeEmail: jest.f
 jest.mock('@/lib/auth/email-signin-eligibility', () => ({
   checkEmailSignInEligibility: jest.fn(),
   checkDomainSignInEligibility: jest.fn(),
+  isSendBudgetRefused: jest.fn(),
 }));
 jest.mock('@/lib/auth/device-sessions', () => ({
   rotateRefreshToken: jest.fn(),
   createDeviceSession: jest.fn(),
-  issueSessionCredentials: jest.fn(),
   createDeviceSessionWithAttestedKey: jest.fn(),
   createDeviceSessionWithCredentials: jest.fn(),
 }));

@@ -1,16 +1,19 @@
 import {
-  RuntimeHandleClaimsSchema,
   RuntimeHandleIssueSchema,
   RuntimeHandleVerifySchema,
+  UTS_RUNTIME_HANDLE_ALG,
   UTS_RUNTIME_HANDLE_ISSUE_SCOPE,
   UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_TYP,
   UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
 import { base64url } from 'jose';
-import { z } from 'zod';
-import { withIdentityStore } from '../db/client';
+import { byteaParameter } from '../bff/session-queries';
+import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
+import { sandboxSessionBinding } from '../sso-authority/prefetch';
+import { resolveOrgAuthorityOrNull, type OrgAuthorityAnswer } from '../sso-authority/ports';
 import { isRandomCredential, randomCredential, sha256 } from '../token/credentials';
 import {
   localCredentialRefused as refused,
@@ -18,10 +21,13 @@ import {
   readLocalCredentialRequest,
   type LocalCredentialDeps,
 } from './request';
+import { issueRuntimeHandle, verifyRuntimeHandle } from './runtime-handle-store';
 
 // The JWT-shaped projection preserves transport classification by audience; it is not a JWT
 // signature. UTS backs the opaque final component and checks the full canonical projection.
-const header = base64url.encode(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' }));
+const header = base64url.encode(
+  JSON.stringify({ typ: UTS_RUNTIME_HANDLE_TYP, alg: UTS_RUNTIME_HANDLE_ALG })
+);
 function project(claims: RuntimeHandleClaims, secret: string): string {
   return `${header}.${base64url.encode(JSON.stringify(claims))}.${secret}`;
 }
@@ -50,20 +56,31 @@ export async function handleRuntimeHandleRequest(
       const secret = randomCredential();
       const hash = await sha256(secret);
       const previousHash = previous === null ? null : await sha256(previous);
-      const row = await withIdentityStore(connectionString, deps.context, store =>
-        store.maybeOne(
-          {
-            text: 'SELECT * FROM uts.issue_runtime_handle($1, $2, $3, $4::jsonb)',
-            values: [
+      const { binding } = input.data;
+      const session = createIdentityStoreSession(connectionString, deps.context);
+      const row = await session.scope(async () => {
+        const grant = await session.access(store =>
+          store.drizzle(db => sandboxSessionBinding(db, binding.sandboxSessionKey ?? ''))
+        );
+        if (grant === null) return null;
+        let authority: OrgAuthorityAnswer | null = null;
+        if (grant.orgId !== null) {
+          session.release();
+          authority = await resolveOrgAuthorityOrNull(deps.ports, grant.accountId, grant.orgId);
+        }
+        return await session.access(store =>
+          store.transaction(tx =>
+            issueRuntimeHandle(
+              tx,
               deps.config.environment,
-              hash,
-              previousHash,
-              JSON.stringify(input.data.binding),
-            ],
-          },
-          z.object({ claims: RuntimeHandleClaimsSchema, reused: z.boolean() })
-        )
-      );
+              byteaParameter(hash),
+              previousHash && byteaParameter(previousHash),
+              binding,
+              authority
+            )
+          )
+        );
+      });
       if (row === null) return refused();
       const issued = row.reused ? previous : secret;
       if (issued === null) return unavailable();
@@ -74,17 +91,13 @@ export async function handleRuntimeHandleRequest(
     const secret = secretOf(input.data.credential);
     if (secret === null) return refused();
     const hash = await sha256(secret);
-    const row = await withIdentityStore(connectionString, deps.context, store =>
-      store.maybeOne(
-        {
-          text: 'SELECT uts.verify_runtime_handle($1, $2) AS claims',
-          values: [hash, input.data.expiryOnly === true],
-        },
-        z.object({ claims: RuntimeHandleClaimsSchema.nullable() })
+    const claims = await withIdentityStore(connectionString, deps.context, store =>
+      store.drizzle(db =>
+        verifyRuntimeHandle(db, deps.ports, byteaParameter(hash), input.data.expiryOnly === true)
       )
     );
-    if (!row?.claims || project(row.claims, secret) !== input.data.credential) return refused();
-    return jsonResponse(row.claims, 200);
+    if (!claims || project(claims, secret) !== input.data.credential) return refused();
+    return jsonResponse(claims, 200);
   } catch {
     return unavailable();
   }

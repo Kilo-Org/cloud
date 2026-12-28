@@ -1,3 +1,4 @@
+import { fullCommitShaSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
 /**
@@ -6,7 +7,7 @@ import { z } from 'zod';
  */
 export const worktreeBranchOperationSchema = z.enum(['sync', 'restack']);
 
-const commitSchema = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+const commitSchema = fullCommitShaSchema;
 const branchSchema = z
   .string()
   .min(1)

@@ -1,10 +1,9 @@
 import { z } from 'zod';
 
 /**
- * Every browser-tool caller the background runtime serves. The side panel and
- * the workflow runner are the only callers wired today; `agent` callers arrive
- * with the CLI bridge, and the runtime's dispatch accepts them already so the
- * lease rules (agents wait, panels take over) are testable now.
+ * Every browser-tool caller the background runtime serves: the side panel
+ * (`panel`), the workflow runner (`workflow`), and CLI/local-agent sessions
+ * (`agent`), which reach the runtime through the local-agents browser bridge.
  */
 export const browserCallerSchema = z.discriminatedUnion('kind', [
   z.object({

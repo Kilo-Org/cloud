@@ -20,15 +20,22 @@ describe('resolveUsageDashboardState', () => {
     tableRowCount: 0,
   };
 
-  it('treats a failed query as an error, not as no data', () => {
+  it('is an error only when every query failed', () => {
     expect(
       resolveUsageDashboardState({
         ...emptyToday,
         summary: undefined,
         tableRowCount: undefined,
-        queries: ['error', 'success'],
+        queries: ['error', 'error'],
       })
     ).toBe('error');
+    expect(
+      resolveUsageDashboardState({
+        ...emptyToday,
+        summary: undefined,
+        queries: ['error', 'success'],
+      })
+    ).toBe('ready');
   });
 
   it('shows the catching-up state only after successful empty today queries', () => {

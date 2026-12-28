@@ -10,7 +10,6 @@ import { logger } from '../util/logger';
 import { createMessageFor, type DeferCtx } from './messages';
 import { createConversationFor } from './conversations';
 import { userOwnsSandbox } from './sandbox-ownership';
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   textBlockSchema,
   type PostMessageAsUserParams,
@@ -184,10 +183,8 @@ async function findUserBotConversation(
   userId: string,
   sandboxId: string
 ): Promise<string | null> {
-  const result = await withDORetry(
-    () => env.MEMBERSHIP_DO.get(env.MEMBERSHIP_DO.idFromName(userId)),
-    stub => stub.listConversations({ sandboxId, limit: 1, cursor: null }),
-    'MembershipDO.listConversations'
-  );
+  const result = await env.MEMBERSHIP_DO.get(
+    env.MEMBERSHIP_DO.idFromName(userId)
+  ).listConversations({ sandboxId, limit: 1, cursor: null });
   return result.conversations[0]?.conversationId ?? null;
 }

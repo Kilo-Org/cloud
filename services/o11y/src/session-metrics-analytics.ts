@@ -1,16 +1,63 @@
+import { normalizeSessionMetricsPlatform } from './session-metrics-schema';
 import type { SessionMetricsParams } from './session-metrics-schema';
+import { scheduleStreamSend } from './stream-export';
+import type { SessionMetricsStreamRecord } from './stream-schemas';
+
+/** Canonical lowercase model provider prefixes allowed as Analytics Engine labels. */
+export const KNOWN_SESSION_MODEL_PROVIDERS = [
+  'anthropic',
+  'openai',
+  'google',
+  'openrouter',
+  'kilo',
+  'kilocode',
+  'moonshot',
+  'deepseek',
+  'xai',
+  'mistral',
+] as const;
+
+const KNOWN_SESSION_MODEL_PROVIDER_SET: ReadonlySet<string> = new Set(
+  KNOWN_SESSION_MODEL_PROVIDERS
+);
+
+/**
+ * Bound the Analytics Engine sampling index to the canonical platform allowlist.
+ * Unrecognized client-supplied platforms collapse to a single `unknown` index; the exported
+ * stream keeps the raw value.
+ */
+export const normalizeSessionMetricsPlatformIndex = normalizeSessionMetricsPlatform;
+
+/** Bound organization presence to a two-value label so raw organization IDs are never exported. */
+export function normalizeSessionMetricsOrganizationScope(organizationId: string): string {
+  return organizationId.trim().length > 0 ? 'organization' : '';
+}
+
+/** Bound the Analytics Engine model label to a canonical provider bucket or `other`. */
+export function normalizeSessionMetricsModelLabel(model: string): string {
+  const trimmed = model.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  const provider = trimmed.toLowerCase().split('/')[0] ?? '';
+  return KNOWN_SESSION_MODEL_PROVIDER_SET.has(provider) ? provider : 'other';
+}
 
 /**
  * Write a session metrics data point to Analytics Engine,
  * and dual-write a structured event to a Stream for R2/Snowflake export.
  *
+ * The Analytics Engine write is synchronous and happens first. The stream send is scheduled
+ * in the invocation context and never awaited: a slow or stalled Pipelines stream must not
+ * become this caller's latency or error. A stalled export can therefore cancel its row.
+ *
  * AE Schema:
- *   index1  = platform (for per-platform querying)
+ *   index1  = platform (canonical or `unknown`)
  *   blob1   = terminationReason
- *   blob2   = platform
- *   blob3   = organizationId (or empty string)
- *   blob4   = kiloUserId
- *   blob5   = model (or empty string)
+ *   blob2   = platform (canonical or `unknown`)
+ *   blob3   = organization scope (`organization` or empty string)
+ *   blob4   = empty string (user identifiers are never exported)
+ *   blob5   = model provider bucket (canonical provider, `other`, or empty string)
  *   double1 = sessionDurationMs
  *   double2 = timeToFirstResponseMs (-1 if N/A)
  *   double3 = totalTurns
@@ -25,25 +72,27 @@ import type { SessionMetricsParams } from './session-metrics-schema';
  *   double12 = metricsBounded (1 when the counted figures cover only the newest part of the
  *              session, 0 otherwise; totalCost stays exact in both cases)
  */
-export async function writeSessionMetricsDataPoint(
+export function writeSessionMetricsDataPoint(
   params: SessionMetricsParams,
-  env: Env
-): Promise<void> {
+  env: Env,
+  waitUntil: (promise: Promise<unknown>) => void
+): void {
   const totalTokensSum =
     params.totalTokens.input +
     params.totalTokens.output +
     params.totalTokens.reasoning +
     params.totalTokens.cacheRead +
     params.totalTokens.cacheWrite;
+  const platform = normalizeSessionMetricsPlatformIndex(params.platform);
 
   env.O11Y_SESSION_METRICS.writeDataPoint({
-    indexes: [params.platform],
+    indexes: [platform],
     blobs: [
       params.terminationReason,
-      params.platform,
-      params.organizationId,
-      params.kiloUserId,
-      params.model,
+      platform,
+      normalizeSessionMetricsOrganizationScope(params.organizationId),
+      '',
+      normalizeSessionMetricsModelLabel(params.model),
     ],
     doubles: [
       params.sessionDurationMs,
@@ -62,27 +111,28 @@ export async function writeSessionMetricsDataPoint(
   });
 
   // Changing this schema? Stream schemas are immutable — run:
-  //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream pipelines/session-metrics-schema.json \
+  //   ./pipelines/recreate-stream.sh o11y_session_metrics_stream \
   //     o11y_session_metrics_pipeline o11y_session_metrics_sink
-  await env.SESSION_METRICS_STREAM.send([
-    {
-      platform: params.platform,
-      termination_reason: params.terminationReason,
-      organization_id: params.organizationId,
-      kilo_user_id: params.kiloUserId,
-      model: params.model,
-      session_duration_ms: params.sessionDurationMs,
-      time_to_first_response_ms: params.timeToFirstResponseMs ?? -1,
-      total_turns: params.totalTurns,
-      total_steps: params.totalSteps,
-      total_errors: params.totalErrors,
-      total_tokens: totalTokensSum,
-      total_cost: params.totalCost,
-      compaction_count: params.compactionCount,
-      stuck_tool_call_count: params.stuckToolCallCount,
-      auto_compaction_count: params.autoCompactionCount,
-      ingest_version: params.ingestVersion,
-      created_at: Date.now(),
-    },
-  ]);
+  const record: SessionMetricsStreamRecord = {
+    platform: params.platform,
+    termination_reason: params.terminationReason,
+    organization_id: params.organizationId,
+    // Never export user identifiers to the append-only R2/warehouse sink.
+    kilo_user_id: '',
+    model: params.model,
+    session_duration_ms: params.sessionDurationMs,
+    time_to_first_response_ms: params.timeToFirstResponseMs ?? -1,
+    total_turns: params.totalTurns,
+    total_steps: params.totalSteps,
+    total_errors: params.totalErrors,
+    total_tokens: totalTokensSum,
+    total_cost: params.totalCost,
+    compaction_count: params.compactionCount,
+    stuck_tool_call_count: params.stuckToolCallCount,
+    auto_compaction_count: params.autoCompactionCount,
+    metrics_bounded: params.metricsBounded,
+    ingest_version: params.ingestVersion,
+    created_at: Date.now(),
+  };
+  scheduleStreamSend(env.SESSION_METRICS_STREAM, 'session_metrics', record, waitUntil);
 }

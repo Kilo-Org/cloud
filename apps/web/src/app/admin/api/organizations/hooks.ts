@@ -32,9 +32,11 @@ export function useDeleteOrganization() {
     trpc.organizations.admin.delete.mutationOptions({
       onSuccess: (_data, variables) => {
         void queryClient.invalidateQueries({
-          queryKey: ['organization', variables.organizationId],
+          queryKey: trpc.organizations.withMembers.queryKey({
+            organizationId: variables.organizationId,
+          }),
         });
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void queryClient.invalidateQueries({ queryKey: trpc.organizations.admin.list.pathKey() });
       },
     })
   );
@@ -49,14 +51,10 @@ export function useGrantOrganizationCredit() {
     trpc.organizations.admin.grantCredit.mutationOptions({
       onSuccess: (_data, variables) => {
         void queryClient.invalidateQueries({
-          queryKey: ['organization', variables.organizationId],
-        });
-        void queryClient.invalidateQueries({
           queryKey: trpc.organizations.admin.creditTransactions.queryKey({
             organizationId: variables.organizationId,
           }),
         });
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -72,14 +70,10 @@ export function useNullifyOrganizationCredits() {
     trpc.organizations.admin.nullifyCredits.mutationOptions({
       onSuccess: (_data, variables) => {
         void queryClient.invalidateQueries({
-          queryKey: ['organization', variables.organizationId],
-        });
-        void queryClient.invalidateQueries({
           queryKey: trpc.organizations.admin.creditTransactions.queryKey({
             organizationId: variables.organizationId,
           }),
         });
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })
@@ -138,7 +132,9 @@ export function useAddMember(organizationId: string) {
   return useMutation(
     trpc.organizations.admin.addMember.mutationOptions({
       onSuccess: () => {
-        void queryClient.invalidateQueries({ queryKey: ['organization', organizationId] });
+        void queryClient.invalidateQueries({
+          queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+        });
       },
     })
   );
@@ -241,9 +237,48 @@ export function useSetParentOrganization(organizationId: string) {
             organizationId: variables.organizationId,
           }),
         });
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
+    })
+  );
+}
+
+function useDirectoryBindingInvalidation(organizationId: string) {
+  const queryClient = useQueryClient();
+  const invalidate = useInvalidateAllOrganizationData();
+  const trpc = useTRPC();
+
+  return (childOrganizationId: string) => {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.admin.getHierarchy.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.admin.getHierarchy.queryKey({
+        organizationId: childOrganizationId,
+      }),
+    });
+    void invalidate();
+  };
+}
+
+export function useBindDirectoryGroup(organizationId: string) {
+  const invalidateDirectoryBinding = useDirectoryBindingInvalidation(organizationId);
+  const trpc = useTRPC();
+
+  return useMutation(
+    trpc.organizations.admin.bindDirectoryGroup.mutationOptions({
+      onSuccess: (_data, variables) => invalidateDirectoryBinding(variables.organizationId),
+    })
+  );
+}
+
+export function useUnbindDirectoryGroup(organizationId: string) {
+  const invalidateDirectoryBinding = useDirectoryBindingInvalidation(organizationId);
+  const trpc = useTRPC();
+
+  return useMutation(
+    trpc.organizations.admin.unbindDirectoryGroup.mutationOptions({
+      onSuccess: (_data, variables) => invalidateDirectoryBinding(variables.organizationId),
     })
   );
 }
@@ -263,7 +298,6 @@ export function useCreateAdminOrganization(parentOrganizationId?: string) {
             }),
           });
         }
-        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
         void invalidate();
       },
     })

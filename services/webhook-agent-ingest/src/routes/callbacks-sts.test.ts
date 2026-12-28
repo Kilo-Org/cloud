@@ -12,7 +12,7 @@ import {
   signToken,
   testSigner,
   type TestSigner,
-} from '../../test/unit/sts-token-fixture';
+} from '@kilocode/sts-contracts/testing';
 import {
   CALLBACK_CAPABILITY_HEADER,
   hashCallbackCapability,
@@ -27,13 +27,6 @@ import type * as CallbackStsModule from '../util/callback-sts';
 import { logger } from '../util/logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
-
-vi.mock('../util/do-retry', () => ({
-  withDORetry: async <TStub, TResult>(
-    getStub: () => TStub,
-    operation: (stub: TStub) => Promise<TResult>
-  ): Promise<TResult> => operation(getStub()),
-}));
 
 // The route runs the real check on the shared `STS_SCOPE_REGISTRY`; the wrapper only records calls,
 // so a test can prove the legacy paths never reach it.
@@ -185,10 +178,10 @@ async function post(
   );
 }
 
-const STS_VARS = { STS_ENVIRONMENT: 'production' };
+const STS_VARS = { ENVIRONMENT: 'production', STS_ENVIRONMENT: 'production' };
 
-describe('execution callback credential accept mode', () => {
-  it('defaults to legacy-only: the callback token works and the STS check never runs', async () => {
+describe('execution callback credentials', () => {
+  it('accepts the request-bound callback token in development', async () => {
     const h = await harness({});
     // The legacy sender forwards every stored header, the capability included; legacy ignores it.
     const response = await post(h.env, {
@@ -201,35 +194,10 @@ describe('execution callback credential accept mode', () => {
     expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
-
-  it('refuses a valid STS token and capability under legacy-only', async () => {
-    const h = await harness({ ...STS_VARS });
-    const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
-    expect(response.status).toBe(401);
-    expect(h.updateRequest).not.toHaveBeenCalled();
-    expect(executionCallbackStsCheck).not.toHaveBeenCalled();
-  });
-
-  it('refuses every callback for a value outside the closed set', async () => {
-    const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts' });
-    const response = await post(h.env, { callbackToken: await legacyToken() });
-    expect(response.status).toBe(500);
-    expect(h.updateRequest).not.toHaveBeenCalled();
-    expect(h.secretGet).not.toHaveBeenCalled();
-  });
-
-  it('refuses every callback under disabled', async () => {
-    const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'disabled' });
-    expect((await post(h.env, { callbackToken: await legacyToken() })).status).toBe(401);
-    expect((await post(h.env, { bearer: await stsToken(), capability: h.capability })).status).toBe(
-      401
-    );
-    expect(h.updateRequest).not.toHaveBeenCalled();
-  });
 });
 
-describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mode => {
-  const vars = { ...STS_VARS, EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode };
+describe('execution callback using STS', () => {
+  const vars = STS_VARS;
 
   it('settles only with the scoped bearer and live execution capability', async () => {
     const h = await harness(vars);
@@ -269,7 +237,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mod
     ['another workload', { workload: 'web' }, 403],
     ['an unregistered scope', { scope: 'webhook-agent-ingest:other.callback' }, 403],
     ['another audience', { audience: 'web', scope: 'web:bot-session.callback' }, 403],
-    ['another environment', { environment: 'staging' }, 401],
+    ['another environment', { environment: 'development' }, 401],
     ['an expired token', { issuedAt: Math.floor(Date.now() / 1000) - 3600 }, 401],
   ] as const)('refuses %s with no fallback', async (_name, overrides, status) => {
     const h = await harness(vars);
@@ -305,17 +273,17 @@ describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mod
   });
 
   it('answers 500 without STS_ENVIRONMENT and updates nothing', async () => {
-    const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
+    const h = await harness({ ENVIRONMENT: 'production' });
     const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
     expect(response.status).toBe(500);
     expect(h.updateRequest).not.toHaveBeenCalled();
   });
 
-  it('answers 500 for an environment without an origin and no explicit local issuer', async () => {
-    // Staging has no deployment; only an explicit STS_ISSUER opens the loopback origin.
+  it('answers 500 for a development issuer other than the local STS', async () => {
     const h = await harness({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
+      STS_ISSUER: 'https://sts.example.test',
     });
     const response = await post(h.env, { bearer: await stsToken(), capability: h.capability });
     expect(response.status).toBe(500);
@@ -357,8 +325,8 @@ describe.each(['legacy-and-sts', 'sts-only'])('execution callback under %s', mod
 });
 
 describe('the capability never admits on its own', () => {
-  it.each(['legacy-and-sts', 'sts-only'])('refuses the capability alone under %s', async mode => {
-    const h = await harness({ ...STS_VARS, EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
+  it('refuses the capability without a service credential', async () => {
+    const h = await harness(STS_VARS);
     const response = await post(h.env, { capability: h.capability });
     expect(response.status).toBe(401);
     expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
@@ -366,7 +334,7 @@ describe('the capability never admits on its own', () => {
   });
 
   it('refuses the capability as a bearer token', async () => {
-    const h = await harness({ ...STS_VARS, EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only' });
+    const h = await harness(STS_VARS);
     const response = await post(h.env, { bearer: h.capability, capability: h.capability });
     expect(response.status).toBe(401);
     expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
@@ -374,26 +342,9 @@ describe('the capability never admits on its own', () => {
   });
 });
 
-describe('legacy acceptance beside STS', () => {
-  it('legacy-and-sts accepts the request-bound callback token without a bearer', async () => {
-    const h = await harness({
-      ...STS_VARS,
-      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    });
-    const response = await post(h.env, {
-      callbackToken: await legacyToken(),
-      capability: h.capability,
-    });
-    expect(response.status).toBe(200);
-    expect(h.updateRequest).toHaveBeenCalledOnce();
-    expect(executionCallbackStsCheck).not.toHaveBeenCalled();
-  });
-
-  it('legacy-and-sts still binds the callback token to its webhook request', async () => {
-    const h = await harness({
-      ...STS_VARS,
-      EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-    });
+describe('legacy callback restrictions', () => {
+  it('binds the development callback token to its webhook request', async () => {
+    const h = await harness({});
     const otherRequestToken = await deriveCallbackToken({
       secret: CALLBACK_SECRET,
       scope: 'webhook-execution-callback',
@@ -403,8 +354,8 @@ describe('legacy acceptance beside STS', () => {
     expect(h.updateRequest).not.toHaveBeenCalled();
   });
 
-  it('sts-only refuses the callback token and reads no secret', async () => {
-    const h = await harness({ ...STS_VARS, EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'sts-only' });
+  it('refuses the callback token and reads no secret in production', async () => {
+    const h = await harness(STS_VARS);
     const response = await post(h.env, {
       callbackToken: await legacyToken(),
       capability: h.capability,
@@ -413,77 +364,6 @@ describe('legacy acceptance beside STS', () => {
     expect(response.headers.get('www-authenticate')).toMatch(/^Bearer /);
     expect(h.updateRequest).not.toHaveBeenCalled();
     expect(h.secretGet).not.toHaveBeenCalled();
-  });
-});
-
-describe('execution callback through the service binding', () => {
-  const caller = { caller: 'cloud-agent-next' };
-
-  it.each(['legacy-and-binding', 'binding-only'])(
-    'settles the right request under %s',
-    async mode => {
-      const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
-      const res = await post(h.env, { capability: h.capability }, { props: caller });
-      expect(res.status).toBe(200);
-      expect(h.updateRequest).toHaveBeenCalledWith(
-        REQUEST_ID,
-        expect.objectContaining({ process_status: 'success' })
-      );
-      expect(h.secretGet).not.toHaveBeenCalled();
-      expect(executionCallbackStsCheck).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([undefined, {}, { caller: 'web' }, { ...caller, extra: true }])(
-    'refuses caller props %j before checking the capability',
-    async props => {
-      const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only' });
-      const res = await post(h.env, { capability: h.capability }, { props });
-      expect(res.status).toBe(401);
-      expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
-      expect(h.updateRequest).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([undefined, 'invalid', 'A'.repeat(43), 'expired'])(
-    'refuses a %j capability with valid caller props',
-    async capability => {
-      const h = await harness(
-        { EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-binding' },
-        capability === 'expired' ? { capabilityExpiresAt: Date.now() } : {}
-      );
-      const res = await post(
-        h.env,
-        { capability: capability === 'expired' ? h.capability : capability },
-        { props: caller }
-      );
-      expect(res.status).toBe(403);
-      expect(h.updateRequest).not.toHaveBeenCalled();
-    }
-  );
-
-  it('still refuses to settle a different session', async () => {
-    const h = await harness(
-      { EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only' },
-      { storedSessionId: 'another-session' }
-    );
-    const res = await post(h.env, { capability: h.capability }, { props: caller });
-    expect(res.status).toBe(403);
-    expect(h.updateRequest).not.toHaveBeenCalled();
-  });
-
-  it.each([undefined, 'legacy-and-binding'])('keeps the legacy callback under %j', async mode => {
-    const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
-    const res = await post(h.env, { callbackToken: await legacyToken() });
-    expect(res.status).toBe(200);
-    expect(h.updateRequest).toHaveBeenCalledOnce();
-    expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
-  });
-
-  it('does not let valid caller props bypass legacy-only mode', async () => {
-    const h = await harness({});
-    expect((await post(h.env, { capability: h.capability }, { props: caller })).status).toBe(401);
-    expect(h.updateRequest).not.toHaveBeenCalled();
   });
 });
 
@@ -501,7 +381,10 @@ describe('execution callback STS check on the shared registry', () => {
     const check = createExecutionCallbackStsCheck();
     const response = await check({
       env: STS_VARS,
-      authorization: `Bearer ${await stsToken()}`,
+      request: new Request('https://hooks.kilosessions.ai/api/callbacks/execution', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await stsToken()}` },
+      }),
       waitUntil: () => {},
     });
     expect(response).toBeNull();

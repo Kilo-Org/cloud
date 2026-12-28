@@ -1,11 +1,13 @@
-import { timingSafeEqual } from '@kilocode/encryption';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage } from '@kilocode/db/schema';
 import { NextResponse } from 'next/server';
 import { and, gte, gt } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import { WEB_HEALTH_OUTCOME_HEADER } from '@kilocode/sts-contracts';
+import {
+  authorizeInternalServiceRequest,
+  authorizeLegacyBearerSecret,
+} from '@/lib/internal-api-auth';
 
 const CACHE_TTL_MS = 60_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
@@ -40,15 +42,16 @@ async function evaluateUptime(): Promise<ProbeResult> {
   return { body: statusDetails, status };
 }
 
-export async function GET(request: Request): Promise<NextResponse<StatusDetails>> {
-  const token = extractBearerToken(request.headers.get('authorization'));
-  const secret = token ? await readServerSecret('UPTIME_PROBE_SECRET').catch(() => '') : '';
-  if (!token || !secret || !timingSafeEqual(token, secret)) {
-    return NextResponse.json(
-      { database: false, recentAIActivity: false },
-      { status: 401, headers: NO_STORE_HEADERS }
-    );
-  }
+export async function GET(request: Request): Promise<Response> {
+  const auth = await authorizeInternalServiceRequest(request, 'uptime_probe', 'uptime_probe', () =>
+    authorizeLegacyBearerSecret(request, {
+      secretName: 'UPTIME_PROBE_SECRET',
+      route: 'uptime_probe',
+      unauthorizedBody: { database: false, recentAIActivity: false },
+      unauthorizedHeaders: { ...NO_STORE_HEADERS, 'WWW-Authenticate': 'Bearer' },
+    })
+  );
+  if (auth instanceof Response) return auth;
 
   let result: ProbeResult;
   if (cached && Date.now() < cached.expiresAt) {
@@ -65,5 +68,11 @@ export async function GET(request: Request): Promise<NextResponse<StatusDetails>
     result = await inFlight;
   }
 
-  return NextResponse.json(result.body, { status: result.status, headers: NO_STORE_HEADERS });
+  return NextResponse.json(result.body, {
+    status: result.status,
+    headers: {
+      ...NO_STORE_HEADERS,
+      [WEB_HEALTH_OUTCOME_HEADER]: result.status === 200 ? 'healthy' : 'unhealthy',
+    },
+  });
 }

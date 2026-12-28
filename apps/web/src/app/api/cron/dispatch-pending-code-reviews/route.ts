@@ -1,22 +1,13 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal, logCronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { dispatchPendingCodeReviewOwners } from '@/lib/code-reviews/dispatch/dispatch-pending-code-review-owners';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(
-      'SECURITY: Invalid CRON job authorization attempt: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    logCronAuthorizationRefusal(request, refusal);
+    return refusal;
   }
 
   const summary = await dispatchPendingCodeReviewOwners();

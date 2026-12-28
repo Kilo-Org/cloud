@@ -1,3 +1,4 @@
+import { isPaidBenchmarkActiveRequestStatus } from '@kilocode/auto-routing-contracts';
 import type {
   AutoRoutingMode,
   CustomRouterBlockedModelsResponse,
@@ -10,12 +11,71 @@ import type {
   RankedCandidate,
 } from '@kilocode/auto-routing-contracts';
 import { TRPCClientError } from '@trpc/client';
+import * as z from 'zod';
 
-/** How often an in-flight request refreshes its case page. */
+/** How often a request still staging its last slots refreshes its case page. */
 export const BENCHMARK_PROGRESS_POLL_INTERVAL_MS = 3000;
+
+/**
+ * How often an `active` request refreshes. Activation freezes the case set, so an active
+ * run only changes as its cases settle; polling at the staging cadence during multi-hour
+ * runs creates avoidable load on the shared benchmark database.
+ */
+export const BENCHMARK_ACTIVE_POLL_INTERVAL_MS = 15_000;
 
 /** Slower refresh for a settled request that still waits on admitted call receipts. */
 export const BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS = 20_000;
+
+/** The typed error data a worker `Retry-After` arrives in (`RetryAfterError` on the server). */
+const RetryAfterDataSchema = z.object({
+  retryAfterSeconds: z.number().int().positive().optional(),
+});
+
+/** The wait a worker asked for, in milliseconds, or null when the error carries none. */
+export function trpcRetryAfterMs(error: unknown): number | null {
+  if (!(error instanceof TRPCClientError)) return null;
+  const parsed = RetryAfterDataSchema.safeParse(error.data);
+  if (!parsed.success || parsed.data.retryAfterSeconds === undefined) return null;
+  return parsed.data.retryAfterSeconds * 1000;
+}
+
+/** React Query's default `retryDelay`: exponential from one second, capped at thirty. */
+function exponentialRetryDelay(attemptIndex: number): number {
+  return Math.min(1_000 * 2 ** attemptIndex, 30_000);
+}
+
+/**
+ * The retry delay of a benchmark read: the exponential default, raised to the worker's
+ * `Retry-After` when it sent one, so an overloaded database is not retried before it asked.
+ */
+export function benchmarkRetryDelay(attemptIndex: number, error: unknown): number {
+  const retryAfterMs = trpcRetryAfterMs(error);
+  const fallback = exponentialRetryDelay(attemptIndex);
+  return retryAfterMs === null ? fallback : Math.max(retryAfterMs, fallback);
+}
+
+/**
+ * How often the dialog re-reads one request: fast while it stages, slow once active, and
+ * only while a settled request still has admitted calls with no receipt yet. An overload
+ * answer raises whichever cadence applies to at least the wait it named.
+ */
+export function benchmarkProgressRefetchInterval(
+  progress: PaidBenchmarkProgress | undefined,
+  { error }: { error?: unknown } = {}
+): number | false {
+  const interval =
+    progress === undefined || progress.status === 'empty'
+      ? false
+      : progress.status === 'preparing'
+        ? BENCHMARK_PROGRESS_POLL_INTERVAL_MS
+        : progress.status === 'active'
+          ? BENCHMARK_ACTIVE_POLL_INTERVAL_MS
+          : (progress.pendingModelRequests ?? 0) > 0
+            ? BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS
+            : false;
+  const retryAfterMs = trpcRetryAfterMs(error);
+  return interval === false || retryAfterMs === null ? interval : Math.max(interval, retryAfterMs);
+}
 
 /** Display order of the six case states, independent of the wire order. */
 export const CASE_STATUS_ORDER: readonly PaidBenchmarkCaseStatus[] = [
@@ -124,6 +184,9 @@ const RETRYABLE_CODES: Record<string, true> = {
   TIMEOUT: true,
   TOO_MANY_REQUESTS: true,
   CLIENT_CLOSED_REQUEST: true,
+  // The worker asked for another attempt (a busy benchmark database included); nothing was
+  // decided or charged.
+  SERVICE_UNAVAILABLE: true,
   INTERNAL_SERVER_ERROR: true,
 };
 
@@ -158,7 +221,7 @@ export function benchmarkRequestErrorCopy(error: unknown): BenchmarkFailureCopy 
     if (code === 'CONFLICT') {
       return {
         title: 'This estimate is no longer valid',
-        description: `${error.message} Get a fresh estimate. Nothing was charged and no benchmark ran.`,
+        description: `${error.message} Get a fresh estimate before trying again.`,
         retryable: false,
       };
     }
@@ -212,10 +275,6 @@ export function startFailureCopy(result: PaidBenchmarkStartResult): BenchmarkFai
       // a notice, not a failure: the dialog shows it above the running request and drops it
       // when that request settles.
       return result.alreadyInProgress === true ? ALREADY_IN_PROGRESS_COPY : null;
-    case 'already_in_progress':
-      // A worker that predates `alreadyInProgress` still answers with this status; the web
-      // must show the same live request rather than fail the parse or claim a busy service.
-      return ALREADY_IN_PROGRESS_COPY;
     case 'insufficient_balance': {
       const required =
         result.requiredMicrodollars === undefined
@@ -278,7 +337,7 @@ export function keepStartNotice(
   if (progress === undefined) return true;
   if (progress.status === 'empty') return false;
   if (progress.id !== requestId) return false;
-  return progress.status === 'preparing' || progress.status === 'active';
+  return isPaidBenchmarkActiveRequestStatus(progress.status);
 }
 
 export type ProgressTotals = {

@@ -33,16 +33,27 @@ const world = vi.hoisted(() => ({
   toastError: vi.fn(),
 }));
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'http://localhost:3000' }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: async () => {
-    await Promise.resolve();
-    if (world.tokenReadFails) {
-      throw new Error('keystore read failed');
-    }
-    return world.token;
-  },
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'http://localhost:3000',
+  WEB_BASE_URL: 'http://localhost:3000',
 }));
+// A search mints its own credential from the grant. The fake answers the suite's `world.token`: a
+// keystore failure is the non-grant error, and a signed-out grant is the missing token.
+vi.mock('@/lib/auth/uts-api', async () => {
+  const { MobileUtsError } = await import('@/lib/auth/uts-error');
+  return {
+    kiloApiAccessToken: async () => {
+      await Promise.resolve();
+      if (world.tokenReadFails) {
+        throw new Error('keystore read failed');
+      }
+      if (world.token === null) {
+        throw new MobileUtsError('resource_not_available');
+      }
+      return world.token;
+    },
+  };
+});
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: world.toastError } }));
 vi.mock('./fetch', () => ({
   chatFetch: async (
@@ -184,6 +195,41 @@ describe('a web search', () => {
     };
     expect(body.results).toHaveLength(5);
     expect(body.results.every(result => result.text.length === 1200)).toBe(true);
+  });
+
+  it('accepts nullable result fields and omits them from the result body', async () => {
+    world.response = {
+      status: 200,
+      body: JSON.stringify({
+        results: [
+          {
+            url: 'https://news.example/nullable',
+            title: null,
+            publishedDate: null,
+            text: null,
+          },
+          {
+            url: 'https://news.example/empty-title',
+            title: '',
+            publishedDate: '2024-01-01',
+            text: 'short',
+          },
+        ],
+      }),
+    };
+
+    const answer = await searched();
+
+    expect(JSON.parse(Result.getOrThrow(answer))).toStrictEqual({
+      results: [
+        { url: 'https://news.example/nullable' },
+        {
+          url: 'https://news.example/empty-title',
+          publishedDate: '2024-01-01',
+          text: 'short',
+        },
+      ],
+    });
   });
 
   it('fails at once with no request while the device is offline', async () => {
@@ -516,6 +562,9 @@ describe('whether a chat offers web search', () => {
     expect(webSearchDefault(localTargetId('gguf', 'qwen.gguf'))).toBe(false);
     expect(webSearchDefault(localTargetId('apple'))).toBe(false);
     expect(webSearchDefault(backendTargetId(backend, 'llama'))).toBe(false);
+    // Classification follows the target prefix without decoding malformed targets.
+    expect(webSearchDefault('local:invalid')).toBe(false);
+    expect(webSearchDefault('backend:invalid')).toBe(false);
   });
 
   it('follows the person once they choose, and moves with the chat', async () => {

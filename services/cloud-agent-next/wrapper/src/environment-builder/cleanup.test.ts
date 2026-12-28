@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createOwnedProcessScope } from '../control/owned-processes';
 import { stopOwnedProcesses } from './cleanup';
 
@@ -32,10 +35,14 @@ function daemonScript(): string {
 
 async function spawnDaemon(scope: ReturnType<typeof createOwnedProcessScope>): Promise<number> {
   const child = scope.spawn('node', ['-e', daemonScript()], {});
+  const closed = new Promise<void>((resolve, reject) => {
+    child.once('close', () => resolve());
+    child.once('error', reject);
+  });
   const pid = await new Promise<number>(resolve => {
     child.stdout.once('data', chunk => resolve(Number(String(chunk).trim())));
   });
-  await new Promise<void>(resolve => child.once('close', () => resolve()));
+  await closed;
   return pid;
 }
 
@@ -119,4 +126,99 @@ describe('stopOwnedProcesses', () => {
       child.kill('SIGKILL');
     }
   });
+
+  it.skipIf(process.platform !== 'linux')(
+    'stops a double-forked setup daemon beneath a pre-existing child subreaper',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'kilo-subreaper-'));
+      let daemonPid: number | undefined;
+      try {
+        const ownedProcesses = new URL('../control/owned-processes.ts', import.meta.url).href;
+        const cleanup = new URL('./cleanup.ts', import.meta.url).href;
+        const builderPath = join(directory, 'builder.ts');
+        writeFileSync(
+          builderPath,
+          [
+            `import { createOwnedProcessScope } from ${JSON.stringify(ownedProcesses)};`,
+            `import { stopOwnedProcesses } from ${JSON.stringify(cleanup)};`,
+            "import { readFileSync } from 'node:fs';",
+            'const scope = createOwnedProcessScope(undefined, { createGroup: () => undefined });',
+            "if (!(await scope.captureSpawnBaseline())) throw new Error('baseline unavailable');",
+            `const daemonizer = ${JSON.stringify(daemonScript())};`,
+            "const child = scope.spawn('node', ['-e', daemonizer], {});",
+            'const closed = new Promise<void>((resolve, reject) => {',
+            '  child.once("close", () => resolve());',
+            '  child.once("error", reject);',
+            '});',
+            'const daemon = await new Promise<number>((resolve, reject) => {',
+            '  const timer = setTimeout(() => reject(new Error("no daemon pid")), 2000);',
+            "  child.stdout.once('data', chunk => {",
+            '    clearTimeout(timer);',
+            '    resolve(Number(String(chunk).trim()));',
+            '  });',
+            '  child.once("error", error => { clearTimeout(timer); reject(error); });',
+            '});',
+            'await closed;',
+            'console.log(`DAEMON ${daemon}`);',
+            'await stopOwnedProcesses(scope, Date.now() + 5000);',
+            'let alive = false;',
+            'try {',
+            '  const stat = readFileSync(`/proc/${daemon}/stat`, "utf8");',
+            '  const state = stat.slice(stat.lastIndexOf(")") + 2).trim()[0];',
+            '  alive = state !== "Z" && state !== "X" && state !== "x";',
+            '} catch {}',
+            'if (alive) throw new Error(`daemon survived: ${daemon}`);',
+            'console.log("STOPPED");',
+          ].join('\n')
+        );
+        const ancestorPath = join(directory, 'ancestor.ts');
+        writeFileSync(
+          ancestorPath,
+          [
+            "import { dlopen, FFIType } from 'bun:ffi';",
+            'let libc;',
+            'for (const name of ["libc.so.6", "libc.so", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1"]) {',
+            '  try {',
+            '    libc = dlopen(name, {',
+            '      prctl: {',
+            '        args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],',
+            '        returns: FFIType.i32,',
+            '      },',
+            '    });',
+            '    break;',
+            '  } catch {}',
+            '}',
+            'if (!libc) throw new Error("libc unavailable");',
+            'if (libc.symbols.prctl(36, 1, 0, 0, 0) !== 0) throw new Error("prctl failed");',
+            `const child = Bun.spawn([process.execPath, ${JSON.stringify(builderPath)}], {`,
+            '  stdout: "inherit",',
+            '  stderr: "inherit",',
+            '});',
+            'process.exit(await child.exited);',
+          ].join('\n')
+        );
+
+        const result = spawnSync(process.execPath, [ancestorPath], {
+          encoding: 'utf8',
+          timeout: 15_000,
+        });
+        const reportedPid = /DAEMON (\d+)/.exec(result.stdout ?? '')?.[1];
+        daemonPid = reportedPid === undefined ? undefined : Number(reportedPid);
+        expect(result.stderr).not.toContain('daemon survived');
+        expect(result.stderr).not.toContain('Setup processes could not be stopped');
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain('STOPPED');
+      } finally {
+        if (daemonPid !== undefined) {
+          try {
+            process.kill(daemonPid, 'SIGKILL');
+          } catch {
+            // The daemon may already have stopped.
+          }
+        }
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+    20_000
+  );
 });

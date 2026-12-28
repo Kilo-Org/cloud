@@ -1,4 +1,4 @@
-import { PostHog } from 'posthog-js/dist/module.no-external';
+import type { PostHog } from 'posthog-js/dist/module.no-external';
 
 const POSTHOG_API_HOST = 'https://us.i.posthog.com';
 
@@ -14,14 +14,33 @@ const POSTHOG_INIT_OPTIONS = {
   persistence: 'localStorage',
 } as const;
 
-/** Build-time project key; without one analytics is compiled out. */
+/** Build-time PostHog project key; when VITE_POSTHOG_API_KEY is unset or blank, analytics is disabled at runtime. */
 export const readApiKey = (): string | undefined => {
   const key = import.meta.env.VITE_POSTHOG_API_KEY;
   return key !== undefined && key.trim().length > 0 ? key.trim() : undefined;
 };
 
-export const createPostHogClient = (apiKey: string): PostHog => {
-  const client = new PostHog();
+export type PostHogClientConstructor = new () => PostHog;
+
+/**
+ * Dynamically loads the PostHog SDK so it is only parsed and evaluated once all
+ * analytics consent, environment, key, and identity gates have passed.
+ */
+export const loadPostHogClientFactory = async (): Promise<PostHogClientConstructor> => {
+  const { PostHog: PostHogClient } = await import('posthog-js/dist/module.no-external');
+  return PostHogClient;
+};
+
+export const initPostHogClient = (
+  PostHogClient: PostHogClientConstructor,
+  apiKey: string
+): PostHog => {
+  const client = new PostHogClient();
   client.init(apiKey, { ...POSTHOG_INIT_OPTIONS });
   return client;
+};
+
+export const createPostHogClient = async (apiKey: string): Promise<PostHog> => {
+  const PostHogClient = await loadPostHogClientFactory();
+  return initPostHogClient(PostHogClient, apiKey);
 };

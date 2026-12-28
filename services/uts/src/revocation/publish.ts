@@ -1,9 +1,9 @@
-import { UTS_FEED_COUNT } from '@kilocode/uts-contracts';
-import { DEFAULT_DO_RETRY_CONFIG, withDORetry } from '@kilocode/worker-utils';
+import { UTS_FEED_COUNT, plainRpcResult } from '@kilocode/uts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { WaitUntil } from '../db/client';
+import { UTS_FEED_DO_CLASS, doRpcAuthParam, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
 import type { Env, UtsConfig } from '../env';
-import type { FeedPublishResult } from '../feed/UtsFeedDO';
 import type { FeedEntry } from './entries';
 
 /**
@@ -35,23 +35,23 @@ export function feedPublisher(env: Env, config: UtsConfig, context: WaitUntil): 
   return async entries => {
     if (entries.length === 0) return 'published';
     const deadlineAt = Date.now() + FEED_PUBLISH_DEADLINE_MS;
+    const retry = stubRetryForDeadline(deadlineAt);
     const writes = Array.from({ length: UTS_FEED_COUNT }, async (_, feed) => {
-      const result = await withDORetry(
-        () => getFeedStub(env, config, feed),
-        async (stub): Promise<FeedPublishResult> => {
-          // Partial: only a workerd RPC result carries a disposer.
-          const answered: FeedPublishResult & Partial<Disposable> = await stub.publish(entries);
-          try {
-            return { ...answered };
-          } finally {
-            answered[Symbol.dispose]?.();
-          }
-        },
-        'uts.feed.publish',
-        { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt } }
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, context, {
+          class: UTS_FEED_DO_CLASS,
+          method: 'publish',
+          object: feedRpcIdentity(config, feed),
+        })
+      );
+      if (auth === 'unavailable') throw new Error(`feed ${feed} do rpc mint unavailable`);
+      const result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(getFeedStub(env, config, feed, { retry }).publish(entries, auth))
       );
       if (result.status !== 'stored') {
-        throw new Error(`feed ${feed} answered ${result.status}: ${result.reason}`);
+        throw new Error(
+          `feed ${feed} answered ${result.status}: ${result.status === 'unavailable' ? 'unavailable' : result.reason}`
+        );
       }
       if (!result.vouching) throw new UnvouchedFeed(feed);
     });

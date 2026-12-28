@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { ControlPlaneRouteSpec } from '../../shared/control-plane-protocol.js';
 import type { SessionCredentialGrant } from '../../sandbox-control/session-credentials.js';
 
-export const RUNTIME_CONTRACT_KEY = 'allocation_runtime_contract';
+const RUNTIME_CONTRACT_KEY = 'allocation_runtime_contract';
 const contractSchema = z.object({
   allocationId: z.string(),
   mode: z.enum(['pending', 'legacy', 'worktree']),

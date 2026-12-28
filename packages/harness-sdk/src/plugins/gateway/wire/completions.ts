@@ -1,14 +1,16 @@
-import { createIs } from 'typia';
 import type { ModelUsage, StopReason } from '../../../core/model.js';
 import { stopFrom, type Wire, type WirePart } from './wire.js';
-import { costOf, type CostFields, readCached, type TokenCount } from './usage.js';
+import { costOf, readCached } from './usage.js';
 import { toBody } from './completions-body.js';
-
-interface Counts extends CostFields {
-  prompt_tokens: TokenCount;
-  completion_tokens: TokenCount;
-  prompt_tokens_details?: { cached_tokens?: TokenCount | null } | null;
-}
+import {
+  type ChatCounts,
+  isChatCall,
+  isChatDelta,
+  isChatModel,
+  isChatReasoning,
+  isChatStop,
+  isChatUsage,
+} from './events-chat.js';
 
 const stopReasons: Readonly<Record<string, StopReason>> = {
   stop: 'end',
@@ -19,54 +21,7 @@ const stopReasons: Readonly<Record<string, StopReason>> = {
 
 const asStop = stopFrom(stopReasons);
 
-interface DeltaEvent {
-  choices: { delta: { content?: string | null } }[];
-}
-
-/**
- * The relayed providers do not agree on a name for the thinking: OpenRouter
- * sends `reasoning` and others send `reasoning_content`, so both are read.
- */
-interface ReasoningEvent {
-  choices: { delta: { reasoning?: string | null; reasoning_content?: string | null } }[];
-}
-
-interface UsageEvent {
-  usage: Counts;
-}
-
-/** The last content frame of a choice names why that choice ended. */
-interface StopEvent {
-  choices: { finish_reason: string }[];
-}
-
-/**
- * A call, in pieces. The opening frame carries the identifier and the name, and
- * every frame after it carries another fragment of the arguments. Both may sit
- * on the opening frame, so `callStart` takes the fragment with them.
- *
- * There is no frame that closes a call on this shape. The next one opens the
- * next call, and the end of the stream closes the last.
- */
-interface CallEvent {
-  choices: {
-    delta: {
-      tool_calls: {
-        id?: string | null;
-        function?: { name?: string | null; arguments?: string | null } | null;
-      }[];
-    };
-  }[];
-}
-
-const isDelta = createIs<DeltaEvent>();
-const isCall = createIs<CallEvent>();
-const isReasoning = createIs<ReasoningEvent>();
-const isUsage = createIs<UsageEvent>();
-const isStop = createIs<StopEvent>();
-const isModel = createIs<{ model: string }>();
-
-const readUsage = (usage: Counts): Partial<ModelUsage> => ({
+const readUsage = (usage: ChatCounts): Partial<ModelUsage> => ({
   ...readCached(
     usage.prompt_tokens,
     usage.completion_tokens,
@@ -85,11 +40,11 @@ const readUsage = (usage: Counts): Partial<ModelUsage> => ({
  * Reading the empty string as an answer would shadow the thinking beside it.
  */
 const toDelta = (event: unknown): WirePart | undefined => {
-  const said = isDelta(event) ? (event.choices[0]?.delta.content ?? undefined) : undefined;
+  const said = isChatDelta(event) ? (event.choices[0]?.delta.content ?? undefined) : undefined;
   if (said !== undefined && said.length > 0) {
     return { kind: 'delta', text: said };
   }
-  if (!isReasoning(event)) {
+  if (!isChatReasoning(event)) {
     return toCall(event);
   }
   const thought = event.choices[0]?.delta;
@@ -99,7 +54,7 @@ const toDelta = (event: unknown): WirePart | undefined => {
 
 /** The pieces of a call, kept apart from the per-token path above. */
 const toCall = (event: unknown): WirePart | undefined => {
-  const call = isCall(event) ? event.choices[0]?.delta.tool_calls[0] : undefined;
+  const call = isChatCall(event) ? event.choices[0]?.delta.tool_calls[0] : undefined;
   if (call === undefined) {
     return undefined;
   }
@@ -116,13 +71,13 @@ const toCall = (event: unknown): WirePart | undefined => {
 };
 
 const toUsage = (event: unknown): Partial<ModelUsage> | undefined =>
-  isUsage(event) ? readUsage(event.usage) : undefined;
+  isChatUsage(event) ? readUsage(event.usage) : undefined;
 
 const toStop = (event: unknown): StopReason | undefined =>
-  isStop(event) ? asStop(event.choices[0]?.finish_reason) : undefined;
+  isChatStop(event) ? asStop(event.choices[0]?.finish_reason) : undefined;
 
 const toModel = (event: unknown): string | undefined =>
-  isModel(event) && event.model.length > 0 ? event.model : undefined;
+  isChatModel(event) && event.model.length > 0 ? event.model : undefined;
 
 const completionsWire: Wire = {
   path: '/api/gateway/v1/chat/completions',

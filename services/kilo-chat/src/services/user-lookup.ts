@@ -13,11 +13,13 @@ export type UserDisplayInfo = {
  * - Bot member IDs (prefix `bot:`) are not queried — they get { displayName: null, avatarUrl: null }.
  * - For real users: LEFT JOINs kilocode_users with user_auth_provider.
  * - Resolution: auth provider display_name → google_user_name → null
- * - Avatar: auth provider avatar_url → google_user_image_url → null
+ * - Avatar: when kilocode_users.avatar_edited_at is set, google_user_image_url || null
+ *   takes precedence; otherwise auth provider avatar_url → google_user_image_url || null
  * - When a user has multiple auth providers, pick the row with the most recent
  *   created_at that has a non-null display_name; if none, use the most recent row.
- * - Avatar follows the same row as display_name (the display_name winner's avatar
- *   is used even if a more recent provider row exists without a display_name).
+ * - When avatar_edited_at is null, avatar follows the same row as display_name (the
+ *   display_name winner's avatar is used even if a more recent provider row exists
+ *   without a display_name).
  */
 export async function resolveUserDisplayInfo(
   connectionString: string,
@@ -56,6 +58,7 @@ export async function resolveUserDisplayInfo(
       id: kilocode_users.id,
       google_user_name: kilocode_users.google_user_name,
       google_user_image_url: kilocode_users.google_user_image_url,
+      avatar_edited_at: kilocode_users.avatar_edited_at,
       display_name: user_auth_provider.display_name,
       avatar_url: user_auth_provider.avatar_url,
       created_at: user_auth_provider.created_at,
@@ -70,6 +73,7 @@ export async function resolveUserDisplayInfo(
     {
       google_user_name: string;
       google_user_image_url: string;
+      avatar_edited_at: string | null;
       display_name: string | null;
       avatar_url: string | null;
       created_at: string | null;
@@ -83,6 +87,7 @@ export async function resolveUserDisplayInfo(
     grouped.get(row.id)?.push({
       google_user_name: row.google_user_name,
       google_user_image_url: row.google_user_image_url,
+      avatar_edited_at: row.avatar_edited_at ?? null,
       display_name: row.display_name ?? null,
       avatar_url: row.avatar_url ?? null,
       created_at: row.created_at ?? null,
@@ -113,7 +118,10 @@ export async function resolveUserDisplayInfo(
     const fallbackRow = mostRecent;
 
     const displayName = chosenRow.display_name ?? fallbackRow.google_user_name ?? null;
-    const avatarUrl = chosenRow.avatar_url ?? fallbackRow.google_user_image_url ?? null;
+    const avatarUrl =
+      fallbackRow.avatar_edited_at !== null
+        ? fallbackRow.google_user_image_url || null
+        : (chosenRow.avatar_url ?? (fallbackRow.google_user_image_url || null));
 
     result.set(userId, { displayName, avatarUrl });
   }

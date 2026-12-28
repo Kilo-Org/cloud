@@ -1,4 +1,5 @@
 import type { AutoRouter } from '@kilocode/auto-routing-contracts';
+import { deciderRunScopeSql, usableGradedResultSql } from './case-reuse-predicates';
 import { COPIED_CASE_RESULT_COLUMNS } from './profile-failure-history';
 import { PROFILE_FAILURE_BUDGET } from './profile-failure';
 
@@ -75,16 +76,17 @@ FROM (
            SELECT COUNT(*) FROM case_results AS cur
            WHERE cur.run_id = run.id AND cur.model = run_model.model
              AND cur.variant = run_model.variant
-             AND cur.error IS NULL AND cur.timed_out = 0 AND cur.exit_code = 0
+             AND ${usableGradedResultSql('cur')}
              AND NOT EXISTS (
                SELECT 1 FROM case_results AS prior
                JOIN benchmark_runs AS prior_run ON prior_run.id = prior.run_id
                WHERE prior.model = cur.model AND prior.variant = cur.variant
                  AND prior.case_id = cur.case_id AND prior.rep = cur.rep
-                 AND prior_run.router = run.router
-                 AND prior_run.engine_identity = run.engine_identity
-                 AND prior_run.kind = 'decider'
-                 AND prior_run.status IN ('completed', 'failed')
+                 AND ${deciderRunScopeSql({
+                   runAlias: 'prior_run',
+                   routerSql: 'run.router',
+                   engineIdentitySql: 'run.engine_identity',
+                 })}
                  AND (prior_run.started_at, prior_run.id) < (run.started_at, run.id)
                  AND ${COPIED_CASE_RESULT_COLUMNS.map(
                    column => `prior.${column} IS cur.${column}`
@@ -94,39 +96,12 @@ FROM (
   FROM run_models AS run_model
   JOIN benchmark_runs AS run ON run.id = run_model.run_id
   WHERE run_model.enqueued = 1
-    AND run.kind = 'decider'
-    AND run.router = ?1
-    AND run.engine_identity = ?2
-    AND run.status IN ('completed', 'failed')
+    AND ${deciderRunScopeSql({ routerSql: '?1', engineIdentitySql: '?2' })}
     AND run.started_at >= ?3
     AND (?4 IS NULL OR run_model.model = ?4)
     AND (?5 IS NULL OR run_model.variant = ?5)
 ) AS attempt
 ORDER BY attempt.model ASC, attempt.variant ASC, attempt.started_at DESC, attempt.run_id DESC`;
-}
-
-function sqliteStringLiteral(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
-/**
- * The same query with its five values inlined as quoted SQL literals, for a read-only
- * rehearsal shell (`wrangler d1 execute --local --command`). Values are escaped as SQLite
- * string literals; nothing here writes.
- */
-export function provenAttemptHistorySqlFor(input: {
-  router: AutoRouter;
-  engineIdentity: string;
-  sinceIso: string;
-  model?: string;
-  variant?: string;
-}): string {
-  return provenAttemptHistorySql()
-    .replaceAll('?1', sqliteStringLiteral(input.router))
-    .replaceAll('?2', sqliteStringLiteral(input.engineIdentity))
-    .replaceAll('?3', sqliteStringLiteral(input.sinceIso))
-    .replaceAll('?4', input.model === undefined ? 'NULL' : sqliteStringLiteral(input.model))
-    .replaceAll('?5', input.variant === undefined ? 'NULL' : sqliteStringLiteral(input.variant));
 }
 
 type RawProvenAttempt = {

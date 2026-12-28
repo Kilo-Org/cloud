@@ -1,14 +1,14 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
-import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
 import {
-  SECURITY_AUTO_ANALYSIS_SENDER_AUTH,
+  SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+  SECURITY_SERVICE_UNAVAILABLE_MESSAGE,
+} from '@kilocode/app-shared/security-agent';
+import {
   SECURITY_AUTO_ANALYSIS_WORKER_URL,
-  SECURITY_SYNC_SENDER_AUTH,
   SECURITY_SYNC_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -28,50 +28,55 @@ export type SecurityWorkerService = 'sync' | 'dismissal' | 'analysis' | 'remedia
 /** One security Worker's credential switch (`service-sender-auth.ts`), resolved once. */
 export type SecurityWorkerSender = { sender: ServiceSenderAuth; variable: string; label: string };
 
-const securitySyncIsProduction =
-  process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-const securitySyncOrigin = 'https://security-sync.kilosessions.ai';
-const securitySyncUrl =
-  securitySyncIsProduction && SECURITY_SYNC_SENDER_AUTH === 'sts'
-    ? SECURITY_SYNC_WORKER_URL === securitySyncOrigin ||
-      SECURITY_SYNC_WORKER_URL === `${securitySyncOrigin}/`
-      ? securitySyncOrigin
-      : ''
-    : SECURITY_SYNC_WORKER_URL;
+const SECURITY_SYNC_PRODUCTION_ORIGIN = 'https://security-sync.kilosessions.ai';
+/**
+ * Both Security Workers admit only their STS scope in every environment, so these senders always
+ * resolve `sts`: production mints from production STS for its own origin only, and a local
+ * development run from the loopback STS to the loopback Worker.
+ */
+const securitySyncSender = resolveServiceSenderAuth({
+  auth: 'sts',
+  url: SECURITY_SYNC_WORKER_URL,
+  productionOrigin: SECURITY_SYNC_PRODUCTION_ORIGIN,
+  runtime: process.env,
+});
 
-/** Production STS is opt-in; legacy remains the default and the rollback. */
 export const SECURITY_SYNC_WORKER_SENDER = {
-  sender: resolveServiceSenderAuth({
-    auth: SECURITY_SYNC_SENDER_AUTH,
-    url: securitySyncUrl,
-    runtime: process.env,
-  }),
-  variable: 'SECURITY_SYNC_SENDER_AUTH',
+  sender: securitySyncSender,
+  variable: 'security sync sender',
   label: 'security sync worker client',
-  url: securitySyncUrl,
+  url:
+    securitySyncSender.kind === 'sts' && securitySyncSender.environment === 'production'
+      ? SECURITY_SYNC_PRODUCTION_ORIGIN
+      : SECURITY_SYNC_WORKER_URL,
 } satisfies SecurityWorkerSender & { url: string };
 
-/**
- * `SECURITY_AUTO_ANALYSIS_SENDER_AUTH`: `legacy` (also when unset) sends the internal API secret in
- * `x-internal-api-key`, as before; explicit `sts` sends only a
- * `security-auto-analysis:internal.call` STS token.
- */
-export const SECURITY_AUTO_ANALYSIS_WORKER_SENDER: SecurityWorkerSender = {
-  sender: resolveServiceSenderAuth({
-    auth: SECURITY_AUTO_ANALYSIS_SENDER_AUTH,
-    url: SECURITY_AUTO_ANALYSIS_WORKER_URL,
-    runtime: process.env,
-  }),
-  variable: 'SECURITY_AUTO_ANALYSIS_SENDER_AUTH',
+const SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN = 'https://security-auto-analysis.kilosessions.ai';
+const securityAutoAnalysisSender = resolveServiceSenderAuth({
+  auth: 'sts',
+  url: SECURITY_AUTO_ANALYSIS_WORKER_URL,
+  productionOrigin: SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN,
+  runtime: process.env,
+});
+
+export const SECURITY_AUTO_ANALYSIS_WORKER_SENDER = {
+  sender: securityAutoAnalysisSender,
+  variable: 'security auto-analysis sender',
   label: 'security auto-analysis worker client',
-};
+  url:
+    securityAutoAnalysisSender.kind === 'sts' &&
+    securityAutoAnalysisSender.environment === 'production'
+      ? SECURITY_AUTO_ANALYSIS_PRODUCTION_ORIGIN
+      : SECURITY_AUTO_ANALYSIS_WORKER_URL,
+} satisfies SecurityWorkerSender & { url: string };
 
 /**
  * Stable marker for a Worker this process provably never reached. Mobile maps
  * the exact string onto catalog copy (`securityAgent.mutations.serviceUnavailable`),
- * so it must stay a constant rather than a template.
+ * so it must stay a constant rather than a template. Re-exported so existing
+ * imports keep resolving.
  */
-export const SECURITY_SERVICE_UNAVAILABLE_MESSAGE = 'Security service is unavailable';
+export { SECURITY_SERVICE_UNAVAILABLE_MESSAGE };
 
 /**
  * Node/undici codes raised while establishing a connection. Each one means no
@@ -155,6 +160,94 @@ export function isDefinitiveSecurityWorkerRejection(params: {
 }
 
 /**
+ * Posts a JSON command to one of a security Worker's routes: applies the
+ * single not-configured URL guard (a stable `PRECONDITION_FAILED` the mobile
+ * mutation classifier maps by exact sentence) and delegates to the bounded
+ * `postSecurityWorkerJson`.
+ */
+export async function postSecurityWorkerRoute(params: {
+  worker: SecurityWorkerSender & { url: string };
+  /** The Worker route path, beginning with `/`. */
+  path: string;
+  service: SecurityWorkerService;
+  /** The route's STS scope; read only under `sts`. */
+  scope: ServiceTokenRequest;
+  body: Record<string, unknown>;
+}): Promise<{ response: Response; body: unknown }> {
+  if (!params.worker.url) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
+    });
+  }
+  return postSecurityWorkerJson({
+    url: `${params.worker.url}${params.path}`,
+    service: params.service,
+    worker: params.worker,
+    scope: params.scope,
+    body: params.body,
+  });
+}
+
+function rejectionNotes(body: unknown): string | null {
+  if (body === null || typeof body !== 'object' || !('error' in body)) return null;
+  const raw = body.error;
+  return typeof raw === 'string' ? raw.slice(0, 200) : null;
+}
+
+/**
+ * Shapes a non-OK Worker response into the caller's stable `TRPCError`:
+ * definitive rejections are `PRECONDITION_FAILED` (a 401/403 optionally maps
+ * to the not-configured sentence, and optionally logs the status with a capped
+ * body note), ambiguous transport is `BAD_GATEWAY`. Classification uses
+ * `isDefinitiveSecurityWorkerRejection`; the exact client-facing sentences are
+ * supplied by each route so they stay unchanged.
+ */
+export function securityWorkerRejectionError(params: {
+  route: string;
+  status: number;
+  body: unknown;
+  service: SecurityWorkerService;
+  /** The route's known pre-enqueue disabled-routing error body, if it has one. */
+  disabledRoutingError?: string;
+  /** Require `success === false` beside the disabled-routing error. */
+  requireSuccessFalse?: boolean;
+  /** The stable sentence for a definitive rejection other than 401/403. */
+  rejectionMessage: string;
+  /** The exact retryable sentence for an ambiguous rejection. */
+  ambiguousMessage: string;
+  /** Map 401/403 definitive rejections onto the not-configured sentence. */
+  mapAuthRejectionToNotConfigured?: boolean;
+  /** Log definitive rejections with the route, status, and capped body note. */
+  logRejection?: boolean;
+}): TRPCError {
+  const definitive = isDefinitiveSecurityWorkerRejection({
+    status: params.status,
+    body: params.body,
+    disabledRoutingError: params.disabledRoutingError,
+    requireSuccessFalse: params.requireSuccessFalse,
+  });
+  if (!definitive) {
+    return new TRPCError({ code: 'BAD_GATEWAY', message: params.ambiguousMessage });
+  }
+  if (params.logRejection === true) {
+    const notes = rejectionNotes(params.body);
+    console.error(`Security ${params.service} Worker rejected the request`, {
+      route: params.route,
+      status: params.status,
+      ...(notes !== null ? { notes } : {}),
+    });
+  }
+  const authRejection =
+    params.mapAuthRejectionToNotConfigured === true &&
+    (params.status === 401 || params.status === 403);
+  return new TRPCError({
+    code: 'PRECONDITION_FAILED',
+    message: authRejection ? SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE : params.rejectionMessage,
+  });
+}
+
+/**
  * Posts a JSON command to a security Worker under the shared internal-service
  * time budget (`CONTROL_PLANE_UPSTREAM_BUDGET_MS`) and parses the response
  * defensively.
@@ -206,26 +299,12 @@ export async function postSecurityWorkerJson(params: {
         variable,
         label,
         request: params.scope,
-        legacyHeaders: async () => {
-          const internalApiSecret = await readInternalApiSecret();
-          if (!internalApiSecret) {
-            // Mirrored by the mobile security mutation classifier: a stable
-            // non-retryable code (PRECONDITION_FAILED), not the generic 500 the
-            // classifier treats as retryable transport. The sentence is the shared
-            // SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE, which the mobile ledger maps
-            // by exact match (stable-error-messages).
-            throw new TRPCError({
-              code: 'PRECONDITION_FAILED',
-              message: SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE,
-            });
-          }
-          return { 'x-internal-api-key': internalApiSecret };
-        },
+        // Unreachable: both Security Workers admit only STS and have no legacy arm.
+        legacyHeaders: async () => ({}),
       }),
       CONTROL_PLANE_UPSTREAM_BUDGET_MS
     );
   } catch (error) {
-    if (sender.kind === 'legacy') throw error;
     // `serviceSenderHeaders` logged a refusal or a token failure; a mint past the budget is
     // still pending there, so it is logged here.
     if (error instanceof ServiceFetchTimeoutError) {

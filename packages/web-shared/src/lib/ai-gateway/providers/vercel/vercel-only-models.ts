@@ -1,17 +1,12 @@
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
-import { getIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
-import {
-  extractVercelInferenceProviderIdsFromModel,
-  getVercelModelsMetadataFromDatabase,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   findVercelOnlyModels,
   type VercelOnlyModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
-import { getVercelInferenceProvidersExcludingIgnored } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { vercelCatalogPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 
 function toVercelOnlyCatalogModel(model: VercelOnlyModel): OpenRouterCatalogModel {
   const { id, name, storedModel, contextWindow, modalities, pricing } = model;
@@ -32,32 +27,13 @@ function toVercelOnlyCatalogModel(model: VercelOnlyModel): OpenRouterCatalogMode
       context_length: contextWindow,
       max_completion_tokens: storedModel.max_tokens,
     },
-    pricing: {
-      prompt: pricing.input,
-      completion: pricing.output,
-      ...(pricing.input_cache_read && { input_cache_read: pricing.input_cache_read }),
-      ...(pricing.input_cache_write && { input_cache_write: pricing.input_cache_write }),
-    },
+    pricing: vercelCatalogPricing(pricing),
     context_length: contextWindow,
     supported_parameters: storedModel.supported_parameters,
     expiration_date: storedModel.deprecated_at
       ? new Date(storedModel.deprecated_at).toISOString().slice(0, 10)
       : undefined,
   };
-}
-
-/**
- * Whether a Vercel provider remains after the providers Kilo always excludes outside non-trial
- * enterprise organizations.
- */
-function hasRoutableProvider({ id, storedModel }: VercelOnlyModel) {
-  return (
-    getVercelInferenceProvidersExcludingIgnored(
-      getIgnoredProviders(id, false),
-      undefined,
-      extractVercelInferenceProviderIdsFromModel(storedModel)
-    ).length > 0
-  );
 }
 
 /**
@@ -73,8 +49,7 @@ export async function getVercelOnlyCatalogModels({
   listedOpenRouterModels?: readonly OpenRouterCatalogModel[];
   openRouterMetadata: GatewayModelMap;
 }): Promise<OpenRouterCatalogModel[]> {
-  const [routingConfig, vercelMetadata, overrides] = await Promise.all([
-    getRuntimeGatewayRoutingConfig(),
+  const [vercelMetadata, overrides] = await Promise.all([
     getVercelModelsMetadataFromDatabase(),
     getVercelModelIdOverrides(),
   ]);
@@ -89,7 +64,6 @@ export async function getVercelOnlyCatalogModels({
     vercelMetadata,
     overrides,
   })
-    .filter(model => !routingConfig.vercelOptOutModels.has(model.id) && hasRoutableProvider(model))
     .map(model => toVercelOnlyCatalogModel(model))
     .sort((a, b) => b.created - a.created);
 }

@@ -72,7 +72,6 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { parse } from 'jsonc-parser';
 const config = parse(readFileSync(process.argv[2], 'utf8'));
 const dev = config.env.dev;
-dev.vars.CALLBACK_SENDER_AUTH_CODE_REVIEW = 'sts';
 dev.services.push({
   binding: 'STS',
   service: 'sts-local',

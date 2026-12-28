@@ -11,7 +11,7 @@ export type GitLabMetadataPatch = {
 
 type GitLabMetadataPatchInput =
   | GitLabMetadataPatch
-  | ((currentMetadata: Readonly<Record<string, unknown>>) => GitLabMetadataPatch);
+  | ((currentMetadata: Readonly<Record<string, unknown>>) => GitLabMetadataPatch | null);
 
 function parseMetadata(metadata: unknown): Record<string, unknown> {
   if (metadata === null) return {};
@@ -21,7 +21,12 @@ function parseMetadata(metadata: unknown): Record<string, unknown> {
   return { ...metadata };
 }
 
-/** Acquires the GitLab integration lifecycle lock and returns freshly read metadata. */
+/**
+ * Acquires the GitLab integration lifecycle lock and returns freshly read metadata.
+ * The row lock covers writers outside that lifecycle lock: the forge-grant enrollment
+ * merges its binding straight into the row, and a caller that writes the whole
+ * document back must not erase a binding committed after its read.
+ */
 export async function readGitLabMetadataInTransaction(
   tx: DrizzleTransaction,
   integrationId: string
@@ -36,7 +41,8 @@ export async function readGitLabMetadataInTransaction(
     .where(
       and(eq(platform_integrations.id, integrationId), eq(platform_integrations.platform, 'gitlab'))
     )
-    .limit(1);
+    .limit(1)
+    .for('no key update');
 
   if (!integration) {
     throw new Error('GitLab integration not found');
@@ -56,6 +62,7 @@ export async function mutateGitLabMetadataInTransaction(
 ): Promise<Record<string, unknown>> {
   const currentMetadata = await readGitLabMetadataInTransaction(tx, integrationId);
   const patch = typeof patchInput === 'function' ? patchInput(currentMetadata) : patchInput;
+  if (patch === null) return currentMetadata;
   const updatedMetadata = { ...currentMetadata, ...patch.set };
   for (const key of patch.delete ?? []) {
     delete updatedMetadata[key];

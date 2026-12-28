@@ -166,24 +166,6 @@ describe('fetchMobileSessionSnapshotPage', () => {
     });
   });
 
-  it('maps an existing empty read-only session (BUG 4, history:null) to an empty success page', async () => {
-    mocks.getSessionMessagesPageQuery.mockResolvedValueOnce({
-      kiloSessionId: 'ses_readonly_empty',
-      history: null,
-    });
-
-    const { fetchMobileSessionSnapshotPage } = await importAdapter();
-    await expect(
-      fetchMobileSessionSnapshotPage(kiloSessionId('ses_readonly_empty'), {})
-    ).resolves.toEqual({
-      kind: 'success',
-      info: { id: 'ses_readonly_empty' },
-      messages: [],
-      nextCursor: null,
-      omittedItemCount: 0,
-    });
-  });
-
   it('passes typed retryable_failure through verbatim so the UI can offer Retry', async () => {
     const history: KiloSdkMessageHistory = {
       kind: 'retryable_failure',

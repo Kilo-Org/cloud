@@ -1,14 +1,17 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   getCodeReviewActionRequiredCopy as getSharedCodeReviewActionRequiredCopy,
+  isCodeReviewActionRequiredReason,
   type CodeReviewActionRequiredCopy as SharedCodeReviewActionRequiredCopy,
   type CodeReviewActionRequiredReason,
   type CodeReviewActionRequiredState,
 } from '@kilocode/app-shared/code-review';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 
 export {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
+  isCodeReviewActionRequiredReason,
   type CodeReviewActionRequiredReason,
   type CodeReviewActionRequiredState,
 };
@@ -34,7 +37,7 @@ const WEB_COPY_BY_REASON: Record<
     checkTitle: 'Code Reviewer disabled: GitHub App access',
     gitlabDescription: 'Code Reviewer disabled: GitHub App access required',
   },
-  github_ip_allow_list: {
+  [GITHUB_IP_ALLOW_LIST_ERROR]: {
     checkTitle: 'Code Reviewer disabled: IP allow list',
     gitlabDescription: 'Code Reviewer disabled: GitHub IP allow list blocks Kilo',
   },
@@ -56,14 +59,6 @@ const WEB_COPY_BY_REASON: Record<
   },
 };
 
-const ACTION_REQUIRED_REASON_SET = new Set<string>(CODE_REVIEW_ACTION_REQUIRED_REASONS);
-
-export function isCodeReviewActionRequiredReason(
-  reason: string | null | undefined
-): reason is CodeReviewActionRequiredReason {
-  return reason !== null && reason !== undefined && ACTION_REQUIRED_REASON_SET.has(reason);
-}
-
 export function getCodeReviewActionRequiredCopy(
   reason: CodeReviewActionRequiredReason
 ): CodeReviewActionRequiredCopy {
@@ -77,6 +72,12 @@ export function getCodeReviewActionRequiredCopy(
   };
 }
 
+export function getGitLabIntegrationHref(organizationId?: string): string {
+  return organizationId
+    ? `/organizations/${organizationId}/integrations/gitlab`
+    : '/integrations/gitlab';
+}
+
 export function getCodeReviewActionRequiredRecoveryHref(
   reason: CodeReviewActionRequiredReason,
   organizationId?: string,
@@ -88,7 +89,7 @@ export function getCodeReviewActionRequiredRecoveryHref(
       : '/integrations/github';
   }
 
-  if (reason === 'github_ip_allow_list') {
+  if (reason === GITHUB_IP_ALLOW_LIST_ERROR) {
     return `mailto:${SUPPORT_EMAIL}?subject=GitHub%20IP%20allow%20list%20for%20Code%20Reviewer`;
   }
 
@@ -97,9 +98,7 @@ export function getCodeReviewActionRequiredRecoveryHref(
   }
 
   if (reason === 'gitlab_project_access_required') {
-    return organizationId
-      ? `/organizations/${organizationId}/integrations/gitlab`
-      : '/integrations/gitlab';
+    return getGitLabIntegrationHref(organizationId);
   }
 
   if (reason === 'selected_model_unavailable') {

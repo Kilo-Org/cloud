@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { CONTROL_PLANE_GIT_PLATFORMS } from './control-plane-protocol.js';
 import { ISOLATED_CONTAINER_WORKSPACE_PATH } from './environment-workspace.js';
+import { SANDBOX_LOG_DIRECTORY } from './runtime-distribution.js';
 import { setupScriptSchema } from './setup-script.js';
+import { MAX_GIT_BRANCH_LENGTH } from './git-branch.js';
 
 /**
  * Environment builder <-> Worker protocol (plan "Build admission and
@@ -16,7 +18,7 @@ import { setupScriptSchema } from './setup-script.js';
 /** The directory a V1 builder prepares; the same path every V1 session uses. */
 export const ENVIRONMENT_BUILD_WORKSPACE = ISOLATED_CONTAINER_WORKSPACE_PATH;
 
-export const ENVIRONMENT_BUILD_LOG_PATH = '/tmp/kilocode-environment-builder.log';
+export const ENVIRONMENT_BUILD_LOG_PATH = `${SANDBOX_LOG_DIRECTORY}/kilocode-environment-builder.log`;
 
 /**
  * Where the builder's endpoint and credential arrive. The container DO writes
@@ -79,7 +81,7 @@ export const environmentBuildMemberPinSchema = z
   .object({
     repoFullName: z.string().min(1).max(500),
     commit: z.string().regex(/^[0-9a-f]{40}$/),
-    branch: z.string().min(1).max(256),
+    branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH),
   })
   .strict();
 
@@ -95,34 +97,33 @@ export type EnvironmentBuildPinGroup = z.infer<typeof environmentBuildPinGroupSc
  * serves its `members`, and `directory` is the cwd a session of that environment
  * would have: `/workspace/<leaf>` for one repository, `/workspace` for several.
  */
+const environmentBuildInputFields = {
+  environmentId: z.string().uuid(),
+  buildId: z.string().uuid(),
+  allocationId: z.string().uuid(),
+  commands: z.array(setupScriptSchema.min(1)).max(20),
+  env: z.record(z.string().min(1).max(128), z.string().max(10_000)),
+  /** Names of the secret entries in `env`, so the builder redacts their values. */
+  secretKeys: z.array(z.string().min(1).max(128)).max(50),
+  retireScm: z.literal(true).optional(),
+  deadlineAt: z.number().int().positive(),
+};
+
 export const environmentBuildInputSchema = z.union([
   z
     .object({
-      environmentId: z.string().uuid(),
-      buildId: z.string().uuid(),
-      allocationId: z.string().uuid(),
+      ...environmentBuildInputFields,
       git: environmentBuildGitSchema,
       members: z.undefined().optional(),
       directory: z.literal(ENVIRONMENT_BUILD_WORKSPACE),
-      commands: z.array(setupScriptSchema.min(1)).max(20),
-      env: z.record(z.string().min(1).max(128), z.string().max(10_000)),
-      /** Names of the secret entries in `env`, so the builder redacts their values. */
-      secretKeys: z.array(z.string().min(1).max(128)).max(50),
-      deadlineAt: z.number().int().positive(),
     })
     .strict(),
   z
     .object({
-      environmentId: z.string().uuid(),
-      buildId: z.string().uuid(),
-      allocationId: z.string().uuid(),
+      ...environmentBuildInputFields,
       members: z.array(environmentBuildMemberSchema).min(1),
       git: z.undefined().optional(),
       directory: z.string().regex(/^\/workspace(\/[^/]+)?$/),
-      commands: z.array(setupScriptSchema.min(1)).max(20),
-      env: z.record(z.string().min(1).max(128), z.string().max(10_000)),
-      secretKeys: z.array(z.string().min(1).max(128)).max(50),
-      deadlineAt: z.number().int().positive(),
     })
     .strict(),
 ]);
@@ -169,7 +170,7 @@ export const environmentBuildResultSchema = z.union([
       outcome: z.literal('ready'),
       /** The exact default-branch commit the workspace was prepared at. */
       commit: z.string().regex(/^[0-9a-f]{40}$/),
-      branch: z.string().min(1).max(256),
+      branch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH),
       members: z.undefined().optional(),
       setupDurationMs: z.number().int().nonnegative(),
     })

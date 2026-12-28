@@ -1,55 +1,12 @@
-import { type SessionAttentionHydration } from '@/lib/session-attention';
 import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
 
 /**
- * The ack store's two decisions, restated over a caller-supplied phase so a
- * suite can present the store as still loading or as settled.
- *
- * A suite that mounts a surface reading the ack store needs to control that
- * store's phase, and the phase is what the surface's behaviour turns on: held
- * while `loading`, answered from the status and the ack once settled. Keeping
- * the rule in one place means the fake cannot drift from the shipped one in the
- * way that makes a hold assertion pass for the wrong reason.
- *
- * `failed` answers exactly as `ready` does — an ack this run recorded still
- * hides its raise, and with no ack the status alone decides.
- *
- * The bottom half is the in-memory `@/lib/persist/encrypted-kv` double the same
- * suites mock, with a gate over the hydration read so a case can hold the store
- * in `loading` and prove a derive waits for it (or still derives after the
- * bounded deadline).
+ * In-memory `@/lib/persist/encrypted-kv` double for suites that run the real
+ * ack store in a node environment, with a gate over the hydration read so a
+ * case can hold the store in `loading` and prove a derive waits for it (or
+ * still derives after the bounded deadline). The visibility rule itself comes
+ * from `@/lib/session-attention`; this module only supplies the storage.
  */
-function waitsForInput(status: string | null | undefined): boolean {
-  return status === 'question' || status === 'permission';
-}
-
-export function fakeNeedsInputVisibility(input: {
-  status: string | null | undefined;
-  hydration: SessionAttentionHydration;
-  isAcked: boolean;
-}): 'show' | 'hold' | 'hide' {
-  if (input.hydration === 'loading') {
-    return 'hold';
-  }
-  if (!waitsForInput(input.status)) {
-    return 'hide';
-  }
-  return input.isAcked ? 'hide' : 'show';
-}
-
-export function fakeShouldShowNeedsInput(input: {
-  status: string | null | undefined;
-  hydration: SessionAttentionHydration;
-  isAcked: boolean;
-}): boolean {
-  return fakeNeedsInputVisibility(input) === 'show';
-}
-
-export function fakeSessionNeedsInput(status: string | null | undefined): boolean {
-  return waitsForInput(status);
-}
-
-// ── Encrypted-KV double ─────────────────────────────────────────────────────
 
 const kvCells = new Map<string, string>();
 
@@ -78,6 +35,33 @@ export const sessionAttentionKvFake = {
   },
   setItem: (scope: string, key: string, value: string): Promise<void> => {
     kvCells.set(kvKey(scope, key), value);
+    return Promise.resolve();
+  },
+  listEntryValues: async (
+    scope: string
+  ): Promise<{ readonly k: string; readonly v: string; readonly updatedAt: number }[]> => {
+    const gate = readGate;
+    if (gate !== null) {
+      await gate.promise;
+    }
+    const prefix = `${scope}\u0000`;
+    return [...kvCells]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, value]) => ({ k: key.slice(prefix.length), v: value, updatedAt: 0 }));
+  },
+  setItems: (
+    scope: string,
+    items: readonly { readonly k: string; readonly value: string }[]
+  ): Promise<void> => {
+    for (const item of items) {
+      kvCells.set(kvKey(scope, item.k), item.value);
+    }
+    return Promise.resolve();
+  },
+  removeItems: (scope: string, keys: readonly string[]): Promise<void> => {
+    for (const key of keys) {
+      kvCells.delete(kvKey(scope, key));
+    }
     return Promise.resolve();
   },
   clearScope: (scope: string): Promise<void> => {

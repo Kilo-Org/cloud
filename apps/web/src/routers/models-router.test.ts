@@ -15,6 +15,7 @@ const mockGetPersonalModelList = jest.fn();
 const mockLoadAvailableModelsForOrganization = jest.fn();
 const mockResolveOrganizationAccess = jest.fn();
 const mockAddAutoRoutingModels = jest.fn();
+const mockGetModelsByProviderSnapshot = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   getEnhancedOpenRouterModels: (...args: unknown[]) => mockGetEnhancedOpenRouterModels(...args),
@@ -39,11 +40,18 @@ jest.mock(
   })
 );
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  assertSignedOrganizationScope: jest.fn(),
   resolveOrganizationAccess: (...args: unknown[]) => mockResolveOrganizationAccess(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-models', () => ({
   addAutoRoutingModels: (...args: unknown[]) => mockAddAutoRoutingModels(...args),
 }));
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server',
+  () => ({
+    getModelsByProviderSnapshot: (...args: unknown[]) => mockGetModelsByProviderSnapshot(...args),
+  })
+);
 
 let modelsRouter: typeof ModelsRouter;
 let createCallerFactory: typeof CreateCallerFactory;
@@ -58,7 +66,7 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.clearAllMocks();
   mockGetPreferredModels.mockResolvedValue([]);
-  mockGetCustomPricingConfig.mockReturnValue({ free_models: [] });
+  mockGetCustomPricingConfig.mockReturnValue({ free_models: [], expensive_models: [] });
   mockRequestCountryCode.mockReturnValue(null);
   mockAddAutoRoutingModels.mockImplementation(async (data: unknown[]) => data);
   mockResolveOrganizationAccess.mockResolvedValue({ kind: 'member', role: 'member' });
@@ -88,6 +96,14 @@ describe('modelsRouter.list', () => {
           inference_provider_ids: ['provider', 'other-provider'],
         },
         {
+          id: 'provider/options-only',
+          name: 'Options only',
+          architecture: { input_modalities: ['text'] },
+          opencode: {
+            reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+          },
+        },
+        {
           id: 'provider/plain',
           name: 'Plain',
           architecture: { input_modalities: ['text'] },
@@ -105,6 +121,7 @@ describe('modelsRouter.list', () => {
 
     const result = await caller().list();
 
+    // Existing full-list contract stays identical when called with no input.
     expect(result).toEqual([
       {
         id: 'provider/model',
@@ -114,6 +131,14 @@ describe('modelsRouter.list', () => {
         variants: ['high', 'low'],
         inference_provider_ids: ['provider', 'other-provider'],
         alias_target: 'provider/target',
+      },
+      {
+        id: 'provider/options-only',
+        name: 'Options only',
+        supportsVision: false,
+        isPreferred: false,
+        variants: ['low', 'high'],
+        inference_provider_ids: [],
       },
       {
         id: 'provider/plain',
@@ -139,6 +164,118 @@ describe('modelsRouter.list', () => {
     mockGetEnhancedOpenRouterModels.mockResolvedValue({});
 
     await expect(caller().list()).resolves.toEqual([]);
+  });
+
+  it('filters by query and preferredOnly and paginates with offset and limit', async () => {
+    mockGetEnhancedOpenRouterModels.mockResolvedValue({
+      data: [
+        {
+          id: 'anthropic/claude-opus',
+          name: 'Anthropic: Claude Opus',
+          architecture: { input_modalities: ['text', 'image'] },
+        },
+        {
+          id: 'minimax/minimax-m3.1-flash',
+          name: 'MiniMax: MiniMax M3.1 Flash',
+          architecture: { input_modalities: ['text'] },
+        },
+        {
+          id: 'minimax/minimax-m4',
+          name: 'MiniMax: MiniMax M4',
+          architecture: { input_modalities: ['text', 'image'] },
+        },
+      ],
+    });
+    mockGetPreferredModels.mockResolvedValue(['anthropic/claude-opus']);
+
+    const preferred = await caller().list({ preferredOnly: true });
+    expect(preferred.map(m => m.id)).toEqual(['anthropic/claude-opus']);
+
+    const filtered = await caller().list({ query: '  MINIMAX  ' });
+    expect(filtered.map(m => m.id)).toEqual(['minimax/minimax-m3.1-flash', 'minimax/minimax-m4']);
+
+    const paged = await caller().list({ offset: 1, limit: 1 });
+    expect(paged.map(m => m.id)).toEqual(['minimax/minimax-m3.1-flash']);
+
+    const empty = await caller().list({ query: 'nonexistent-model' });
+    expect(empty).toEqual([]);
+  });
+});
+
+describe('modelsRouter.byProvider', () => {
+  it('answers with no providers when no catalog snapshot is stored yet', async () => {
+    mockGetModelsByProviderSnapshot.mockResolvedValue(null);
+
+    await expect(caller().byProvider()).resolves.toEqual({ providers: [] });
+  });
+
+  it('projects the snapshot offerings with prices and data-policy guarantees', async () => {
+    mockGetModelsByProviderSnapshot.mockResolvedValue({
+      total_providers: 1,
+      total_models: 1,
+      generated_at: '2026-12-28T00:00:00.000Z',
+      providers: [
+        {
+          name: 'Zeta',
+          displayName: 'Zeta AI',
+          slug: 'zeta-ai',
+          headquarters: 'US',
+          dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+          models: [
+            {
+              slug: 'zeta/big-model',
+              name: 'Zeta: Big Model',
+              author: 'zeta',
+              description: 'A big model.',
+              context_length: 200_000,
+              input_modalities: ['text'],
+              output_modalities: ['text'],
+              group: 'zeta',
+              updated_at: '2026-12-01T00:00:00.000Z',
+              endpoint: {
+                provider_display_name: 'Zeta AI',
+                is_free: false,
+                pricing: { prompt: '0.000001', completion: '0.000005' },
+                data_policy: { safetyRetention: true },
+                vercel_inference_regions: ['eu'],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    await expect(caller().byProvider()).resolves.toEqual({
+      providers: [
+        {
+          slug: 'zeta-ai',
+          displayName: 'Zeta AI',
+          headquarters: 'US',
+          byokOnly: false,
+          noTraining: true,
+          zdr: true,
+          safetyRetention: true,
+          models: [
+            {
+              modelId: 'zeta/big-model',
+              variantId: 'zeta/big-model',
+              modelName: 'Zeta: Big Model',
+              description: 'A big model.',
+              author: 'zeta',
+              inputModalities: ['text'],
+              outputModalities: ['text'],
+              promptPrice: '$1.00/1M',
+              completionPrice: '$5.00/1M',
+              noTraining: true,
+              zdr: true,
+              safetyRetention: true,
+              openRouterRequired: false,
+              inferenceRegions: ['eu'],
+            },
+          ],
+        },
+      ],
+    });
   });
 });
 

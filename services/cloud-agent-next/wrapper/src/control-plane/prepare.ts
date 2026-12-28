@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import type { HistoryPageRequest } from './history-requests.js';
 import { createWorkspaceHistoryPreloader } from './workspace-history.js';
 import { runSetupScript } from '../setup-script.js';
@@ -7,24 +8,34 @@ import {
   withRuntimeProfileEnvironment,
 } from './runtime-profile.js';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {
   CONTROL_PLANE_COMMAND_FAILURES_MAX,
   CONTROL_PLANE_PREPARATION_DETAIL_MAX_LENGTH,
+  CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX,
   type AttachmentSpec,
   type ControlPlaneCommandFailure,
+  type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
+  type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
   type ControlPlaneSessionCredentialsPayload,
   type ControlPlaneSetupCommandKind,
   type ControlPlaneWorkspaceOutcome,
   type ControlPlaneWrapperFrame,
+  type SandboxPrepareCredentials,
+  type SandboxPrepareOutcome,
+  type SandboxPrepareSpec,
   type WorkspaceConfig,
   type WorkspaceHistorySession,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
-import { commitReadTimeoutSubtypeEnabled } from '../../../src/shared/runtime-environment.js';
+import {
+  MULTI_MEMBER_GIT_CREDENTIAL_ENV,
+  commitReadTimeoutSubtypeEnabled,
+} from '../../../src/shared/runtime-environment.js';
 import type { Harness } from './harness.js';
 import { isPermanentRulesetFailure, SessionRulesetError } from '../kilo-api.js';
 import {
@@ -33,18 +44,30 @@ import {
   withTimeoutAndAbort,
   type ExecResult,
   type ProcessOptions,
-  type ProcessOutputStream,
   type ProcessSpawn,
 } from '../utils.js';
 import { WrapperBootstrapError, workspaceBootstrapError } from '../bootstrap-error.js';
-import { formatGitResultFailure, gitOperationError, type GitRouteClass } from '../git-errors.js';
+import {
+  formatGitResultFailure,
+  gitOperationError,
+  isMissingRemoteRef,
+  type GitRouteClass,
+} from '../git-errors.js';
 import {
   additionalHostCredentials,
   credentialFreeGitUrl,
   normalizeOriginCredential,
+  writeGitCredentialRecordSet,
   writeGitCredentialRecords,
 } from '../control/git-credentials.js';
-import { checkoutSyntheticReviewRef, isSyntheticReviewRef } from '../git-review-ref.js';
+import {
+  checkoutSyntheticReviewRef,
+  isSyntheticReviewRef,
+  REVIEW_HISTORY_STEPS,
+  type ReviewCheckoutProbe,
+  type ReviewCheckoutSnapshot,
+} from '../git-review-ref.js';
+import { lastKnownRemoteRef } from '../control/worktree-git-operations.js';
 import {
   buildWorktreeKiloEnvironment,
   type WorktreeKiloAuth,
@@ -61,19 +84,28 @@ import { reportRestoreIncomplete } from '../restore-incomplete.js';
 import { restoreWorktreeRecovery } from './worktree-recovery.js';
 import type { ControlWorkload } from '../control/workload-cgroup.js';
 import { refreshAdoptedRepository } from './workspace-adoption.js';
+import { fetchIsolatedWorkspace, setIsolatedWorkspaceHead } from './workspace-network-git.js';
 import {
   classifyWorkspace,
   readWorkspaceStamp,
+  snapshotProvenanceMismatch,
   writeWorkspaceStamp,
+  type SnapshotProvenanceMismatch,
   type WorkspaceInspection,
   type WorkspaceStamp,
 } from './workspace-stamp.js';
 import {
-  LOCAL_GIT_TIMEOUT_MS,
   SETUP_COMMAND_HARD_TIMEOUT_MS,
   SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
+} from '../../../src/shared/setup-script.js';
+import {
+  LOCAL_GIT_TIMEOUT_MS,
   createRepositoryPreparation,
+  isSingleBranchCloneEligible,
   managedGitHubPreparationGitArgs,
+  reviewCloneBase,
+  withGitLfsDisabledEnv,
+  type RunSetupCommand,
 } from './repository-preparation.js';
 import { createStepBudget, type StepBudget } from './step-budget.js';
 import { defaultHomeRoots, routeHome, type HomeRoots } from './workspace-home.js';
@@ -89,6 +121,79 @@ import {
   type PrepareRoot,
   type RouteRoot,
 } from './workspace-roots.js';
+
+type CredentialEntry = {
+  url: string;
+  token: string | undefined;
+  platform: 'github' | 'gitlab' | 'bitbucket' | undefined;
+};
+
+function hostOfGitUrl(url: string): string | undefined {
+  try {
+    return new URL(url).host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One pathless record per host: the launch repository first, then each other
+ * host. The helper answers only when exactly one record names the host, so a
+ * host may appear once. Repositories of one host share that record after
+ * preparation, when the session grant takes over; a root's own clone and fetch
+ * run with its own record instead.
+ */
+function hostCredentialEntries(
+  launch: CredentialEntry | undefined,
+  additional: readonly CredentialEntry[]
+): Array<{ url: string; token: string; platform: 'github' | 'gitlab' | 'bitbucket' }> {
+  const seen = new Set<string>();
+  const entries: Array<{
+    url: string;
+    token: string;
+    platform: 'github' | 'gitlab' | 'bitbucket';
+  }> = [];
+  const add = (entry: CredentialEntry) => {
+    if (entry.token === undefined) return;
+    const host = hostOfGitUrl(entry.url);
+    if (host === undefined || seen.has(host)) return;
+    seen.add(host);
+    entries.push({
+      url: credentialFreeGitUrl(entry.url),
+      token: entry.token,
+      platform: entry.platform ?? 'github',
+    });
+  };
+  if (launch !== undefined) add(launch);
+  for (const entry of additional) add(entry);
+  return entries;
+}
+
+/**
+ * The record for one root's own clone or fetch. It replaces the record set, so
+ * the helper sees exactly one pathless record for the contacted host: the token
+ * resolved for this root, even when another root uses the same host.
+ */
+async function writeRootGitCredential(
+  home: string | undefined,
+  git: ControlPlaneRouteSpec['git']
+): Promise<void> {
+  if (home === undefined || git?.token === undefined) return;
+  try {
+    await writeGitCredentialRecords({
+      home,
+      credentials: [
+        { url: credentialFreeGitUrl(git.url), token: git.token, platform: git.platform },
+      ],
+    });
+  } catch {
+    throw new WrapperBootstrapError({
+      code: 'WORKSPACE_SETUP_FAILED',
+      message: 'Git credential setup failed',
+      retryable: true,
+    });
+  }
+}
 
 /** Spec §7: Kilo runtime start and Kilo session each get one retry. */
 const STEP_RETRY_ATTEMPTS = 2;
@@ -124,6 +229,7 @@ export type PrepareRuntimePort = {
     key: string;
     directory: string;
     env: Record<string, string>;
+    secretEnvKeys?: readonly string[];
     workload?: ControlWorkload;
   }): Promise<Harness>;
   installCredentials(
@@ -142,9 +248,28 @@ export type PrepareRuntimePort = {
   release(key: string): void;
 };
 
+import { pinWorkspaceDirectory } from './sandbox-files.js';
+import { networkEnvironment } from './sandbox-exec.js';
+import { sandboxPreparationEnvironments } from './sandbox-prepare-environment.js';
+import {
+  ensureWorkloadHome,
+  handOverWorkspace,
+  protectWrapperState,
+  runWorkloadGit,
+  workloadOwnsDirectory,
+  type WorkloadIdentity,
+} from './workload-identity.js';
+
 export type PrepareDeps = {
   timers: ControlPlaneTimers;
   emit: (frame: ControlPlaneWrapperFrame) => void;
+  /**
+   * True when the connected Worker echoed the `gitFailureEvidence` capability.
+   * Absent or false on a Worker that predates it, which keeps `session.failed`
+   * free of the git evidence so its strict frame schema cannot drop the whole
+   * failure.
+   */
+  supportsGitFailureEvidence?: () => boolean;
   /** Reads one page of a session's Cloud history over the control connection. */
   readHistoryPage?: (request: HistoryPageRequest) => Promise<unknown>;
   readRecentHistory?: (request: {
@@ -155,6 +280,7 @@ export type PrepareDeps = {
   /** This wrapper's allocation; a workspace stamped by another one came from a snapshot. */
   allocationId: string;
   log?: (message: string) => void;
+  onDiagnostic?: ControlDiagnosticReporter;
   onNativeDiagnostic?: ControlDiagnosticReporter;
   onPreparedRoute?: (spec: ControlPlaneRouteSpec) => void;
   /**
@@ -162,14 +288,13 @@ export type PrepareDeps = {
    * runtime is released, so work attached to it settles first.
    */
   onSupersededRoute?: (spec: ControlPlaneRouteSpec) => void;
+  runtimeEnvironment?: (
+    spec: ControlPlaneRouteSpec,
+    env: Record<string, string>
+  ) => Promise<Record<string, string>>;
   runGit?: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
-  runSetup?: (
-    command: string,
-    directory: string,
-    env: Record<string, string>,
-    onOutput?: (stream: ProcessOutputStream, output: string) => void,
-    signal?: AbortSignal
-  ) => Promise<ExecResult>;
+  sandboxWorkload?: WorkloadIdentity;
+  runSetup?: RunSetupCommand;
   runSkillInstall?: typeof runProcess;
   /** Starts the default setup command, e.g. inside the setup cgroup. */
   spawnSetup?: ProcessSpawn;
@@ -204,6 +329,27 @@ type PreparingRoute = {
   pendingCredentials?: ControlPlaneSessionCredentialsPayload;
 };
 
+/** What one workspace-first preparation produced. */
+export type PrepareSandboxResult = {
+  outcome: SandboxPrepareOutcome;
+  /** True when this preparation ran the workspace's setup/start commands. */
+  setupExecuted: boolean;
+  commandFailures: number;
+};
+
+/** A workspace-first preparation refusal, mapped to the wire error by the caller. */
+export class SandboxPrepareError extends Error {
+  constructor(
+    readonly reason: 'workspace_setup_failed' | 'aborted' | 'sandbox_exec_isolation_unavailable',
+    readonly subtype: string | undefined,
+    readonly retryable: boolean,
+    message: string
+  ) {
+    super(message);
+    this.name = 'SandboxPrepareError';
+  }
+}
+
 export type PreparationManager = {
   prepare(
     spec: ControlPlaneRouteSpec,
@@ -230,6 +376,17 @@ export type PreparationManager = {
   /** Prepared sessions, for the native status line. */
   sessionCount(): number;
   installCredentials(credentials: ControlPlaneSessionCredentialsPayload): Promise<void>;
+  /**
+   * Prepares a workspace that has no chat: restore, clone or create it, run
+   * setup, and stamp it. It starts no model runtime and issues no inference
+   * authority. A later `session.prepare` of the first chat reuses the stamp and
+   * skips the duplicate setup.
+   */
+  prepareSandbox(
+    spec: SandboxPrepareSpec,
+    credentials?: SandboxPrepareCredentials,
+    signal?: AbortSignal
+  ): Promise<PrepareSandboxResult>;
 };
 
 function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -249,11 +406,18 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 async function defaultHasGit(directory: string): Promise<boolean> {
+  const gitDirectory = path.resolve(directory, '.git');
+  const pin =
+    process.platform === 'linux'
+      ? pinWorkspaceDirectory('/', path.relative('/', gitDirectory))
+      : pinWorkspaceDirectory(gitDirectory, undefined);
+  if (pin === null) return false;
   try {
-    await fs.access(path.join(directory, '.git', 'HEAD'));
-    return true;
+    return (await fs.lstat(path.join(pin.cwd, 'HEAD'))).isFile();
   } catch {
     return false;
+  } finally {
+    pin.close();
   }
 }
 
@@ -282,6 +446,40 @@ function isTimeoutMessage(step: ControlPlanePreparationStep, error: unknown): bo
   return error instanceof Error && error.message === `${step} timed out`;
 }
 
+/** The branch a root checks out: its requested branch, or the session's generated one. */
+function checkoutBranch(spec: ControlPlaneRouteSpec): string {
+  return spec.branch ?? `session/${spec.kilo?.scopeId ?? spec.sessionId}`;
+}
+
+/**
+ * Counts the clone's remote-tracking branches from a `for-each-ref --format=.`
+ * run: one dot per ref, so no ref name leaves the command. Undefined when the
+ * command failed or its output was truncated, so a partial list never reads as
+ * "few branches".
+ */
+function countRemoteBranchRefs(result: ExecResult): number | undefined {
+  if (result.exitCode !== 0 || result.stdoutTruncated === true) return undefined;
+  const count = result.stdout.split('\n').filter(line => line !== '').length;
+  return Math.min(count, CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX);
+}
+
+/**
+ * A fresh synthetic review checkout fetches the provider's review ref and
+ * materializes its whole working tree. Its checkout diagnostics are collected
+ * only for this path.
+ */
+function usesSyntheticReviewCheckout(spec: ControlPlaneRouteSpec): boolean {
+  return spec.branchMode !== 'working' && isSyntheticReviewRef(checkoutBranch(spec));
+}
+
+/**
+ * Review checkout diagnostics belong to code-review preparations only. The
+ * checkout path itself is unchanged for any session that asks for the ref.
+ */
+function collectsReviewCheckoutDiagnostics(spec: ControlPlaneRouteSpec): boolean {
+  return spec.createdOnPlatform === 'code-review' && usesSyntheticReviewCheckout(spec);
+}
+
 type InflightCleanup = {
   promise: Promise<void>;
   controller: AbortController;
@@ -291,9 +489,51 @@ type InflightCleanup = {
   kiloSessionId: string;
 };
 
+type ReviewPreparation = {
+  cloneStartedAt?: number;
+  cloneMs?: number;
+  cloneScope?: ControlPlaneReviewCheckoutDiagnostics['cloneScope'];
+  timeoutSource?: ControlPlaneReviewCheckoutDiagnostics['reviewTimeoutSource'];
+  checkout?: ReviewCheckoutSnapshot;
+  probe?: ReviewCheckoutProbe;
+};
+
 export function createPreparationManager(deps: PrepareDeps): PreparationManager {
   const timers = deps.timers.wrapper;
   const log = deps.log ?? ((): void => undefined);
+  // Roots belong to one preparation attempt. Late completions from an aborted
+  // Git command or probe must never overwrite a retry's measurements.
+  const reviewPreparations = new WeakMap<PrepareRoot, ReviewPreparation>();
+
+  /**
+   * Combines the synchronous checkout timings with the probe only if it already
+   * settled. Nothing here waits for the probe.
+   */
+  function takeReviewCheckoutDiagnostics(
+    roots: readonly PrepareRoot[]
+  ): ControlPlaneReviewCheckoutDiagnostics | undefined {
+    const review = reviewPreparations.get(roots[0]);
+    if (!review) return undefined;
+    const snapshot = review.checkout?.();
+    if (!snapshot && !review.timeoutSource) return undefined;
+    return {
+      rootLfsRule: 'unknown',
+      ...review.probe,
+      ...(review.cloneStartedAt === undefined
+        ? {}
+        : {
+            cloneMs: review.cloneMs ?? Math.round(performance.now() - review.cloneStartedAt),
+            cloneScope: review.cloneScope,
+          }),
+      ...(snapshot?.timings ?? { reviewRefFetchMs: 0, checkoutMs: 0 }),
+      ...(review.timeoutSource
+        ? {
+            reviewTimeoutPhase: snapshot?.phase ?? 'clone',
+            reviewTimeoutSource: review.timeoutSource,
+          }
+        : {}),
+    };
+  }
   const workspaceHistory = createWorkspaceHistoryPreloader({
     readRecent: deps.readRecentHistory,
     readPage: deps.readHistoryPage,
@@ -334,20 +574,35 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     return second.expiresAt >= first.expiresAt ? second : first;
   }
 
-  const runGit = deps.runGit ?? ((args, options) => git(args, options));
-  const runSetup =
-    deps.runSetup ??
-    ((command, directory, env, onOutput, signal) =>
+  const runGit =
+    deps.runGit ??
+    (async (args: string[], options?: ProcessOptions) => {
+      const workload = deps.sandboxWorkload;
+      if (
+        workload !== undefined &&
+        options?.cwd !== undefined &&
+        (await workloadOwnsDirectory(options.cwd, workload.uid))
+      ) {
+        return runWorkloadGit(workload, inheritedEnv.PATH, args, options);
+      }
+      return git(args, options);
+    });
+
+  function setupRunner(spawnSetup?: ProcessSpawn): RunSetupCommand {
+    return (command, directory, env, onOutput, signal) =>
       runSetupScript(command, {
         cwd: directory,
         env,
         inheritEnv: false,
-        ...(deps.spawnSetup ? { spawn: deps.spawnSetup } : {}),
+        ...(spawnSetup ? { spawn: spawnSetup } : {}),
         ...(signal ? { signal } : {}),
         inactivityTimeoutMs: SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
         hardTimeoutMs: SETUP_COMMAND_HARD_TIMEOUT_MS,
         ...(onOutput ? { onOutput } : {}),
-      }));
+      });
+  }
+
+  const runSetup = deps.runSetup ?? setupRunner(deps.spawnSetup);
   const configureGitAuthor = deps.configureGitAuthor ?? configureWorkspaceGitAuthor;
   const sleep = deps.sleep ?? defaultSleep;
   const homeRoots = deps.homeRoots ?? defaultHomeRoots();
@@ -384,6 +639,74 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       : 'workspace_setup_unknown',
   });
   const { runNetworkGit, headCommit } = repository;
+  const wrapperNetwork = networkEnvironment(inheritedEnv).wrapper;
+
+  /**
+   * The wrapper's own clone, fetch and checkout keep the launch proxy even when
+   * it carries credentials. The runtime environment they start from does not have
+   * it, and `runWorkloadGit` replaces this environment for a workload-owned root.
+   */
+  function wrapperGitEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
+    const merged: Record<string, string> = { ...wrapperNetwork };
+    for (const [key, value] of Object.entries(env)) {
+      if (value !== undefined) merged[key] = value;
+    }
+    return merged;
+  }
+
+  async function runWorkspaceNetworkGit(
+    root: PrepareRoot,
+    args: string[],
+    options: ProcessOptions,
+    redact: (text: string) => string,
+    signal: AbortSignal,
+    legacyRun: (args: string[], options: ProcessOptions) => Promise<ExecResult>,
+    writeRootCredential = true
+  ): Promise<ExecResult> {
+    if (writeRootCredential) await writeRootGitCredential(options.env?.HOME, root.spec.git);
+    const workload = deps.sandboxWorkload;
+    const repo = root.spec.git;
+    if (
+      deps.runGit !== undefined ||
+      workload === undefined ||
+      repo === undefined ||
+      !(await workloadOwnsDirectory(root.directory, workload.uid))
+    ) {
+      return legacyRun(args, { ...options, env: wrapperGitEnvironment(options.env ?? {}) });
+    }
+    const home = options.env?.HOME;
+    if (home === undefined || path.resolve(home) === path.resolve(workload.home))
+      throw sandboxIsolationError();
+    const { cloneEnv } = sandboxPreparationEnvironments(
+      root.spec,
+      inheritedEnv,
+      home,
+      workload.home
+    );
+    const sessionHome = options.env?.SESSION_HOME;
+    const isolated = {
+      remoteUrl: credentialFreeGitUrl(repo.url),
+      reviewHistoryStep: args.includes('--no-write-fetch-head')
+        ? REVIEW_HISTORY_STEPS.find(step => args.includes(step))
+        : undefined,
+      expectedHeadSha: root.spec.expectedHeadSha,
+      remoteConfig: managedGitHubPreparationGitArgs(root.spec, 'fetch'),
+      remoteEnv: {
+        ...cloneEnv,
+        ...(writeRootCredential ? {} : MULTI_MEMBER_GIT_CREDENTIAL_ENV),
+        ...(sessionHome === undefined ? {} : { SESSION_HOME: sessionHome }),
+      },
+      options,
+      workloadGid: workload.gid,
+      runRemote: (remoteArgs: string[], remoteOptions: ProcessOptions) =>
+        runNetworkGit(remoteArgs, remoteOptions, redact, signal),
+      runLocal: (localArgs: string[], localOptions: ProcessOptions) =>
+        runWorkloadGit(workload, inheritedEnv.PATH, localArgs, localOptions),
+    };
+    return args[0] === 'remote'
+      ? setIsolatedWorkspaceHead(isolated)
+      : fetchIsolatedWorkspace(isolated, args[args.indexOf('origin') + 1]);
+  }
 
   function emitProgress(
     sessionId: string,
@@ -413,7 +736,31 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
   }
 
-  function emitFailure(sessionId: string, step: ControlPlanePreparationStep, error: unknown): void {
+  function reportPreparationFailure(
+    step: ControlPlanePreparationStep,
+    subtype: string | undefined
+  ) {
+    // Keep the free-text error and git failure in the file log.
+    deps.onDiagnostic?.('wrapper.lifecycle', {
+      phase: 'prepare_failed',
+      preparationStep: step,
+      ...(subtype === undefined ? {} : { subtype }),
+    });
+  }
+
+  function emitFailure(
+    sessionId: string,
+    step: ControlPlanePreparationStep,
+    {
+      error,
+      reviewCheckout,
+      reason,
+    }: {
+      error?: unknown;
+      reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics;
+      reason?: ControlPlaneFailureReason;
+    } = {}
+  ): void {
     // The ruleset apply runs inside the same session step that commits the
     // import, so both ruleset failures report the session-import reason instead
     // of the generic workspace one.
@@ -423,23 +770,37 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         : error instanceof WrapperBootstrapError
           ? error.subtype
           : undefined;
+    const checkoutDiagnostics =
+      reviewCheckout?.reviewTimeoutPhase !== undefined ||
+      reviewCheckout?.expectedHeadFallback === 'verification_failed'
+        ? reviewCheckout
+        : undefined;
+    // A missing requested branch carries the clone's own ref count; no other
+    // failure inspects the clone.
+    const remoteBranchRefCount =
+      subtype === 'git_branch_missing' && error instanceof WrapperBootstrapError
+        ? error.remoteBranchRefCount
+        : undefined;
+    const gitFailureEvidence =
+      error instanceof WrapperBootstrapError && deps.supportsGitFailureEvidence?.() === true
+        ? error.gitFailureEvidence
+        : undefined;
     deps.emit({
       type: 'session.failed',
       sessionId,
       reason:
-        error instanceof RuntimeProfileMismatchError ||
+        reason ??
+        (error instanceof RuntimeProfileMismatchError ||
         error instanceof KiloWorktreePolicyMismatchError
           ? 'invalid_configuration'
-          : 'workspace_setup_failed',
+          : 'workspace_setup_failed'),
       step,
       ...(subtype === undefined ? {} : { subtype }),
+      ...(gitFailureEvidence === undefined ? {} : { gitFailure: gitFailureEvidence }),
+      ...(checkoutDiagnostics === undefined ? {} : { reviewCheckout: checkoutDiagnostics }),
+      ...(remoteBranchRefCount === undefined ? {} : { remoteBranchRefCount }),
     });
-    // Closed native record; the free-text error and git failure stay in the file log.
-    deps.onNativeDiagnostic?.('wrapper.lifecycle', {
-      phase: 'prepare_failed',
-      preparationStep: step,
-      ...(subtype === undefined ? {} : { subtype }),
-    });
+    reportPreparationFailure(step, subtype);
   }
 
   async function withinStep<T>(
@@ -515,20 +876,32 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
 
   async function cloneWorkspace(
     root: PrepareRoot,
-    env: Record<string, string>,
+    runtimeEnv: Record<string, string>,
     redact: (text: string) => string,
     signal: AbortSignal,
-    onCheckout: () => void
+    onCheckout: () => void,
+    cloneCwd?: string,
+    writeRootCredential = true
   ): Promise<void> {
     const { spec, directory } = root;
-    await repository.cloneRepository({
+    if (writeRootCredential) await writeRootGitCredential(runtimeEnv.HOME, spec.git);
+    const review = reviewPreparations.get(root);
+    const cloned = await repository.cloneRepository({
       git: spec.git,
       sessionId: spec.sessionId,
       createdOnPlatform: spec.createdOnPlatform,
       branch: spec.branch,
       branchMode: spec.branchMode,
+      ...(spec.baseSha === undefined ? {} : { baseSha: spec.baseSha }),
+      reviewBaseBranch: review ? spec.reviewBaseBranch : undefined,
+      onCloneAttempt: scope => {
+        if (!review) return;
+        review.cloneStartedAt ??= performance.now();
+        review.cloneScope = scope;
+      },
       directory,
-      env,
+      cloneCwd,
+      env: wrapperGitEnvironment(runtimeEnv),
       redact,
       signal,
       onProgress: detail =>
@@ -540,7 +913,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     });
     if (!spec.git) return;
     onCheckout();
-    await checkoutWorkspace(root, env, redact, signal, false);
+    if (review?.cloneStartedAt !== undefined)
+      review.cloneMs = Math.round(performance.now() - review.cloneStartedAt);
+    await checkoutWorkspace(
+      root,
+      runtimeEnv,
+      redact,
+      signal,
+      false,
+      undefined,
+      writeRootCredential,
+      cloned.singleBranch
+    );
   }
 
   /**
@@ -553,9 +937,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     redact: (text: string) => string,
     signal: AbortSignal,
     restoring: boolean,
-    startRef?: string
+    startRef?: string,
+    writeRootCredential = true,
+    singleBranchClone = false
   ): Promise<void> {
     const { spec, directory } = root;
+    const gitEnv = withGitLfsDisabledEnv(wrapperGitEnvironment(env));
     emitProgress(
       spec.sessionId,
       'checkout',
@@ -566,31 +953,102 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       runGit([...managedGitHubPreparationGitArgs(spec, args[0]), ...args], {
         ...options,
         cwd: directory,
-        env,
+        env: gitEnv,
         inheritEnv: false,
         signal,
       });
+    /**
+     * A fetch that cannot use the isolated transfer path still gets the shared
+     * bounded retry budget, so a transient remote refusal does not fail the
+     * preparation on its first answer. Checkout itself keeps its single attempt.
+     */
+    const runBoundedFetch = (args: string[], options: ProcessOptions): Promise<ExecResult> =>
+      runNetworkGit(
+        [...managedGitHubPreparationGitArgs(spec, 'fetch'), ...args],
+        options,
+        redact,
+        signal
+      );
+    // `default` keeps the repository's own branch. The clone's origin/HEAD
+    // names it; a restored snapshot may point elsewhere, so read the remote's
+    // head again and give that branch to the checkout below.
+    const resolveDefaultBranchName = async (): Promise<string> => {
+      const readHead = () => runBranchGit(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+      let resolved = await readHead();
+      if (resolved.exitCode !== 0) {
+        const refreshed = await runWorkspaceNetworkGit(
+          root,
+          ['remote', 'set-head', 'origin', '--auto'],
+          { cwd: directory, env: gitEnv, inheritEnv: false, signal },
+          redact,
+          signal,
+          runBoundedFetch,
+          writeRootCredential
+        );
+        if (refreshed.exitCode === 0) resolved = await readHead();
+      }
+      const prefix = 'refs/remotes/origin/';
+      const name = resolved.exitCode === 0 ? resolved.stdout.trim() : '';
+      if (!name.startsWith(prefix) || name.length === prefix.length) {
+        throw workspaceBootstrapError(
+          'git_branch_missing',
+          'The repository default branch could not be resolved',
+          formatGitResultFailure(resolved, 'git symbolic-ref failed', redact),
+          true
+        );
+      }
+      return name.slice(prefix.length);
+    };
     // Spec §7 "Checkout, branch restore" (legacy apply-attach branch logic):
     // `-B <branch> origin/<branch>` breaks a working branch or a `session/*`
     // branch that has no upstream, so resolve the refs first.
-    const branch = spec.branch ?? `session/${spec.kilo?.scopeId ?? spec.sessionId}`;
-    if (isSyntheticReviewRef(branch) && spec.branchMode !== 'working') {
+    let branch = checkoutBranch(spec);
+    if (spec.branchMode === 'default') branch = await resolveDefaultBranchName();
+    const mayUseSingleBranchClone = singleBranchClone || isSingleBranchCloneEligible(spec);
+    if (usesSyntheticReviewCheckout(spec)) {
+      const review = reviewPreparations.get(root);
       await checkoutSyntheticReviewRef({
-        runGit: (args, options) => {
-          const gitConfigArgs = managedGitHubPreparationGitArgs(spec, args[0]);
-          return runGit([...gitConfigArgs, ...args], {
-            ...options,
-            cwd: directory,
-            env,
-            inheritEnv: false,
-            signal,
-          });
+        runGit: async (args, options) => {
+          const result = await (args[0] === 'fetch'
+            ? runWorkspaceNetworkGit(
+                root,
+                args,
+                { ...options, cwd: directory, env: gitEnv, inheritEnv: false, signal },
+                redact,
+                signal,
+                runBoundedFetch,
+                writeRootCredential
+              )
+            : runBranchGit(args, options));
+          // Git may return an abort result before the deadline race rejects.
+          // Keep the shared budget's reason instead of classifying stderr.
+          signal.throwIfAborted();
+          return result;
         },
         workspacePath: directory,
         branchName: branch,
+        // Reusing an unstamped clone skips onCloneAttempt, but the alias and
+        // comparison history may still need to be prepared on this attempt.
+        reviewBaseBranch:
+          review && review.cloneScope !== 'default_branch' ? reviewCloneBase(spec) : undefined,
         signal,
         redact,
         route: gitRoute,
+        singleBranchClone: mayUseSingleBranchClone,
+        ...(spec.expectedHeadSha === undefined ? {} : { expectedHeadSha: spec.expectedHeadSha }),
+        // A restored snapshot already has the working tree's blobs. Only a
+        // fresh code-review checkout collects the timings and the probe; neither
+        // is awaited before a lifecycle frame.
+        ...(review
+          ? {
+              onReviewCheckout: snapshot => {
+                review.checkout = snapshot;
+              },
+              onReviewCheckoutProbe: probe => {
+                review.probe = probe;
+              },
+            }
+          : {}),
       });
     } else {
       let checkoutArgs = ['checkout', '-B', branch, `origin/${branch}`];
@@ -606,25 +1064,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           'checkout',
           rootProgressDetail(root, `Fetching base branch ${baseBranch}...`, 'Checking out branch')
         );
-        const fetched = await runNetworkGit(
-          [
-            ...managedGitHubPreparationGitArgs(spec, 'fetch'),
-            'fetch',
-            '--no-tags',
-            'origin',
-            baseBranch,
-          ],
-          { cwd: directory, env, inheritEnv: false, signal },
+        const fetched = await runWorkspaceNetworkGit(
+          root,
+          ['fetch', '--no-tags', 'origin', baseBranch],
+          { cwd: directory, env: gitEnv, inheritEnv: false, signal },
           redact,
-          signal
+          signal,
+          runBoundedFetch,
+          writeRootCredential
         );
         signal.throwIfAborted();
         if (fetched.exitCode !== 0) {
-          const missing =
-            /couldn't find remote ref|remote ref does not exist|could not find remote ref/i.test(
-              `${fetched.stderr}\n${fetched.stdout}`
-            );
-          if (missing) {
+          if (isMissingRemoteRef(fetched)) {
             throw workspaceBootstrapError(
               'base_branch_missing',
               `Base branch \`${baseBranch}\` has not been pushed`,
@@ -675,7 +1126,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             ? await stackedCheckoutTarget()
             : startRef,
         ];
-      } else if (!spec.branch || spec.branchMode === 'working') {
+      } else if (!spec.branch || spec.branchMode === 'working' || spec.branchMode === 'observed') {
         const existingBranch = await runBranchGit([
           'show-ref',
           '--verify',
@@ -689,28 +1140,60 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             code: 'WORKSPACE_SETUP_FAILED',
             subtype: lookup.subtype,
             ...(lookup.gitFailure === undefined ? {} : { gitFailure: lookup.gitFailure }),
+            ...(lookup.gitFailureEvidence === undefined
+              ? {}
+              : { gitFailureEvidence: lookup.gitFailureEvidence }),
             message: formatGitResultFailure(existingBranch, 'git branch lookup failed', redact),
             retryable: true,
           });
         }
         checkoutArgs = ['checkout', branch];
         if (existingBranch.exitCode === 1) {
-          const remoteBranch = await runBranchGit([
-            'show-ref',
-            '--verify',
-            '--quiet',
-            `refs/remotes/origin/${branch}`,
-          ]);
-          signal.throwIfAborted();
-          if (remoteBranch.exitCode !== 0 && remoteBranch.exitCode !== 1) {
-            const lookup = gitOperationError(remoteBranch, 'checkout', redact, gitRoute);
-            throw new WrapperBootstrapError({
-              code: 'WORKSPACE_SETUP_FAILED',
-              subtype: lookup.subtype,
-              ...(lookup.gitFailure === undefined ? {} : { gitFailure: lookup.gitFailure }),
-              message: formatGitResultFailure(remoteBranch, 'git branch lookup failed', redact),
-              retryable: true,
-            });
+          const checkRemoteBranch = async (): Promise<ExecResult> => {
+            const checked = await runBranchGit([
+              'show-ref',
+              '--verify',
+              '--quiet',
+              `refs/remotes/origin/${branch}`,
+            ]);
+            signal.throwIfAborted();
+            if (checked.exitCode !== 0 && checked.exitCode !== 1) {
+              const lookup = gitOperationError(checked, 'checkout', redact, gitRoute);
+              throw new WrapperBootstrapError({
+                code: 'WORKSPACE_SETUP_FAILED',
+                subtype: lookup.subtype,
+                ...(lookup.gitFailure === undefined ? {} : { gitFailure: lookup.gitFailure }),
+                ...(lookup.gitFailureEvidence === undefined
+                  ? {}
+                  : { gitFailureEvidence: lookup.gitFailureEvidence }),
+                message: formatGitResultFailure(checked, 'git branch lookup failed', redact),
+                retryable: true,
+              });
+            }
+            return checked;
+          };
+          let remoteBranch = await checkRemoteBranch();
+          if (
+            remoteBranch.exitCode === 1 &&
+            mayUseSingleBranchClone &&
+            spec.branchMode !== 'default'
+          ) {
+            const fetchedBranch = await runWorkspaceNetworkGit(
+              root,
+              ['fetch', '--no-tags', 'origin', branch],
+              { cwd: directory, env: gitEnv, inheritEnv: false, signal },
+              redact,
+              signal,
+              runBoundedFetch,
+              writeRootCredential
+            );
+            signal.throwIfAborted();
+            if (fetchedBranch.exitCode !== 0 && !isMissingRemoteRef(fetchedBranch)) {
+              throw gitOperationError(fetchedBranch, 'checkout', redact, gitRoute);
+            }
+            if (fetchedBranch.exitCode === 0) {
+              remoteBranch = await checkRemoteBranch();
+            }
           }
           if (remoteBranch.exitCode === 0) {
             checkoutArgs = ['checkout', '-b', branch, '--track', `origin/${branch}`];
@@ -719,6 +1202,39 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           } else {
             checkoutArgs = ['checkout', '-b', branch];
           }
+        }
+      } else {
+        // The route asked for a branch recorded at admission, so the fresh clone
+        // must advertise it. Name a missing ref here, at the choice that depends
+        // on it: `git checkout -B <branch> origin/<branch>` prints a message no
+        // classifier recognizes, which used to collapse into the unknown subtype.
+        const remoteBranch = await runBranchGit([
+          'show-ref',
+          '--verify',
+          '--quiet',
+          `refs/remotes/origin/${branch}`,
+        ]);
+        signal.throwIfAborted();
+        if (remoteBranch.exitCode === 1) {
+          // The clone fetched every advertised branch, so its own ref count tells
+          // an absent branch from an incomplete advertisement.
+          const originRefs = await runBranchGit([
+            'for-each-ref',
+            '--format=.',
+            '--exclude=refs/remotes/origin/HEAD',
+            'refs/remotes/origin',
+          ]);
+          const refCount = countRemoteBranchRefs(originRefs);
+          throw new WrapperBootstrapError({
+            code: 'WORKSPACE_SETUP_FAILED',
+            subtype: 'git_branch_missing',
+            message: 'Requested repository branch was not found',
+            ...(refCount === undefined ? {} : { remoteBranchRefCount: refCount }),
+            retryable: false,
+          });
+        }
+        if (remoteBranch.exitCode !== 0) {
+          throw gitOperationError(remoteBranch, 'checkout', redact, gitRoute);
         }
       }
       const checked = await runBranchGit(['checkout', '--progress', ...checkoutArgs.slice(1)], {
@@ -753,17 +1269,24 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       ) {
         const ancestor = await runBranchGit(['merge-base', '--is-ancestor', remoteRef, 'HEAD']);
         if (ancestor.exitCode === 0) {
-          await runBranchGit([
-            'update-ref',
-            `refs/kilo/last-known-remote/${branch}`,
-            resolved.stdout.trim(),
-          ]);
+          let durableRef: string | undefined;
+          try {
+            durableRef = lastKnownRemoteRef(branch);
+          } catch {
+            // Seeding is best effort: a branch outside the durable-ref bounds
+            // skips the seed instead of failing preparation.
+            durableRef = undefined;
+          }
+          if (durableRef !== undefined) {
+            await runBranchGit(['update-ref', durableRef, resolved.stdout.trim()]);
+          }
         }
       }
     }
     await configureGitAuthor(
       directory,
-      (args, options) => runGit(args, { ...options, cwd: directory, env, inheritEnv: false }),
+      (args, options) =>
+        runGit(args, { ...options, cwd: directory, env: gitEnv, inheritEnv: false }),
       spec.git?.author,
       signal
     );
@@ -780,7 +1303,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     redact: (text: string) => string,
     setStep: (step: ControlPlanePreparationStep) => void,
     restoreBudget: StepBudget,
-    preparationSignal: AbortSignal
+    preparationSignal: AbortSignal,
+    writeRootCredential = true
   ): Promise<void> {
     const { spec, directory } = root;
     const git = spec.git;
@@ -806,19 +1330,24 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           redact,
           branch: spec.branch,
           branchMode: spec.branchMode,
+          baseBranch: spec.baseBranch,
           git: (args, options) =>
             options?.network
-              ? runNetworkGit(
+              ? runWorkspaceNetworkGit(
+                  root,
                   args,
                   { cwd: directory, env, inheritEnv: false, signal },
                   redact,
-                  signal
+                  signal,
+                  (networkArgs, networkOptions) =>
+                    runNetworkGit(networkArgs, networkOptions, redact, signal),
+                  writeRootCredential
                 )
               : runGit(args, { cwd: directory, env, inheritEnv: false, signal }),
         });
         signal.throwIfAborted();
         setStep('checkout');
-        await checkoutWorkspace(root, env, redact, signal, true, startRef);
+        await checkoutWorkspace(root, env, redact, signal, true, startRef, writeRootCredential);
       })
     );
   }
@@ -862,7 +1391,23 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
      * The roots the stored prepared route already prepared, when this
      * preparation re-prepares that route. Empty for a fresh preparation.
      */
-    preparedRoots: readonly RouteRoot[] = []
+    preparedRoots: readonly RouteRoot[] = [],
+    /**
+     * Where setup progress events go. A chat preparation reports them as
+     * `session.events`; a zero-chat workspace preparation must not create a
+     * Session DO, so it passes a no-op.
+     */
+    report: (frame: ControlPlaneWrapperFrame) => void = deps.emit,
+    workspaceId = spec.kilo?.scopeId,
+    sandbox?: {
+      handover: () => Promise<void>;
+      workload: WorkloadIdentity;
+      env: Record<string, string>;
+      runSetup: RunSetupCommand;
+      runGit: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
+    },
+    /** The launch credential offered with this prepare, when the spec carries none. */
+    offeredGit?: ControlPlaneSessionCredentialsPayload['git']
   ): Promise<{
     outcome: ControlPlaneWorkspaceOutcome;
     deferredStamps: Array<{ directory: string; commit: string; workspacePrepared?: false }> | null;
@@ -870,6 +1415,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     commandFailures: ControlPlaneCommandFailure[];
   }> {
     const workspaceStartedAt = Date.now();
+    const readHead = (directory: string) => headCommit(directory, env, signal, sandbox?.runGit);
     let sessionInspection: WorkspaceInspection | undefined;
     let sessionStamp: WorkspaceStamp | null = null;
     if (spec.workspaceSnapshot !== undefined) {
@@ -877,25 +1423,32 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const inspected = await inspectWorkspace(spec.directory);
       sessionInspection = inspected.inspection;
       sessionStamp = inspected.stamp;
-      const sourceAllocationId = spec.workspaceSnapshot.sourceAllocationId;
+      let mismatch: SnapshotProvenanceMismatch | 'git_missing' | 'directory_missing' | null =
+        snapshotProvenanceMismatch({
+          stamp: sessionStamp,
+          snapshot: spec.workspaceSnapshot,
+          directory: spec.directory,
+          scopeId: workspaceId,
+          allocationId: deps.allocationId,
+        });
+      const gitRoots = roots.filter(root => root.spec.git !== undefined);
       if (
-        sessionStamp === null ||
-        sessionStamp.workspaceId !== spec.workspaceSnapshot.workspaceId ||
-        sessionStamp.directory !== spec.directory ||
-        spec.workspaceSnapshot.directory !== spec.directory ||
-        spec.kilo?.scopeId !== spec.workspaceSnapshot.workspaceId ||
-        (sessionStamp.allocationId !== sourceAllocationId &&
-          sessionStamp.allocationId !== deps.allocationId) ||
-        (
-          await Promise.all(
-            roots.filter(root => root.spec.git !== undefined).map(root => hasGit(root.directory))
-          )
-        ).some(present => !present) ||
+        mismatch === null &&
+        (await Promise.all(gitRoots.map(root => hasGit(root.directory)))).some(present => !present)
+      )
+        mismatch = 'git_missing';
+      if (
+        mismatch === null &&
         !(await fs.stat(spec.directory).then(
           stat => stat.isDirectory(),
           () => false
         ))
-      ) {
+      )
+        mismatch = 'directory_missing';
+      if (mismatch !== null) {
+        log(
+          `workspace snapshot provenance mismatch session=${spec.sessionId} check=${mismatch} stampAllocation=${sessionStamp?.allocationId ?? 'none'} sourceAllocation=${spec.workspaceSnapshot.sourceAllocationId} allocation=${deps.allocationId}`
+        );
         throw new WrapperBootstrapError({
           code: 'WORKSPACE_SETUP_FAILED',
           message: 'Workspace snapshot provenance does not match the prepared workspace',
@@ -905,19 +1458,25 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     }
     // Git authenticates through the pinned helper's per-session record, never
     // through `origin`. A reused workspace is refreshed here too, so a renewed
-    // grant reaches the next `git push` without touching the remote.
-    if (spec.git) {
+    // grant reaches the next `git push` without touching the remote. The host
+    // set is the fallback between roots: a clone or fetch writes its root's own
+    // record, and every stage that ends preparation restores this set.
+    const writeHostCredentialRecords = async (): Promise<void> => {
+      if (!spec.git) return;
+      // The wire spec may strip the launch token; the offered credential is the
+      // same fallback `aliasForRoot` uses for the launch root.
+      const launchGit = spec.git;
       try {
         await writeGitCredentialRecords({
           home,
-          credentials: [
+          credentials: hostCredentialEntries(
             {
-              url: credentialFreeGitUrl(spec.git.url),
-              token: spec.git.token,
-              platform: spec.git.platform,
+              url: launchGit.url,
+              token: launchGit.token ?? offeredGit?.token,
+              platform: launchGit.platform ?? offeredGit?.platform,
             },
-            ...additionalGit,
-          ],
+            additionalGit
+          ),
         });
       } catch {
         setStep('clone');
@@ -927,23 +1486,30 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           retryable: true,
         });
       }
-    }
+    };
+    await writeHostCredentialRecords();
     // A workspace tail restores every root without checkout or environment adoption.
     // The workspace stamp binds the route directory; repository stamps remain per root.
     if (spec.workspaceSnapshot !== undefined) {
       log(
         `control-plane workspace inspect session=${spec.sessionId} inspection=${sessionInspection} elapsedMs=${Date.now() - workspaceStartedAt}`
       );
+      await sandbox?.handover();
       if (sessionInspection === 'same' || sessionStamp?.allocationId === deps.allocationId)
         return { outcome: 'same', deferredStamps: null, commandFailures: [] };
-      emitProgress(spec.sessionId, 'restore', 'Using workspace snapshot');
+      if (report === deps.emit) emitProgress(spec.sessionId, 'restore', 'Using workspace snapshot');
       await withinStep('restore', timers.restoreMs, signal, async stepSignal => {
         for (const root of roots) {
           if (!root.spec.git) continue;
           await configureGitAuthor(
             root.directory,
             (args, options) =>
-              runGit(args, { ...options, cwd: root.directory, env, inheritEnv: false }),
+              (sandbox?.runGit ?? runGit)(args, {
+                ...options,
+                cwd: root.directory,
+                env,
+                inheritEnv: false,
+              }),
             root.spec.git.author,
             stepSignal
           );
@@ -957,7 +1523,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         deferredStamps: [
           {
             directory: spec.directory,
-            commit: await headCommit(spec.directory, env, signal),
+            commit: await readHead(spec.directory),
             ...(sessionStamp?.workspacePrepared === false ? { workspacePrepared: false } : {}),
           },
         ],
@@ -969,24 +1535,164 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     // second repository must not wait past it for its own full allowance.
     const restoreBudget = createStepBudget(timers.restoreMs);
     const cloneBudget = createStepBudget(timers.cloneMs);
-    const reconciled = await reconcileRoots(roots, {
-      inspect: async root => {
-        signal.throwIfAborted();
-        const { inspection } = await inspectWorkspace(root.directory);
-        return inspection;
-      },
-      adopt: root => adoptWorkspace(root, env, redact, setStep, restoreBudget, signal),
-      hasGit,
-      clone: root => {
+    // Concurrent roots of one route must not overwrite the single pathless
+    // credential record with each other's root. Install one path-qualified
+    // record per repository in a private SESSION_HOME for the reconcile
+    // processes, ask Git for the request path there, and leave the shared
+    // home's pathless host set installed for sibling sessions throughout.
+    const multiRootCredentials = roots.length > 1;
+    let reconcileHome: string | undefined;
+    if (multiRootCredentials) {
+      try {
+        reconcileHome = await fs.mkdtemp(path.join(os.tmpdir(), 'kilo-reconcile-home-'));
+        await writeGitCredentialRecordSet({
+          home: reconcileHome,
+          entries: roots.flatMap(root => {
+            const rootGit = root.spec.git;
+            return rootGit?.token === undefined
+              ? []
+              : [
+                  {
+                    url: credentialFreeGitUrl(rootGit.url),
+                    token: rootGit.token,
+                    platform: rootGit.platform,
+                  },
+                ];
+          }),
+        });
+      } catch {
+        if (reconcileHome !== undefined) {
+          await fs.rm(reconcileHome, { recursive: true, force: true }).catch(() => undefined);
+        }
         setStep('clone');
-        return cloneBudget.spend(remainingMs =>
-          withinStep('clone', remainingMs, signal, stepSignal =>
-            cloneWorkspace(root, env, redact, stepSignal, () => setStep('checkout'))
-          )
-        );
-      },
-      log,
-    });
+        throw new WrapperBootstrapError({
+          code: 'WORKSPACE_SETUP_FAILED',
+          message: 'Git credential setup failed',
+          retryable: true,
+        });
+      }
+    }
+    const reconcileEnv = withGitLfsDisabledEnv(
+      reconcileHome === undefined
+        ? env
+        : { ...env, SESSION_HOME: reconcileHome, ...MULTI_MEMBER_GIT_CREDENTIAL_ENV }
+    );
+    const writeRootCredential = !multiRootCredentials;
+    let reconciled: Awaited<ReturnType<typeof reconcileRoots>>;
+    // Other roots can finish while one fails; the failing operation's step wins
+    // and no later success may overwrite it.
+    let reconcileFailed = false;
+    const guardedSetStep = (step: ControlPlanePreparationStep): void => {
+      if (!reconcileFailed) setStep(step);
+    };
+    try {
+      reconciled = await reconcileRoots(
+        roots,
+        {
+          inspect: async (root, rootSignal) => {
+            rootSignal.throwIfAborted();
+            const { inspection } = await inspectWorkspace(root.directory);
+            return inspection;
+          },
+          adopt: async (root, rootSignal) => {
+            let checkoutStarted = false;
+            try {
+              return await adoptWorkspace(
+                root,
+                reconcileEnv,
+                redact,
+                step => {
+                  if (step === 'checkout') checkoutStarted = true;
+                  guardedSetStep(step);
+                },
+                restoreBudget,
+                rootSignal,
+                writeRootCredential
+              );
+            } catch (error) {
+              if (!reconcileFailed) {
+                reconcileFailed = true;
+                setStep(checkoutStarted ? 'checkout' : 'restore');
+              }
+              throw error;
+            }
+          },
+          hasGit,
+          clone: async (root, rootSignal) => {
+            let checkoutStarted = false;
+            if (roots.length === 1 && collectsReviewCheckoutDiagnostics(root.spec)) {
+              reviewPreparations.set(root, {});
+            }
+            try {
+              if (
+                sandbox !== undefined &&
+                (await workloadOwnsDirectory(root.directory, sandbox.workload.uid))
+              ) {
+                // A retry may find a checkout that this wrapper already gave to the
+                // workload. Reuse it without cloning into a workload-owned path.
+                if (root.spec.git === undefined) return;
+                checkoutStarted = true;
+                guardedSetStep('checkout');
+                return await cloneBudget.spend(remainingMs =>
+                  withinStep('checkout', remainingMs, rootSignal, stepSignal =>
+                    checkoutWorkspace(
+                      root,
+                      reconcileEnv,
+                      redact,
+                      stepSignal,
+                      false,
+                      undefined,
+                      writeRootCredential
+                    )
+                  )
+                );
+              }
+              guardedSetStep('clone');
+              return await cloneBudget.spend(remainingMs =>
+                withinStep('clone', remainingMs, rootSignal, stepSignal =>
+                  cloneWorkspace(
+                    root,
+                    reconcileEnv,
+                    redact,
+                    stepSignal,
+                    () => {
+                      checkoutStarted = true;
+                      guardedSetStep('checkout');
+                    },
+                    sandbox && home,
+                    writeRootCredential
+                  )
+                )
+              );
+            } catch (error) {
+              // Capture the deadline before nameRepository prefixes the message.
+              const review = reviewPreparations.get(root);
+              if (review && error instanceof WrapperBootstrapError) {
+                if (isTimeoutMessage('clone', error) || isTimeoutMessage('checkout', error)) {
+                  review.timeoutSource = 'shared_budget';
+                } else if (
+                  error.subtype === 'git_clone_timeout' ||
+                  error.subtype === 'git_checkout_timeout'
+                ) {
+                  review.timeoutSource = 'command';
+                }
+              }
+              if (!reconcileFailed) {
+                reconcileFailed = true;
+                setStep(checkoutStarted ? 'checkout' : 'clone');
+              }
+              throw error;
+            }
+          },
+          log,
+        },
+        signal
+      );
+    } finally {
+      if (reconcileHome !== undefined) {
+        await fs.rm(reconcileHome, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
     signal.throwIfAborted();
     log(
       `control-plane workspace inspect session=${spec.sessionId} inspection=${reconciled.inspections.join(',')} elapsedMs=${Date.now() - inspectStartedAt}`
@@ -1004,8 +1710,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const index = roots.findIndex(root => root.directory === stored.directory);
       const incoming = index < 0 ? undefined : roots[index];
       if (incoming === undefined) return false;
-      const requestedBranch =
-        incoming.spec.branchMode === 'working' ? undefined : incoming.spec.branch;
+      // Derive the requested branch exactly as `routeRoots` does for the stored
+      // route: an observed root keeps the branch the user asked for, and
+      // recomputing it from `branch` alone would never match.
+      const requestedBranch = routeRoots(incoming.spec)[0]?.requestedBranch;
       return reconciled.inspections[index] === 'same' && requestedBranch === stored.requestedBranch;
     });
     const preparedDirectories = new Set(preparedRoots.map(root => root.directory));
@@ -1014,6 +1722,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         reconciled.inspections[index] === 'same' || !preparedDirectories.has(root.directory)
     );
     const skipCommands = preparedRoots.length > 0 && keptPreparedRoots && addedOnlyNewRoots;
+    await sandbox?.handover();
+    // A clone or fetch left its root's own record. Restore the host set before
+    // setup commands and the agent run: their git commands contact any host.
+    await writeHostCredentialRecords();
     if (reconciled.kind === 'same' && keptPreparedRoots)
       return { outcome: 'same', deferredStamps: null, commandFailures: [] };
     const adopted = reconciled.kind === 'prepared' ? reconciled.adopted : false;
@@ -1045,19 +1757,23 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         spec,
         setupCommands,
         'session_setup',
-        env,
+        sandbox?.env ?? env,
         redact,
         commandFailures,
-        signal
+        signal,
+        report,
+        sandbox?.runSetup
       );
       await runPreparationCommands(
         spec,
         startCommands,
         'start',
-        env,
+        sandbox?.env ?? env,
         redact,
         commandFailures,
-        signal
+        signal,
+        report,
+        sandbox?.runSetup
       );
     }
     // The callback reports whether the recovery steps actually applied. A clone
@@ -1072,13 +1788,13 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     for (const root of roots) {
       stamps.push({
         directory: root.directory,
-        commit: await headCommit(root.directory, env, signal),
+        commit: await readHead(root.directory),
       });
     }
     // Recovery requested but not applied: defer the current-allocation stamp until
     // after the deferred import, so a crash in between cannot leave a stamp that
     // makes the next preparation look like a surviving workspace.
-    if (spec.worktreeRecovery !== undefined && !recoveryApplied) {
+    if (!spec.freshAllocation && spec.worktreeRecovery !== undefined && !recoveryApplied) {
       log(
         `control-plane workspace stamp deferred session=${spec.sessionId} elapsedMs=${Date.now() - workspaceStartedAt}`
       );
@@ -1113,24 +1829,29 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     env: Record<string, string>,
     redact: (text: string) => string,
     failures: ControlPlaneCommandFailure[],
-    signal: AbortSignal
+    signal: AbortSignal,
+    report: (frame: ControlPlaneWrapperFrame) => void = deps.emit,
+    execute?: RunSetupCommand
   ): Promise<void> {
     if (commands.length === 0) return;
     // The setup events create the kind-specific preparation phase; a generic
     // `setup` progress line would leave an empty phase before them.
     // The Session renders the setup events as per-command preparation steps.
-    const reported = await repository.runSetupCommands({
-      commands: [...commands],
-      kind,
-      directory: spec.directory,
-      env,
-      redact,
-      signal,
-      continueOnFailure: true,
-      onEvent: event =>
-        deps.emit({ type: 'session.events', sessionId: spec.sessionId, events: [event] }),
-      logContext: `sessionId=${spec.sessionId} kiloSessionId=${spec.kiloSessionId} attemptId=${spec.attemptId} kind=${kind}`,
-    });
+    const reported = await repository.runSetupCommands(
+      {
+        commands: [...commands],
+        kind,
+        directory: spec.directory,
+        env,
+        redact,
+        signal,
+        continueOnFailure: true,
+        onEvent: event =>
+          report({ type: 'session.events', sessionId: spec.sessionId, events: [event] }),
+        logContext: `sessionId=${spec.sessionId} kiloSessionId=${spec.kiloSessionId} attemptId=${spec.attemptId} kind=${kind}`,
+      },
+      execute
+    );
     failures.push(...reported);
   }
 
@@ -1144,7 +1865,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     restoreRoots: RestoreRoots | undefined,
     snapshotRestore: NonNullable<Parameters<Harness['open']>[0]['snapshotRestore']>
   ): Promise<void> {
-    const readHistoryPage = deps.readHistoryPage;
+    const readHistoryPage = spec.freshAllocation ? undefined : deps.readHistoryPage;
     await workspaceHistory.open(client, {
       sessionId: spec.kiloSessionId,
       ...(readHistoryPage
@@ -1162,6 +1883,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       env,
       signal,
       restoreFiles,
+      ...(spec.freshAllocation ? { freshAllocation: true } : {}),
       snapshotRestore,
       ...(restoreRoots === undefined ? {} : { roots: restoreRoots }),
       onRestore: () => emitProgress(spec.sessionId, 'kilo_session', 'Loading session history'),
@@ -1354,7 +2076,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const kiloToken = credentials?.proxy?.handle ?? credentials?.kilo.token ?? kiloConfig?.token;
     if (!kiloConfig || !kiloToken) {
       log(`control-plane prepare is missing the Kilo context session=${sessionId}`);
-      emitFailure(sessionId, 'kilo_runtime', undefined);
+      emitFailure(sessionId, 'kilo_runtime');
+      return;
+    }
+    if (spec.freshAllocation && spec.workspaceSnapshot) {
+      emitFailure(sessionId, 'restore', { reason: 'invalid_configuration' });
       return;
     }
     const key = runtimeKey(spec);
@@ -1381,7 +2107,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       // `session.failed`, not reject the prepare promise (which the caller
       // swallows while the route waits out its timeout).
       const previousMcpGrant = workspaceMcpGrants.get(key);
-      const cloudAgentMcp = workspaceMcpGrant(key, credentials?.cloudAgentMcp);
+      const cloudAgentMcp = spec.freshAllocation
+        ? undefined
+        : workspaceMcpGrant(key, credentials?.cloudAgentMcp);
       const builtEnv = withRuntimeProfileEnvironment(
         buildWorktreeKiloEnvironment(
           directory,
@@ -1390,7 +2118,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           spec.env ?? {},
           inheritedEnv,
           spec.mcp,
-          { ...spec, ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }) }
+          {
+            ...spec,
+            ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }),
+            gitSigning: credentials?.git?.signing,
+          }
         ),
         spec
       );
@@ -1420,7 +2152,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       let localRecoveryApplied = false;
       let deferredRuntimeStarted = false;
       let runtimeWasReused = false;
-      const recovery = spec.worktreeRecovery;
+      const recovery = spec.freshAllocation ? undefined : spec.worktreeRecovery;
       // The roots whose saved changes are back. A root whose changes were not
       // restored keeps ingest restoration; one that was must not get older diffs.
       const recoveredRoots = new Set<string>();
@@ -1434,6 +2166,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       // of truth. `spec.continuation` is the server-only marker for that case;
       // transcript import still runs for the message history.
       const restoreFilesFor = (): boolean =>
+        spec.freshAllocation !== true &&
         spec.workspaceSnapshot === undefined &&
         spec.continuation !== true &&
         !(replacementWorkspace && localRecoveryApplied) &&
@@ -1451,6 +2184,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               spawn: deps.spawnSetup,
             }),
           signal,
+          ...(deps.sandboxWorkload === undefined
+            ? {}
+            : {
+                trustedUid: deps.sandboxWorkload.uid,
+                trustedOwner: { uid: deps.sandboxWorkload.uid, gid: deps.sandboxWorkload.gid },
+              }),
           onProgress: detail => {
             if (!signal.aborted) emitProgress(sessionId, 'setup', detail);
           },
@@ -1462,9 +2201,16 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         const client = await withRuntimeStartRetry(
           key,
           () =>
-            withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, () =>
-              deps.runtimes.ensure({ key, directory, env: builtEnv })
-            ),
+            withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, async () => {
+              const env = (await deps.runtimeEnvironment?.(spec, builtEnv)) ?? builtEnv;
+              signal.throwIfAborted();
+              return deps.runtimes.ensure({
+                key,
+                directory,
+                env,
+                ...(spec.secretEnvKeys === undefined ? {} : { secretEnvKeys: spec.secretEnvKeys }),
+              });
+            }),
           () => !signal.aborted
         );
         if (!runtimeWasReused) commitWorkspaceMcpGrant(key, cloudAgentMcp);
@@ -1595,7 +2341,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               return false;
             }
           },
-          preparedRoots
+          preparedRoots,
+          deps.emit,
+          spec.kilo?.scopeId,
+          undefined,
+          credentials?.git
         );
         workspace = preparedWorkspace.outcome;
         workspaceCommandFailures = preparedWorkspace.commandFailures;
@@ -1708,10 +2458,12 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       if (signal.aborted) return;
       deps.onPreparedRoute?.(spec);
       emitSessionReadyNative(sessionId);
+      const reviewCheckout = takeReviewCheckoutDiagnostics(roots);
       deps.emit({
         type: 'session.ready',
         sessionId,
         ...(workspace ? { workspace } : {}),
+        ...(reviewCheckout === undefined ? {} : { reviewCheckout }),
         ...(workspaceCommandFailures.length > 0
           ? { commandFailures: workspaceCommandFailures }
           : {}),
@@ -1727,7 +2479,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           error instanceof WrapperBootstrapError && error.gitFailure ? ` ${error.gitFailure}` : ''
         }`
       );
-      emitFailure(sessionId, currentStep, error);
+      const reviewCheckout = takeReviewCheckoutDiagnostics(roots);
+      emitFailure(sessionId, currentStep, { error, reviewCheckout });
     }
   }
 
@@ -1767,11 +2520,19 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         route.spec.env ?? {},
         inheritedEnv,
         route.spec.mcp,
-        { ...route.spec, ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }) }
+        {
+          ...route.spec,
+          ...(cloudAgentMcp === undefined ? {} : { cloudAgentMcp }),
+          gitSigning: credentials.git?.signing,
+        }
       ),
       route.spec
     );
-    await deps.runtimes.installCredentials(route.key, nextEnv, cloudAgentMcp);
+    await deps.runtimes.installCredentials(
+      route.key,
+      (await deps.runtimeEnvironment?.(route.spec, nextEnv)) ?? nextEnv,
+      cloudAgentMcp
+    );
     commitWorkspaceMcpGrant(route.key, cloudAgentMcp);
     if (credentials.git?.token && route.spec.git) {
       // The helper re-reads the record on the next git command, so the agent's
@@ -1794,7 +2555,188 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     }
   }
 
+  function sandboxIsolationError(): SandboxPrepareError {
+    log('sandbox_workload_isolation_failed');
+    return new SandboxPrepareError(
+      'sandbox_exec_isolation_unavailable',
+      undefined,
+      false,
+      'Workload isolation is unavailable'
+    );
+  }
+
+  async function prepareSandbox(
+    input: SandboxPrepareSpec,
+    credentials: SandboxPrepareCredentials | undefined,
+    externalSignal?: AbortSignal
+  ): Promise<PrepareSandboxResult> {
+    const routeSpec: ControlPlaneRouteSpec = {
+      sessionId: input.sessionId,
+      kiloSessionId: input.sessionId,
+      directory: input.directory,
+      createdOnPlatform: 'sandbox-v1',
+      attemptId: input.attemptId,
+      ...(input.git === undefined ? {} : { git: { ...input.git, token: credentials?.git?.token } }),
+      ...(input.branch === undefined ? {} : { branch: input.branch }),
+      ...(input.branchMode === undefined ? {} : { branchMode: input.branchMode }),
+      ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
+      ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
+      ...(input.roots === undefined ? {} : { roots: input.roots }),
+      ...(input.workspaceSnapshot === undefined
+        ? {}
+        : { workspaceSnapshot: input.workspaceSnapshot }),
+      ...(input.env === undefined ? {} : { env: input.env }),
+      ...(input.setupCommands === undefined ? {} : { setupCommands: input.setupCommands }),
+      ...(input.startCommands === undefined ? {} : { startCommands: input.startCommands }),
+      ...(input.environmentSetupCommandCount === undefined
+        ? {}
+        : { environmentSetupCommandCount: input.environmentSetupCommandCount }),
+    };
+    const home = routeHome(routeSpec, homeRoots);
+    const roots = prepareRoots(routeSpec, credentials);
+    const workload = deps.sandboxWorkload;
+    if (workload === undefined || path.resolve(home) === path.resolve(workload.home))
+      throw sandboxIsolationError();
+    const { cloneEnv, setupEnv } = sandboxPreparationEnvironments(
+      routeSpec,
+      inheritedEnv,
+      home,
+      workload.home
+    );
+    const runSandboxGit =
+      deps.runGit ??
+      ((args, options) => runWorkloadGit(workload, inheritedEnv.PATH, args, options));
+    const spawnSetup = deps.spawnSetup ?? spawn;
+    const isolatedSetup =
+      deps.runSetup ??
+      setupRunner((command, args, options) =>
+        spawnSetup(command, args, { ...options, uid: workload.uid, gid: workload.gid })
+      );
+    const redact = createSecretRedactor(
+      inheritedEnv,
+      [
+        input.env ?? {},
+        ...(credentials?.git?.token === undefined ? [] : [{ GIT_TOKEN: credentials.git.token }]),
+      ],
+      []
+    );
+    const controller = new AbortController();
+    const signal =
+      externalSignal === undefined
+        ? controller.signal
+        : AbortSignal.any([externalSignal, controller.signal]);
+    log(`control-plane sandbox prepare received directory=${input.directory} mode=${input.mode}`);
+    let currentStep: ControlPlanePreparationStep = 'sandbox_start';
+    try {
+      await mkdir(input.directory);
+      const result = await withWorkspaceLock(input.directory, async () => {
+        try {
+          await mkdir(home);
+          await protectWrapperState([home]);
+          ensureWorkloadHome(workload);
+        } catch {
+          throw sandboxIsolationError();
+        }
+        if (input.retainedAllocationId !== undefined && (await readStamp(input.directory))) {
+          // A lost prepare reply can leave a valid stamp on the verified root.
+          // Use the strict restore path for that stamp. An unstamped root still
+          // needs preparation on this disk.
+          routeSpec.workspaceSnapshot = {
+            sourceAllocationId: input.retainedAllocationId,
+            workspaceId: input.workspaceId,
+            directory: input.directory,
+          };
+        }
+        const prepared = await prepareWorkspace(
+          routeSpec,
+          roots,
+          home,
+          additionalHostCredentials(credentials?.gitCredentials),
+          cloneEnv,
+          redact,
+          step => {
+            currentStep = step;
+          },
+          signal,
+          undefined,
+          [],
+          () => undefined,
+          input.workspaceId,
+          {
+            env: setupEnv,
+            workload,
+            runSetup: isolatedSetup,
+            runGit: runSandboxGit,
+            handover: async () => {
+              try {
+                await handOverWorkspace(workload, input.directory, signal);
+              } catch (error) {
+                if (signal.aborted) throw error;
+                throw sandboxIsolationError();
+              }
+            },
+          },
+          credentials?.git
+        );
+        if (routeSpec.workspaceSnapshot !== undefined) {
+          for (const root of roots) {
+            if (root.directory === input.directory) continue;
+            await writeStamp(root.directory, {
+              allocationId: deps.allocationId,
+              commit: await headCommit(root.directory, cloneEnv, signal, runSandboxGit),
+            });
+          }
+        }
+        await writeStamp(input.directory, {
+          allocationId: deps.allocationId,
+          commit: await headCommit(input.directory, cloneEnv, signal, runSandboxGit),
+          workspaceId: input.workspaceId,
+          directory: input.directory,
+        });
+        return prepared;
+      });
+      const commands =
+        Math.max(
+          0,
+          (input.setupCommands?.length ?? 0) - (input.environmentSetupCommandCount ?? 0)
+        ) + (input.startCommands?.length ?? 0);
+      return {
+        outcome: input.mode === 'blank' ? 'blank' : result.outcome,
+        setupExecuted:
+          routeSpec.workspaceSnapshot === undefined && result.outcome !== 'same' && commands > 0,
+        commandFailures: result.commandFailures.length,
+      };
+    } catch (error) {
+      signal.throwIfAborted();
+      const subtype = error instanceof WrapperBootstrapError ? error.subtype : undefined;
+      log(
+        `control-plane sandbox prepare failed workspace=${input.workspaceId} step=${currentStep}${
+          subtype === undefined ? '' : ` subtype=${subtype}`
+        } error=${redact(error instanceof Error ? error.message : String(error))}${
+          error instanceof WrapperBootstrapError && error.gitFailure ? ` ${error.gitFailure}` : ''
+        }`
+      );
+      reportPreparationFailure(currentStep, subtype);
+      if (error instanceof SandboxPrepareError) throw error;
+      if (error instanceof WrapperBootstrapError) {
+        throw new SandboxPrepareError(
+          'workspace_setup_failed',
+          error.subtype,
+          error.retryable,
+          error.message
+        );
+      }
+      throw new SandboxPrepareError(
+        'workspace_setup_failed',
+        undefined,
+        true,
+        error instanceof Error ? error.message : 'workspace preparation failed'
+      );
+    }
+  }
+
   return {
+    prepareSandbox,
     workspaceConfiguration(spec, offered) {
       const key = workspaceConfigRuntimeKey(spec);
       const retained =

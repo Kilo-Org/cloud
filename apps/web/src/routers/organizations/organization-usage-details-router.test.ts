@@ -20,16 +20,34 @@ import {
   cloud_agent_webhook_triggers,
   cli_sessions_v2,
   organizations,
+  organization_sso_domains,
   organization_recommendation_dismissals,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 
-jest.mock('@/lib/organizations/ai-adoption-cache', () => ({
-  readCachedAIAdoption: jest.fn().mockResolvedValue(null),
-  writeCachedAIAdoption: jest.fn().mockResolvedValue(undefined),
-}));
+jest.mock('@/lib/organizations/ai-adoption-cache', () => {
+  const readCachedAIAdoption = jest.fn().mockResolvedValue(null);
+  const writeCachedAIAdoption = jest.fn().mockResolvedValue(undefined);
+  const getOrComputeCachedAIAdoption = jest.fn(
+    async (
+      input: unknown,
+      schema: unknown,
+      compute: () => Promise<unknown>,
+      options?: { shouldCache?: (value: unknown) => boolean }
+    ) => {
+      const cached = await readCachedAIAdoption(input, schema);
+      if (cached) return cached;
+      const result = await compute();
+      if (options?.shouldCache ? options.shouldCache(result) : true) {
+        await writeCachedAIAdoption(input, result);
+      }
+      return result;
+    }
+  );
+  return { readCachedAIAdoption, writeCachedAIAdoption, getOrComputeCachedAIAdoption };
+});
 
 jest.mock('@/lib/organizations/ai-adoption-interactions', () => {
   const actual = jest.requireActual('@/lib/organizations/ai-adoption-interactions');
@@ -187,10 +205,10 @@ describe('organizations usage details trpc router', () => {
     it('treats SSO inherited from a parent organization as configured', async () => {
       const parentOwner = await insertTestUser();
       const parent = await createOrganization('Parent SSO Organization', parentOwner.id);
-      await db
-        .update(organizations)
-        .set({ sso_domain: `recommendations-${crypto.randomUUID()}.example.com` })
-        .where(eq(organizations.id, parent.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: parent.id,
+        domain: `recommendations-${crypto.randomUUID()}.example.com`,
+      });
       await db
         .update(organizations)
         .set({ plan: 'enterprise', parent_organization_id: parent.id })
@@ -493,6 +511,12 @@ describe('organizations usage details trpc router', () => {
       endDate: '2026-11-20T10:05:03.123Z',
     });
 
+    beforeEach(() => {
+      jest
+        .mocked(getAgentInteractionsPerDay)
+        .mockResolvedValue([{ userId: memberUser.id, date: '2026-10-21', requestCount: 10 }]);
+    });
+
     afterEach(() => {
       jest.restoreAllMocks();
       jest.mocked(readCachedAIAdoption).mockResolvedValue(null);
@@ -505,8 +529,17 @@ describe('organizations usage details trpc router', () => {
       const result = await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
 
       expect(result.unavailable).toBe(false);
-      // Members plus the three per-day reads each run in their own bounded transaction.
-      expect(transaction).toHaveBeenCalledTimes(4);
+      // Only the three independent analytics reads run, without a serial member lookup.
+      expect(transaction.mock.calls.map(([, config]) => config)).toEqual([
+        { isolationLevel: 'repeatable read', accessMode: 'read only' },
+        undefined,
+        undefined,
+      ]);
+      const activePoint = result.timeseries.find(point => point.datetime.startsWith('2026-10-21'));
+      expect(activePoint?.frequency).toBeGreaterThan(0);
+      expect(result.userScores).toHaveLength(1);
+      expect(result.userScores[0].total).toBeGreaterThan(0);
+      expect(result.isNewOrganization).toBe(false);
       for (const read of [
         getAgentInteractionsPerDay,
         getCloudAgentSessionsPerDay,
@@ -615,6 +648,31 @@ describe('organizations usage details trpc router', () => {
       );
     });
 
+    it('emits null-scored days when an organization has no AI usage in the range', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-20T12:00:00.000Z'));
+      jest.mocked(getAgentInteractionsPerDay).mockResolvedValueOnce([]);
+      jest.mocked(getCloudAgentSessionsPerDay).mockResolvedValueOnce([]);
+      jest.mocked(getCodeReviewsPerDay).mockResolvedValueOnce([]);
+      jest.mocked(writeCachedAIAdoption).mockClear();
+      const caller = await createCallerForUser(memberUser.id);
+
+      const result = await caller.organizations.usageDetails.getAIAdoptionTimeseries({
+        organizationId: testOrganization.id,
+        startDate: '2026-11-18T00:00:00.000Z',
+        endDate: '2026-11-20T00:00:00.000Z',
+      });
+
+      expect(result.timeseries).toEqual([
+        { datetime: '2026-11-18T00:00:00.000Z', frequency: null, depth: null, coverage: null },
+        { datetime: '2026-11-19T00:00:00.000Z', frequency: null, depth: null, coverage: null },
+      ]);
+      expect(result.weeklyTrends).toBeNull();
+      expect(result.userScores).toEqual([]);
+      expect(result.isNewOrganization).toBe(true);
+      expect(result.unavailable).toBe(false);
+      expect(writeCachedAIAdoption).toHaveBeenCalledWith(expect.anything(), result);
+    });
+
     it('does not add a day that has not started when the end rounds up to midnight', async () => {
       jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-20T23:30:00.000Z'));
       const caller = await createCallerForUser(memberUser.id);
@@ -623,6 +681,19 @@ describe('organizations usage details trpc router', () => {
         organizationId: testOrganization.id,
         startDate: '2026-11-20T00:00:00.000Z',
         endDate: '2026-11-20T23:30:00.000Z',
+      });
+
+      expect(result.timeseries.map(point => point.datetime.slice(0, 10))).toEqual(['2026-11-20']);
+    });
+
+    it('returns only the previous day for a range that ends at midnight', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-21T17:30:00.000Z'));
+      const caller = await createCallerForUser(memberUser.id);
+
+      const result = await caller.organizations.usageDetails.getAIAdoptionTimeseries({
+        organizationId: testOrganization.id,
+        startDate: '2026-11-20T00:00:00.000Z',
+        endDate: '2026-11-21T00:00:00.000Z',
       });
 
       expect(result.timeseries.map(point => point.datetime.slice(0, 10))).toEqual(['2026-11-20']);

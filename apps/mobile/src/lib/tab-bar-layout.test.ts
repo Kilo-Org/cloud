@@ -1,11 +1,17 @@
-/* eslint-disable max-lines -- the bar-height, label-width and label-fit suites all read one module and the same source-parity text; splitting them would duplicate that harness */
-// eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
+/* eslint-disable max-lines -- the bar-height, label-width and label-fit suites all read one module and the same mirrored source text; splitting them would duplicate that harness */
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only source check, runs in node, never bundled into the app
 import { readFileSync } from 'node:fs';
-// eslint-disable-next-line import/no-nodejs-modules -- vitest-only parity check, runs in node, never bundled into the app
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only source check, runs in node, never bundled into the app
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import {
+  TAB_LABEL_FONT_SIZE_DP,
+  TAB_LABEL_LETTER_SPACING_PX,
+  TAB_LABEL_LINE_HEIGHT_DP,
+  TAB_LABEL_TYPOGRAPHY_CLASS,
+} from '@/lib/layout';
 import {
   getEffectiveTabBarHeight,
   getTabBarHorizontalInset,
@@ -27,31 +33,11 @@ import {
   VISIBLE_TAB_COUNT,
 } from '@/lib/tab-bar-layout';
 
-const LAYOUT_SOURCE = readFileSync(
-  fileURLToPath(new URL('tab-bar-layout.ts', import.meta.url)),
-  'utf8'
-);
+const LAYOUT_SOURCE = readFileSync(fileURLToPath(new URL('layout.ts', import.meta.url)), 'utf8');
 const LABEL_SOURCE = readFileSync(
   fileURLToPath(new URL('../components/ui/tab-bar-label.tsx', import.meta.url)),
   'utf8'
 );
-const RTL_TEXT_SOURCE = readFileSync(
-  fileURLToPath(new URL('rtl-text.ts', import.meta.url)),
-  'utf8'
-);
-
-/**
- * The regex literal assigned by `declaration` in `source`. The script classes
- * here are plain `\uXXXX` ranges with no `/` inside, so the first two slashes
- * after the declaration delimit the literal.
- */
-function scriptLiteral(source: string, declaration: string): string {
-  const at = source.indexOf(declaration);
-  expect(at, `${declaration} in source`).toBeGreaterThanOrEqual(0);
-  const open = source.indexOf('/', at);
-  const close = source.indexOf('/', open + 1);
-  return source.slice(open, close + 1);
-}
 
 describe('getTabBarOverlayHeight', () => {
   it('includes the bottom safe area on iOS', () => {
@@ -67,7 +53,7 @@ describe('getTabBarOverlayHeight', () => {
   });
 
   it('grows to preserve scaled tab labels', () => {
-    expect(getTabBarOverlayHeight({ bottomInset: 34, platform: 'ios', fontScale: 3 })).toBe(164);
+    expect(getTabBarOverlayHeight({ bottomInset: 34, platform: 'ios', fontScale: 3 })).toBe(152);
   });
 });
 
@@ -87,10 +73,10 @@ describe('tabLabelLineCount', () => {
     // it; the label is never allowed to render more lines than that.
     expect(
       getTabBarOverlayHeight({ bottomInset: 0, platform: 'android', fontScale: 1 })
-    ).toBeCloseTo(34 + 16 * 1 * tabLabelLineCount(1) + 4);
+    ).toBeCloseTo(Math.max(50, 34 + TAB_LABEL_LINE_HEIGHT_DP * 1 * tabLabelLineCount(1)) + 4);
     expect(
       getTabBarOverlayHeight({ bottomInset: 0, platform: 'android', fontScale: 1.9 })
-    ).toBeCloseTo(34 + 16 * 1.9 * tabLabelLineCount(1.9) + 4);
+    ).toBeCloseTo(34 + TAB_LABEL_LINE_HEIGHT_DP * 1.9 * tabLabelLineCount(1.9) + 4);
   });
 });
 
@@ -126,7 +112,7 @@ describe('getEffectiveTabBarHeight', () => {
       70
     );
     expect(getEffectiveTabBarHeight({ bottomInset: 16, platform: 'android', fontScale: 1.8 })).toBe(
-      82.8
+      79.2
     );
     expect(getEffectiveTabBarHeight({ bottomInset: 16, platform: 'android', fontScale: 2 })).toBe(
       70
@@ -353,35 +339,35 @@ describe('tabLabelNumberOfLines', () => {
   });
 });
 
-describe('mirrored tab label metrics', () => {
-  // The metrics at the top of this module are copied from the label
-  // component's style, so the "keep these in step" pointer must name the file
-  // that actually owns that style, and the copied tokens must still match it.
-  it('points at the component that owns the tab label style', () => {
-    expect(LAYOUT_SOURCE).toContain('apps/mobile/src/components/ui/tab-bar-label.tsx');
-    expect(LABEL_SOURCE).toContain('export function TabBarLabel');
+describe('tab label typography contract', () => {
+  // One source of truth: the class string and the numeric metrics live in
+  // `@/lib/layout`, and both the renderer and the estimator read them. Parse
+  // the class so changing either side without the other fails here.
+  it('keeps the typography class aligned with its numeric metrics', () => {
+    const fontSize = /text-\[(\d+(?:\.\d+)?)px\]/.exec(TAB_LABEL_TYPOGRAPHY_CLASS);
+    const lineHeight = /leading-\[(\d+(?:\.\d+)?)rem\]/.exec(TAB_LABEL_TYPOGRAPHY_CLASS);
+    const tracking = /tracking-\[(\d+(?:\.\d+)?)px\]/.exec(TAB_LABEL_TYPOGRAPHY_CLASS);
+    expect(fontSize).not.toBeNull();
+    expect(lineHeight).not.toBeNull();
+    expect(tracking).not.toBeNull();
+    expect(Number(fontSize?.[1])).toBe(TAB_LABEL_FONT_SIZE_DP);
+    // NativeWind's rem is 14pt: `leading-[1rem]` is a 14dp line box.
+    expect(Number(lineHeight?.[1]) * 14).toBe(TAB_LABEL_LINE_HEIGHT_DP);
+    expect(Number(tracking?.[1])).toBe(TAB_LABEL_LETTER_SPACING_PX);
   });
 
-  it('mirrors the component font size and tracking in the width estimate', () => {
-    // JetBrains Mono advances 0.6em per glyph; the label adds 0.2px tracking.
-    // `tabLabelWidth` must use the same 11px/0.2px the component's class sets,
-    // and the component renders that line count (its own break rule first).
-    expect(LABEL_SOURCE).toContain(
+  it('defines the class string in the shared layout module', () => {
+    expect(LAYOUT_SOURCE).toContain('export const TAB_LABEL_TYPOGRAPHY_CLASS');
+    expect(TAB_LABEL_TYPOGRAPHY_CLASS).toBe(
       'font-mono-medium text-[11px] leading-[1rem] uppercase tracking-[0.2px]'
     );
-    expect(LABEL_SOURCE).toContain('numberOfLines={resolvedLines}');
-    expect(tabLabelWidth('A')).toBeCloseTo(0.6 * 11 + 0.2);
   });
 
-  it('keeps the inlined script classes identical to the ones `Text` renders by', () => {
-    // The measure is only right while the classes it inlines are the classes
-    // `rtl-text.ts` hands `Text`: drift either way makes `tabLabelWidth` count
-    // copy the renderer no longer draws in the fallback font (or the reverse).
-    expect(scriptLiteral(LAYOUT_SOURCE, 'const RTL_SCRIPT =')).toBe(
-      scriptLiteral(RTL_TEXT_SOURCE, 'const RTL_SCRIPT =')
-    );
-    expect(scriptLiteral(LAYOUT_SOURCE, 'const JOINED_SCRIPT =')).toBe(
-      scriptLiteral(RTL_TEXT_SOURCE, 'export const JOINED_SCRIPT =')
+  it('has the label render and measure the shared typography', () => {
+    expect(LABEL_SOURCE).toContain('TAB_LABEL_TYPOGRAPHY_CLASS');
+    expect(LABEL_SOURCE).toContain('numberOfLines={resolvedLines}');
+    expect(tabLabelWidth('A')).toBeCloseTo(
+      0.6 * TAB_LABEL_FONT_SIZE_DP + TAB_LABEL_LETTER_SPACING_PX
     );
   });
 });

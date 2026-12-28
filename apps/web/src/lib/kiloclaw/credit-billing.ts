@@ -1256,11 +1256,6 @@ async function maybeSendKiloClawSubscriptionStartedEmail(params: {
     // webhook retry should be free to re-attempt. Clear the marker we just
     // inserted so the unique-index guard does not permanently suppress the
     // email. Mirrors services/kiloclaw-billing/src/lifecycle.ts:879-884.
-    //
-    // `neverbounce_rejected` is deliberately NOT cleared: NeverBounce's verdict
-    // is terminal for that address (invalid / disposable), so retrying would
-    // loop forever. Leaving the row keeps the behavior idempotent — we tried
-    // once, the address was rejected, we don't try again.
     if (!sendResult.sent && sendResult.reason === 'provider_not_configured') {
       await deleteSubscriptionStartedEmailLog({ userId, instanceId, periodStart });
     }

@@ -4,7 +4,7 @@
     "sessionsEmpty": "Még nincsenek natív munkamenetek",
     "hosts": "Online gazdagépek",
     "hostsEmpty": "Nincsenek online gazdagépek",
-    "directory": "Munkakönyvtár",
+    "directory": "Indítási könyvtár",
     "createSession": "Natív munkamenet létrehozása",
     "queueIfOffline": "Prompt várólistára helyezése, ha a gazdagép offline",
     "prompt": "Prompt vagy /command",
@@ -211,7 +211,8 @@
         "links": "Hivatkozások",
         "images": "Képek"
       }
-    }
+    },
+    "deleteTitle": "{{label}} törlése?"
   },
   "language": {
     "restarting": "Újraindítás a nyelv beállításához",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Üdvözlünk",
-    "retrySignIn": "Bejelentkezés újrapróbálása",
+    "subtitle": "Jelentkezz be a Kilo folytatásához.",
     "logo": "Kilo-logó",
-    "continuingSignIn": "Folytatjuk a bejelentkezést.",
-    "signInCode": "A bejelentkezési kódod:",
-    "signInCodeAccessibility": "Bejelentkezési kód: {{code}}",
-    "openSignInPageInBrowser": "Bejelentkezési oldal megnyitása böngészőben",
-    "copySignInLink": "Bejelentkezési hivatkozás másolása",
-    "cancelSignIn": "Bejelentkezés megszakítása",
-    "startingSignIn": "Bejelentkezés indítása…",
     "organizationUsesSso": "A szervezeted egyszeri bejelentkezést használ.",
     "continueWithSso": "Folytatás SSO-val",
     "useDifferentEmail": "Másik e-mail-cím használata",
@@ -248,11 +242,6 @@
     "codeArrivalHint": "Ha ezzel a címmel be lehet jelentkezni, a kód egy percen belül megérkezik.",
     "verifyCode": "Kód ellenőrzése",
     "resendCode": "Kód újraküldése",
-    "termsPrefix": "A folytatással elfogadod a ",
-    "termsInSentence": "Szolgáltatási feltételeket",
-    "terms": "Felhasználási feltételeket",
-    "termsConnector": " és a ",
-    "termsSuffix": ".",
     "moreSignInOptions": "További bejelentkezési lehetőségek",
     "passkeyCancelled": "A jelkulccsal történő bejelentkezést megszakították. Próbáld újra.",
     "passkeyNotFound": "Ehhez az eszközhöz nincs mentett jelkulcs. Jelentkezz be inkább Apple-lel, Google-lel vagy az e-mail-címeddel.",
@@ -263,10 +252,10 @@
     "signInCodeExpired": "A bejelentkezési kódod lejárt. Próbáld újra.",
     "accessDenied": "A rendszer megtagadta a hozzáférést.",
     "codeSent": "Kód elküldve",
-    "accountCreated": "A fiókod elkészült. Üdv a Kilo világában.",
     "pleaseEnterEmail": "Add meg az e-mail-címedet.",
     "signInCodeField": "Bejelentkezési kód",
-    "or": "vagy"
+    "or": "vagy",
+    "termsLeadIn": "A folytatással elfogadod a következőket:"
   },
   "pendingLink": {
     "description": "A(z) {{email}} címet már használja egy fiók. Jelentkezz be annak egyik módszerével a(z) {{provider}} hozzáadásához.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Folytatás böngészőben",
     "startAgain": "Újrakezdés",
     "expired": "A(z) {{provider}} hozzáadására vonatkozó kérés lejárt.",
-    "noMethods": "Ennek a fióknak nincs más bejelentkezési módja, ezért a(z) {{provider}} nem adható hozzá.",
-    "linked": "A(z) {{provider}} hozzá lett adva a fiókodhoz.",
-    "failedExpired": "A(z) {{provider}} nem lett hozzáadva, mert a kérés lejárt.",
-    "failedWrongAccount": "A(z) {{provider}} nem lett hozzáadva, mert egy másik fiókba jelentkeztél be.",
-    "failedAccountAlreadyLinked": "A(z) {{provider}} nem lett hozzáadva, mert már egy másik fiókhoz van kapcsolva.",
-    "failedProviderAlreadyLinked": "A(z) {{provider}} nem lett hozzáadva, mert a fiókodhoz már tartozik egy másik {{provider}}-bejelentkezés.",
-    "failedLinking": "A(z) {{provider}} nem adható hozzá a fiókodhoz.",
-    "notAdded": "Bejelentkeztél. A(z) {{provider}} nem lett hozzáadva a fiókodhoz."
+    "noMethods": "Ennek a fióknak nincs más bejelentkezési módja, ezért a(z) {{provider}} nem adható hozzá."
   },
   "profile": {
     "creditHistorySubtitle": "Vásárlások, nyugták és kreditmozgások",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Bejelentkezési módok",
-      "unlink": "Leválasztás",
-      "unlinkProvider": "{{provider}} leválasztása",
-      "unlinkTitle": "Leválasztod a(z) {{provider}} fiókot?",
-      "unlinkMessage": "A(z) {{provider}} szolgáltatással többé nem tudsz bejelentkezni. A többi bejelentkezési módod változatlan marad.",
-      "unlinked": "{{provider}} leválasztva",
-      "lastMethod": "Nem tudod leválasztani az egyetlen bejelentkezési módodat. Előbb kapcsolj össze egy másik módot.",
-      "notLinked": "A(z) {{provider}} már nincs összekapcsolva a fiókoddal.",
       "linkAnother": "Másik szolgáltató összekapcsolása",
       "linkAnotherSubtitle": "Megnyitja az összekapcsolt fiókok oldalát a kilo.ai-on",
       "emptyTitle": "Nincsenek bejelentkezési módok",
@@ -439,7 +414,6 @@
       "testIncomplete": "A szolgáltató a teszt befejeződése előtt megszakította azt. Próbáld újra.",
       "testUnsupportedProvider": "Ez a szolgáltató már nem támogatott. Távolítsd el a kulcsot.",
       "testUnreadableKey": "A tárolt kulcsot nem sikerült beolvasni. Próbáld újra később.",
-      "testDeprecatedProvider": "Ez a szolgáltató elavult, ezért a kulcsa nem tesztelhető.",
       "keyManagedByCodingPlan": "A kódolási csomagod kezeli ennek a szolgáltatónak a kulcsát, és a kulcs csak olvasható. Saját kulcs hozzáadásához mondd le a kódolási csomagot.",
       "providerUnavailable": "Ez a szolgáltató még nem érhető el, ezért nem adhatsz hozzá kulcsot.",
       "testFailed": "A kulcs tesztelése nem sikerült. Próbáld újra.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "Illeszd be a teljes kulcsblokkot, a BEGIN sortól az END sorig.",
       "privateKeyEncrypted": "Ez a kulcsblokk jelmondattal védett. Illessz be egy jelmondat nélküli szolgáltatásfiók-kulcsot.",
       "names": {
-        "codestral": "Csak a régi Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Bejelentkezés ChatGPT-fiókkal)",
         "xiaomi": "Xiaomi (használat alapú fizetés)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Gateway-modell slug",
       "mappingCustomModel": "Deployment neve",
       "addMapping": "Megfeleltetés hozzáadása",
-      "removeMapping": "{{number}}. megfeleltetés eltávolítása"
+      "removeMapping": "{{number}}. megfeleltetés eltávolítása",
+      "kiloCreditsFallback": {
+        "title": "Tartalékként Kilo kreditek használata",
+        "descriptionEnabled": "A szervezet BYOK-kulcsai, a tagok ChatGPT-kapcsolatai vagy a Claude-hivatkozás által kiszolgálni nem tudott kérések (sebességkorlát, kvóta kimerülése vagy hiba esetén) továbbra is Kilo saját szolgáltatóin futnak, és a szervezet Kilo kreditjeire terhelődnek.",
+        "descriptionDisabled": "Ha a szervezet BYOK-kulcsai, a tagok ChatGPT-kapcsolatai vagy a Claude-hivatkozás nem tudnak kiszolgálni egy kérést (sebességkorlát, kvóta kimerülése vagy hiba esetén), az hibaüzenettel meghiúsul. A szervezet Kilo kreditjeit soha nem használjuk fel ezekhez.",
+        "scopeNote": "Az olyan modellek kérései, amelyekhez nincs BYOK-útvonal, vagy amelyeknek a kulcsai és kapcsolatai le vannak választva, illetve mind ki vannak kapcsolva, mindig Kilo krediteket használnak. Az automatikus modellek mindig a Kilo kreditekre esnek vissza.",
+        "readOnly": "Ezt a beállítást csak a szervezet tulajdonosai és adminisztrátorai módosíthatják.",
+        "loadFailed": "Ezt a beállítást nem sikerült betölteni.",
+        "personalDescriptionEnabled": "Azok a kérések, amelyeket a BYOK-kulcsaid, a ChatGPT-kapcsolatod vagy a Claude-hivatkozásod nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), a Kilo saját szolgáltatóin folytatódnak, és a Kilo-kreditjeidet terhelik.",
+        "personalDescriptionDisabled": "Azok a kérések, amelyeket a BYOK-kulcsaid, a ChatGPT-kapcsolatod vagy a Claude-hivatkozásod nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), ehelyett hibával elbuknak. Ezekhez soha nem használjuk a Kilo-kreditjeidet."
+      }
     },
     "dataExport": {
       "title": "Az adataid",
@@ -571,6 +554,10 @@
       "chat": "csevegés",
       "notifications": "értesítések",
       "integrations": "integrációk"
+    },
+    "personalAccessTokens": {
+      "title": "Személyes hozzáférési tokenek",
+      "rowSubtitle": "Megnyitja a személyes hozzáférési tokenek oldalát a kilo.ai-n"
     }
   },
   "preferences": {
@@ -738,7 +725,7 @@
       "noEnabledMethods": "Ebben a tárolóban nincs engedélyezett összevonási módszer. Kérd meg a tároló egyik adminisztrátorát, hogy engedélyezze az összevonást, az egyesítést vagy az újraalapozást.",
       "confirmTitle": "Összevonod a módosítási kérelmet?",
       "confirmMergeTitle": "Összevonod?",
-      "confirmTitleTerm": "Összevonod a {{term}}?",
+      "confirmTitleTerm": "A {{term}} összevonása?",
       "confirmMessage": "Ezzel a módosításaid bekerülnek az alapágba.",
       "enableAutoMergeConfirmTitle": "Engedélyezed az automatikus összevonást?",
       "enableAutoMergeConfirmMessage": "A GitHub automatikusan összevonja ezt a módosítási kérelmet, amint minden kötelező ellenőrzés sikeres.",
@@ -825,8 +812,8 @@
       "reaction": "reakció",
       "reaction_other": "reakció",
       "commentActions": "Hozzászólás műveletei",
-      "reportContent": "Tartalom jelentése",
-      "reportUser": "Felhasználó jelentése",
+      "reportContent": "Tartalom bejelentése",
+      "reportUser": "Felhasználó bejelentése",
       "mute": "Némítás",
       "block": "Tiltás",
       "blockedUser": "{{login}} letiltva",
@@ -842,7 +829,7 @@
       "replyForbidden": "Nincs jogosultságod válaszolni erre a módosítási kérelemre.",
       "addCommentCta": "Hozzászólás ehhez a módosítási kérelemhez",
       "fixWithKilo": "Javítás Kiloval",
-      "fixWithKiloPrompt": "Kérlek, foglalkozz a következő módosítási kérelemhez írt hozzászólással: {{link}}",
+      "fixWithKiloPrompt": "Kérlek, foglalkozz a következő PR-hez írt hozzászólással: {{link}}",
       "commentBadRequest": "Ez a hozzászólás nem küldhető el. Lehet, hogy a módosítási kérelem megváltozott.",
       "commentForbidden": "Nincs jogosultságod hozzászólni ehhez a módosítási kérelemhez.",
       "moderation": {
@@ -934,11 +921,11 @@
       "removeFromRecentsTitle": "Eltávolítod az előzményekből?",
       "removeFromRecentsMessage": "Ez a kódellenőrzés eltűnik az előzményeidből.",
       "removeRecentAccessibility": "{{repo}} eltávolítása az előzményekből",
-      "urlAccessibility": "Add meg egy módosítási kérelem URL-címét",
-      "urlPlaceholder": "Módosítási kérelem URL",
-      "openAccessibility": "Módosítási kérelem megnyitása",
+      "urlAccessibility": "Add meg egy PR vagy módosítási kérelem URL-címét",
+      "urlPlaceholder": "PR vagy módosítási kérelem URL",
+      "openAccessibility": "PR vagy módosítási kérelem megnyitása",
       "clearLink": "Hivatkozás törlése",
-      "pasteLink": "Módosítási kérelem hivatkozásának beillesztése",
+      "pasteLink": "PR vagy módosítási kérelem hivatkozásának beillesztése",
       "open": "Megnyitás"
     },
     "checks": {
@@ -1021,7 +1008,7 @@
     },
     "screen": {
       "title": "#{{number}}",
-      "shareA11y": "Módosítási kérelem megosztása"
+      "shareA11y": "PR megosztása"
     },
     "submit": {
       "loadFailedTitle": "Nem sikerült betölteni a kódellenőrzés elküldési felületét.",
@@ -1038,9 +1025,9 @@
       "partialPostedFresh": "{{displayFreshCount}} hozzászólás elküldve. ",
       "partialPostedFresh_one": "{{displayFreshCount}} hozzászólás elküldve. ",
       "partialPostedFresh_other": "{{displayFreshCount}} hozzászólás elküldve. ",
-      "partialPostedStale": "{{displayStaleCount}} hozzászólás egy korábbi véglegesítésre hivatkozik, ezért a küldésre váró hozzászólások között maradt.",
-      "partialPostedStale_one": "{{displayStaleCount}} hozzászólás egy korábbi véglegesítésre hivatkozik, ezért a küldésre váró hozzászólások között maradt.",
-      "partialPostedStale_other": "{{displayStaleCount}} hozzászólás egy korábbi véglegesítésre hivatkozik, ezért a küldésre váró hozzászólások között maradt.",
+      "partialPostedStale": "{{displayStaleCount}} hozzászólás egy korábbi commitra hivatkozik, ezért a küldésre váró hozzászólások között maradt.",
+      "partialPostedStale_one": "{{displayStaleCount}} hozzászólás egy korábbi commitra hivatkozik, ezért a küldésre váró hozzászólások között maradt.",
+      "partialPostedStale_other": "{{displayStaleCount}} hozzászólás egy korábbi commitra hivatkozik, ezért a küldésre váró hozzászólások között maradt.",
       "blockedRequestChanges": "Módosítások kéréséhez írj összefoglalót vagy legalább egy hozzászólást.",
       "blockedComment": "A kódellenőrzés hozzászólásként való elküldéséhez írj összefoglalót vagy legalább egy hozzászólást."
     },
@@ -1090,7 +1077,7 @@
       "deleteA11y": "Függőben lévő hozzászólás törlése: {{location}}",
       "deletedAnnouncement": "Függőben lévő hozzászólás törölve",
       "noCommentsQueued": "A kódellenőrzést csak a fent kiválasztott eredménnyel küldjük el.",
-      "staleQueueHint": "A korábbi véglegesítéshez írt hozzászólásokat nem küldjük el. A küldésre váró hozzászólások között maradnak, így szerkesztheted vagy törölheted őket.",
+      "staleQueueHint": "A korábbi commithoz írt hozzászólásokat nem küldjük el. A küldésre váró hozzászólások között maradnak, így szerkesztheted vagy törölheted őket.",
       "allQueuedHint": "Az összes hozzászólást egyszerre, egyetlen kérésben küldjük el.",
       "summaryPlaceholder": "A kódellenőrzés összefoglalója (nem kötelező)",
       "summaryA11y": "Kódellenőrzés összefoglalója"
@@ -1241,6 +1228,7 @@
       "replied": "Válasz elküldve",
       "empty": "Írj egy választ, majd küldd el.",
       "failed": "Nem sikerült válaszolni. Koppints újra az újrapróbálkozáshoz.",
+      "locked": "Nyisd meg a Kilo alkalmazást a feloldáshoz és a válaszadáshoz.",
       "unavailable": "Ez a kérelem már nem várakozik."
     }
   },
@@ -1629,7 +1617,7 @@
         "security": "Jogosultságmegkerülés, titkok kezelése és nem biztonságos bemenet.",
         "performance": "Forró útvonalak, N+1 lekérdezések és nagy memóriafoglalások.",
         "testing": "Hiányzó vagy gyenge lefedettség az új viselkedéshez.",
-        "correctness": "Logikai hibák, szélsőséges esetek és versenyhelyzetek.",
+        "correctness": "Logikai hibák, szélső esetek és versenyhelyzetek.",
         "custom": "A saját területén lévő problémákat vizsgálja."
       },
       "strategy": {
@@ -2004,7 +1992,7 @@
       "slaPersonalTitle": "E-mailt kérek az SLA-figyelmeztetésekről",
       "slaSection": "Értesítés az SLA-figyelmeztetésekről",
       "slaSeverityLabel": "SLA-értesítés minimális súlyossága",
-      "slaSubtitle": "Értesítést küld az SLA-határidő közeledése előtt, annak közeledtekor és túllépésekor."
+      "slaSubtitle": "Értesítést küld az SLA-határidő lejárta előtt, valamint annak közeledtekor és túllépésekor."
     },
     "repositories": {
       "couldNotLoad": "Nem sikerült betölteni az adattárak beállításait.",
@@ -2179,7 +2167,7 @@
       "sectionAccessibility_other": "{{title}}: {{displayCount}} munkamenet",
       "sectionAccessibility": "{{title}}: {{displayCount}} munkamenet",
       "live": "ÉLŐ",
-      "updating": "Frissítés",
+      "updating": "Frissítés folyamatban",
       "retentionLimit": "A legutóbbi munkamenetek láthatók."
     },
     "sessionRow": {
@@ -2205,18 +2193,18 @@
       "dollar_other": "dollár",
       "costSpoken": "költség: {{cost}}",
       "costSpokenWithTime": "költség: {{cost}}, {{time}}",
-      "pullRequest": "{{number}}. módosítási kérelem",
+      "pullRequest": "PR {{number}}",
       "spokenJoiner": ","
     },
     "githubInstall": {
       "couldNotOpenTitle": "Nem sikerült megnyitni a GitHubot",
       "couldNotOpenMessage": "Nem sikerült elindítani a GitHub-alkalmazás beállítását. Próbáld újra.",
       "installedTitle": "GitHub-alkalmazás telepítve",
-      "installedMessage": "A tárolóid mostantól csatlakoztatva vannak.",
+      "installedMessage": "Az adattáraid mostantól csatlakoztatva vannak.",
       "pendingTitle": "Adminisztrátori jóváhagyásra vár",
       "pendingMessage": "Egy szervezeti adminisztrátornak jóvá kell hagynia a telepítési kérelmet.",
       "accountMismatchTitle": "Eltérő fiókok",
-      "accountMismatchMessage": "A kapcsolat létrehozását egy másik fiókkal bejelentkezve indítottad el a Kilo App alkalmazásban. Jelentkezz be a weben ugyanazzal a fiókkal, vagy kezdd újra az alkalmazásból.",
+      "accountMismatchMessage": "A kapcsolat létrehozását egy másik fiókkal bejelentkezve indítottad el a Kilo alkalmazásban. Jelentkezz be a weben azzal a fiókkal, vagy kezdd újra az alkalmazásból.",
       "cannotCompleteTitle": "A telepítés nem fejezhető be",
       "notAdminMessage": "Csak a fiók GitHub-adminisztrátora csatlakoztathatja a fiókot. Kérd meg a szervezet egyik adminisztrátorát, hogy telepítse a Kilo alkalmazást.",
       "alreadyClaimedMessage": "Ez a GitHub-telepítés már egy másik Kilo-fiókhoz kapcsolódik. Először válaszd le ott.",
@@ -2389,9 +2377,6 @@
       "saveAsProfile": "Mentés profilként",
       "saveProfileDescription": "Mentsd el az aktuális környezeti változókat és a beállítási parancsokat újrafelhasználható profilként.",
       "profileSaved": "A \"{{name}}\" profil mentve",
-      "organizationProfiles": "Szervezeti profilok",
-      "personalProfiles": "Személyes profilok",
-      "yourProfiles": "A profiljaid",
       "nameTooLong": "A profilnév túl hosszú",
       "descriptionTooLong": "A leírás túl hosszú",
       "secretsEncrypted": "A titkokat tárolás előtt titkosítják.",
@@ -2712,7 +2697,7 @@
       "detailStartingSandbox": "Homokozó indítása",
       "detailCloningRepository": "Repó klónozása",
       "detailUpdatingRepository": "Repó frissítése",
-      "detailCheckingOutBranch": "Branch kicserélése",
+      "detailCheckingOutBranch": "Branch váltása",
       "detailSettingUpBranch": "Branch beállítása",
       "detailRunningSetupCommands": "Beállítási parancsok futtatása",
       "detailSavingRepository": "Repó mentése a gyorsabb indításhoz",
@@ -2758,7 +2743,7 @@
       "errorConnectionLost": "A homokozóval való kapcsolat megszakadt",
       "errorSandboxLost": "A homokozó elveszett",
       "errorAgentRestarted": "Az agent újraindult",
-      "errorSandboxOutOfMemory": "A homokozó elfogyott a memória",
+      "errorSandboxOutOfMemory": "A homokozó memóriája elfogyott",
       "errorPreparationDidNotComplete": "Az előkészítés nem fejeződött be"
     },
     "permissionCard": {
@@ -2976,7 +2961,7 @@
       "exitSession": "Kilépés a munkamenetből",
       "clearSession": "Ennek a munkamenetnek a befejezése és új indítása",
       "compactDescription": "tömörítsd az aktuális munkamenet kontextusát",
-      "goalDescription": "Folytasd a munkát egy munkamenetcél felé. /goal <objective> vagy pause, resume, clear",
+      "goalDescription": "Folytasd a munkát egy munkamenetcél felé. /goal <objective> vagy pause, resume, clear. Egy cél várakozhat ütemezett ébresztésre, cron-feladatra vagy háttérfolyamatra: a várakozás felfüggeszti a célt, amíg az be nem következik, és a cél magától folytatódik; a /goal pause és a /goal clear törli a beállított időzítőit. Ha a cél egy üzembe helyezésre, buildre vagy CI-feladatra való várakozás, ütemezd ezt a várakozást azonnal; ne fedezd fel előbb az adattárat.",
       "initDescription": "vezetett AGENTS.md-beállítás",
       "resumeClaudeDescription": "importálj egy Claude Code munkamenet-átiratot",
       "resumeCodexDescription": "importálj egy OpenAI Codex munkamenet-átiratot",
@@ -3032,7 +3017,7 @@
       "empty": "Ebben a munkamenetben még nincsenek fájlváltoztatások.",
       "openFile": "{{path}} megnyitása, {{status}}, {{additions}} hozzáadás, {{deletions}} törlés",
       "truncated": "Csak az első fájlok láthatók. A munkamenetben több változtatás van, mint amennyit a mobil listázni tud.",
-      "partialCounts": "Részleges sorszámok",
+      "partialCounts": "Részleges sorösszesítés",
       "binaryFile": "Bináris",
       "fileDiffUnavailable": "Ennek a fájlnak a különbségnézete nem jeleníthető meg mobilon.",
       "binaryNoDiff": "Ez egy bináris fájl, így nincsenek szöveges sorok, amelyekhez megjegyzést lehetne fűzni.",
@@ -3052,7 +3037,12 @@
       "discardReviewTitle": "Elveted ezt az áttekintést?",
       "discardReviewMessage": "A megjegyzéseid elvesznek.",
       "readOnlyReason": "Ehhez a munkamenethez nem tartozik Cloud Agent, ezért az áttekintési megjegyzések ki vannak kapcsolva.",
-      "noAgentModelReason": "Ehhez a munkamenethez nem tartozik ügynök és modell, amely fogadhatná az áttekintést."
+      "noAgentModelReason": "Ehhez a munkamenethez nem tartozik ügynök és modell, amely fogadhatná az áttekintést.",
+      "commentVerifying": "A megjegyzés ellenőrzése a legfrissebb változtatásokkal összevetve…",
+      "commentUnapplied": "Ez a megjegyzés már nem egyezik a legfrissebb változtatásokkal. Távolítsd el vagy frissítsd küldés előtt.",
+      "commentUnverified": "Nem sikerült ellenőrizni ezt a megjegyzést a legfrissebb változtatásokkal összevetve.",
+      "commentsNotApplied": "Küldés előtt távolítsd el vagy frissítsd a legfrissebb változtatásokkal már nem egyező megjegyzéseket.",
+      "commentsUnverified": "Nem sikerült minden megjegyzést ellenőrizni a legfrissebb változtatásokkal összevetve. Próbáld újra küldés előtt."
     },
     "autoApprove": {
       "title": "Automatikus jóváhagyás",
@@ -3098,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} elem; {{last}}",
       "condensedLabel_one": "{{itemCount}} elem; {{last}}",
       "condensedLabel_other": "{{itemCount}} elem; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Az eredmény csonkolva."
     }
   },
   "bootstrap": {
@@ -3313,7 +3306,8 @@
     "couldNotConnectToPlay": "Nem sikerült csatlakozni a Google Play-hez. Ellenőrizd a kapcsolatot, és próbáld újra.",
     "productsUnavailablePlay": "A Google Play termékek nem érhetők el",
     "purchaseDifferentAccountPlay": "Ez a Google Play-vásárlás nincs összekapcsolva a Kilo-fiókoddal. Jelentkezz be a vásárlásra használt Google-fiókba, majd próbáld újra.",
-    "purchaseMissingPurchaseToken": "A Google Play-vásárlás nem tartalmazott vásárlási tokent."
+    "purchaseMissingPurchaseToken": "A Google Play-vásárlás nem tartalmazott vásárlási tokent.",
+    "shareReferral": "Ajánlás megosztása"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3345,11 +3339,9 @@
     "aiProvidersTitle": "AI-modellek szolgáltatói",
     "gatewayTitle": "Kilo Gateway (a háttérrendszerünk)",
     "crashReportingTitle": "Összeomlások jelentése",
-    "crashReportingNote": "Az összeomlási jelentések csak akkor tartalmaznak képernyőfelvételt, ha bekapcsolod az opcionális megosztást (lásd alább). A képernyő nézethierarchiáját soha nem rögzítjük.",
+    "crashReportingNote": "Az összeomlási jelentések soha nem tartalmaznak képernyőfelvételt vagy a képernyő nézethierarchiáját.",
     "productAnalyticsTitle": "Használati elemzések",
     "productAnalyticsNote": "Az utasításaid és beszélgetéseid tartalmát nem küldjük el a használati elemzésekhez.",
-    "errorScreenshotsTitle": "Képernyőképek hibákról és munkamenetek visszajátszása",
-    "errorScreenshotsNote": "Küldés előtt minden szöveget és képet kitakarunk az eszközödön.",
     "installAttributionTitle": "Telepítés forrásának azonosítása",
     "voiceTranscriptionTitle": "Hangátírás",
     "retentionPrefix": "A megőrzési időkről, a jogaidról és az elérhetőségekről itt olvashatsz:",
@@ -3387,12 +3379,6 @@
     "productAnalyticsWhat": "Az alkalmazás eseményei (megnyitások, megtekintett képernyők, használt funkciók), az eszköz típusa és az alkalmazás verziója.",
     "productAnalyticsWhy": "Az alkalmazás teljesítményének mérése és a funkciók használatának megértése.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Kitakart képernyőképek a hibákról, valamint kitakart felvételek a munkamenetek kis részéről.",
-    "errorScreenshotsWhy": "Annak ellenőrzése, hogy mit mutatott az alkalmazás a hiba idején.",
-    "performanceProfilingTitle": "Teljesítményprofilozás",
-    "performanceProfilingWhat": "CPU-profilok a munkamenetek kis mintájából, függvénynevekkel és hívásvermekkel együtt.",
-    "performanceProfilingWhy": "Az alkalmazást lelassító kód megtalálása és kijavítása.",
-    "performanceProfilingNote": "A profilok függvényneveket és hívásvermeket rögzítenek, az utasításaidat vagy a beszélgetéseid tartalmát soha.",
     "installAttributionWhat": "Telepítési forrás és kampányazonosítók.",
     "installAttributionWhy": "Annak megismerése, hogy milyen csatornákon érkeznek az új felhasználók.",
     "installAttributionWho": "AppsFlyer.",
@@ -3497,7 +3483,7 @@
         "memberParentRemoved": "{{email}} eltávolítva {{parent}} anyaszervezetből",
         "inviteSent": "{{email}} mint {{role}}",
         "inviteRevoked": "{{email}} meghívója visszavonva",
-        "inviteAccepted": "{{email}} elfogadva",
+        "inviteAccepted": "{{email}} meghívója elfogadva",
         "groupIdentity": "Csoport \"{{name}}\"",
         "groupMembers": "Csoport \"{{name}}\": {{members}}",
         "groupMemberGroups": "{{displayCount}} csoport",
@@ -3554,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Engedélyezve",
           "denied": "Tiltva",
-          "followSetting": "A bővítmény beállítását követi"
+          "followSetting": "A Kilo alapértelmezése"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3642,7 +3628,7 @@
       "organizationUnavailable": "A szervezet nem érhető el.",
       "selectDescriptionWithOrganizations": "Egy vagy több szervezet tagja vagy. Válaszd ki a fiókot, amelyet ennek a képernyőnek használnia kell.",
       "selectOrganization": "Szervezet kiválasztása",
-      "unavailableDescription": "Ez a szervezet már nem érhető el. A folytatáshoz válassz egyet a profilodból.",
+      "unavailableDescription": "Ez a szervezet már nem érhető el. A folytatáshoz válassz egy másik fiókot a fiókválasztóból.",
       "unavailableSessionsDescription": "Ez a szervezet már nem érhető el. A munkamenetei nem tölthetők be.",
       "accessDeniedDescription": "Kérj hozzáférést egy szervezet tulajdonosától vagy adminisztrátorától."
     },
@@ -3687,7 +3673,8 @@
       "alreadyMember": "Ez a személy már tagja ennek a szervezetnek.",
       "seatsFull": "Az összes hely foglalt ({{used}}/{{total}}). Kérj meg egy szervezettulajdonost, hogy adjon hozzá helyeket, mielőtt további tagokat hívnál meg.",
       "seatsFullCanInviteBilling": "Az összes hely foglalt ({{used}}/{{total}}). Számlázási felelősöket továbbra is meghívhatsz, mivel ők nem foglalnak helyet.",
-      "noSeatsAvailable": "Az összes hely foglalt. Kérj meg egy szervezettulajdonost, hogy adjon hozzá helyeket, mielőtt további tagokat hívnál meg."
+      "noSeatsAvailable": "Az összes hely foglalt. Kérj meg egy szervezettulajdonost, hogy adjon hozzá helyeket, mielőtt további tagokat hívnál meg.",
+      "oneTimeLinkNote": "A bezárás előtt oszd meg vagy másold ki ezt a meghívóhivatkozást."
     },
     "invoices": {
       "downloadA11y": "A(z) {{number}} számú számla letöltése, {{amount}}, {{date}}, {{status}}",
@@ -3763,7 +3750,8 @@
       "ownerAuthority": "Csak a szervezet tulajdonosa kezelheti a tulajdonosokat.",
       "ownRoleChange": "Nem módosíthatja a saját szerepkörét.",
       "inviteExpired": "Ez a meghívó lejárt.",
-      "inviteAccepted": "Ezt a meghívót már elfogadták."
+      "inviteAccepted": "Ezt a meghívót már elfogadták.",
+      "childTeamsSummary": "Alcsapatok: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Szervezeti beállítások a weben",
@@ -3878,10 +3866,19 @@
       "processingBlocked": "A feldolgozás blokkolva",
       "processingNeedsReview": "A feldolgozás felülvizsgálatot igényel",
       "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát."
+    },
+    "memberChildOrgs": {
+      "description": "Rendelje hozzá ezt a szülőtagot alcsapatokhoz.",
+      "emptyDescription": "Ennek a szervezetnek még nincsenek alcsapatai.",
+      "emptyTitle": "Nincsenek alcsapatok",
+      "permissionDenied": "Az alcsapatokat csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse kezelheti.",
+      "roleInChildTeam": "{{role}} alcsapatban",
+      "title": "Alcsapatok"
     }
   },
   "authErrors": {
     "differentOauth": "Ezzel az e-mail-címmel már létezik fiók, de más bejelentkezési módot használ. Próbálj másik módot, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "A fiókod áthelyezésének befejezéséhez jelentkezz be e-maillel vagy a böngészőben, és erősítsd meg a fiókodhoz tartozó e-mail-címet.",
     "ssoError": "A szervezeted egyszeri bejelentkezést (SSO) követel meg. Válaszd ezt: „$t(login.moreSignInOptions)”.",
     "blocked": "Ezt a fiókot letiltották. Vedd fel a kapcsolatot az ügyfélszolgálattal.",
     "signupRateLimited": "Túl sok próbálkozás történt. Próbáld újra később.",
@@ -3899,13 +3896,12 @@
     "admissionRequired": "Az eszközöd nem ellenőrizhető. Válaszd ezt a lehetőséget a másik eszközön vagy a weben való bejelentkezéshez: „$t(login.moreSignInOptions)”.",
     "default": "Hiba történt. Próbáld újra.",
     "retryableAdmission": "Nem sikerült ellenőrizni ezt az eszközt. Próbáld újra.",
-    "startSignInFailed": "Nem sikerült elindítani a bejelentkezést. Próbáld újra.",
     "couldNotOpenBrowser": "Nem sikerült megnyitni a böngészőt. Próbáld újra.",
     "signInTimedOut": "A bejelentkezés időtúllépés miatt megszakadt. Próbáld újra.",
-    "networkError": "Hálózati hiba történt. Próbáld újra.",
-    "accessDeniedByUser": "Megtagadtad a hozzáférést.",
-    "codeExpired": "A kód lejárt.",
-    "tooManySignInAttempts": "Túl sok bejelentkezési kísérlet történt. Várj egy kicsit, majd próbáld újra."
+    "tooManySignInAttempts": "Túl sok bejelentkezési kísérlet történt. Várj egy kicsit, majd próbáld újra.",
+    "emailLinkSent": "Elküldtük a bejelentkezési linket az e-mail-címedre. Nyisd meg a bejelentkezéshez, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "A bejelentkezési kódok átmenetileg nem elérhetők ehhez az e-mail-címhez. Használd a beérkező leveleidben lévő bejelentkezési linket, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
+    "grantLimit": "Túl sok aktív bejelentkezés. Jelentkezz ki egy eszközről a app.kilo.ai/account/sessions oldalon, és próbáld újra körülbelül 20 perc múlva."
   },
   "models": {
     "auto": {
@@ -3933,7 +3929,7 @@
     "title": "Megbízható webhelyek",
     "subtitle": "Jóváhagyás nélkül megnyitható webhelyek",
     "emptyTitle": "Nincsenek megbízható webhelyek",
-    "emptyDescription": "Ha egy webhelyet megbízhatónak jelölsz, a hivatkozásai többé nem kérnek jóváhagyást megnyitáskor.",
+    "emptyDescription": "Ha egy hivatkozás webhelyét vagy egy képwebhelyet megbízhatónak jelölsz, többé nem kér jóváhagyást megnyitáskor.",
     "imagesSectionTitle": "Megbízható képwebhelyek",
     "imagesSectionDescription": "Ezen webhelyek képei újabb kérdés nélkül betöltődnek.",
     "imagesSectionEmpty": "Nincsenek megbízható képwebhelyek",
@@ -4301,7 +4297,7 @@
       "loadingModel": "Modell részleteinek betöltése",
       "couldNotLoadModel": "Nem sikerült betölteni ezt a modellt",
       "noFiles": "Nincs az alkalmazás által futtatható fájl",
-      "noFilesDescription": "Az alkalmazás egyetlen GGUF-fájlból álló modelleket futtat.",
+      "noFilesDescription": "Az alkalmazás olyan modelleket futtat, amelyek egyetlen teljes GGUF-fájlból állnak, és ez az adattár egyet sem kínál.",
       "tooLargeTitle": "Előfordulhat, hogy ez a modell nem fut",
       "tooLargeMessage": "A(z) {{name}} valószínűleg több memóriát igényel, mint amennyi ezen az eszközön van. Az alkalmazás bezáródhat, miközben a modell válaszol. Letölti mégis?",
       "downloadAnyway": "Letöltés mindenképp"
@@ -4507,7 +4503,7 @@
     "addInstruction": "Utasítás hozzáadása",
     "instructionNameLabel": "Fájlnév",
     "instructionContentLabel": "Utasítás tartalma",
-    "instructionsHint": "Minden munkamenetre érvényes szabályok markdown formátumban, amelyek ezt a profilt használják.",
+    "instructionsHint": "A markdown formátumú szabályok minden, ezt a profilt használó munkamenetre érvényesek.",
     "instructionsEmpty": "Még nincsenek utasításfájlok",
     "instructionsEmptyDescription": "Adj hozzá szabályfájlokat, amelyeket minden ilyen profilt használó munkamenet alkalmaz.",
     "instructionsEmptyDescriptionReadOnly": "Az itt hozzáadott szabályfájlok minden, ezt a profilt használó munkamenetre érvényesek.",
@@ -4696,7 +4692,7 @@
   "credits": {
     "history": {
       "activityUnavailable": "Nem sikerült betölteni a kreditaktivitást.",
-      "appStoreReceipt": "A nyugta az App Store-ban érhető el",
+      "appStoreReceipt": "Nyugta az App Store-ból",
       "deduction": {
         "adminCancel": "Az egyenleget egy adminisztrátor zárta le",
         "adminDebit": "Egy adminisztrátor eltávolította a krediteket",
@@ -4711,7 +4707,7 @@
       "emptyTitle": "Nincsenek kreditelőzmények",
       "expiredGrant": "Lejárt: {{description}}",
       "expiredStatus": "Lejárt",
-      "googlePlayReceipt": "A nyugta a Google Playen érhető el",
+      "googlePlayReceipt": "Nyugta a Google Playről",
       "kind": {
         "adjustment": "Korrekció",
         "balanceNeutral": "Egyenlegsemleges",
@@ -4741,7 +4737,7 @@
       "voidedStatus": "Érvénytelenítve"
     },
     "title": "Kreditek vásárlása",
-    "description": "A kreditek egyszeri vásárlás, amely a Kilo egyenlegedhez adódik AI kódolási munkamenetek futtatásához a Kilo alkalmazásban. Az áruház terheli a fiókodat, és a kreditek az áruház fizetésigazolása után kerülnek jóváírásra.",
+    "description": "A kreditek egyszeri vásárlással kerülnek a Kilo egyenlegedhez, hogy AI kódolási munkameneteket futtathass a Kilo alkalmazásban. Az áruház terheli a fiókodat, és a kreditek az áruház fizetésigazolása után kerülnek jóváírásra.",
     "nextExpiry": "{{amount}} értékű kredit lejárati ideje: {{date}} (UTC). A legkorábban lejáró kreditek használódnak fel először.",
     "noExpiringCredits": "Nincsenek lejáró kreditek.",
     "expiryUnavailable": "A kreditek lejárati adatai nem érhetők el.",
@@ -4788,7 +4784,7 @@
       "archived_other": "Archivált ({{count}})",
       "archive": "Archiválás",
       "unarchive": "Archiválás visszavonása",
-      "deleteTitle": "Törlöd ezt a listát: {{name}}?",
+      "deleteTitle": "Törlöd: {{name}}?",
       "deleteMessage": "A teendői is törlődnek. A munkamenetei megmaradnak.",
       "createFailed": "Nem sikerült létrehozni a listát"
     },
@@ -4986,7 +4982,74 @@
     "historyPartialNotice": "A(z) {{date}} előtti használat még nem érhető el, ezért ezek az összesítések hiányosak lehetnek.",
     "historyNotBuiltNotice": "A használati előzmények még nem érhetők el.",
     "viewDetails": "Használati részletek megtekintése",
-    "orgSelfEntryTitle": "Saját használatod"
+    "orgSelfEntryTitle": "Saját használatod",
+    "viewPicker": "Használati nézet",
+    "compute": {
+      "title": "Számítási költségek",
+      "groupPicker": "Számítási költségek csoportosítása",
+      "byDay": "Nap szerint",
+      "bySession": "Munkamenet szerint",
+      "payerPersonal": "Személyes fiók",
+      "payerNotice": "Fizető: {{payer}}. A modellköltségek külön vannak felsorolva. A dátumok UTC szerintiek.",
+      "emptyTitle": "Ebben az időszakban nincsenek számítási költségek.",
+      "truncated": "További költségek érhetők el. Válassz rövidebb időtartományt a megtekintésükhöz.",
+      "sharedSession": "Megosztott vagy hozzá nem rendelt számítás",
+      "unassignedMember": "Nincs hozzárendelve",
+      "page": "{{page}}. oldal · Legfeljebb 100 sor",
+      "previous": "Előző",
+      "next": "Következő",
+      "selectOneOrg": "Válassz egy szervezetet a számítási költségeinek megtekintéséhez."
+    },
+    "filters": {
+      "title": "Használat szűrése",
+      "open": "Szűrő hozzáadása",
+      "dimensionPicker": "Szűrés dimenziója",
+      "directionPicker": "Szűrés iránya",
+      "exclude": "Kizárás",
+      "searchPlaceholder": "Értékek keresése",
+      "emptyTitle": "Nincs egyező érték",
+      "emptyDescription": "Próbálj másik keresést vagy dimenziót.",
+      "activeFilters": "Aktív szűrők",
+      "removeFilter": "{{filter}} szűrő eltávolítása",
+      "chipInclude": "Bevonás: {{dimension}}: {{value}}",
+      "chipExclude": "Kizárás: {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Funkció"
+      }
+    },
+    "breakdown": {
+      "title": "Részletes bontás",
+      "entrySubtitle": "Rendezhető használati táblázat CSV-exporttal",
+      "groupBy": "Csoportosítás",
+      "groupByNone": "Nincs csoportosítás",
+      "tableTitle": "Használati sorok",
+      "exportSuccess": "CSV exportálva",
+      "exportFailed": "Nem sikerült exportálni a CSV-t. Próbáld újra.",
+      "exportUnavailable": "A megosztás nem érhető el ezen az eszközön.",
+      "exportA11y": "Használati táblázat exportálása CSV-ként",
+      "sortBy": "Rendezés: {{column}}",
+      "sortAscending": "Rendezés: {{column}}, növekvő",
+      "sortDescending": "Rendezés: {{column}}, csökkenő",
+      "columnDate": "Dátum",
+      "columnHour": "Óra",
+      "columnWeek": "Hét",
+      "columnMonth": "Hónap",
+      "csvCost": "Költség (USD)",
+      "rowSummary": "{{requests}} kérés · {{tokens}}",
+      "emptyTitle": "Nincs használati adat"
+    },
+    "scope": {
+      "title": "Hatókör",
+      "allUsage": "Minden használat",
+      "myUsage": "Saját használat",
+      "allOrganizations": "Minden szervezet",
+      "myUsageNotice": "A(z) {{organization}} szervezetben a saját használatodat látod.",
+      "thisOrganization": "ez a szervezet",
+      "viewOrgWide": "Szervezeti szintű használat megtekintése"
+    },
+    "topProjects": "Leggyakoribb projektek",
+    "topUsers": "Leggyakoribb felhasználók",
+    "unattributed": "Nincs hozzárendelve"
   },
   "integrations": {
     "title": "Integrációk",
@@ -5024,7 +5087,9 @@
       "largeSandbox": "Nagy homokozó",
       "earlierActivity": "Korábbi tevékenység",
       "now": "most",
-      "loadFailed": "A Compute-díjakat nem sikerült betölteni."
+      "loadFailed": "A Compute-díjakat nem sikerült betölteni.",
+      "noCharge": "Nincs díj",
+      "additionalUncharged": "A további Compute-futtatás díjmentesen zajlott."
     },
     "preview": {
       "title": "Előnézet megnyitása",
@@ -5092,8 +5157,8 @@
       "saveFailedRetry": "Nem sikerült elérni a szervert. Ellenőrizze a kapcsolatot, és próbálja újra.",
       "saveFailedCheck": "Ellenőrizze az űrlapon megadott értékeket, és próbálja újra.",
       "deleteTitle": "Törli ezt a triggert?",
-      "deleteMessage": "A {{name}} hívásai sikertelenek lesznek. Ez nem vonható vissza.",
-      "deleteMessageScheduled": "A {{name}} ütemezett futtatásai leállnak. Ez nem vonható vissza.",
+      "deleteMessage": "A(z) {{name}} hívásai sikertelenek lesznek. Ez nem vonható vissza.",
+      "deleteMessageScheduled": "A(z) {{name}} ütemezett futtatásai leállnak. Ez nem vonható vissza.",
       "runNow": "Futtatás most",
       "runStarted": "A futás elindult",
       "created": "A trigger létrejött",
@@ -5170,138 +5235,41 @@
     "statusFailed": "Nem sikerült menteni.",
     "inputTitle": "Bemeneti őrkorlátok",
     "inputDescription": "Minden bemenetet átvizsgál az Enkrypt AI segítségével, beleértve az eszközök eredményeit is. Ha az Enkrypt nem érhető el, a kéréseket a rendszer elutasítás helyett átvizsgálás nélkül elküldi.",
-    "outputTitle": "Kimeneti őrkorlátok",
-    "outputDescription": "Az Enkrypt AI segítségével átvizsgálja a válaszokat, mielőtt a tagok megkapnák azokat. Kikapcsolva marad, hacsak be nem kapcsolja.",
-    "outputUnavailable": "A Kilo nem kapcsolta be a kimenet vizsgálatát ehhez a szervezethez, ezért a válaszokat nem ellenőrzi, és itt nincs mit beállítani. A kéréshez írjon a {{supportEmail}} címre.",
     "detectorsHint": "A Blokkolás elutasítja a megjelölt kérést. A Csak naplózás rögzíti, anélkül hogy késleltetné a kérést.",
-    "detectorsHintOutput": "A Blokkolás meghiúsítja a megjelölt választ. A Csak naplózás rögzíti, anélkül hogy késleltetné a választ.",
+    "blockingDelayNotice": "Az Enkrypt sebessége és kapacitása korlátozott, ezért a blokkoló átvizsgálások késleltethetik a nagy méretű vagy csúcsidőben küldött kéréseket.",
     "choiceLog": "Csak naplózás",
     "applyTo": "Alkalmazás erre",
     "applyToAllMembers": "Minden tag",
-    "applyKiloDefault": "A Kilo alapértelmezés alkalmazása",
-    "applyKiloDefaultEnglishNote": "A Kilo alapértelmezett szabályzatának szövege angolul van, mert a Kilo Gateway pontosan úgy alkalmazza, ahogy le van írva.",
-    "applyKiloDefaultReplaceMessage": "A Kilo alapértelmezett szabályzata angolul íródott, és lecseréli azt, amit a Szabályzatsértés alatt beállított. A szabályzat szövegmezőjébe beírt szöveg nem állítható vissza.",
     "invalidSavedTitle": "A mentett bemeneti detektorbeállítások nem olvashatók",
-    "invalidSavedBody": "A kérések blokkolva vannak, amíg a bemeneti detektorokat újra nem menti. Az alábbi detektorok a Kilo alapértelmezésből indulnak.",
-    "invalidSavedOutputTitle": "A mentett kimeneti detektorbeállítások nem olvashatók",
-    "invalidSavedOutputBody": "A válaszok visszatartva maradnak, amíg a kimeneti detektorokat újra nem menti. Válassza ki az alábbi kimeneti detektorokat.",
-    "blockingOutputNote": "A blokkoló kimeneti detektor visszatartja a választ, amíg az Enkrypt a teljes választ át nem vizsgálta. A késleltetés elkerüléséhez használja a Csak naplózás lehetőséget.",
+    "invalidSavedBody": "A kérések blokkolva vannak, amíg a bemeneti detektorokat újra nem menti.",
     "inputDetectorRequired": "Kapcsoljon be legalább egy bemeneti detektort.",
-    "outputDetectorRequired": "Kapcsoljon be legalább egy kimeneti detektort.",
-    "rulesTooMany": "Legfeljebb {{max}} szabályt adhat hozzá.",
-    "ruleIdRequired": "Adjon meg egy szabályazonosítót.",
-    "ruleIdInvalid": "A szabályazonosító csak betűket, számokat, pontokat, kötőjeleket és aláhúzásjeleket tartalmazhat.",
-    "ruleTextRequired": "Írja le, mit tilt vagy ír elő a szabály.",
-    "keywordTooLong": "Minden kulcsszó legfeljebb {{max}} karakter hosszú lehet.",
-    "topicTooLong": "Minden témakör legfeljebb {{max}} karakter hosszú lehet.",
-    "keywordsTooMany": "Legfeljebb {{max}} kulcsszót adhat hozzá.",
-    "topicsTooMany": "Legfeljebb {{max}} témakört adhat hozzá.",
     "piiEntityRequired": "Válasszon ki legalább egy észlelendő adattípust.",
-    "keywordRequired": "Adjon hozzá legalább egy kulcsszót.",
-    "topicRequired": "Adjon hozzá legalább egy témakört.",
-    "policyTextRequired": "Adja meg a szabályzat szövegét.",
-    "ruleRequired": "Adjon hozzá legalább egy szabályt.",
-    "ruleIdDuplicate": "Minden szabálynak külön szabály-ID-val kell rendelkeznie.",
     "piiEntities": "Észlelendő adatok",
-    "keywordsLabel": "Kulcsszavak",
-    "keywordsHint": "Soronként egy kulcsszó.",
-    "topicsHint": "Soronként egy témakör.",
-    "policyFormat": "Szabályzat formátuma",
-    "policyFormatRules": "Strukturált szabályok",
-    "policyFormatRulesDescription": "Követelményenként egy szabály, kategóriával és súlyossággal. Ajánlott.",
-    "policyFormatText": "Szabályzat szövege",
-    "policyFormatTextDescription": "Illesszen be egy meglévő szabályzatot egyszerű szövegként.",
-    "rulesEmpty": "Még nincsenek szabályok. Minden szabály leír egy dolgot, amelyet a bemenetek nem tartalmazhatnak, és amelyre nem kérdezhetnek rá.",
-    "addRule": "Szabály hozzáadása",
-    "ruleNumber": "{{number}}. szabály",
-    "ruleRemove": "{{number}}. szabály eltávolítása",
-    "ruleIdLabel": "Szabályazonosító",
-    "ruleNameLabel": "Név (nem kötelező)",
-    "ruleTextLabel": "Szabály",
-    "ruleRiskCategory": "Kockázati kategória",
-    "ruleApplicability": "Hatókör",
-    "ruleFrameworks": "Keretrendszerek",
     "detector": {
       "promptInjection": {
         "label": "Utasításbefecskendezés",
         "description": "Észleli az utasítások felülírására vagy a modell korlátainak megkerülésére irányuló kísérleteket."
       },
-      "policyViolation": {
-        "label": "Szabályzatsértés",
-        "description": "Megjelöli azokat a bemeneteket, amelyek megsértik a szervezet szabályzatát, függetlenül attól, hogy a szabályzat szövegként vagy szabályokként van megadva.",
-        "descriptionOutput": "Megjelöli azokat a válaszokat, amelyek megsértik a szervezet szabályzatát, függetlenül attól, hogy a szabályzat szövegként vagy szabályokként van megadva."
-      },
       "pii": {
         "label": "PII és titkok",
-        "description": "Észleli a személyes adatokat, hitelesítő adatokat, IP-címeket és URL-címeket."
-      },
-      "keywords": {
-        "label": "Tiltott kulcsszavak",
-        "descriptionOutput": "Észleli azokat a válaszokat, amelyek tartalmazzák a felsorolt kulcsszavak bármelyikét."
-      },
-      "topics": {
-        "label": "Témakörök",
-        "descriptionOutput": "Megjelöli azokat a válaszokat, amelyek bármely felsorolt témakörről szólnak."
-      },
-      "toxicity": {
-        "label": "Toxicitás",
-        "description": "Észleli a toxikus, sértő, fenyegető vagy gyűlöletkeltő nyelvhasználatot."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Észleli a szexuális vagy egyéb, munkahelyen nem biztonságos tartalmat."
-      },
-      "bias": {
-        "label": "Elfogultság",
-        "description": "Észleli az elfogult vagy diszkriminatív nyelvhasználatot."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-kulcsok",
+      "contactInformation": "Elérhetőségek",
       "personalData": {
         "label": "Személyes adatok",
         "description": "Nevek, e-mail-címek, telefonszámok."
       },
       "secrets": {
         "label": "Titkok",
-        "description": "API-kulcsok, tokenek, jelszavak."
-      },
-      "ipAddress": {
-        "label": "IP-címek",
-        "description": "IPv4- és IPv6-címek."
-      },
-      "url": {
-        "label": "URL-címek",
-        "description": "Webcímek."
+        "description": "API-kulcsok, tokenek."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Biztonság és csalás",
-      "safetyHarm": "Biztonság és kár",
-      "privacyDataProtection": "Magánszféra és adatvédelem",
-      "brandReputationTrust": "Márka és hírnév",
-      "biasFairnessEthical": "Elfogultság és méltányosság",
-      "legalIpLiability": "Jogi és szellemitulajdon-felelősség",
-      "productMisuse": "Termék visszaélésszerű használata",
-      "performanceQuality": "Teljesítmény és minőség"
-    },
-    "applicability": {
-      "user": "Felhasználói bemenet",
-      "userAssistant": "Felhasználói bemenet és válaszok"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 legfontosabb kockázata (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI-rendelet",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Vállalati funkció",
-    "enterpriseOnly": "A szolgáltatók és modellek az Enterprise csomagban érhetők el.",
     "readOnly": "Csak a szervezet tulajdonosai és adminisztrátorai módosíthatják ezeket a beállításokat.",
     "loadError": "A szolgáltatókat és modelleket nem sikerült betölteni",
     "tabModels": "Modellek",
@@ -5319,13 +5287,13 @@
     "providersUnavailable": "A szolgáltatók listáját nem sikerült betölteni.",
     "allowAllShown": "Az összes megjelenített engedélyezése",
     "denyAllShown": "Az összes megjelenített letiltása",
-    "gatewaysDescription": "A Kilo a modellkéréseket a Vercel AI Gateway vagy az OpenRouter használatával irányítja. A letiltott átjáró sikertelenné teszi ezeket a kéréseket.",
+    "gatewaysDescription": "A Kilo a modellkéréseket a Vercel AI Gateway vagy az OpenRouter használatával irányítja. A letiltott átjáróra kerülő kérések hibával meghiúsulnak.",
     "emptyProviderList": "Engedélyezzen legalább egy szolgáltatót. Üres lista esetén a Kilo egyetlen modellútvonala sem működik.",
     "gatewaysUnavailable": "Az átjárók beállításai ennél a szervezetnél nem érhetők el.",
     "openrouter": "OpenRouter",
     "openrouterNote": "Az OpenRouter esetében a kérések nincsenek régióhoz rögzítve.",
     "inferenceRegion": "Következtetési régió",
-    "inferenceRegionDescription": "A Vercel AI Gateway használatával érkező kéréseket ehhez a régióhoz rögzíti. Az ott nem elérhető modell sikertelen lesz.",
+    "inferenceRegionDescription": "A Vercel AI Gateway használatával érkező kéréseket ehhez a régióhoz rögzíti. Az ott nem elérhető modellre irányuló kérések hibával meghiúsulnak.",
     "disableOpenrouterNote": "Az OpenRouter letiltása azokat a BYOK kulcsokat is blokkolja, amelyek rajta keresztül irányítják a kéréseket.",
     "emptyModelList": "Hagyjon legalább egy modellt bekapcsolva. Ha minden modellt letilt, a tagok semmit sem tudnak használni.",
     "catalogUnavailable": "A teljes modellkatalógus nem töltődött be, ezért csak a mentett listái láthatók. Próbálja újra az összes modell betöltéséhez.",
@@ -5335,7 +5303,15 @@
       "eu": "Európai Unió",
       "au": "Ausztrália",
       "jp": "Japán"
-    }
+    },
+    "autoRouting": "Automatikus útvonalválasztás",
+    "autoRoutingDescription": "Válassza ki, hogyan válasszon modelleket a Kilo az Efficient és Frontier módhoz, és kezelje a szervezet egyéni útválasztóit.",
+    "autoRoutingReadOnly": "Csak a szervezet tulajdonosai, adminisztrátorai és számlázási kezelői módosíthatják az automatikus útvonalválasztás beállításait. Ezeket itt tekintheti meg.",
+    "autoRoutingModeTitle": "Platform útvonalválasztási mód",
+    "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
+    "customRoutersTitle": "Egyéni útválasztók",
+    "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",
@@ -5350,5 +5326,397 @@
       "notifications": "értesítések|riasztások",
       "privacy": "analitika|követés|adatvédelem"
     }
+  },
+  "codingPlans": {
+    "title": "Kódolási csomagok",
+    "profileSubtitle": "Kódolási csomag-előfizetéseid megtekintése",
+    "intro": "A Kilo kreditekkel fizetett szolgáltatói csomagok.",
+    "emptyTitle": "Nincsenek kódolási csomagok",
+    "emptyDescription": "Az előfizetett kódolási csomagok itt jelennek meg.",
+    "sectionLive": "Aktív csomagok",
+    "sectionEnded": "Lejárt csomagok",
+    "statusCanceled": "Lemondva",
+    "priceMonthly": "{{amount}} havonta",
+    "priceForDays": "{{amount}} minden {{days}} napban",
+    "billingDateEndedAt": "Befejeződött",
+    "billingDateGraceExpires": "A türelmi idő lejár",
+    "billingDateAccessEnds": "A hozzáférés megszűnik",
+    "billingDateRenewsAt": "Megújul",
+    "attentionPastDue": "A fizetés rendezése szükséges {{date}} előtt.",
+    "attentionPendingCancellation": "A hozzáférés {{date}} végéig aktív marad.",
+    "staleRefresh": "Nem sikerült frissíteni a kódolási csomagjaidat."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Csatlakozz a saját szervereidhez.",
+    "storage": {
+      "lockedTitle": "Oldd fel a zárolást az SSH használatához",
+      "lockedMessage": "Oldd fel az eszközöd, majd próbáld újra.",
+      "unavailableTitle": "A tárhely nem érhető el",
+      "unavailableMessage": "Az alkalmazás eszközön lévő tárhelyét nem sikerült megnyitni. Indítsd újra a Kilót, majd próbáld újra."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH lehetőségek",
+      "emptyTitle": "Még nincs gazdagép",
+      "emptyDescription": "A mentett gazdagépek terminált nyitnak a szervereden.",
+      "addHost": "Gazdagép hozzáadása",
+      "importConfig": "Importálás SSH-konfigurációból",
+      "rowActions": "{{label}}, {{target}}. Terminált nyit; hosszú nyomásra szerkesztés és törlés.",
+      "viaJump": "{{label}} ugrógazdagépen át",
+      "deleteMessage": "A beállításai és a porttovábbításai is törlődnek vele együtt. Ez nem vonható vissza.",
+      "deleteFailed": "A gazdagépet nem sikerült törölni."
+    },
+    "editor": {
+      "newTitle": "Új gazdagép",
+      "editTitle": "Gazdagép szerkesztése",
+      "label": "Címke",
+      "labelPlaceholder": "Otthoni szerver",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Felhasználónév",
+      "password": "Jelszó",
+      "key": "SSH-kulcs",
+      "interactive": "Interaktív",
+      "passwordPlaceholder": "Csatlakozáskor kell megadni, hacsak nincs mentve",
+      "savePassword": "Jelszó mentése",
+      "savePasswordHint": "Az eszközön lévő titkosított tárhelyen tároljuk.",
+      "chooseKey": "Kulcs kiválasztása",
+      "privateKey": "Titkos kulcs",
+      "noKeys": "Még nincs kulcs",
+      "jumpHost": "Ugrógazdagép",
+      "directConnection": "Közvetlen kapcsolat",
+      "tmuxAttach": "tmux csatolása",
+      "tmuxSession": "tmux-munkamenet neve",
+      "saved": "Gazdagép mentve.",
+      "saveFailed": "A gazdagépet nem sikerült menteni.",
+      "fieldRequired": "A mező kitöltése kötelező"
+    },
+    "errors": {
+      "outputLimit": "A parancs több kimenetet generált, mint amennyit az alkalmazás memóriája képes tárolni. Irányítsa át a kimenetet egy fájlba, vagy szűkítse a parancs hatókörét",
+      "bindTaken": "Ezt a címet már egy másik továbbítás használja ezen a gazdagépen.",
+      "invalidPort": "1 és 65535 közötti portot használj",
+      "invalidCharacters": "Ez a mező olyan karaktereket tartalmaz, amelyek nem használhatók.",
+      "jumpCycle": "Az a gazdagép már ezen a gazdagépen keresztül ugrik."
+    },
+    "import": {
+      "title": "SSH-konfiguráció importálása",
+      "description": "Illeszd be az SSH-konfigurációdat, vagy válaszd ki a fájlt.",
+      "sourceLabel": "SSH-konfiguráció",
+      "chooseFile": "Fájl kiválasztása",
+      "preview": "Előnézet",
+      "apply": "Gazdagépek importálása",
+      "imported": "Gazdagépek importálva.",
+      "importFailed": "Semmi sem lett importálva.",
+      "nothingDescription": "Ez a konfiguráció nem ír le olyan gazdagépet, amelyet ez az alkalmazás importálhat.",
+      "notImported": "Nincs importálva",
+      "needsKey": "Kulcs szükséges",
+      "warnNeedsKey": "A kulcsfájlja nem importálható. Válassz kulcsot a szerkesztőben.",
+      "warnJumpMissing": "{{target}} nincs az importban, ezért ez a gazdagép közvetlenül kapcsolódik.",
+      "warnJumpMultiHop": "Csak az első ugrógazdagép kerül importálásra.",
+      "warnJumpCycle": "{{target}} ezen a gazdagépen keresztül ugrik vissza, ezért az ugrását elvetettük.",
+      "warnForward": "Egy porttovábbítási sort ebben a gazdagépben nem sikerült beolvasni.",
+      "skippedNoUsername": "{{alias}} esetében nincs User sor.",
+      "skippedInvalidPort": "{{alias}} portja nem 1 és 65535 közötti szám.",
+      "unreadableFile": "Azt a fájlt nem sikerült beolvasni."
+    },
+    "knownHosts": {
+      "title": "Ismert gazdagépek",
+      "emptyTitle": "Még nincs megbízható gazdagép",
+      "emptyDescription": "A gazdagépkulcs akkor válik megbízhatóvá, amikor először csatlakozol hozzá.",
+      "deleteTitle": "{{pattern}} elfelejtése?",
+      "deleteMessage": "A következő kapcsolódáskor újra meg kell bíznod a kulcsában.",
+      "deleteFailed": "A gazdagépkulcsot nem sikerült eltávolítani.",
+      "deleteLabel": "{{pattern}} elfelejtése",
+      "firstTrustedOn": "Megbízható {{date}} óta"
+    },
+    "session": {
+      "keyPrompt": "Az SSH-kulcs használatához oldd fel.",
+      "connectingStage": "Csatlakozás: {{target}}…",
+      "reconnectingStage": "Újracsatlakozás: {{target}}, {{attempt}}. próbálkozás…",
+      "reconnectingTitle": "Újracsatlakozás, {{attempt}}. próbálkozás",
+      "retryNow": "Próbáld újra most",
+      "backToHosts": "Vissza a gazdagépekhez",
+      "closedTitle": "A munkamenet véget ért",
+      "closedDescription": "Ez a terminál már nincs megnyitva. Indíts újat a gazdagépek listájáról.",
+      "disconnect": "Lecsatlakozás",
+      "switcherTitle": "Munkamenetek",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Beillesztés",
+      "hideKeyboard": "Billentyűzet elrejtése",
+      "pasteTitle": "Több sort illesztesz be?",
+      "pasteMultiLine": "Ez a szöveg több soros, és egyetlen parancsként küldjük el.",
+      "hostKeyTitle": "Ismeretlen gazdagépkulcs",
+      "hostKeyBody": "Első kapcsolat: {{pattern}}. Mielőtt megbízol benne, hasonlítsd össze ezt az ujjlenyomatot a szerver által jelentettel.",
+      "hostKeyChangedTitle": "A gazdagépkulcs megváltozott",
+      "hostKeyChangedBody": "{{pattern}} más {{algorithm}} kulcsot ajánlott fel, mint amiben ez az eszköz megbízik. Lehet, hogy a szervert újraépítették, vagy valami elfogja a kapcsolatot.",
+      "hostKeyTrusted": "Megbízható",
+      "hostKeyOffered": "Most felajánlott",
+      "openKnownHosts": "Ismert gazdagépek megnyitása",
+      "passwordBody": "{{label}}: ehhez a gazdagéphez nincs mentett jelszó.",
+      "passphraseTitle": "Kulcs jelmondata",
+      "passphrase": "Jelmondat",
+      "passphraseBody": "Oldd fel {{label}} a jelmondatával.",
+      "unlock": "Feloldás",
+      "promptsSubmit": "Küldés",
+      "promptLabel": "{{index}}. válasz",
+      "promptTitle": "Bejelentkezés a szerverre",
+      "state": {
+        "connecting": "Csatlakozás",
+        "hostKey": "Gazdagépkulcs ellenőrzése",
+        "reconnecting": "Újracsatlakozás",
+        "prompt": "Válaszra vár"
+      },
+      "reason": {
+        "network": "A szerver nem érhető el.",
+        "timeout": "A szerver nem válaszolt időben.",
+        "channelClosed": "A szerver lezárta a munkamenetet.",
+        "disconnected": "A kapcsolat megszakadt.",
+        "authFailed": "A szerver elutasította a bejelentkezést.",
+        "authCancelled": "A bejelentkezést megszakították.",
+        "hostKeyRejected": "A gazdagépkulcsot nem találtuk megbízhatónak.",
+        "unsupportedAlgorithm": "A szerver és ez az eszköz között nincs közösen támogatott algoritmus.",
+        "keyParse": "A titkos kulcsot nem sikerült beolvasni.",
+        "wrongPassphrase": "A jelmondat nem nyitotta ki a kulcsot.",
+        "protocol": "A kapcsolódás a terminál megnyitása előtt meghiúsult.",
+        "keyGeneration": "A kulcsot nem sikerült létrehozni.",
+        "notFound": "A szerveren nincs semmi azon az útvonalon.",
+        "cancelled": "A munkamenetet megszakították.",
+        "forwarding": "Egy porttovábbítás meghiúsult, ezért a munkamenet bezárult.",
+        "localIo": "Ez az eszköz nem tudta olvasni vagy írni a kapcsolatot.",
+        "keyMissing": "A gazdagép által használt kulcs már nincs tárolva.",
+        "hostMissing": "Ezt a gazdagépet törölték.",
+        "unavailable": "Az alkalmazás ezen buildjében nincs SSH-támogatás.",
+        "closed": "A terminál kilépett."
+      },
+      "trustOnce": "Egyszeri megbízás",
+      "trustAndSave": "Megbízás és mentés",
+      "menuTitle": "Munkamenet műveletei",
+      "notifyWhenIdle": "Értesítés, ha a kimenet leáll",
+      "notifyWhenIdleHint": "Értesítést küld, amikor a parancs befejeződik, miközben az alkalmazás a háttérben van.",
+      "commandFinished": "Parancs befejeződött"
+    },
+    "keys": {
+      "generate": "Új kulcs létrehozása",
+      "name": "Kulcs neve",
+      "import": "Kulcs importálása",
+      "generateTitle": "Kulcs létrehozása",
+      "generateDescription": "A kulcs ezen az eszközön jön létre, és soha nem hagyja el. A nyilvános kulcsot tedd be a szerver engedélyezett kulcsai közé.",
+      "importTitle": "Kulcs importálása",
+      "importDescription": "Illessz be egy OpenSSH vagy PEM titkos kulcsot, vagy válaszd ki a fájlját.",
+      "fingerprint": "Ujjlenyomat",
+      "publicKey": "Nyilvános kulcs",
+      "share": "Kulcs megosztása",
+      "copied": "A nyilvános kulcs kimásolva.",
+      "unreadable": "A kulcsot nem sikerült beolvasni.",
+      "unsupported": "A kulcs algoritmusa nem támogatott.",
+      "createdTitle": "Kulcs létrehozva",
+      "createdDescription": "Adja hozzá ezt a nyilvános kulcsot a szerver authorized_keys fájljához, majd csatlakozzon ezzel a kulccsal.",
+      "copyPublicKey": "Kulcs másolása"
+    },
+    "backup": {
+      "exportTitle": "Titkosított biztonsági mentés exportálása",
+      "importTitle": "Titkosított biztonsági mentés importálása",
+      "exportDescription": "Az alábbiak mind a jelmondatoddal vannak titkosítva. Tartsd külön; nem lehet helyreállítani.",
+      "importDescription": "Nyiss meg egy Kilo SSH biztonsági mentést, hogy importálás előtt átnézd a tartalmát.",
+      "noFile": "Nincs kiválasztott biztonsági mentésfájl",
+      "confirmPassphrase": "Jelmondat megerősítése",
+      "strengthShort": "Használjon legalább 8 karaktert.",
+      "strengthGood": "Jó hossz · 12 vagy több karakter biztonságosabb",
+      "strengthLong": "Hosszú jelmondat · tartsd biztonságos helyen",
+      "mismatch": "A jelmondatok nem egyeznek.",
+      "share": "Titkosítás és megosztás",
+      "unlock": "Biztonsági mentés feloldása",
+      "apply": "Biztonsági mentés importálása",
+      "mergeStrategy": "Ismétlődők kihagyása",
+      "mergeDescription": "A gazdagépeket akkor tartja meg, ha a címke, a gazdagépnév, a port és a felhasználó is egyezik, a kulcsokat ujjlenyomat egyezése esetén, az ismert gazdagépeket pedig minta és kulcsalgoritmus egyezése esetén. Az egyező kódrészletek és továbbítási kötések is megmaradnak.",
+      "conflicts": "Megtartva ezen az eszközön",
+      "outcomeTitle": "Importálás eredménye",
+      "toSkip": "Kihagyandó",
+      "counts": {
+        "hosts": "SSH-gazdagépek",
+        "keys": "Privát kulcsok",
+        "snippets": "Parancskódrészletek"
+      },
+      "wrongPassphrase": "Ez a jelmondat nem oldotta fel a biztonsági mentést. Próbáld újra.",
+      "invalidExport": "Ez a fájl nem egy Kilo SSH biztonsági mentés. Válassz másik fájlt.",
+      "fileError": "A biztonsági mentés fájlját nem sikerült beolvasni.",
+      "storageError": "A biztonsági mentést nem sikerült menteni. Semmi sem lett importálva.",
+      "unavailable": "A titkosított biztonsági mentés művelete sikertelen volt. Próbáld újra.",
+      "empty": "Nincs mit biztonsági menteni",
+      "previewTitle": "A biztonsági mentés tartalma",
+      "imported": "SSH biztonsági mentés importálva.",
+      "nothingNew": "Ebben a biztonsági mentésben minden már ezen az eszközön van."
+    },
+    "keyBar": {
+      "title": "Kulcssáv",
+      "subtitle": "Húzz egy kulcsot az áthelyezéshez, vagy kapcsold ki az elrejtéséhez.",
+      "editHint": "Hosszan nyomd meg a kulcsok kiválasztásához és átrendezéséhez",
+      "restoreDefault": "Alapértelmezett visszaállítása",
+      "moveUp": "{{label}} mozgatása fel",
+      "moveDown": "{{label}} mozgatása le",
+      "show": "{{label}} megjelenítése",
+      "keepOne": "Legalább egy kulcs marad a sávon.",
+      "loadFailed": "A kulcssávot nem sikerült betölteni."
+    },
+    "sandbox": {
+      "title": "Terminál",
+      "subtitle": "Felhő homokozó",
+      "connectingTitle": "Terminál megnyitása",
+      "connectingMessage": "Csatlakozás a homokozó shelljéhez.",
+      "reconnectingMessage": "Megszakadt a terminál kapcsolata. A homokozó tovább fut.",
+      "stoppedTitle": "A homokozó leállt",
+      "stoppedMessage": "Küldj üzenetet a munkamenetben, hogy felébresszed, majd próbáld újra.",
+      "exitedMessage": "A shell véget ért. Egy új terminál újat indít.",
+      "newTerminal": "Új terminál",
+      "disconnectedTitle": "A terminál lecsatlakozott",
+      "disconnectedMessage": "A munkamenet bezárta a terminált. Nyisd meg újra a munkamenetből.",
+      "unavailableTitle": "A terminál nem érhető el",
+      "unavailableMessage": "A homokozó nem tudott terminált nyitni. Próbáld újra a munkamenetből.",
+      "forbiddenMessage": "Ez a munkamenet nem engedélyez interaktív terminált.",
+      "notFoundMessage": "Ehhez a munkamenethez nincs olyan homokozó, amelyet ez a fiók meg tudna nyitni."
+    },
+    "sandboxes": {
+      "title": "Kilo homokozók",
+      "unnamed": "Névtelen homokozó",
+      "open": "{{title}}, terminált nyit a homokozójában"
+    },
+    "snippets": {
+      "title": "Kódrészletek",
+      "subtitle": "Parancsok egy koppintásra a terminálban.",
+      "manage": "Kódrészletek kezelése",
+      "emptyTitle": "Még nincsenek kódrészletek",
+      "emptyDescription": "Ments el egyszer egy parancsot, majd küldd el bármely terminálból.",
+      "add": "Kódrészlet hozzáadása",
+      "newTitle": "Új kódrészlet",
+      "edit": "Kódrészlet szerkesztése",
+      "name": "Kódrészlet neve",
+      "namePlaceholder": "Webalkalmazás telepítése",
+      "command": "Shell-parancs",
+      "commandPlaceholder": "pl. docker compose up -d",
+      "host": "Elérhető:",
+      "everyHost": "Minden gazdagép",
+      "appendNewline": "Azonnali futtatás",
+      "appendNewlineHint": "Sortörést küld a parancs után, így lefut ahelyett, hogy a parancssorban várakozna.",
+      "send": "{{label}}, elküldi ezt a kódrészletet",
+      "rowActions": "{{label}}, kódrészlet szerkesztése",
+      "moveUp": "Mozgatás felfelé",
+      "moveDown": "Mozgatás lefelé",
+      "deleteMessage": "A tárolt parancs minden olyan terminálból eltávolítódik, amely kínálta."
+    },
+    "files": {
+      "title": "Távoli fájlok",
+      "openAction": "Fájlok böngészése",
+      "openFolder": "Mappa megnyitása",
+      "kindFolder": "Mappa",
+      "openFolderHint": "Megnyitja ezt a mappát.",
+      "openFileHint": "Megnyitja az előnézetet vagy a műveleteit.",
+      "currentFolder": "{{name}}, aktuális mappa",
+      "goUp": "Egy mappával feljebb",
+      "emptyTitle": "Ez a mappa üres",
+      "emptyDescription": "A feltöltött fájlok ide kerülnek.",
+      "errorTitle": "Ez a mappa nem töltődött be",
+      "waitingTitle": "Csatlakozás a fájlokhoz",
+      "waitingDescription": "A fájlok megnyílnak, amint a munkamenet csatlakozik.",
+      "newFolder": "Új mappa",
+      "upload": "Feltöltés",
+      "fromFiles": "Fájlok kiválasztása",
+      "fromPhotos": "Fotók kiválasztása",
+      "invalidFileName": "Érvénytelen fájlnév.",
+      "pickFailed": "A kiválasztót nem sikerült megnyitni.",
+      "share": "Fájl megosztása",
+      "shareFailed": "A fájlt nem sikerült megosztani.",
+      "preview": "Fájl előnézete",
+      "previewLoading": "Előnézet betöltése…",
+      "renameTitle": "{{name}} átnevezése",
+      "renameFailed": "Ezt a bejegyzést nem sikerült átnevezni.",
+      "create": "Létrehozás",
+      "newNameLabel": "Új név",
+      "nameHasSlash": "A név nem tartalmazhat perjelet.",
+      "createFolderFailed": "A mappát nem sikerült létrehozni.",
+      "deleteTitle": "Törlöd: {{name}}?",
+      "deleteFolderMessage": "A mappa és a benne lévő összes elem eltávolításra kerül a szerverről.",
+      "deleteFileMessage": "A fájl eltávolításra kerül a szerverről.",
+      "deleteFailed": "Ezt a bejegyzést nem sikerült törölni.",
+      "transfers": {
+        "title": "Átvitelek",
+        "clear": "Befejezettek törlése",
+        "cancel": "{{name}} megszakítása",
+        "retry": "{{name}} újrapróbálása",
+        "share": "{{name}} megosztása",
+        "done": "Mentve ({{size}})",
+        "active": "{{percent}}% · {{transferred}} / {{total}}",
+        "activeUnknown": "{{size}} átvive"
+      },
+      "errors": {
+        "network": "A szerverrel való kapcsolat megszakadt.",
+        "permission": "A szerver nem engedélyezte ezt.",
+        "notFound": "Az a fájl már nincs a szerveren.",
+        "local": "A fájlt nem sikerült beolvasni vagy írni ezen az eszközön.",
+        "cancelled": "Az átvitelt megszakították.",
+        "other": "Az átvitel leállt, mielőtt befejeződött volna."
+      }
+    },
+    "forwards": {
+      "title": "Porttovábbítások",
+      "add": "Továbbítás hozzáadása",
+      "addTitle": "Új továbbítás",
+      "editTitle": "Továbbítás szerkesztése",
+      "editAction": "{{name}}, továbbítás szerkesztése",
+      "direction": "Irány",
+      "local": "Helyi továbbítás",
+      "remote": "Távoli továbbítás",
+      "localHint": "Ezen az eszközön figyel, és eléri a szerver hálózatát.",
+      "remoteHint": "A szerveren figyel, és ezen az eszközre továbbít.",
+      "localLine": "Helyi",
+      "remoteLine": "Távoli",
+      "bindHost": "Figyelési cím",
+      "bindPort": "Figyelési port",
+      "destinationHost": "Cél gazdagép",
+      "destinationPort": "Cél port",
+      "labelPlaceholder": "Webalkalmazás",
+      "autoStart": "Indítás, amikor a munkamenet csatlakozik",
+      "autoStartShort": "Automatikus indítás",
+      "hostRequired": "Adj meg egy címet.",
+      "deleteTitle": "Eltávolítod: {{name}}?",
+      "deleteMessage": "A továbbítás eltávolításra kerül erről a gazdagépről.",
+      "emptyTitle": "Még nincs továbbítás",
+      "emptyDescription": "A továbbítás ezen eszközről ér el egy portot a szerveren.",
+      "saveHostFirst": "A továbbítások hozzáadásához mentsd el a gazdagépet.",
+      "loadFailed": "A továbbításokat nem sikerült betölteni.",
+      "listening": "Figyelés a {{port}} porton",
+      "startAction": "{{name}} indítása",
+      "stopAction": "{{name}} leállítása",
+      "stopped": "Nem fut",
+      "openHint": "Megnyitja ezt a továbbítást a böngészőben.",
+      "manage": "Továbbítások kezelése",
+      "errors": {
+        "portUnavailable": "A szerver nem engedélyezte azt a portot.",
+        "other": "A továbbítás leállt."
+      }
+    },
+    "notification": {
+      "body": "Nyitott munkamenetek: {{sessions}}",
+      "disconnectAll": "Összes lecsatlakoztatása",
+      "sessions": "SSH-munkamenetek"
+    }
+  },
+  "support": {
+    "title": "Támogatás",
+    "helpDescription": "Segítségre van szüksége, funkciókérése van, vagy beszélgetni szeretne? Írjon nekünk e-mailt, és válaszolunk.",
+    "email": "E-mailes támogatás",
+    "emailAddress": "Kapcsolatfelvétel: {{email}}",
+    "installTitle": "Kilo telepítése",
+    "desktop": "Kilo Desktop letöltése",
+    "desktopSubtitle": "Ingyenesen letölthető macOS, Windows és Linux rendszerre.",
+    "vscode": "VS Code-bővítmény",
+    "vscodeSubtitle": "Telepítse a Kilo Code bővítményt a piactérről.",
+    "jetbrains": "JetBrains IDE-k",
+    "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
+    "cliSubtitle": "Telepítse a Kilo CLI-t.",
+    "allOptions": "Összes telepítési lehetőség megtekintése"
   }
 }

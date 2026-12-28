@@ -30,7 +30,7 @@
       "body": "{{findingTitle}} hoidlas {{repoFullName}}"
     },
     "securityFindingNew": {
-      "title": "Uus turbetuvastus ({{severity}})"
+      "title": "Uus turvaleid ({{severity}})"
     },
     "securityFindingSeverity": {
       "critical": "Kriitiline",

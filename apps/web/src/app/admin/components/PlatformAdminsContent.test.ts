@@ -16,6 +16,8 @@ const mockAdmins = [
     can_view_sessions: true,
     can_manage_credits: false,
     can_export_api_request_logs: false,
+    can_use_internal_read_proxy: false,
+    can_access_factory: true,
   },
   {
     id: 'admin-plain',
@@ -28,6 +30,8 @@ const mockAdmins = [
     can_view_sessions: false,
     can_manage_credits: false,
     can_export_api_request_logs: false,
+    can_use_internal_read_proxy: false,
+    can_access_factory: false,
   },
 ];
 
@@ -36,15 +40,34 @@ const mockRoster = {
   isLoading: false,
   error: null,
 };
+const mockKFactoryCandidates = {
+  data: [] as Array<Record<string, unknown>>,
+  isFetching: false,
+  isError: false,
+  error: null,
+};
 const mockMutate = jest.fn();
+const mockInvalidateQueries = jest.fn();
+const mockCancelQueries = jest.fn();
+const mockMutationOptions: Array<{
+  onSuccess?: (result: unknown, variables: unknown) => void;
+}> = [];
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { kind?: string }) =>
     options.kind === 'roster'
       ? mockRoster
-      : { data: [], isFetching: false, isError: false, error: null },
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
-  useMutation: () => ({ isPending: false, mutate: mockMutate }),
+      : options.kind === 'kfactory-candidates'
+        ? mockKFactoryCandidates
+        : { data: [], isFetching: false, isError: false, error: null },
+  useQueryClient: () => ({
+    invalidateQueries: mockInvalidateQueries,
+    cancelQueries: mockCancelQueries,
+  }),
+  useMutation: (options: { onSuccess?: (result: unknown, variables: unknown) => void }) => {
+    mockMutationOptions.push(options);
+    return { isPending: false, mutate: mockMutate };
+  },
 }));
 
 jest.mock('@/lib/trpc/utils', () => ({
@@ -59,8 +82,13 @@ jest.mock('@/lib/trpc/utils', () => ({
           queryOptions: () => ({ kind: 'candidates' }),
           queryKey: () => ['candidates'],
         },
-        setPlatformAdminAccess: { mutationOptions: () => ({}) },
-        setAdminPermissions: { mutationOptions: () => ({}) },
+        searchKFactoryCandidates: {
+          queryOptions: () => ({ kind: 'kfactory-candidates' }),
+          queryKey: () => ['kfactory-candidates'],
+        },
+        setPlatformAdminAccess: { mutationOptions: (options: unknown) => options },
+        setKFactoryAccess: { mutationOptions: (options: unknown) => options },
+        setAdminPermissions: { mutationOptions: (options: unknown) => options },
       },
       getPermissions: { queryKey: () => ['permissions'] },
     },
@@ -74,6 +102,8 @@ jest.mock('@/app/admin/useAdminPermissions', () => ({
     canViewSessions: false,
     canManageCredits: false,
     canExportApiRequestLogs: false,
+    canUseInternalReadProxy: false,
+    canAccessFactory: false,
     isError: false,
   }),
 }));
@@ -90,7 +120,22 @@ jest.mock('./UserAvatarLink', () => {
   };
 });
 
-jest.mock('./UserSearchInput', () => ({ UserSearchInput: () => null }));
+jest.mock('./UserSearchInput', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  return {
+    UserSearchInput: ({ id, onChange }: { id?: string; onChange?: (value: string) => void }) =>
+      ReactActual.createElement(
+        'button',
+        {
+          type: 'button',
+          id,
+          'data-search-input': id,
+          onClick: () => onChange?.('person'),
+        },
+        `Search ${id}`
+      ),
+  };
+});
 
 jest.mock('@/components/ui/dialog', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -116,6 +161,7 @@ describe('PlatformAdminsContent permission dialog', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockMutationOptions.length = 0;
     const { parseHTML } = createRequire(__filename)('linkedom') as {
       parseHTML: (html: string) => { window: typeof globalThis; document: Document };
     };
@@ -213,6 +259,8 @@ describe('PlatformAdminsContent permission dialog', () => {
       'permission-session-viewer',
       'permission-credit-manager',
       'permission-api-request-log-exporter',
+      'permission-internal-read-proxy-user',
+      'permission-kfactory-access',
       'permission-superadmin',
     ]);
 
@@ -225,6 +273,20 @@ describe('PlatformAdminsContent permission dialog', () => {
     expect(container.textContent).toContain('Required for every admin');
     expect(container.textContent).toContain('Super user');
     expect(container.textContent).toContain('SUPER USER credential');
+  });
+
+  it.each(mockAdmins)('shows and changes only KFactory access for $id', admin => {
+    const row = rowFor(admin.google_user_email);
+    expect(row.textContent?.includes('KFactory access')).toBe(admin.can_access_factory);
+    openPermissions(admin.google_user_email);
+    const control = switchFor('permission-kfactory-access');
+    expect(control.getAttribute('aria-checked')).toBe(String(admin.can_access_factory));
+    act(() => control.click());
+    act(() => saveButton().click());
+    expect(mockMutate).toHaveBeenCalledWith({
+      userId: admin.id,
+      permissions: { canAccessFactory: !admin.can_access_factory },
+    });
   });
 
   it('requires the extra confirmation before saving a newly granted Superadmin', () => {
@@ -271,6 +333,85 @@ describe('PlatformAdminsContent permission dialog', () => {
     expect(mockMutate).toHaveBeenCalledWith({
       userId: 'admin-plain',
       permissions: { canViewSessions: true },
+    });
+  });
+
+  it('searches any user and grants KFactory access without promoting them', () => {
+    const candidate = {
+      id: 'candidate-1',
+      google_user_email: 'person@example.com',
+      google_user_name: 'Person',
+      google_user_image_url: '',
+      hosted_domain: null,
+      blocked_reason: null,
+      is_admin: false,
+      is_super_admin: false,
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+      can_access_factory: false,
+    };
+    mockKFactoryCandidates.data = [candidate];
+    const searchTrigger = container.querySelector(
+      '[data-search-input="kfactory-candidate-search"]'
+    ) as HTMLButtonElement;
+    act(() => searchTrigger.click());
+
+    const grantButton = Array.from(container.querySelectorAll('button')).find(
+      button => button.textContent?.trim() === 'Grant KFactory access'
+    );
+    expect(grantButton).toBeDefined();
+    act(() => grantButton?.click());
+    const confirmButton = Array.from(container.querySelectorAll('button'))
+      .filter(button => button.textContent?.trim() === 'Grant KFactory access')
+      .at(-1);
+    act(() => confirmButton?.click());
+
+    expect(mockMutate).toHaveBeenCalledWith({
+      userId: 'candidate-1',
+      canAccessFactory: true,
+    });
+    mockInvalidateQueries.mockClear();
+    mockCancelQueries.mockClear();
+    act(() => {
+      mockMutationOptions
+        .at(-1)
+        ?.onSuccess?.(
+          { changed: true, user: candidate },
+          { userId: 'candidate-1', canAccessFactory: true }
+        );
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['kfactory', 'uiAccess'],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['kfactory-candidates'],
+    });
+    mockKFactoryCandidates.data = [];
+  });
+
+  it('invalidates cached KFactory access after a permission mutation succeeds', () => {
+    openPermissions('plain@example.com');
+    act(() => switchFor('permission-kfactory-access').click());
+    act(() => saveButton().click());
+    mockInvalidateQueries.mockClear();
+    mockCancelQueries.mockClear();
+
+    act(() => {
+      mockMutationOptions
+        .at(-1)
+        ?.onSuccess?.(
+          { changed: true, user: mockAdmins[1] },
+          { userId: 'admin-plain', permissions: { canAccessFactory: true } }
+        );
+    });
+
+    expect(mockCancelQueries).toHaveBeenCalledWith({
+      queryKey: ['kfactory', 'uiAccess'],
+    });
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({
+      queryKey: ['kfactory', 'uiAccess'],
     });
   });
 });

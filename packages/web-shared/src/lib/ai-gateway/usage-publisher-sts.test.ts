@@ -47,7 +47,11 @@ jest.mock('@kilocode/service-token-client', () => {
 });
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_USAGE_PUBLISH,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+} from '@kilocode/sts-contracts';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
 import {
@@ -66,7 +70,6 @@ const TOKEN_1 = 'synthetic-sts-token-1';
 const TOKEN_2 = 'synthetic-sts-token-2';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
-const PREVIEW = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' };
 const LOCAL = { VERCEL_ENV: undefined, VERCEL_TARGET_ENV: undefined };
 const PRODUCTION_URL = `${PRODUCTION_ORIGIN}/usage`;
 const STAGING_URL = `${STAGING_ORIGIN}/usage`;
@@ -84,7 +87,6 @@ const enkrypt = { id: 'synthetic-enkrypt-usage' } as unknown as EnkryptUsageWrit
 const exa = { id: 'synthetic-exa-usage' } as unknown as ExaUsageRecord;
 
 const ENV_KEYS = [
-  'USAGE_PUBLISHER_AUTH',
   'USAGE_INGEST_PUBLISH_SECRET',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
@@ -193,7 +195,7 @@ beforeEach(() => {
   // fresh registry gives every test its own token client.
   jest.resetModules();
   mockModuleLoads.length = 0;
-  setEnv({ USAGE_PUBLISHER_AUTH: undefined, VERCEL_REGION: undefined, ...PRODUCTION });
+  setEnv({ VERCEL_REGION: undefined, ...PRODUCTION });
   mockConfig.USAGE_INGEST_URL = `${PRODUCTION_ORIGIN}/usage`;
   process.env.USAGE_INGEST_PUBLISH_SECRET = SECRET;
   mockMint.mockReset();
@@ -210,43 +212,29 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
+  globalThis.__kilocodeStsServiceTokenClients?.clear();
+  globalThis.__kilocodeStsDeploymentIdentities?.clear();
   jest.restoreAllMocks();
   setEnv(originalEnv);
   jest.useRealTimers();
 });
 
-describe('usagePublisherAuth', () => {
-  test.each([
-    [undefined, 'legacy'],
-    ['legacy', 'legacy'],
-    ['sts', 'sts'],
-    ['', null],
-    ['dual', null],
-    ['STS', null],
-    [' sts', null],
-    ['legacy,sts', null],
-  ])('reads %j as %j', (value, expected) => {
-    expect(load().credential.usagePublisherAuth(value)).toBe(expected);
-  });
-});
-
 describe('stsPublishTarget', () => {
-  test('binds production and the staging custom environment to their own origin', () => {
-    const { stsPublishTarget } = load().credential;
+  test('binds production to its own origin and refuses retired staging', () => {
+    const { credential } = load();
+    const { stsPublishTarget } = credential;
+    expect(credential.USAGE_INGEST_STS_ORIGINS.production).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(USAGE_INGEST_PRODUCTION_ORIGIN).toBe(PRODUCTION_ORIGIN);
     expect(stsPublishTarget(PRODUCTION, PRODUCTION_URL)).toEqual({
       origin: PRODUCTION_ORIGIN,
       environment: 'production',
     });
-    expect(stsPublishTarget(STAGING, STAGING_URL)).toEqual({
-      origin: STAGING_ORIGIN,
-      environment: 'staging',
-    });
+    expect(stsPublishTarget(STAGING, STAGING_URL)).toBeNull();
   });
 
   test.each([
     ['production with the staging URL', PRODUCTION, STAGING_URL],
     ['staging with the production URL', STAGING, PRODUCTION_URL],
-    ['a preview', PREVIEW, PRODUCTION_URL],
     ['no Vercel environment', LOCAL, PRODUCTION_URL],
     ['production targeting staging', { ...PRODUCTION, VERCEL_TARGET_ENV: 'staging' }, STAGING_URL],
     ['a missing URL', PRODUCTION, undefined],
@@ -264,46 +252,50 @@ describe('stsPublishTarget', () => {
   });
 });
 
-describe('USAGE_PUBLISHER_AUTH legacy', () => {
-  test.each([undefined, 'legacy'])(
-    'with %j sends the secret to the configured URL and does no STS work',
-    async mode => {
-      setEnv({ USAGE_PUBLISHER_AUTH: mode });
-      mockConfig.USAGE_INGEST_URL = 'https://usage.example.test/usage';
+describe('non-production usage publishing', () => {
+  beforeEach(() => {
+    setEnv(LOCAL);
+  });
+
+  it('sends the secret to the configured URL without STS work', async () => {
+    mockConfig.USAGE_INGEST_URL = 'https://usage.example.test/usage';
+    mockFetch.mockImplementation(accepted);
+    const { publisher } = load();
+    const lateEnvValue = '  synthetic+publisher%:/=  ';
+    process.env.USAGE_INGEST_PUBLISH_SECRET = lateEnvValue;
+
+    expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
+    expect(await publisher.enqueueEnkryptUsage(enkrypt)).toEqual({ kind: 'accepted' });
+    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
+    expect(mockFetch.mock.calls[0]).toEqual([
+      'https://usage.example.test/usage',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${lateEnvValue}` },
+        body: JSON.stringify(toUsageRecordWireBody(payload)),
+        signal: expect.any(AbortSignal),
+        cache: 'no-store',
+        redirect: 'manual',
+      },
+    ]);
+    expect(sentUrls()).toEqual([
+      'https://usage.example.test/usage',
+      'https://usage.example.test/enkrypt-usage',
+    ]);
+    expectNoStsWork();
+  });
+
+  test.each([LOCAL, STAGING, { ...PRODUCTION, VERCEL_TARGET_ENV: 'preview' }])(
+    'uses the legacy credential on non-production deployment %j',
+    async runtime => {
+      setEnv(runtime);
       mockFetch.mockImplementation(accepted);
       const { publisher } = load();
-      const lateEnvValue = '  synthetic+publisher%:/=  ';
-      process.env.USAGE_INGEST_PUBLISH_SECRET = lateEnvValue;
-
       expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
-      expect(await publisher.enqueueEnkryptUsage(enkrypt)).toEqual({ kind: 'accepted' });
-      await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
-      expect(mockFetch.mock.calls[0]).toEqual([
-        'https://usage.example.test/usage',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', Authorization: `Bearer ${lateEnvValue}` },
-          body: JSON.stringify(toUsageRecordWireBody(payload)),
-          signal: expect.any(AbortSignal),
-          cache: 'no-store',
-          redirect: 'manual',
-        },
-      ]);
-      expect(sentUrls()).toEqual([
-        'https://usage.example.test/usage',
-        'https://usage.example.test/enkrypt-usage',
-      ]);
+      expect(sentAuthorizations()).toEqual([`Bearer ${SECRET}`]);
       expectNoStsWork();
     }
   );
-
-  test('keeps the secret on the exact STS origin too: only the switch selects STS', async () => {
-    mockFetch.mockImplementation(accepted);
-    const { publisher } = load();
-    expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
-    expect(sentAuthorizations()).toEqual([`Bearer ${SECRET}`]);
-    expectNoStsWork();
-  });
 
   test('preflight declines a missing legacy secret with no enrolled replacement', async () => {
     delete process.env.USAGE_INGEST_PUBLISH_SECRET;
@@ -362,9 +354,10 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
   );
 });
 
-describe('USAGE_PUBLISHER_AUTH sts', () => {
+describe('production usage publishing', () => {
+  // Fake timers keep Jest module-reset cold imports from racing the 1 s / 2 s first-token window.
   beforeEach(() => {
-    setEnv({ USAGE_PUBLISHER_AUTH: 'sts' });
+    jest.useFakeTimers({ now: START });
   });
 
   test('loads the identity and mint modules only for an STS token read', async () => {
@@ -374,7 +367,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
     expect(mockModuleLoads).toEqual([]);
 
-    expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
+    expect((await settle(publisher.enqueueUsage(payload))).value).toEqual({ kind: 'accepted' });
     expect([...mockModuleLoads].sort()).toEqual([
       'service-token-client',
       'service-token-client/vercel',
@@ -388,11 +381,15 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     const { publisher } = load();
 
     await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
-    expect(await publisher.enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+    expect(
+      (await settle(publisher.enqueueUsage(payload, { retryTransientFailures: true }))).value
+    ).toEqual({
       kind: 'accepted',
     });
-    expect(await publisher.enqueueEnkryptUsage(enkrypt)).toEqual({ kind: 'accepted' });
-    expect(await publisher.enqueueExaUsage(exa)).toEqual({ kind: 'accepted' });
+    expect((await settle(publisher.enqueueEnkryptUsage(enkrypt))).value).toEqual({
+      kind: 'accepted',
+    });
+    expect((await settle(publisher.enqueueExaUsage(exa))).value).toEqual({ kind: 'accepted' });
 
     expect(mockFetch.mock.calls[0]).toEqual([
       `${PRODUCTION_ORIGIN}/usage`,
@@ -431,30 +428,8 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     expectNoSecretOrTokenLogged('synthetic-sts-token-1');
   });
 
-  test('staging: staging origin and issuer, with no publish secret configured', async () => {
-    setEnv(STAGING);
-    mockConfig.USAGE_INGEST_URL = `${STAGING_ORIGIN}/usage`;
-    delete process.env.USAGE_INGEST_PUBLISH_SECRET;
-    mockMint.mockImplementation(async () => issued('synthetic-sts-token-staging'));
-    mockFetch.mockImplementation(accepted);
-    const { publisher } = load();
-
-    await expect(publisher.isExaUsagePublicationConfigured()).resolves.toBe(true);
-    expect(await publisher.enqueueExaUsage(exa)).toEqual({ kind: 'accepted' });
-    expect(sentUrls()).toEqual([`${STAGING_ORIGIN}/exa-usage`]);
-    expect(sentAuthorizations()).toEqual(['Bearer synthetic-sts-token-staging']);
-    expect(mockHttpOptions).toEqual([
-      { stsUrl: STS_ISSUERS.staging, getIdentityToken: expect.any(Function) },
-    ]);
-  });
-
   test.each([
-    ['an unknown switch value', { USAGE_PUBLISHER_AUTH: 'dual' }, PRODUCTION_URL],
-    ['an empty switch value', { USAGE_PUBLISHER_AUTH: '' }, PRODUCTION_URL],
     ['production configured with the staging URL', {}, STAGING_URL],
-    ['staging configured with the production URL', STAGING, PRODUCTION_URL],
-    ['a preview', PREVIEW, PRODUCTION_URL],
-    ['a local process', LOCAL, PRODUCTION_URL],
     ['an arbitrary configured URL', {}, 'https://usage.example.test/usage'],
     ['a loopback URL', {}, 'http://127.0.0.1:8787/usage'],
     ['a missing URL', {}, undefined],
@@ -485,10 +460,10 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
       const { publisher } = load();
 
       const notSent = { kind: 'not_sent', reason: 'sts_token_denied' };
-      expect(await publisher.enqueueUsage(payload, { retryTransientFailures: true })).toEqual(
-        notSent
-      );
-      expect(await publisher.enqueueEnkryptUsage(enkrypt)).toEqual(notSent);
+      expect(
+        (await settle(publisher.enqueueUsage(payload, { retryTransientFailures: true }))).value
+      ).toEqual(notSent);
+      expect((await settle(publisher.enqueueEnkryptUsage(enkrypt))).value).toEqual(notSent);
       expect(mockMint).toHaveBeenCalledTimes(1);
       expect(mockFetch).not.toHaveBeenCalled();
       expect(warn.mock.calls).toEqual([
@@ -515,7 +490,9 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     mockFetch.mockResolvedValue(new Response(null, { status: 401 }));
     const { publisher } = load();
 
-    expect(await publisher.enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+    expect(
+      (await settle(publisher.enqueueUsage(payload, { retryTransientFailures: true }))).value
+    ).toEqual({
       kind: 'unavailable',
       reason: 'http_401',
     });
@@ -530,7 +507,9 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
       .mockImplementationOnce(accepted);
     const { publisher } = load();
 
-    expect(await publisher.enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+    expect(
+      (await settle(publisher.enqueueUsage(payload, { retryTransientFailures: true }))).value
+    ).toEqual({
       kind: 'accepted',
     });
     expect(sentAuthorizations()).toEqual(Array(3).fill(`Bearer ${TOKEN_1}`));
@@ -539,7 +518,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   });
 
   test('a cold STS failure ends not_sent; the next one mints after the backoff', async () => {
-    jest.useFakeTimers({ now: START });
     mockMint
       .mockResolvedValueOnce({ status: 'unavailable', retryAfterSeconds: 1 })
       .mockImplementationOnce(async () => issued(TOKEN_1));
@@ -566,7 +544,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   ])(
     'a hung first mint ends a %s publication not_sent within %s ms, the read left to waitUntil',
     async (_label, windowMs, options) => {
-      jest.useFakeTimers({ now: START });
       mockMint.mockImplementation(() => new Promise<MintResult>(() => {}));
       const { publisher } = load();
 
@@ -581,7 +558,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   );
 
   test('a token after a launched send fails as unavailable, never not_sent', async () => {
-    jest.useFakeTimers({ now: START });
     // A 45 s token is served for 15 s: the 503 answers after that, so the retry needs a new one.
     mockMint
       .mockImplementationOnce(async () => issued(TOKEN_1, 45))
@@ -611,7 +587,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   });
 
   test('a cold mint inside the 1 s single window leaves the send its 1 s reserve', async () => {
-    jest.useFakeTimers({ now: START });
     mockMint.mockImplementation(async () => {
       await fakeDelay(900);
       return issued(TOKEN_1);
@@ -627,7 +602,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   });
 
   test('a single-attempt mint slower than its 1 s window launches nothing', async () => {
-    jest.useFakeTimers({ now: START });
     mockMint.mockImplementation(async () => {
       await fakeDelay(1_500);
       return issued(TOKEN_1);
@@ -649,7 +623,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   ])(
     'a %s first token read that returns after its %s ms window launches nothing',
     async (_label, windowMs, options) => {
-      jest.useFakeTimers({ now: START });
       // The token is ready at once, but the publisher resumes only after the window, and so the
       // send reserve, has passed, as when the event loop stalls before any timer runs.
       const fakeNow = performance.now.bind(performance);
@@ -674,7 +647,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   );
 
   test('a warm token gives the single-attempt send its whole 2 s window', async () => {
-    jest.useFakeTimers({ now: START });
     mockMint.mockImplementation(async () => issued(TOKEN_1));
     mockFetch.mockImplementation(accepted);
     const { publisher } = load();
@@ -691,7 +663,6 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   });
 
   test('renews in the background, and never sends a token inside its 30 s margin', async () => {
-    jest.useFakeTimers({ now: START });
     mockMint
       .mockImplementationOnce(async () => issued(TOKEN_1))
       .mockResolvedValueOnce({ status: 'unavailable', retryAfterSeconds: 60 })

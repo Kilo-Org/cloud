@@ -1,0 +1,5 @@
+{
+  "publicOrigin": "https://github-app-relay.kiloapps.io",
+  "loopbackHost": "127.0.0.1",
+  "loopbackPort": 8080
+}

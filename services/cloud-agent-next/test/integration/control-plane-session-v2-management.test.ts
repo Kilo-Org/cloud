@@ -9,9 +9,21 @@ import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
+import {
+  recordSessionIngestRuntimeParent,
+  type HeldRuntimeTokenContainer,
+  SESSION_INGEST_RUNTIME_PARENT_KEY,
+  SessionIngestRuntimeDeniedError,
+  sessionIngestRuntimeToken,
+} from '../../src/session-ingest-runtime-token.js';
+import {
+  cloudWakeups,
+  controlPlaneMessages,
+} from '../../src/control-plane/session/sqlite-schema.js';
+import { createCloudWakeups } from '../../src/control-plane/session/wakeups.js';
 import { events } from '../../src/control-plane/session/sqlite-schema.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { appRouter } from '../../src/router.js';
@@ -21,6 +33,8 @@ import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type { Env } from '../../src/types.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
+import { clearHostedRefusal, recordHostedRefusal } from '../../src/session-sync-hosted-lease.js';
+import { createTestStsDouble } from './helpers/session-sync-double.js';
 
 vi.mock(import('@kilocode/worker-utils/runtime-authorization'), async importOriginal => {
   const actual = await importOriginal();
@@ -29,6 +43,18 @@ vi.mock(import('@kilocode/worker-utils/runtime-authorization'), async importOrig
 
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
+
+type SessionMetadataSummary = Awaited<ReturnType<SandboxSessionV2['getSessionMetadataSummary']>>;
+
+/**
+ * `DurableObjectStub` maps this method's serializable return type to `never`,
+ * so type the promise through the DO's own method signature.
+ */
+function requestSessionMetadataSummary(
+  stub: DurableObjectStub<SandboxSessionV2>
+): Promise<SessionMetadataSummary> {
+  return stub.getSessionMetadataSummary();
+}
 
 const USER_ID = 'user_c1a';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
@@ -391,7 +417,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       sandboxId: await generateSandboxId(sessionId),
       kiloSessionId: kiloSessionId(),
     });
-    const summary = await stub.getSessionMetadataSummary();
+    const summary = await requestSessionMetadataSummary(stub);
     const snapshot = await stub.getSession();
     expect(summary.metadata).toEqual(await stub.getMetadata());
     expect(summary.snapshot.type).toBe('found');
@@ -403,10 +429,11 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(summary.currentMessage).toBeNull();
     expect(messages).toEqual([]);
     const missing = sessions.get(sessions.idFromName(newSessionId()));
-    expect(await missing.getSessionMetadataSummary()).toEqual({
+    expect(await requestSessionMetadataSummary(missing)).toEqual({
       metadata: null,
       snapshot: { type: 'session-not-found' },
       currentMessage: null,
+      hostedStorageLimit: false,
     });
   });
   it('exposes interrupt and send without explicit hosted lifecycle operations', () => {
@@ -545,7 +572,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     });
     const response = await stub.fetch(
       new Request(
-        'https://worker.test/stream?sandboxStatus=true&ownerId=attacker&sandboxId=other',
+        'https://worker.test/stream?sandboxStatus=true&ownerId=attacker&sandboxId=other&ticket=redeemed',
         { headers: { Upgrade: 'websocket' } }
       )
     );
@@ -556,6 +583,17 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(url.pathname).toBe('/status-stream');
     expect(url.searchParams.get('ownerId')).toBe(USER_ID);
     expect(url.searchParams.get('sessionId')).toBe(sessionId);
+    // This ticket viewer has no UTS session to recheck, so its socket gets an end.
+    expect(Number(url.searchParams.get('viewerExpiresAt'))).toBeGreaterThan(Date.now());
+    expect(url.searchParams.has('ticket')).toBe(false);
+    // The Kilo facade opens the same stream without a ticket and rechecks its own caller.
+    await stub.fetch(
+      new Request('https://session.internal/stream?sandboxStatus=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expect(peer.fetchCalls).toHaveLength(2);
+    expect(new URL(peer.fetchCalls[1].url).searchParams.has('viewerExpiresAt')).toBe(false);
     expect(
       (await stub.fetch(new Request('https://worker.test/stream?sandboxStatus=true'))).status
     ).toBe(426);
@@ -583,11 +621,10 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     ).toBe(404);
   });
 
-  it('retries a transient sandbox status upgrade on a fresh peer', async () => {
+  it('surfaces a transient sandbox status upgrade as unavailable without an application retry', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
-    const peer = new FakeSandboxPeer();
     let attempts = 0;
     const unavailable = new FakeSandboxPeer();
     unavailable.fetch = async () => {
@@ -596,7 +633,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     await runInDurableObject(stub, instance => {
       instance.sandboxPeerFor = () => {
         attempts += 1;
-        return attempts === 1 ? unavailable : peer;
+        return unavailable;
       };
     });
     const response = await stub.fetch(
@@ -604,8 +641,9 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
         headers: { Upgrade: 'websocket' },
       })
     );
-    expect(await response.text()).toBe('status-stream');
-    expect(attempts).toBe(2);
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe('Sandbox unavailable');
+    expect(attempts).toBe(1);
   });
 
   it('reads the stored runtime location and returns null when unregistered', async () => {
@@ -785,6 +823,8 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
             NEXTAUTH_SECRET: secret,
             HYPERDRIVE: { connectionString: 'fixture' },
           },
+          configurable: true,
+          writable: true,
         });
       });
       const seal = await sealFor(sessionId, secret);
@@ -903,6 +943,63 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       }
     );
 
+    async function setSecretReadFailure(
+      session: Awaited<ReturnType<typeof fixture>>,
+      reason: 'unavailable' | 'denied' | 'missing' | 'not_granted'
+    ) {
+      await runInDurableObject(session.stub, instance => {
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...instance.env,
+            NEXTAUTH_SECRET: {
+              get: async () => {
+                throw new SecretUnavailableError(reason);
+              },
+            },
+          },
+          configurable: true,
+          writable: true,
+        });
+      });
+    }
+
+    it('returns HTTP 503 on a transient session secret-read failure during renewal', async () => {
+      const session = await fixture();
+      await setSecretReadFailure(session, 'unavailable');
+
+      await expect(session.stub.getRuntimeToken('kilo-api', 'return-revoked')).resolves.toEqual({
+        type: 'unavailable',
+      });
+      await expect(
+        runInDurableObject(session.stub, instance => instance.getRuntimeToken())
+      ).rejects.toThrow();
+
+      const response = await sendPrompt(session);
+
+      expect(response.status).toBe(503);
+      const body = await response.text();
+      expect(JSON.parse(body)).toMatchObject({
+        error: {
+          message: 'Could not check model availability for this session',
+          data: { code: 'SERVICE_UNAVAILABLE' },
+        },
+      });
+      await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+    });
+
+    it.each(['denied', 'missing', 'not_granted'] as const)(
+      'returns HTTP 500 on a non-retryable session secret-read failure: %s',
+      async reason => {
+        const session = await fixture();
+        await setSecretReadFailure(session, reason);
+
+        const response = await sendPrompt(session);
+
+        expect(response.status).toBe(500);
+        await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+      }
+    );
+
     it('still renews valid authorization and does not misclassify an operational failure', async () => {
       const { stub } = await fixture();
       vi.mocked(renewRuntimeAuthorization).mockRejectedValueOnce(new Error('Issuer unavailable'));
@@ -921,7 +1018,76 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     });
   });
 
-  it('serves a reusable stored token under an invalid issuer mode but never mints under it', async () => {
+  describe('runtime authorization RPCs on a NEXTAUTH_SECRET read failure', () => {
+    async function fixture() {
+      const sessionId = newSessionId();
+      const kiloId = kiloSessionId();
+      const sandboxId = await generateSandboxId(sessionId);
+      const stub = await registerSession({
+        sessionId,
+        sandboxId,
+        kiloSessionId: kiloId,
+        workspacePath: '/workspace',
+      });
+      return { sessionId, kiloId, sandboxId, stub };
+    }
+
+    async function setSecretReadFailure(
+      session: Awaited<ReturnType<typeof fixture>>,
+      reason: 'unavailable' | 'denied' | 'missing' | 'not_granted'
+    ) {
+      await runInDurableObject(session.stub, instance => {
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...instance.env,
+            NEXTAUTH_SECRET: {
+              get: async () => {
+                throw new SecretUnavailableError(reason);
+              },
+            },
+          },
+          configurable: true,
+          writable: true,
+        });
+      });
+    }
+
+    it('reports unavailable for commit signing on a retryable failure and denies a permanent one', async () => {
+      const session = await fixture();
+      await setSecretReadFailure(session, 'unavailable');
+      await expect(session.stub.authorizeGitCommitSigning('handle')).resolves.toEqual({
+        type: 'unavailable',
+      });
+
+      await setSecretReadFailure(session, 'denied');
+      await expect(session.stub.authorizeGitCommitSigning('handle')).resolves.toEqual({
+        type: 'denied',
+        reason: 'handle_invalid',
+        sandboxId: session.sandboxId,
+      });
+    });
+
+    it('reports unavailable for expired-authorization recovery on a retryable failure and denies a permanent one', async () => {
+      const session = await fixture();
+      const input = {
+        ownerId: USER_ID,
+        expectedOldId: 'authorization-1',
+        runtimeAuthorizationSeal: 'seal',
+        runtimeToken: 'runtime-token',
+      };
+      await setSecretReadFailure(session, 'unavailable');
+      await expect(session.stub.recoverExpiredRuntimeAuthorization(input)).resolves.toEqual({
+        status: 'unavailable',
+      });
+
+      await setSecretReadFailure(session, 'denied');
+      await expect(session.stub.recoverExpiredRuntimeAuthorization(input)).resolves.toEqual({
+        status: 'denied',
+      });
+    });
+  });
+
+  it('serves every stored per-destination token and refuses a caller without a destination', async () => {
     const secret = 'test-nextauth-secret';
     const sessionId = newSessionId();
     const stub = sessions.getByName(sessionId);
@@ -945,102 +1111,51 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
 
     const unsigned = (claims: Record<string, unknown>) =>
       `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(JSON.stringify(claims))}.sig`;
-    const storeTokens = (expiresInMs: number, combined = false) =>
+    const storeTokens = (expiresInMs: number) =>
       runInDurableObject(stub, async (instance, state) => {
         const authorization = await state.storage.get<{ id: string }>('runtime_authorization');
         const stored = await instance.getMetadata();
         if (!authorization || !stored) throw new Error('Missing runtime authorization fixture');
         const exp = Math.floor((Date.now() + expiresInMs) / 1000);
-        const token = (aud: string | string[]) =>
+        const token = (aud: string) =>
           unsigned({ aud, exp, runtimeAuthorization: { id: authorization.id } });
-        const combinedToken = token(['kilo-api', 'kilo-gateway', 'session-ingest']);
-        const runtimeTokens = combined
-          ? {
-              'kilo-api': combinedToken,
-              'kilo-gateway': combinedToken,
-              'session-ingest': combinedToken,
-            }
-          : {
-              'kilo-api': token('kilo-api'),
-              'kilo-gateway': token('kilo-gateway'),
-              'session-ingest': token('session-ingest'),
-            };
+        const runtimeTokens = {
+          'kilo-api': token('kilo-api'),
+          'kilo-gateway': token('kilo-gateway'),
+          'session-ingest': token('session-ingest'),
+        };
         const updated = {
           ...stored,
           auth: {
             ...stored.auth,
             kilocodeToken: runtimeTokens['kilo-api'],
-            runtimeTokens: combined ? undefined : runtimeTokens,
+            runtimeTokens,
           },
         };
         await state.storage.put('session_metadata', updated);
         Object.assign(instance, { metadata: updated });
         return runtimeTokens;
       });
-    const setMode = (value: string) =>
-      runInDurableObject(stub, instance => {
-        Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: value });
-      });
-    const configured = await runInDurableObject(stub, instance =>
-      Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE')
-    );
 
     const reusable = await storeTokens(30 * 60_000);
-    try {
-      await setMode('per-destinaton');
-      await runInDurableObject(stub, async instance => {
-        for (const destination of ['kilo-api', 'kilo-gateway', 'session-ingest'] as const) {
-          await expect(instance.getRuntimeToken(destination)).resolves.toBe(reusable[destination]);
-        }
-        // A caller without a destination never gets a split token, under any mode.
-        await expect(instance.getRuntimeToken()).rejects.toThrow(/per-destination/);
-      });
-      await setMode('per-destination');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken()).rejects.toThrow(
-          'Runtime token destination required'
-        );
-      });
+    await runInDurableObject(stub, async instance => {
+      for (const destination of ['kilo-api', 'kilo-gateway', 'session-ingest'] as const) {
+        await expect(instance.getRuntimeToken(destination)).resolves.toBe(reusable[destination]);
+      }
+      // A caller without a destination never gets a split token.
+      await expect(instance.getRuntimeToken()).rejects.toThrow(
+        'Runtime token destination required'
+      );
+    });
 
-      const due = await storeTokens(60_000);
-      await setMode('per-destinaton');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken('kilo-gateway')).rejects.toThrow(/per-destination/);
-        expect((await instance.getMetadata())?.auth.runtimeTokens).toEqual(due);
-      });
-      await expect(stub.getRuntimeAuthorizationStatus()).resolves.toMatchObject({
-        state: 'active',
-      });
-
-      // A reusable combined token goes to a caller without a destination only
-      // in combined mode; an explicit destination still gets it in any mode.
-      const combined = await storeTokens(30 * 60_000, true);
-      await setMode('per-destinaton');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken('kilo-gateway')).resolves.toBe(
-          combined['kilo-gateway']
-        );
-        await expect(instance.getRuntimeToken()).rejects.toThrow(/per-destination/);
-      });
-      await setMode('per-destination');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken()).rejects.toThrow(
-          'Runtime token destination required'
-        );
-      });
-      await setMode('combined');
-      await runInDurableObject(stub, async instance => {
-        await expect(instance.getRuntimeToken()).resolves.toBe(combined['kilo-api']);
-      });
-    } finally {
-      await runInDurableObject(stub, instance => {
-        if (configured === undefined) {
-          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
-        } else {
-          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: configured });
-        }
-      });
-    }
+    const due = await storeTokens(60_000);
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.getRuntimeToken()).rejects.toThrow(
+        'Runtime token destination required'
+      );
+      expect((await instance.getMetadata())?.auth.runtimeTokens).toEqual(due);
+    });
+    await expect(stub.getRuntimeAuthorizationStatus()).resolves.toMatchObject({ state: 'active' });
   });
 
   it('rejects invalid modern proxy configuration without installing session or authorization state', async () => {
@@ -1104,6 +1219,60 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     // A second delete is a no-op and does not release again.
     await stub.deleteSession();
     expect(releaseCalls).toEqual([sessionId]);
+  });
+
+  it('clears cached session-ingest parent state and the held runtime token on delete', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = sessions.getByName(sessionId);
+    await installPeer(stub, new FakeSandboxPeer());
+    await stub.createSessionWithInitialAdmission({
+      metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
+      message: promptPayload(messageId()),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+    const parent = {
+      parentId: '0f1e2d3c-4b5a-4968-8776-655443322110',
+      rootSessionId: 'ses_0123456789abcdefghijklmnop',
+      orgId: null,
+    };
+    const heldFor = (instance: SandboxSessionV2): HeldRuntimeTokenContainer =>
+      (instance as unknown as { sessionIngestRuntimeHeld: HeldRuntimeTokenContainer })
+        .sessionIngestRuntimeHeld;
+    await runInDurableObject(stub, async (instance, state) => {
+      await recordSessionIngestRuntimeParent(state.storage, parent);
+      const held = heldFor(instance);
+      // Populate the in-memory parent cache without minting a token.
+      await expect(
+        sessionIngestRuntimeToken({
+          env: instance.env,
+          storage: state.storage,
+          held,
+          beforeMint: async () => false,
+        })
+      ).rejects.toBeInstanceOf(SessionIngestRuntimeDeniedError);
+      held.current = {
+        parentId: parent.parentId,
+        token: 'held-token',
+        renewAt: Number.MAX_SAFE_INTEGER,
+      };
+    });
+
+    await stub.deleteSession();
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const held = heldFor(instance);
+      expect(await state.storage.get(SESSION_INGEST_RUNTIME_PARENT_KEY)).toBeUndefined();
+      expect(held.current).toBeNull();
+      await expect(
+        sessionIngestRuntimeToken({
+          env: instance.env,
+          storage: state.storage,
+          held,
+          beforeMint: async () => false,
+        })
+      ).resolves.toBeUndefined();
+    });
   });
 
   it('returns the worktree runtime location and rejects a foreign worktree', async () => {
@@ -1185,14 +1354,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(firstChild, ownKilo, '/workspace/app'),
           timestamp: 1,
-        },
-        // A repeat update of the same child must not duplicate the lineage.
-        {
-          execution_id: '',
-          session_id: sessionId,
-          stream_event_type: 'kilocode',
-          payload: created(firstChild, ownKilo, '/workspace/app'),
-          timestamp: 2,
+          entity_id: `session/${firstChild}`,
         },
         // A child in another directory is not part of this worktree.
         {
@@ -1201,6 +1363,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(secondChild, ownKilo, '/workspace/other'),
           timestamp: 3,
+          entity_id: `session/${secondChild}`,
         },
         // The session's own Kilo session is excluded.
         {
@@ -1209,8 +1372,27 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(ownKilo, firstChild, '/workspace/app'),
           timestamp: 4,
+          entity_id: `session/${ownKilo}`,
         },
       ]);
+      // A repeat update of the same child must not duplicate the lineage.
+      await db
+        .insert(events)
+        .values({
+          execution_id: '',
+          session_id: sessionId,
+          stream_event_type: 'kilocode',
+          payload: created(firstChild, ownKilo, '/workspace/app'),
+          timestamp: 2,
+          entity_id: `session/${firstChild}`,
+        })
+        .onConflictDoUpdate({
+          target: events.entity_id,
+          set: {
+            payload: created(firstChild, ownKilo, '/workspace/app'),
+            timestamp: 2,
+          },
+        });
     });
 
     const begin = await stub.beginWorktreeDeletion({
@@ -1307,6 +1489,16 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     const states = new Map(snapshot.messages.map(message => [message.messageId, message.state]));
     expect(states.get(accepted)).toBe('accepted');
     expect(states.get(queued)).toBe('queued');
+    await runInDurableObject(stub, (_instance, state) => {
+      const now = Date.now();
+      const scheduled = createCloudWakeups(drizzle(state.storage, { logger: false })).schedule(
+        { action: 'schedule', callId: 'call-1', delay: '1h', prompt: 'Read the private report.' },
+        now,
+        now + 24 * 60 * 60 * 1000,
+        'snapshot'
+      );
+      expect(scheduled.ok).toBe(true);
+    });
 
     await stub.deleteSession();
 
@@ -1318,9 +1510,13 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(captured.callbacks[0]?.payload.status).toBe('interrupted');
 
     await expect(stub.getSession()).resolves.toEqual({ type: 'session-not-found' });
-    const rows = await runInDurableObject(stub, (_instance, state) =>
-      drizzle(state.storage, { logger: false }).select().from(controlPlaneMessages).all()
-    );
+    const rows = await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      return [
+        ...db.select().from(controlPlaneMessages).all(),
+        ...db.select().from(cloudWakeups).all(),
+      ];
+    });
     expect(rows).toEqual([]);
   });
 
@@ -1395,5 +1591,208 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
 
     await stub.deleteSession();
     expect(suppressCalls).toBe(1);
+  });
+});
+
+describe('hosted storage state on stream connect', () => {
+  async function readHostedStateOnConnect(stub: DurableObjectStub<SandboxSessionV2>) {
+    const response = await stub.fetch(
+      new Request('https://worker.test/stream', { headers: { Upgrade: 'websocket' } })
+    );
+    expect(response.status).toBe(101);
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing stream websocket');
+    const frames: { streamEventType: string }[] = [];
+    const hosted = new Promise<{ cloudSessionId: string; hostedStorageLimit: boolean }>(
+      (resolve, reject) => {
+        socket.addEventListener('message', event => {
+          const frame = JSON.parse(String(event.data)) as {
+            streamEventType: string;
+            data?: unknown;
+          };
+          frames.push(frame);
+          if (frame.streamEventType === 'cloud.hosted.status') {
+            resolve(frame.data as { cloudSessionId: string; hostedStorageLimit: boolean });
+          }
+        });
+        socket.addEventListener('close', () =>
+          reject(new Error('Stream closed before the hosted state'))
+        );
+      }
+    );
+    socket.accept();
+    try {
+      const state = await hosted;
+      const connectedIndex = frames.findIndex(frame => frame.streamEventType === 'connected');
+      const hostedIndex = frames.findIndex(
+        frame => frame.streamEventType === 'cloud.hosted.status'
+      );
+      expect(connectedIndex).toBeGreaterThanOrEqual(0);
+      expect(hostedIndex).toBeGreaterThan(connectedIndex);
+      return state;
+    } finally {
+      socket.close();
+    }
+  }
+
+  async function openHostedStream(stub: DurableObjectStub<SandboxSessionV2>) {
+    const response = await stub.fetch(
+      new Request('https://worker.test/stream', { headers: { Upgrade: 'websocket' } })
+    );
+    expect(response.status).toBe(101);
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing stream websocket');
+    const queued: { cloudSessionId: string; hostedStorageLimit: boolean }[] = [];
+    const waiters: ((state: { cloudSessionId: string; hostedStorageLimit: boolean }) => void)[] =
+      [];
+    socket.addEventListener('message', event => {
+      const frame = JSON.parse(String(event.data)) as { streamEventType: string; data?: unknown };
+      if (frame.streamEventType !== 'cloud.hosted.status') return;
+      const state = frame.data as { cloudSessionId: string; hostedStorageLimit: boolean };
+      const waiter = waiters.shift();
+      if (waiter) waiter(state);
+      else queued.push(state);
+    });
+    socket.accept();
+    return {
+      nextHosted: () => {
+        const state = queued.shift();
+        if (state) return Promise.resolve(state);
+        return new Promise<{ cloudSessionId: string; hostedStorageLimit: boolean }>(resolve =>
+          waiters.push(resolve)
+        );
+      },
+      close: () => socket.close(),
+    };
+  }
+
+  it('sends the current refusal after the bootstrap snapshot on every connect', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
+    // The metadata read that opens a chat happens before the refusal is known.
+    expect((await requestSessionMetadataSummary(stub)).hostedStorageLimit).toBe(false);
+
+    await runInDurableObject(stub, (_instance, state) => {
+      recordHostedRefusal(state.storage.kv, 'tenant_budget_exceeded');
+    });
+
+    await expect(readHostedStateOnConnect(stub)).resolves.toEqual({
+      cloudSessionId: sessionId,
+      hostedStorageLimit: true,
+    });
+    // The push is independent of the transcript cursor: a later connect sends it again.
+    await expect(readHostedStateOnConnect(stub)).resolves.toEqual({
+      cloudSessionId: sessionId,
+      hostedStorageLimit: true,
+    });
+  });
+
+  it('sends false after a backfill clears the refusal', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
+    await runInDurableObject(stub, (_instance, state) => {
+      recordHostedRefusal(state.storage.kv, 'tenant_budget_exceeded');
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      clearHostedRefusal(state.storage.kv);
+    });
+
+    await expect(readHostedStateOnConnect(stub)).resolves.toEqual({
+      cloudSessionId: sessionId,
+      hostedStorageLimit: false,
+    });
+  });
+
+  it('pushes a refusal and its clear to an already-open chat', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = sessions.getByName(sessionId);
+    await installPeer(stub, new FakeSandboxPeer());
+    let hostedRow: { producerEpoch: number } | null = null;
+
+    await runInDurableObject(stub, (_instance, state) => {
+      // Keep the registration's background attempt pending until the socket is open.
+      state.storage.kv.put('hosted_precreate_retry_at', Date.now() + 3_600_000);
+    });
+    await runInDurableObject(stub, instance => {
+      instance.env.SESSION_SYNC = {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          if (url.pathname.endsWith('/precreate')) {
+            return Response.json(
+              {
+                error: {
+                  code: 'tenant_budget_exceeded',
+                  message: 'The tenant storage budget is exhausted',
+                },
+              },
+              { status: 413 }
+            );
+          }
+          if (url.pathname.endsWith('/advance-lease')) {
+            if (hostedRow === null)
+              return Response.json(
+                { error: { code: 'session_not_found', message: 'missing' } },
+                { status: 404 }
+              );
+            const body = (await request.json()) as {
+              expectedEpoch?: number;
+            };
+            if (body.expectedEpoch !== hostedRow.producerEpoch)
+              return Response.json(
+                { error: { code: 'epoch_conflict', message: 'moved' } },
+                { status: 409 }
+              );
+            hostedRow = { producerEpoch: hostedRow.producerEpoch + 1 };
+            return Response.json({
+              producerEpoch: hostedRow.producerEpoch,
+              allocationID: 'alloc-a',
+            });
+          }
+          return new Response('route not modeled', { status: 501 });
+        },
+      } as unknown as Fetcher;
+      instance.env.STS = createTestStsDouble();
+    });
+    await stub.registerSessionFromMetadata({
+      metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+
+    const stream = await openHostedStream(stub);
+    try {
+      await expect(stream.nextHosted()).resolves.toEqual({
+        cloudSessionId: sessionId,
+        hostedStorageLimit: false,
+      });
+
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.kv.put('hosted_precreate_retry_at', 0);
+        await instance.alarm();
+      });
+      await expect(stream.nextHosted()).resolves.toEqual({
+        cloudSessionId: sessionId,
+        hostedStorageLimit: true,
+      });
+
+      // A backfilled row binds on the next upload and clears the reason.
+      hostedRow = { producerEpoch: 0 };
+      await runInDurableObject(stub, async instance => {
+        await instance.ensureHostedLease({
+          allocationID: 'alloc-a',
+          wrapperInstanceID: 'wrapper-1',
+          incarnationSeq: 1,
+        });
+      });
+      await expect(stream.nextHosted()).resolves.toEqual({
+        cloudSessionId: sessionId,
+        hostedStorageLimit: false,
+      });
+    } finally {
+      stream.close();
+    }
   });
 });

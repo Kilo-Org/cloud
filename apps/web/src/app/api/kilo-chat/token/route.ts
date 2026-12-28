@@ -1,5 +1,4 @@
 import 'server-only';
-import { headers } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { issueKiloChatToken } from '@/lib/kilo-chat/token';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -8,12 +7,8 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
  * POST /api/kilo-chat/token
  *
  * Mints the short-lived credential the browser sends to the kilo-chat Cloudflare
- * Worker. `KILO_CHAT_TOKEN_ISSUER=uts` selects a UTS `kilo-chat:chat.use` token
- * minted from the request's live `kilo-web` browser session for every request;
- * `legacy-and-uts-additive` selects it only for a request the auth boundary
- * resolved to that scoped UTS browser session, keeping an admitted legacy browser
- * on legacy; every other value keeps the legacy HS256 Kilo JWT that the worker
- * has always verified.
+ * Worker: a UTS `kilo-chat:chat.use` token minted from the request's live
+ * `kilo-web` browser session. The legacy HS256 Kilo JWT is retired.
  *
  * The browser authenticates to this endpoint via the NextAuth session cookie
  * (same-origin). The returned token is sent as `Authorization: Bearer <token>`
@@ -30,14 +25,7 @@ export async function POST() {
   if (auth.authFailedResponse) return auth.authFailedResponse;
   if (!auth.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const issuance = await issueKiloChatToken({
-    user: auth.user,
-    browserSessionFamily: auth.browserSessionFamily,
-    scopedUtsBrowserSession: auth.scopedUtsBrowserSession,
-    webSessionId: auth.webSessionId,
-    webSessionPepper: auth.webSessionPepper,
-    cookieHeader: (await headers()).get('cookie'),
-  });
+  const issuance = await issueKiloChatToken(auth);
   if (issuance.kind === 'refused') {
     return NextResponse.json(
       { error: issuance.error },

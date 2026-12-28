@@ -27,7 +27,13 @@ jest.mock('./use-preview', () => ({ usePreviewLinks: () => null }));
 import { BashToolCard } from './BashToolCard';
 import { BackgroundProcessToolCard } from './BackgroundProcessToolCard';
 import { ScheduledTaskToolCard } from './ScheduledTaskToolCard';
-import { GenericToolCard } from './GenericToolCard';
+import {
+  clearFormatJsonCache,
+  FORMAT_JSON_CACHE_TTL_MS,
+  GenericToolCard,
+  MAX_FORMAT_JSON_CACHE_CHARS,
+  MAX_FORMAT_JSON_CACHE_ENTRIES,
+} from './GenericToolCard';
 import { ToolCodeBlock } from './ToolOutput';
 import { ApplyPatchToolCard } from './ApplyPatchToolCard';
 import { ToolPartRenderer } from './part-content';
@@ -269,7 +275,7 @@ describe('BackgroundProcessToolCard', () => {
       'id: bgp-1\nstatus: running\npid: 42\ncwd: /actual-cwd\ncommand: pnpm dev\nlast_output: \u001b[32mReady\u001b[0m\nlifetime: session',
       { processID: 'stale-id', status: 'stopped' }
     );
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
     for (const value of [
       'Web server',
@@ -310,7 +316,7 @@ describe('BackgroundProcessToolCard', () => {
         extra: { keep: true },
       })
     );
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
     expect(html).toContain('bgp-json');
     expect(html).toContain('123');
@@ -327,7 +333,7 @@ describe('BackgroundProcessToolCard', () => {
       { action: 'start', command },
       JSON.stringify({ id: 'bgp-1', output: '  ready\n' })
     );
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
     expect(html).toContain(`<code>${command}</code>`);
     expect(html).toContain('<code>  ready\n</code>');
@@ -339,7 +345,7 @@ describe('BackgroundProcessToolCard', () => {
       { action: 'status', id: 'fallback-id', ready: { port: { invalid: true } } },
       '{"id":{"nested":"preserved"},"pid":[7]}'
     );
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
     expect(html).toContain('fallback-id');
     expect(html).toContain('preserved');
@@ -357,7 +363,7 @@ describe('BackgroundProcessToolCard', () => {
         'status: internal log message\npid: not process metadata\nmore output',
         { processID: 'bgp-meta', status: 'running' }
       );
-      const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+      const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
 
       expect(html).toContain('bgp-meta');
       expect(html).toContain(
@@ -369,7 +375,7 @@ describe('BackgroundProcessToolCard', () => {
 
   it.each(['[{"id":"array-id"}]', 'null', 'Unrecognized result'])('keeps raw result %j', output => {
     const part = completedTool('background_process', { action: 'status' }, output);
-    const html = expanded(BackgroundProcessToolCard({ toolPart: part }));
+    const html = expanded(React.createElement(BackgroundProcessToolCard, { toolPart: part }));
     const code = renderToStaticMarkup(React.createElement('code', null, output));
 
     expect(html).toContain(code);
@@ -491,6 +497,95 @@ describe('ScheduledTaskToolCard', () => {
 
     expect(nearMissHtml).not.toContain('None scheduled');
     expect(nearMissHtml).toContain('aria-label="Output"');
+  });
+
+  it('parses adversarial cron list output without regex backtracking', () => {
+    const output = `wku  0 3 * * * ${'next '.repeat(15000)}x`;
+    const part = completedTool('cron_list', {}, output);
+    const started = performance.now();
+    const html = expanded(ScheduledTaskToolCard({ toolPart: part }));
+    const elapsed = performance.now() - started;
+
+    expect(elapsed).toBeLessThan(250);
+    expect(html).toContain('aria-label="Output"');
+  });
+
+  it('parses adversarial list output sharing a closing parenthesis in linear time', () => {
+    const cronOutput = `wku 0 3 * * * next t ${' (in  '.repeat(10000)}a)${' '.repeat(10000)}!`;
+    const wakeupOutput = `wku due t ${' (in  '.repeat(10000)}a)${' '.repeat(10000)}!`;
+
+    const cronStarted = performance.now();
+    const cronHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('cron_list', {}, cronOutput),
+      })
+    );
+    const cronElapsed = performance.now() - cronStarted;
+
+    const wakeupStarted = performance.now();
+    const wakeupHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('cancel_wakeup', { action: 'list' }, wakeupOutput),
+      })
+    );
+    const wakeupElapsed = performance.now() - wakeupStarted;
+
+    expect(cronElapsed).toBeLessThan(250);
+    expect(wakeupElapsed).toBeLessThan(250);
+    expect(cronHtml).toContain('aria-label="Scheduled tasks"');
+    expect(wakeupHtml).toContain('aria-label="Scheduled tasks"');
+  });
+
+  it('parses adversarial confirmation output without regex backtracking', () => {
+    const wakeup = `Scheduled wakeup wku_1, due ${' (in '.repeat(12000)}x`;
+    const cron = `Scheduled cron task wku_1, schedule ${'a, next fire '.repeat(10000)}b`;
+
+    const wakeupStarted = performance.now();
+    const wakeupHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('schedule_wakeup', {}, wakeup),
+      })
+    );
+    const wakeupElapsed = performance.now() - wakeupStarted;
+
+    const cronStarted = performance.now();
+    const cronHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('cron_create', {}, cron),
+      })
+    );
+    const cronElapsed = performance.now() - cronStarted;
+
+    expect(wakeupElapsed).toBeLessThan(250);
+    expect(cronElapsed).toBeLessThan(250);
+    expect(wakeupHtml).toContain('aria-label="Output"');
+    expect(cronHtml).toContain('aria-label="Output"');
+  });
+
+  it('parses adversarial confirmation output sharing a closing parenthesis in linear time', () => {
+    const wakeup = `Scheduled wakeup wku_1, due x${' (in '.repeat(10000)}a).${' '.repeat(10000)}!`;
+    const cron = `Scheduled cron task wku_1, schedule x, next fire y${' (in '.repeat(10000)}a).${' '.repeat(10000)}!`;
+
+    const wakeupStarted = performance.now();
+    const wakeupHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('schedule_wakeup', {}, wakeup),
+      })
+    );
+    const wakeupElapsed = performance.now() - wakeupStarted;
+
+    const cronStarted = performance.now();
+    const cronHtml = expanded(
+      ScheduledTaskToolCard({
+        toolPart: completedTool('cron_create', {}, cron),
+      })
+    );
+    const cronElapsed = performance.now() - cronStarted;
+
+    expect(wakeupElapsed).toBeLessThan(250);
+    expect(cronElapsed).toBeLessThan(250);
+    expect(wakeupHtml).toContain('aria-label="Output"');
+    expect(cronHtml).toContain('aria-label="Output"');
   });
 
   it('renders a completed part with missing or malformed input', () => {
@@ -771,6 +866,96 @@ describe('GenericToolCard', () => {
     expect(html).toContain('Still completed');
     expect(html).not.toContain('Copy arguments');
     expect(html).not.toContain('Waiting');
+  });
+});
+
+describe('GenericToolCard JSON format cache', () => {
+  beforeEach(() => {
+    clearFormatJsonCache();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearFormatJsonCache();
+  });
+
+  function renderOutput(output: string) {
+    return GenericToolCard({ toolPart: completedTool('lookup', {}, output) });
+  }
+
+  it('reuses cached formatting across recreated tool parts without re-parsing', () => {
+    const output = '{"status":"ok","items":[1,2,3]}';
+    renderOutput(output);
+    const parseSpy = jest.spyOn(JSON, 'parse');
+
+    const html = expanded(renderOutput(output));
+
+    expect(parseSpy).not.toHaveBeenCalled();
+    expect(html).toContain('&quot;status&quot;: &quot;ok&quot;');
+  });
+
+  it('caches negative results for non-JSON output', () => {
+    const output = '**not json**';
+    const parseSpy = jest.spyOn(JSON, 'parse');
+
+    renderOutput(output);
+    renderOutput(output);
+
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('evicts the least recently used entry when the entry limit is exceeded', () => {
+    for (let i = 0; i < MAX_FORMAT_JSON_CACHE_ENTRIES; i++) {
+      renderOutput(`{"i":${i}}`);
+    }
+    // Promote the first entry so the second entry becomes least recently used.
+    renderOutput('{"i":0}');
+    renderOutput(`{"i":${MAX_FORMAT_JSON_CACHE_ENTRIES}}`);
+
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    renderOutput('{"i":0}');
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    renderOutput('{"i":1}');
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips caching payloads larger than the total character budget', () => {
+    const output = `{"value":"${'a'.repeat(MAX_FORMAT_JSON_CACHE_CHARS)}"}`;
+    const parseSpy = jest.spyOn(JSON, 'parse');
+
+    renderOutput(output);
+    renderOutput(output);
+
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires entries after the TTL', () => {
+    const output = '{"cached":true}';
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    renderOutput(output);
+
+    nowSpy.mockReturnValue(1_000_000 + FORMAT_JSON_CACHE_TTL_MS - 1);
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    renderOutput(output);
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    nowSpy.mockReturnValue(1_000_000 + FORMAT_JSON_CACHE_TTL_MS);
+    parseSpy.mockClear();
+    renderOutput(output);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('can be invalidated explicitly', () => {
+    const output = '{"cached":true}';
+    renderOutput(output);
+    const parseSpy = jest.spyOn(JSON, 'parse');
+    renderOutput(output);
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    clearFormatJsonCache();
+    renderOutput(output);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
   });
 });
 

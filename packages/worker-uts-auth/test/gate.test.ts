@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import * as runtime from '../src/index';
-import type { UserBearerDecision, UserBearerEnv } from '../src/index';
+import type { UserBearerDecision, UserBearerEnv, UtsFeedBinding } from '../src/index';
 import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_CLIENT,
@@ -14,7 +14,13 @@ import {
   type UtsFixture,
 } from '../src/testing';
 
-const { createUtsUserGate, userBearerAcceptance, userBearerFamily } = runtime;
+const {
+  WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS,
+  createUtsUserGate,
+  mergeProtectedResourceMetadata,
+  readWidgetGrantRevocations,
+  userBearerFamily,
+} = runtime;
 
 const AUDIENCE = 'example-service';
 const READ = `${AUDIENCE}:things.read`;
@@ -23,7 +29,7 @@ const ORG = `${AUDIENCE}:org-things.write`;
 // A legacy HS256 Kilo JWT shape; the gate reads only its header.
 const LEGACY_TOKEN = `${btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=+$/, '')}.e30.c2ln`;
 
-async function setup(mode = 'legacy-and-uts') {
+async function setup() {
   const fixture = await createUtsFixture();
   const gate = createUtsUserGate({
     audience: AUDIENCE,
@@ -39,6 +45,7 @@ async function setup(mode = 'legacy-and-uts') {
         org: 'forbidden',
         actorWorkloads: ['web'],
       },
+      refresh: { scope: READ, requiresSession: true, org: 'forbidden', feed: 'refresh' },
     },
     scopeRegistry: fixtureScopeRegistry({
       [READ]: { allowedClients: [FIXTURE_CLIENT], delegable: true },
@@ -46,11 +53,11 @@ async function setup(mode = 'legacy-and-uts') {
       [ORG]: { allowedClients: [FIXTURE_CLIENT], orgMember: true },
     }),
   });
-  const env: UserBearerEnv = { mode, environment: 'development', feed: fixture.feed };
+  const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
   const pending: Promise<unknown>[] = [];
   const decide = async (
     token: string | null,
-    route: 'read' | 'write' | 'org' | 'workflow' = 'read',
+    route: 'read' | 'write' | 'org' | 'workflow' | 'refresh' = 'read',
     overrides: Partial<UserBearerEnv> = {},
     requestOrg?: string
   ) => {
@@ -82,43 +89,95 @@ async function refusal(decision: Promise<UserBearerDecision>) {
 const read = (fixture: UtsFixture, claims: Partial<FixtureClaims> = {}) =>
   fixture.mint({ aud: AUDIENCE, scope: READ, ...claims });
 
-describe('accept mode', () => {
-  it('is a closed set whose unset value is legacy-only', () => {
-    expect(userBearerAcceptance(undefined)).toEqual({ legacy: true, uts: false });
-    expect(userBearerAcceptance('')).toEqual({ legacy: true, uts: false });
-    expect(userBearerAcceptance('legacy-only')).toEqual({ legacy: true, uts: false });
-    expect(userBearerAcceptance('legacy-and-uts')).toEqual({ legacy: true, uts: true });
-    expect(userBearerAcceptance('uts-only')).toEqual({ legacy: false, uts: true });
-    expect(userBearerAcceptance('disabled')).toEqual({ legacy: false, uts: false });
-    for (const value of ['LEGACY-ONLY', 'uts', 'true', 'legacy-only ', 'constructor']) {
-      expect(userBearerAcceptance(value)).toBeNull();
-    }
-  });
-
-  it('refuses every bearer with 500 when the mode is outside the set', async () => {
-    const { fixture, decide } = await setup('legacy_and_uts');
-    expect((await refusal(decide(await read(fixture)))).status).toBe(500);
-    expect((await refusal(decide(LEGACY_TOKEN))).status).toBe(500);
-    expect((await refusal(decide(null))).status).toBe(500);
-  });
-});
-
 describe('bearer family', () => {
   it('reads the family from the token shape alone', async () => {
     const fixture = await createUtsFixture();
     expect(userBearerFamily(await read(fixture))).toBe('uts');
     expect(userBearerFamily(`kilo_pat_${'a'.repeat(49)}`)).toBe('uts');
+    expect(userBearerFamily(`kilo_bot_${'a'.repeat(49)}`)).toBe('uts');
     expect(userBearerFamily(LEGACY_TOKEN)).toBe('legacy');
     expect(userBearerFamily('not-a-jwt')).toBe('legacy');
     expect(userBearerFamily('!!.e30.c2ln')).toBe('legacy');
     const eddsaWithoutType = `${btoa(JSON.stringify({ alg: 'EdDSA' }))}.e30.c2ln`;
     expect(userBearerFamily(eddsaWithoutType)).toBe('legacy');
   });
+
+  it('reads no family from a header that is not valid UTF-8, and stays stateless after it', async () => {
+    const fixture = await createUtsFixture();
+    const utsToken = await read(fixture);
+    // `_w` is the single byte 0xFF: the fatal shared decoder refuses it, so the family is
+    // legacy, and the next whole-buffer decode still reads a real header.
+    expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(utsToken)).toBe('uts');
+    expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(utsToken)).toBe('uts');
+  });
+
+  it('routes truncated and delimiter-less UTS headers to the UTS verifier', async () => {
+    const header = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    expect(userBearerFamily(`${header}.`)).toBe('uts');
+    expect(userBearerFamily(header)).toBe('uts');
+    expect(userBearerFamily('.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(`${header}.e30.c2ln`, { alg: 'EdDSA', typ: 'at+jwt' })).toBe('uts');
+  });
+});
+
+describe('legacy bearer classification work', () => {
+  it('parses only the JWS header of a legacy bearer, never its payload', async () => {
+    const { decide } = await setup();
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(parse.mock.calls[0]?.[0]).toContain('HS256');
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('returns legacy without coercing the token to build a request header', async () => {
+    const { decide } = await setup();
+    let coercions = 0;
+    const token = {
+      length: LEGACY_TOKEN.length,
+      startsWith: () => false,
+      slice: () => 'not-a-jwt',
+      [Symbol.toPrimitive]: () => {
+        coercions++;
+        return LEGACY_TOKEN;
+      },
+    } as unknown as string;
+    expect(await decide(token)).toEqual({ kind: 'legacy' });
+    expect(coercions).toBe(0);
+  });
+
+  it('refuses a misconfigured UTS credential without coercing the token into a header', async () => {
+    const { decide } = await setup();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let coercions = 0;
+    const token = {
+      length: 8,
+      startsWith: (prefix: string) => prefix === 'kilo_pat_',
+      [Symbol.toPrimitive]: () => {
+        coercions++;
+        return `kilo_pat_${'A'.repeat(49)}`;
+      },
+    } as unknown as string;
+    try {
+      const decision = await decide(token, 'read', { feed: undefined });
+      expect(decision.kind).toBe('refused');
+      expect(coercions).toBe(0);
+    } finally {
+      error.mockRestore();
+    }
+  });
 });
 
 describe('authorization length', () => {
-  // Two header-sized segments and a signature: classification would decode the first one.
-  const OVERSIZED = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+  const OVERSIZED = `e30.${'b'.repeat(MAX_AUTHORIZATION_LENGTH)}.c`;
 
   it('refuses an oversized bearer before it reads the token header', async () => {
     const { decide } = await setup();
@@ -139,7 +198,6 @@ describe('authorization length', () => {
 
   it('counts the Bearer prefix toward the shared header limit', async () => {
     const { decide } = await setup();
-    // The limit covers `Bearer ` plus the token: 8,192 characters passes, 8,193 is refused.
     const atLimit = 'a'.repeat(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
     expect(atLimit.length + 'Bearer '.length).toBe(MAX_AUTHORIZATION_LENGTH);
     expect(await decide(atLimit)).toEqual({ kind: 'legacy' });
@@ -148,54 +206,119 @@ describe('authorization length', () => {
     const refused = await refusal(decide(overLimit));
     expect([refused.status, refused.reason]).toEqual([401, 'oversized']);
   });
+});
 
-  it('leaves the legacy-only default path untouched', async () => {
-    const { decide, fixture } = await setup('legacy-only');
-    expect(await decide(OVERSIZED)).toEqual({ kind: 'legacy' });
+describe('each bearer family routes to its own path', () => {
+  it('sends a legacy bearer and a missing one to the legacy path and calls no feed', async () => {
+    const { fixture, decide } = await setup();
+    expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
+    expect(await decide(null)).toEqual({ kind: 'legacy' });
     expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+  });
+
+  it('verifies a UTS bearer and calls the feed', async () => {
+    const { fixture, decide } = await setup();
+    const decision = await decide(await read(fixture, { sub: 'user-1' }));
+    if (decision.kind !== 'uts') throw new Error(`expected uts, got ${decision.kind}`);
+    expect(decision.caller.userId).toBe('user-1');
+    expect(fixture.calls.bootstrap).toBe(1);
+  });
+
+  it('refuses a UTS-shaped bearer that does not verify, with a challenge', async () => {
+    const { decide } = await setup();
+    const refused = await refusal(decide(`kilo_pat_${'A'.repeat(49)}`));
+    expect([refused.status, refused.reason]).toEqual([401, 'pat_not_accepted']);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+    expect(refused.headers.get('www-authenticate')).toBe(
+      'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
+    );
+  });
+
+  it('refuses an EdDSA at+jwt bearer with a malformed payload instead of sending it to legacy', async () => {
+    const { decide } = await setup();
+    const utsHeader = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const malformedPayload = btoa('not json')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const token = `${utsHeader}.${malformedPayload}.c2ln`;
+    expect(userBearerFamily(token)).toBe('uts');
+    const refused = await refusal(decide(token));
+    expect([refused.status, refused.reason]).toEqual([401, 'malformed_token']);
+    expect(refused.body).toEqual({ error: 'invalid_token' });
+  });
+
+  it('refuses a whitespace-bearing kilo_pat_ or kilo_bot_ bearer instead of sending it to legacy', async () => {
+    const { decide } = await setup();
+    for (const token of [
+      `kilo_pat_${'A'.repeat(49)} extra`,
+      `kilo_bot_${'A'.repeat(49)} extra`,
+      `kilo_pat_${'A'.repeat(20)} ${'B'.repeat(28)}`,
+    ]) {
+      expect(userBearerFamily(token)).toBe('uts');
+      const refused = await refusal(decide(token));
+      expect([refused.status, refused.reason]).toEqual([401, 'malformed_token']);
+      expect(refused.body).toEqual({ error: 'invalid_token' });
+    }
   });
 });
 
-describe('modes route each family to one verifier', () => {
-  it('legacy-only leaves every bearer to the legacy path and calls no feed', async () => {
-    const { fixture, decide } = await setup('legacy-only');
-    expect(await decide(await read(fixture))).toEqual({ kind: 'legacy' });
-    expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
-    expect(await decide(null)).toEqual({ kind: 'legacy' });
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
-  });
+describe('legacyAccept', () => {
+  async function denyProductionSetup() {
+    const fixture = await createUtsFixture();
+    const gate = createUtsUserGate({
+      audience: AUDIENCE,
+      legacyAccept: environment => environment !== 'production',
+      resourceOriginOf: () => 'https://example.kiloapps.io',
+      routes: { read: { scope: READ, requiresSession: true, org: 'forbidden' } },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT], delegable: true },
+      }),
+    });
+    const decide = (token: string | null, environment: string | undefined) =>
+      gate.decide(token, { environment, feed: fixture.feed }, 'read', () => {});
+    return { fixture, decide };
+  }
 
-  it('legacy-and-uts sends a legacy bearer and a missing one to the legacy path', async () => {
-    const { decide } = await setup();
-    expect(await decide(LEGACY_TOKEN)).toEqual({ kind: 'legacy' });
-    expect(await decide(null)).toEqual({ kind: 'legacy' });
-  });
-
-  it('uts-only refuses a legacy bearer, and a missing one with a challenge', async () => {
-    const { fixture, decide } = await setup('uts-only');
-    const legacy = await refusal(decide(LEGACY_TOKEN));
-    expect([legacy.status, legacy.reason]).toEqual([401, 'legacy_not_accepted']);
-    expect(legacy.headers.get('cache-control')).toBe('no-store');
-    expect(legacy.headers.get('www-authenticate')).toBe(
+  it('refuses a legacy bearer with a challenged 401 in production', async () => {
+    const { decide } = await denyProductionSetup();
+    const refused = await refusal(decide(LEGACY_TOKEN, 'production'));
+    expect([refused.status, refused.reason]).toEqual([401, 'legacy_not_accepted']);
+    expect(refused.body).toEqual({ error: 'invalid_token' });
+    expect(refused.headers.get('www-authenticate')).toBe(
       'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
     );
-    const missing = await refusal(decide(null));
-    expect(missing.status).toBe(401);
-    expect(missing.headers.get('www-authenticate')).toBe(
-      'Bearer resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
-    );
-    // The mode refusal reads configuration only: it builds no verifier and calls no feed.
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
   });
 
-  it('disabled refuses both families with a challenge that names no unserved metadata', async () => {
-    const { fixture, decide } = await setup('disabled');
-    expect((await refusal(decide(LEGACY_TOKEN))).status).toBe(401);
-    const uts = await refusal(decide(await read(fixture)));
-    expect(uts.status).toBe(401);
-    expect(uts.headers.get('cache-control')).toBe('no-store');
-    expect(uts.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+  it('sends a legacy bearer to the legacy path in development', async () => {
+    const { decide } = await denyProductionSetup();
+    expect(await decide(LEGACY_TOKEN, 'development')).toEqual({ kind: 'legacy' });
+  });
+
+  it('refuses a legacy bearer with a challenged 401 and no resource metadata for an unknown environment', async () => {
+    const { decide } = await denyProductionSetup();
+    for (const environment of [undefined, 'staging']) {
+      const refused = await refusal(decide(LEGACY_TOKEN, environment));
+      expect([refused.status, refused.reason]).toEqual([401, 'legacy_not_accepted']);
+      expect(refused.body).toEqual({ error: 'invalid_token' });
+      expect(refused.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+      expect(refused.headers.get('www-authenticate')).not.toContain('resource_metadata');
+    }
+  });
+
+  it('keeps a missing bearer on the legacy path in production', async () => {
+    const { decide } = await denyProductionSetup();
+    expect(await decide(null, 'production')).toEqual({ kind: 'legacy' });
+  });
+
+  it('leaves a UTS bearer unaffected', async () => {
+    const { fixture, decide } = await denyProductionSetup();
+    const decision = await decide(await read(fixture, { sub: 'user-1' }), 'development');
+    if (decision.kind !== 'uts') throw new Error(`expected uts, got ${decision.kind}`);
+    expect(decision.caller.userId).toBe('user-1');
   });
 });
 
@@ -210,6 +333,54 @@ describe('signed feed fixtures', () => {
     fixture.setHeadAgeSeconds(601);
     expect((await refusal(decide(await read(fixture)))).status).toBe(503);
     expect(fixture.calls.bootstrap).toBe(1);
+  });
+});
+
+describe('a route that requires a fresh feed', () => {
+  // The fixture dates a signed head at one-second resolution and adopt takes only a strictly
+  // newer head, so the setup admits on a head signed two seconds ago; the refresh then signs its
+  // head in the current second and always counts, with no wall-clock wait.
+  const setupTwoSecondHead = async () => {
+    const prepared = await setup();
+    prepared.fixture.setHeadAgeSeconds(2);
+    return prepared;
+  };
+
+  it('refuses an already-issued bearer once the refreshed head lists its session', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+
+    fixture.setHeadAgeSeconds(0);
+    await fixture.setRevokedSessions([FIXTURE_SESSION]);
+    const refused = await refusal(decide(token, 'refresh'));
+    expect([refused.status, refused.reason]).toEqual([401, 'revoked_session']);
+  });
+
+  it('admits the bearer while the refreshed head lists no revocation', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    const heads = fixture.calls.head;
+    fixture.setHeadAgeSeconds(0);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    expect(fixture.calls.head).toBeGreaterThan(heads);
+  });
+
+  it('fails closed by the 30 s bound when the served head does not count', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    fixture.setHeadAgeSeconds(31);
+    expect((await refusal(decide(token, 'refresh'))).status).toBe(503);
+  });
+
+  it('fails closed when the feed offers no head at all', async () => {
+    const { fixture, decide } = await setupTwoSecondHead();
+    const token = await read(fixture);
+    expect((await decide(token, 'refresh')).kind).toBe('uts');
+    fixture.setAvailable(false);
+    expect((await refusal(decide(token, 'refresh'))).status).toBe(503);
   });
 });
 
@@ -243,7 +414,7 @@ describe('a UTS user token', () => {
     ],
     ['another scope of this audience', { scope: WRITE }, 403, 'scope_mismatch'],
     ['an unregistered scope', { scope: `${AUDIENCE}:unknown.read` }, 403, 'scope_unknown'],
-    ['the STS issuer', { iss: 'https://sts.kiloapps.io' }, 401, 'issuer'],
+    ['the STS issuer', { iss: 'https://sts.kilo-sts.dev' }, 401, 'issuer'],
     ['the production UTS issuer', { iss: 'https://uts.kiloapps.io' }, 401, 'issuer'],
     ['an expired token', { iat: 1_000, exp: 1_600 }, 401, 'expired'],
     ['no session', { sid: undefined }, 401, 'session_required'],
@@ -320,6 +491,32 @@ describe('a UTS user token', () => {
     expect([twoHops.status, twoHops.reason]).toEqual([403, 'delegation']);
   });
 
+  it.each([
+    ['targeted work grant', { target: 'workspace_123' }],
+    ['child workflow', { workflow_root: '11111111-1111-4111-8111-111111111111' }],
+    ['automation runtime', { automation_runtime: true }],
+    ['sandbox grant', { sandbox_grant: true }],
+    ['bot grant', { bot_user: true }],
+    ['actor client_id', { act: { sub: 'web', client_id: 'other' } }],
+  ] as const)(
+    'refuses a workflow token carrying %s on an actorWorkloads route',
+    async (_name, overrides) => {
+      const { fixture, decide } = await setup();
+      const now = Math.floor(Date.now() / 1000);
+      const token = await read(fixture, {
+        workflow_grant: true,
+        client_id: 'kilo-web',
+        act: { sub: 'web' },
+        req: 'web',
+        iat: now,
+        exp: now + 300,
+        ...overrides,
+      });
+      const refused = await refusal(decide(token, 'workflow'));
+      expect([refused.status, refused.reason]).toEqual([403, 'delegation']);
+    }
+  );
+
   it('refuses a token that outlives the scope registry lifetime', async () => {
     const { fixture, decide } = await setup();
     const now = Math.floor(Date.now() / 1000);
@@ -384,11 +581,7 @@ describe('a runtime-lease route', () => {
         [WRITE]: { allowedClients: [FIXTURE_CLIENT] },
       }),
     });
-    const env: UserBearerEnv = {
-      mode: 'legacy-and-uts',
-      environment: 'development',
-      feed: fixture.feed,
-    };
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
     const decide = (token: string, route: 'runtime' | 'write' = 'runtime') =>
       gate.decide(token, env, route, () => {});
     const now = Math.floor(Date.now() / 1000);
@@ -469,7 +662,8 @@ describe('dependencies and configuration fail closed', () => {
   it.each<[string, Partial<UserBearerEnv>, string]>([
     ['an unmapped environment', { environment: 'preview' }, 'no_uts_environment'],
     ['a missing environment', { environment: undefined }, 'no_uts_environment'],
-    ['an environment with no resource origin', { environment: 'staging' }, 'no_resource_origin'],
+    ['the retired staging environment', { environment: 'staging' }, 'no_uts_environment'],
+    ['an environment with no resource origin', { environment: 'production' }, 'no_resource_origin'],
     ['a missing feed binding', { feed: undefined }, 'no_feed_binding'],
   ])('answers 500 for %s', async (_name, overrides, reason) => {
     const { fixture, decide } = await setup();
@@ -485,10 +679,11 @@ describe('dependencies and configuration fail closed', () => {
 });
 
 describe('protected-resource metadata', () => {
-  it('is 404 while the deployment accepts no UTS token', async () => {
-    const { gate, env } = await setup('legacy-only');
-    expect(gate.metadata(env).status).toBe(404);
-    expect(gate.metadata({ ...env, mode: 'uts-only', feed: undefined }).status).toBe(404);
+  it('is 404 while the deployment has no UTS configuration', async () => {
+    const { gate, env } = await setup();
+    expect(gate.metadata(env).status).toBe(200);
+    expect(gate.metadata({ ...env, feed: undefined }).status).toBe(404);
+    expect(gate.metadata({ ...env, environment: 'preview' }).status).toBe(404);
   });
 
   it('names the resource, the environment issuer and the route scopes', async () => {
@@ -508,10 +703,117 @@ describe('protected-resource metadata', () => {
       audience: 'kilo-chat',
       routes: { chat: { scope: 'kilo-chat:chat.use', requiresSession: true, org: 'forbidden' } },
     });
-    const env = { mode: 'uts-only', environment: 'production', feed: fixture.feed };
+    const env = { environment: 'production', feed: fixture.feed };
     expect(await gate.metadata(env).json()).toMatchObject({
       resource: 'https://chat.kiloapps.io',
       authorization_servers: ['https://uts.kiloapps.io'],
+    });
+  });
+});
+
+describe('the RFC 9728 metadata merge', () => {
+  const RESOURCE = 'https://example.kiloapps.io';
+
+  it('keeps the STS document when the UTS deployment serves no metadata', async () => {
+    const sts = Response.json({ resource: RESOURCE });
+    expect(await mergeProtectedResourceMetadata(sts, new Response(null, { status: 404 }))).toBe(
+      sts
+    );
+  });
+
+  it('serves the UTS document alone without an STS document', async () => {
+    const uts = Response.json({ resource: RESOURCE });
+    expect(await mergeProtectedResourceMetadata(null, uts)).toBe(uts);
+  });
+
+  it('keeps the STS document when the two documents name different resources', async () => {
+    const document = (resource: string) => ({
+      resource,
+      authorization_servers: ['https://sts.kilo-sts.dev'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:things.read'],
+    });
+    const sts = Response.json(document(RESOURCE));
+    const uts = Response.json(document('https://elsewhere.example.com'));
+    expect(await mergeProtectedResourceMetadata(sts, uts)).toBe(sts);
+  });
+
+  it('keeps the STS document when either document leaves the published shape', async () => {
+    const sts = Response.json({ resource: RESOURCE });
+    expect(await mergeProtectedResourceMetadata(sts, Response.json({}))).toBe(sts);
+    const malformedSts = Response.json({ resource: RESOURCE, authorization_servers: [] });
+    const uts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://uts.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:things.read'],
+    });
+    expect(await mergeProtectedResourceMetadata(malformedSts, uts)).toBe(malformedSts);
+  });
+
+  it('merges documents that omit optional members without fabricating arrays', async () => {
+    const bareSts = Response.json({ resource: RESOURCE });
+    const bareUts = Response.json({ resource: RESOURCE });
+    const bare = await mergeProtectedResourceMetadata(bareSts, bareUts);
+    expect(await bare?.json()).toEqual({ resource: RESOURCE });
+
+    const sts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://sts.kilo-sts.dev'],
+    });
+    const uts = Response.json({
+      resource: RESOURCE,
+      scopes_supported: ['example-service:things.read'],
+    });
+    const merged = await mergeProtectedResourceMetadata(sts, uts);
+    expect(await merged?.json()).toEqual({
+      resource: RESOURCE,
+      authorization_servers: ['https://sts.kilo-sts.dev'],
+      scopes_supported: ['example-service:things.read'],
+    });
+  });
+
+  it('keeps the STS document when either body is not JSON', async () => {
+    const document = {
+      resource: RESOURCE,
+      authorization_servers: ['https://uts.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:things.read'],
+    };
+    const nonJsonSts = new Response('not json', { headers: { 'content-type': 'text/plain' } });
+    await expect(mergeProtectedResourceMetadata(nonJsonSts, Response.json(document))).resolves.toBe(
+      nonJsonSts
+    );
+    const sts = Response.json(document);
+    const nonJsonUts = new Response('not json', { headers: { 'content-type': 'text/plain' } });
+    await expect(mergeProtectedResourceMetadata(sts, nonJsonUts)).resolves.toBe(sts);
+  });
+
+  it('merges both issuers and both scope sets on the shared resource', async () => {
+    const sts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://sts.kilo-sts.dev', 'https://both.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:sts.read'],
+    });
+    const uts = Response.json({
+      resource: RESOURCE,
+      authorization_servers: ['https://both.kiloapps.io', 'https://uts.kiloapps.io'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:sts.read', 'example-service:things.read'],
+    });
+    const response = await mergeProtectedResourceMetadata(sts, uts);
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(await response?.json()).toEqual({
+      resource: RESOURCE,
+      authorization_servers: [
+        'https://sts.kilo-sts.dev',
+        'https://both.kiloapps.io',
+        'https://uts.kiloapps.io',
+      ],
+      bearer_methods_supported: ['header'],
+      scopes_supported: ['example-service:sts.read', 'example-service:things.read'],
     });
   });
 });
@@ -522,5 +824,107 @@ describe('gate configuration', () => {
     expect(() => createUtsUserGate({ audience: AUDIENCE, routes: { r: route } })).toThrow(
       /not a scope of/
     );
+  });
+});
+
+describe('readWidgetGrantRevocations', () => {
+  const SID = '00000000-0000-4000-8000-000000000001';
+  const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: 5 };
+
+  const feedWith = (
+    widgetRevocations: NonNullable<UtsFeedBinding['widgetRevocations']>
+  ): UtsFeedBinding => ({
+    head: async () => null,
+    list: async () => null,
+    bootstrap: async () => null,
+    jwks: async () => null,
+    widgetRevocations,
+  });
+
+  it('disposes the feed result once it holds the validated copy', async () => {
+    const dispose = vi.fn();
+    const widgetRevocations = vi.fn(
+      async (_sids: readonly string[], _options?: { held?: boolean }) => ({
+        status: 'ok',
+        revoked: [SID],
+        [Symbol.dispose]: dispose,
+      })
+    );
+    expect(
+      await readWidgetGrantRevocations(feedWith(widgetRevocations), [SID], { held: true })
+    ).toEqual({
+      status: 'ok',
+      revoked: [SID],
+    });
+    expect(widgetRevocations).toHaveBeenCalledWith([SID], { held: true });
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('disposes a malformed feed result and answers unavailable', async () => {
+    const dispose = vi.fn();
+    const widgetRevocations = vi.fn(async () => ({
+      status: 'ok',
+      revoked: 'not-an-array',
+      [Symbol.dispose]: dispose,
+    }));
+    expect(await readWidgetGrantRevocations(feedWith(widgetRevocations), [SID])).toEqual(
+      UNAVAILABLE
+    );
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('gives up a stalled feed read after the timeout and disposes a late result', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const late = Promise.withResolvers<unknown>();
+      const dispose = vi.fn();
+      const feed = feedWith(async () => await late.promise);
+      const pending = readWidgetGrantRevocations(feed, [SID]);
+      await vi.advanceTimersByTimeAsync(WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
+      expect(await pending).toEqual(UNAVAILABLE);
+      late.resolve({ status: 'ok', revoked: [], [Symbol.dispose]: dispose });
+      await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes the race abort signal to feed auth and the token to the feed', async () => {
+    const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [SID] }));
+    const auth = vi.fn(async (signal: AbortSignal) => {
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      return 'feed-token';
+    });
+    expect(
+      await readWidgetGrantRevocations(feedWith(widgetRevocations), [SID], { held: true }, auth)
+    ).toEqual({ status: 'ok', revoked: [SID] });
+    expect(widgetRevocations).toHaveBeenCalledWith([SID], { held: true }, 'feed-token');
+  });
+
+  it('aborts feed auth at the timeout and never calls the feed', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      let received: AbortSignal | undefined;
+      const auth = vi.fn(
+        async (signal: AbortSignal) =>
+          await new Promise<string | undefined>(() => {
+            received = signal;
+          })
+      );
+      const widgetRevocations = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+      const pending = readWidgetGrantRevocations(
+        feedWith(widgetRevocations),
+        [SID],
+        undefined,
+        auth
+      );
+      await vi.advanceTimersByTimeAsync(WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
+      expect(await pending).toEqual(UNAVAILABLE);
+      expect(received?.aborted).toBe(true);
+      expect(widgetRevocations).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -16,17 +16,20 @@
  * and statuses, never a state, challenge, nonce or cookie value, and exits with status 1 on any
  * failure. A failure the issuer may not repeat (a network error, 429 or 5xx) is marked retryable.
  *
- *   UTS_PROOF_ISSUER     https://uts-staging.kiloapps.io or https://uts.kiloapps.io
+ *   UTS_PROOF_ISSUER     https://uts.kiloapps.io
  *   UTS_PROOF_PROVIDERS  <provider>=<client id>,... : every provider the issuer must offer
  */
 import { UTS_OAUTH_PROVIDERS, utsProviderStartPath } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import {
   PROOF_ISSUERS,
+  diagnosticField,
+  offersSummary,
   offStartProblems,
   pageProblems,
   parseExpectedProviders,
   providersOnPage,
+  readBoundedText,
   startProblems,
   startSummary,
   type StartAnswer,
@@ -52,7 +55,9 @@ function report(check: string, problems: readonly string[], summary: string): vo
     return;
   }
   failed += 1;
-  for (const problem of problems) console.log(`FAIL ${check}: ${problem}`);
+  // Fixed failure wording only: every line is escaped and bounded, so no raw response text
+  // (newlines, control characters, or unbounded fields) can reach CI diagnostics.
+  for (const problem of problems) console.log(`FAIL ${check}: ${diagnosticField(problem, 512)}`);
 }
 
 const isRetryable = (status: number) => status === 429 || status >= 500;
@@ -83,8 +88,13 @@ if (page !== null) {
     const retryable = isRetryable(page.status) ? '; retryable' : '';
     report('page', [`${RETURN_TO} answers ${page.status}; expected 200${retryable}`], '');
   } else {
-    const listed = providersOnPage(await page.text());
-    report('page', pageProblems(listed, expected), `offers ${listed.join(', ') || 'no provider'}`);
+    const html = await readBoundedText(page);
+    if (html === null) {
+      report('page', ['page body exceeds the bounded size; retryable'], '');
+    } else {
+      const listed = providersOnPage(html);
+      report('page', pageProblems(listed, expected), `offers ${offersSummary(listed)}`);
+    }
   }
 }
 

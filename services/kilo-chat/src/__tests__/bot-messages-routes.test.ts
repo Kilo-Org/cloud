@@ -1,3 +1,4 @@
+import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { kiloclawConversationContext } from '@kilocode/event-service';
 import { describe, it, expect, vi } from 'vitest';
@@ -39,8 +40,9 @@ const SECRET = 'test-gateway-secret';
 /** Build an env that has all DO bindings from the test harness plus the secret. */
 function makeEnv(pushEvent?: ReturnType<typeof vi.fn>): Env {
   const baseEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
-    GATEWAY_TOKEN_SECRET: { get: () => Promise.resolve(SECRET) },
+    STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }),
   } as unknown as Env;
   if (!pushEvent) {
     return baseEnv;

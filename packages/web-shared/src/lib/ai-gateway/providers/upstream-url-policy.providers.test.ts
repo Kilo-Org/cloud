@@ -1,12 +1,10 @@
+import { ByokPrivateBedrockEndpointSchema } from '@kilocode/db/schema-types';
+import { AWS_BEDROCK_ENDPOINTS } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/bedrock';
 import { OPENAI_CHATGPT_API_URL } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/upstream';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import type { ProviderApiUrlOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import {
-  AWS_BEDROCK_ENDPOINTS,
-  AwsBedrockEndpointSchema,
-} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/bedrock';
 import {
   clearUpstreamUrlPolicyCache,
   findUpstreamUrlViolation,
@@ -68,7 +66,7 @@ describe('hard-coded provider URLs', () => {
   );
 
   // The models.dev import writes these into private provider definitions.
-  it.each(AwsBedrockEndpointSchema.options)(
+  it.each(ByokPrivateBedrockEndpointSchema.options)(
     'the Amazon Bedrock %s endpoint passes the upstream URL policy',
     async endpoint => {
       await expectPassesUpstreamUrlPolicy(AWS_BEDROCK_ENDPOINTS[endpoint].url('us-east-1'));

@@ -1,4 +1,6 @@
-import { getBot, getBotState, restoreBotThread } from '@/lib/bot';
+import { getBot, restoreBotThread } from '@/lib/bot';
+import { getBotState } from '@/lib/bot/state';
+import { enrollBotGrant } from '@/lib/bot-grants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { captureException } from '@sentry/nextjs';
 import { after } from 'next/server';
@@ -14,6 +16,7 @@ import {
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
 import { getBotPlatform } from '@/lib/bot/platforms';
+import { isSameOriginBotConsentPost } from '@/lib/bot/same-origin-consent';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { Message, type Thread } from 'chat';
 import type { User } from '@kilocode/db';
@@ -58,31 +61,6 @@ ${body}
 
 function errorPage(title: string, message: string, status: number): Response {
   return page(title, `  <p>${escapeHtml(message)}</p>`, status);
-}
-
-/**
- * Require a submission from this app's own origin: the confirmation page and
- * the route are served from the same origin, so anything else is refused.
- *
- * Browsers set `Sec-Fetch-Site` themselves and page scripts cannot forge it, so
- * it is authoritative whenever it is present. The confirmation page sends
- * `Referrer-Policy: no-referrer`, which makes browsers send `Origin: null` on
- * its own form POST, so `Origin` cannot be the primary signal. `Origin` is only
- * the fallback for browsers that send no Fetch Metadata, and `null` never
- * matches it.
- */
-function isSameOriginRequest(request: Request): boolean {
-  const fetchSite = request.headers.get('sec-fetch-site');
-  if (fetchSite) return fetchSite === 'same-origin';
-
-  const origin = request.headers.get('origin');
-  if (!origin) return false;
-
-  try {
-    return new URL(origin).origin === new URL(APP_URL).origin;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -135,19 +113,43 @@ async function verifyLinkRequest(token: string | null) {
  */
 async function verifyIntegrationAccess(
   identity: PlatformIdentity,
-  kiloUserId: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  user: User,
+  installation?: { id: string; organizationId: string | null }
+) {
   const integration = await getPlatformIntegration(identity);
 
   if (!integration) {
-    return { ok: false, error: 'No matching integration found for this platform.' };
+    return {
+      ok: false as const,
+      title: 'Access Denied',
+      error: 'No matching integration found for this platform.',
+      status: 403,
+    };
   }
 
-  if (!(await canKiloUserAccessPlatformIntegration(integration, kiloUserId))) {
-    return { ok: false, error: 'This integration has invalid ownership data.' };
+  if (!(await canKiloUserAccessPlatformIntegration(integration, user.id, user))) {
+    return {
+      ok: false as const,
+      title: 'Access Denied',
+      error: 'This integration has invalid ownership data.',
+      status: 403,
+    };
   }
 
-  return { ok: true };
+  if (
+    identity.platform === 'slack' &&
+    (installation?.id !== integration.id ||
+      installation.organizationId !== integration.owned_by_organization_id)
+  ) {
+    return {
+      ok: false as const,
+      title: 'Link Expired',
+      error: 'Return to the chat to request a new link.',
+      status: 400,
+    };
+  }
+
+  return { ok: true as const, integration };
 }
 
 /**
@@ -187,9 +189,9 @@ export async function GET(request: Request) {
   }
 
   // Verify the user is allowed to link to this integration
-  const access = await verifyIntegrationAccess(identity, user.id);
+  const access = await verifyIntegrationAccess(identity, user, linkPayload.installation);
   if (!access.ok) {
-    return errorPage('Access Denied', access.error, 403);
+    return errorPage(access.title, access.error, access.status);
   }
 
   return page(
@@ -201,6 +203,7 @@ export async function GET(request: Request) {
     Kilo account: <strong>${escapeHtml(user.google_user_email)}</strong>
   </p>
   <p>Only continue if you asked Kilo for this link in your own ${escapeHtml(identity.platform)} conversation.</p>
+  ${identity.platform === 'slack' ? '<p>By linking, you allow Kilo to use your account for AI requests and Cloud Agent sessions when you ask the bot in this workspace, until you unlink or lose access.</p>' : ''}
   <form method="post" action="${LINK_ACCOUNT_PATH}">
     <input type="hidden" name="token" value="${escapeHtml(token)}">
     <button type="submit" style="font:inherit;padding:8px 16px">Link account</button>
@@ -222,7 +225,7 @@ export async function GET(request: Request) {
  *  5. Write the mapping and re-process the original chat message.
  */
 export async function POST(request: Request) {
-  if (!isSameOriginRequest(request)) {
+  if (!isSameOriginBotConsentPost(request)) {
     return errorPage(
       'Invalid Request',
       'This confirmation has to be submitted from the Kilo app.',
@@ -259,9 +262,9 @@ export async function POST(request: Request) {
     return Response.redirect(signInUrl.toString());
   }
 
-  const access = await verifyIntegrationAccess(identity, user.id);
+  const access = await verifyIntegrationAccess(identity, user, linkPayload.installation);
   if (!access.ok) {
-    return errorPage('Access Denied', access.error, 403);
+    return errorPage(access.title, access.error, access.status);
   }
 
   const bot = await getBot(identity.platform);
@@ -276,6 +279,24 @@ export async function POST(request: Request) {
       'This link has already been used. Please go back to your chat and mention Kilo again to get a new link.',
       400
     );
+  }
+
+  if (identity.platform === 'slack') {
+    const enrolled = await enrollBotGrant(request, {
+      platform: 'slack',
+      integrationId: access.integration.id,
+      providerInstallationId: identity.teamId,
+      providerAccountId: identity.userId,
+      organizationId: access.integration.owned_by_organization_id,
+      subject: user.id,
+    });
+    if (enrolled !== 'linked') {
+      return errorPage(
+        'Link Failed',
+        'Kilo could not authorize this link. Return to the chat to request a new link.',
+        enrolled === 'denied' ? 403 : 503
+      );
+    }
   }
 
   await linkKiloUser(state, identity, user.id);

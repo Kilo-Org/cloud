@@ -206,7 +206,7 @@ export function SaveDraftAsTodoSheet({
     if (!isCurrentAuthEpoch(epoch)) {
       return;
     }
-    void invalidateTodoQueries(queryClient, trpc);
+    void invalidateTodoQueries(queryClient, trpc, { kind: 'items.create', listId: list.id });
     notificationHaptic(Haptics.NotificationFeedbackType.Success);
     toast.success(t('todos.saveSheet.saved', { list: list.name }));
     onSaved();

@@ -19,18 +19,31 @@ export function routingLookupFields(metadata: RoutingUsageMetadata) {
  * Warm hits avoid updates. C collation gives every request the same lock order for misses.
  * Each dictionary depends on every earlier dictionary, even when an intermediate pair is empty.
  */
-export function routingLookupCTEs(name: SQL, values: (string | null)[], previous: SQL[] = []): SQL {
+export function routingLookupCTEs(
+  name: SQL,
+  values: (string | null)[],
+  previous: SQL[] = [],
+  gate: SQL | null = null
+): SQL {
   const keys = [...new Set(values.filter((value): value is string => value !== null))];
-  const rows = keys.length
-    ? sql.join(
-        keys.map(value => sql`(${value}::text)`),
-        sql`, `
-      )
-    : sql`(NULL::text)`;
+  if (keys.length === 0) {
+    // No keys need no DML target. Later dictionaries reference this final relation by
+    // name and also reference every earlier populated dictionary directly, so an empty
+    // middle dictionary cannot erase the model -> variant -> version ordering.
+    return sql`
+    ${name}_cte AS (
+      SELECT NULL::integer AS id, NULL::text AS value WHERE false
+    )`;
+  }
+  const rows = sql.join(
+    keys.map(value => sql`(${value}::text)`),
+    sql`, `
+  );
   return sql`
     ${name}_values AS (
       SELECT DISTINCT value FROM (VALUES ${rows}) v(value)
       WHERE value IS NOT NULL
+      ${gate === null ? sql`` : sql`AND (${gate})`}
       ${sql.join(
         previous.map(dictionary => sql`AND (SELECT count(*) FROM ${dictionary}_cte) >= 0`),
         sql` `
@@ -56,5 +69,7 @@ export function routingLookupCTEs(name: SQL, values: (string | null)[], previous
 }
 
 export function routingLookupId(name: SQL, value: string | null): SQL {
-  return sql`(SELECT id FROM ${name}_cte WHERE value = ${value}::text)`;
+  return value === null
+    ? sql`NULL::integer`
+    : sql`(SELECT id FROM ${name}_cte WHERE value = ${value}::text)`;
 }

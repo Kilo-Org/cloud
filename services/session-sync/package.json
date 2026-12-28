@@ -3,9 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx ../../dev/local/auth/worker.ts",
-    "staging:config": "node scripts/render-staging-config.mjs \"$SESSION_SYNC_STAGING_RESOURCES\"",
-    "staging:dry-run": "pnpm run staging:config && wrangler deploy --config .wrangler/wrangler.staging.json --dry-run --outdir .wrangler/staging-dry-run",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "test": "vitest run && node --test scripts/*.test.mjs",
     "test:postgres": "vitest run --config vitest.postgres.config.ts",
     "test:watch": "vitest",
@@ -17,6 +15,7 @@
   "dependencies": {
     "@kilocode/db": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/session-ingest-contracts": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/uts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
@@ -27,7 +26,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
@@ -35,8 +34,8 @@
     "jsonc-parser": "3.3.1",
     "tsx": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:",
-    "ws": "8.21.0"
+    "ws": "8.23.2"
   }
 }

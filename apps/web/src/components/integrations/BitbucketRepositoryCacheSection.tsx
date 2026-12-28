@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
 import { AlertCircle, RefreshCw } from 'lucide-react';
@@ -11,17 +11,17 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useTRPC } from '@/lib/trpc/utils';
+import type { BitbucketRepositoryListStatus } from '@kilocode/app-shared/integrations-errors';
+import { formatBitbucketWorkspaceAccessTokenRequiredPermissions } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { shouldCacheBitbucketRepositoryRefreshResult } from '@/components/cloud-agent-next/repository-refresh';
+import {
+  getBitbucketIntegrationQueryKeys,
+  invalidateBitbucketIntegrationQueries,
+} from './bitbucket-integration-queries';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
-type RepositoryActionState =
-  | 'not_connected'
-  | 'reconnect_required'
-  | 'workspace_selection_required'
-  | 'insufficient_permissions'
-  | 'temporarily_unavailable'
-  | 'invalid_request'
-  | null;
+type RepositoryActionState = Exclude<BitbucketRepositoryListStatus, 'available'> | null;
 
 type BitbucketRepositoryCacheSectionProps = {
   organizationId: string;
@@ -36,7 +36,7 @@ function TimestampValue({ timestamp }: { timestamp: string }) {
   );
 }
 
-function RefreshFeedback({
+export function RefreshFeedback({
   state,
   method,
 }: {
@@ -61,7 +61,7 @@ function RefreshFeedback({
       title: 'Repository refresh needs more permissions',
       description: `The ${
         method === 'oauth' ? 'OAuth connection' : 'Workspace Access Token'
-      } must include Account Read, Repository Read, Repository Write, and Webhooks Read and Write. Repository selection is disabled until access is restored. The last successful cache remains in the workspace status.`,
+      } must include ${formatBitbucketWorkspaceAccessTokenRequiredPermissions()}. Repository selection is disabled until access is restored. The last successful cache remains in the workspace status.`,
     },
     not_connected: {
       title: 'Bitbucket is not connected',
@@ -108,12 +108,8 @@ export function BitbucketRepositoryCacheSection({
   const queryClient = useQueryClient();
   const [refreshFeedback, setRefreshFeedback] = useState<RepositoryActionState>(null);
   const previousValidation = useRef(status.lastValidatedAt);
-  const statusInput = { organizationId };
-  const statusQueryKey = trpc.organizations.bitbucket.getStatus.queryKey(statusInput);
-  const repositoryQueryKey =
-    trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey(statusInput);
-  const readinessQueryKey =
-    trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey(statusInput);
+  const queryKeys = getBitbucketIntegrationQueryKeys(trpc, organizationId);
+  const repositoryQueryKey = queryKeys.repositories;
   const cache = status.repositoryCache;
 
   useEffect(() => {
@@ -125,28 +121,16 @@ export function BitbucketRepositoryCacheSection({
   const refreshMutation = useMutation(
     trpc.organizations.bitbucket.refreshRepositories.mutationOptions({
       onSuccess: result => {
-        switch (result.status) {
-          case 'available':
-            setRefreshFeedback(null);
-            queryClient.setQueryData(repositoryQueryKey, result);
-            toast.success('Bitbucket repositories refreshed');
-            break;
-          case 'temporarily_unavailable':
-            setRefreshFeedback(result.status);
-            break;
-          case 'not_connected':
-          case 'workspace_selection_required':
-          case 'reconnect_required':
-          case 'invalid_request':
-          case 'insufficient_permissions':
-            queryClient.setQueryData(repositoryQueryKey, result);
-            setRefreshFeedback(result.status);
-            break;
+        if (shouldCacheBitbucketRepositoryRefreshResult(result.status)) {
+          queryClient.setQueryData(repositoryQueryKey, result);
         }
-        void Promise.all([
-          queryClient.invalidateQueries({ queryKey: statusQueryKey }),
-          queryClient.invalidateQueries({ queryKey: readinessQueryKey }),
-        ]);
+        if (result.status === 'available') {
+          setRefreshFeedback(null);
+          toast.success('Bitbucket repositories refreshed');
+        } else {
+          setRefreshFeedback(result.status);
+        }
+        void invalidateBitbucketIntegrationQueries(queryClient, queryKeys, ['status', 'readiness']);
       },
       onError: error => {
         toast.error("Couldn't refresh Bitbucket repositories", { description: error.message });

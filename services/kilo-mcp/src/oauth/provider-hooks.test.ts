@@ -28,11 +28,14 @@ function exchangeOptions(
   return {
     grantType: AUTHORIZATION_CODE,
     clientId: 'client-abc',
+    subjectClientId: 'client-abc',
     userId: 'u-1',
     grantId: 'grant-1',
     scope: ['mcp'],
     requestedScope: ['mcp'],
+    resource: 'https://kilo-mcp.test/mcp',
     props: { kiloUserId: 'u-1', organizationId: 'org-1', kiloToken: 'kilo-tok' },
+    env: {} as never,
     ...overrides,
   };
 }

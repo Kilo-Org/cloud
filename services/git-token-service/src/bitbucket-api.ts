@@ -1,6 +1,8 @@
 import {
   BITBUCKET_MAX_REPOSITORY_ITEMS,
+  BitbucketWorkspaceSlugSchema,
   isValidBitbucketRepositoryPaginationUrl,
+  type BitbucketRepository,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { z } from 'zod';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
@@ -38,14 +40,7 @@ const BitbucketRepositoryPageSchema = z
 
 type BitbucketRepositoryPayload = z.infer<typeof BitbucketRepositoryPayloadSchema>;
 
-export type BitbucketRepository = {
-  id: string;
-  workspaceUuid: string;
-  name: string;
-  fullName: string;
-  private: boolean;
-  defaultBranch?: string;
-};
+export type { BitbucketRepository };
 
 export type BitbucketRepositoryApiOptions = {
   accessToken: string;
@@ -83,7 +78,7 @@ export class BitbucketApiError extends Error {
 }
 
 function isValidBitbucketPathSegment(value: string): boolean {
-  return value.length <= 255 && /^[A-Za-z0-9_.-]+$/.test(value) && value !== '.' && value !== '..';
+  return BitbucketWorkspaceSlugSchema.safeParse(value).success;
 }
 
 function repositoryEndpoint(workspaceSlug: string): string {

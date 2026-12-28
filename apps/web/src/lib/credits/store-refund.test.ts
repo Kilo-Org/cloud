@@ -16,6 +16,12 @@ import {
   reverseStoreCreditPurchase,
   STORE_FULL_MILLIUNITS,
 } from './store-refund';
+import {
+  createStoreCreditPackAuditPayload,
+  parseStoreCreditRefundCategory,
+  storeCreditRefundCategory,
+  storeCreditRefundReversalCategory,
+} from './store-credit-contract';
 import { storeCreditPaymentId } from './store-products';
 
 async function grantStoreCreditPack(params: {
@@ -863,4 +869,95 @@ describe('store refunds with paid-credit expiration', () => {
       expect(restoredOwner.total_microdollars_acquired - restoredOwner.microdollars_used).toBe(0);
     }
   );
+});
+
+describe('store credit ledger contract', () => {
+  it('builds the persisted clawback and reversal categories with cycle suffixes', () => {
+    expect(
+      storeCreditRefundCategory({
+        paymentProvider: KiloPassPaymentProvider.AppStore,
+        providerTransactionId: 'txn-1',
+        cycle: 1,
+      })
+    ).toBe('store-credit-refund:app_store:txn-1');
+    expect(
+      storeCreditRefundCategory({
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        providerTransactionId: 'txn-2',
+        cycle: 3,
+      })
+    ).toBe('store-credit-refund:google_play:txn-2:3');
+    expect(
+      storeCreditRefundReversalCategory({
+        paymentProvider: KiloPassPaymentProvider.AppStore,
+        providerTransactionId: 'txn-1',
+        cycle: 1,
+      })
+    ).toBe('store-credit-refund-reversal:app_store:txn-1');
+    expect(
+      storeCreditRefundReversalCategory({
+        paymentProvider: KiloPassPaymentProvider.AppStore,
+        providerTransactionId: 'txn-1',
+        cycle: 2,
+      })
+    ).toBe('store-credit-refund-reversal:app_store:txn-1:2');
+  });
+
+  it('parses clawback categories and rejects reversals and malformed values', () => {
+    expect(parseStoreCreditRefundCategory('store-credit-refund:app_store:txn-1')).toEqual({
+      provider: 'app_store',
+    });
+    expect(parseStoreCreditRefundCategory('store-credit-refund:google_play:txn-2:3')).toEqual({
+      provider: 'google_play',
+    });
+    expect(parseStoreCreditRefundCategory('store-credit-refund:stripe:txn-3')).toEqual({
+      provider: 'stripe',
+    });
+    expect(parseStoreCreditRefundCategory('store-credit-refund-reversal:app_store:txn-1')).toBe(
+      null
+    );
+    expect(parseStoreCreditRefundCategory('store-credit-refund:')).toBeNull();
+    expect(parseStoreCreditRefundCategory('store-credit-refund::txn-1')).toBeNull();
+    expect(parseStoreCreditRefundCategory('kilo-pass-bonus')).toBeNull();
+    expect(parseStoreCreditRefundCategory(null)).toBeNull();
+  });
+
+  it('builds the persisted audit payload shape', () => {
+    expect(
+      createStoreCreditPackAuditPayload({
+        paymentProvider: KiloPassPaymentProvider.AppStore,
+        productId: 'product-1',
+        providerTransactionId: 'txn-1',
+        environment: 'Production',
+        amountUsd: 19.99,
+        firstCreditPackPurchase: true,
+      })
+    ).toEqual({
+      kind: 'store_credit_pack',
+      paymentProvider: 'app_store',
+      productId: 'product-1',
+      providerTransactionId: 'txn-1',
+      environment: 'Production',
+      amountUsd: 19.99,
+      firstCreditPackPurchase: true,
+    });
+
+    expect(
+      createStoreCreditPackAuditPayload({
+        paymentProvider: KiloPassPaymentProvider.GooglePlay,
+        productId: 'product-2',
+        providerTransactionId: 'txn-2',
+        environment: 'Production',
+        amountUsd: 9.99,
+        firstCreditPackPurchase: false,
+      })
+    ).toEqual({
+      kind: 'store_credit_pack',
+      paymentProvider: 'google_play',
+      productId: 'product-2',
+      providerTransactionId: 'txn-2',
+      environment: 'Production',
+      amountUsd: 9.99,
+    });
+  });
 });

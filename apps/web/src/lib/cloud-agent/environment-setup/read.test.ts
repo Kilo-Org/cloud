@@ -2,15 +2,23 @@ import { TRPCError } from '@trpc/server';
 import type { CloudAgentEnvironmentSetupRun, User } from '@kilocode/db/schema';
 import type * as Profile from '@kilocode/cloud-agent-profile';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { setupRunResponse } from './read';
+import type * as DiffModule from './diff';
+import { setupRunListResponses, setupRunResponse, setupRunResponses } from './read';
 
 const mockLegacyMint = jest.fn();
 const mockCreateClient = jest.fn();
 const mockLegacyGetSession = jest.fn();
 const mockUtsRead = jest.fn();
 const mockGetEnvironment = jest.fn();
+const mockGetEnvironments = jest.fn();
+const mockGetEnvironmentNames = jest.fn();
+const mockBuildSetupRunDiff = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
+jest.mock('./diff', () => ({
+  ...jest.requireActual<typeof DiffModule>('./diff'),
+  buildSetupRunDiff: (...args: unknown[]) => mockBuildSetupRunDiff(...args),
+}));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: (...args: unknown[]) => mockLegacyMint(...args),
@@ -27,11 +35,14 @@ jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
 }));
 jest.mock('@kilocode/cloud-agent-profile', () => {
   const actual = jest.requireActual<typeof Profile>('@kilocode/cloud-agent-profile');
-  return { ...actual, getEnvironment: (...args: unknown[]) => mockGetEnvironment(...args) };
+  return {
+    ...actual,
+    getEnvironment: (...args: unknown[]) => mockGetEnvironment(...args),
+    getEnvironments: (...args: unknown[]) => mockGetEnvironments(...args),
+    getEnvironmentNames: (...args: unknown[]) => mockGetEnvironmentNames(...args),
+  };
 });
 
-const flag = 'CLOUD_AGENT_ENVIRONMENT_SETUP_READ_TOKEN_ISSUER';
-const originalFlag = process.env[flag];
 const user = { id: 'synthetic-user' } as User;
 const owner = { type: 'user', id: user.id } as const;
 const sessionId = 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f';
@@ -93,8 +104,10 @@ const ctx = context();
 
 beforeEach(() => {
   jest.resetAllMocks();
-  process.env[flag] = 'uts';
   mockGetEnvironment.mockResolvedValue(null);
+  mockGetEnvironments.mockResolvedValue(new Map());
+  mockGetEnvironmentNames.mockResolvedValue(new Map());
+  mockBuildSetupRunDiff.mockReturnValue(null);
   mockLegacyMint.mockResolvedValue({ token: 'legacy-control-token' });
   mockCreateClient.mockReturnValue({ getSession: mockLegacyGetSession });
   mockLegacyGetSession.mockResolvedValue({ execution: { status: 'completed' } });
@@ -103,8 +116,6 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (originalFlag === undefined) delete process.env[flag];
-  else process.env[flag] = originalFlag;
 });
 
 it('takes the agent state from the scoped read when the flag selects it', async () => {
@@ -114,6 +125,108 @@ it('takes the agent state from the scoped read when the flag selects it', async 
   expect(mockUtsRead).toHaveBeenCalledWith(ctx, sessionId);
   expect(mockLegacyMint).not.toHaveBeenCalled();
   expect(mockLegacyGetSession).not.toHaveBeenCalled();
+});
+
+it('batches unique environment ids across runs through getEnvironments', async () => {
+  const secondDraftId = '22222222-2222-4222-8222-222222222222';
+  const targetId = '33333333-3333-4333-8333-333333333333';
+  const runs = [
+    runFixture(),
+    {
+      ...runFixture(),
+      id: 'run-2',
+      draft_environment_id: secondDraftId,
+      target_environment_id: targetId,
+    },
+    {
+      ...runFixture(),
+      id: 'run-3',
+      draft_environment_id: secondDraftId,
+      target_environment_id: targetId,
+    },
+  ];
+  mockGetEnvironments.mockResolvedValue(
+    new Map([
+      [
+        draftEnvironmentId,
+        {
+          id: draftEnvironmentId,
+          name: 'Draft environment',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+          plainVars: [],
+          commands: [],
+          startCommands: [],
+          configurationRevision: 1,
+          sandboxAllocation: null,
+          egressMode: null,
+          egressAllowlist: null,
+          egressRequiredHosts: [],
+          isDraft: true,
+          secretKeys: [],
+          networkSecrets: [],
+          platform: 'github',
+          repoFullName: 'synthetic/repo',
+          gitlabCloneUrl: null,
+          bitbucketWorkspaceUuid: null,
+          bitbucketRepositoryUuid: null,
+        },
+      ],
+    ])
+  );
+
+  const responses = await setupRunResponses(runs, owner, undefined, undefined);
+
+  expect(mockGetEnvironments).toHaveBeenCalledTimes(1);
+  expect(mockGetEnvironments).toHaveBeenCalledWith(
+    {},
+    [draftEnvironmentId, secondDraftId, targetId],
+    owner
+  );
+  expect(mockGetEnvironment).not.toHaveBeenCalled();
+  expect(responses.map(response => response.id)).toEqual(['run-1', 'run-2', 'run-3']);
+  expect(responses[0].environmentName).toBe('Draft environment');
+  expect(responses[1].environmentName).toBeNull();
+});
+
+it('delegates single-run responses with distinct draft and target reads to getEnvironments', async () => {
+  const targetId = '44444444-4444-4444-8444-444444444444';
+  const run = { ...runFixture(), target_environment_id: targetId };
+
+  await setupRunResponse(run, owner, undefined, undefined);
+
+  expect(mockGetEnvironments).toHaveBeenCalledTimes(1);
+  expect(mockGetEnvironments).toHaveBeenCalledWith({}, [draftEnvironmentId, targetId], owner);
+  expect(mockGetEnvironment).not.toHaveBeenCalled();
+});
+
+it('leaves agent state null without a context so list responses skip session reads', async () => {
+  const responses = await setupRunResponses([runFixture()], owner);
+
+  expect(responses[0].agentState).toBeNull();
+  expect(mockUtsRead).not.toHaveBeenCalled();
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+  expect(mockLegacyGetSession).not.toHaveBeenCalled();
+});
+
+it('propagates NOT_FOUND errors from batched environment reads', async () => {
+  mockGetEnvironments.mockRejectedValue(
+    new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' })
+  );
+
+  await expect(setupRunResponses([runFixture()], owner)).rejects.toMatchObject({
+    code: 'NOT_FOUND',
+  });
+});
+
+it('propagates unexpected errors from batched environment reads', async () => {
+  mockGetEnvironments.mockRejectedValue(
+    new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'db down' })
+  );
+
+  await expect(setupRunResponses([runFixture()], owner)).rejects.toMatchObject({
+    code: 'INTERNAL_SERVER_ERROR',
+  });
 });
 
 it('reports unknown on a scoped refusal without falling back to the legacy read', async () => {
@@ -128,14 +241,98 @@ it('reports unknown on a scoped refusal without falling back to the legacy read'
   expect(mockLegacyGetSession).not.toHaveBeenCalled();
 });
 
-it('takes the agent state from the legacy read when the flag is unset', async () => {
-  delete process.env[flag];
-  mockLegacyGetSession.mockResolvedValue({ execution: { status: 'running' } });
+it('short-circuits list responses for empty runs and runs with no environment ids', async () => {
+  expect(await setupRunListResponses([], owner)).toEqual([]);
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
 
-  const response = await setupRunResponse(runFixture(), owner, ctx, undefined);
+  const orphanRun = {
+    ...runFixture(),
+    draft_environment_id: null,
+    target_environment_id: null,
+    published_environment_id: null,
+  };
+  const responses = await setupRunListResponses([orphanRun], owner);
 
-  expect(response.agentState).toEqual({ kind: 'working' });
-  expect(mockLegacyMint).toHaveBeenCalledTimes(1);
-  expect(mockLegacyGetSession).toHaveBeenCalledWith(sessionId, undefined);
+  expect(responses).toHaveLength(1);
+  expect(responses[0].environmentName).toBeNull();
+  expect(responses[0].diff).toBeNull();
+  expect(responses[0].agentState).toBeNull();
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
+});
+
+it('lists runs with one batched name read and draft-over-target precedence', async () => {
+  const runs = [
+    {
+      ...runFixture(),
+      id: 'run-draft-wins',
+      draft_environment_id: 'draft-1',
+      target_environment_id: 'target-1',
+      published_environment_id: 'pub-1',
+    },
+    {
+      ...runFixture(),
+      id: 'run-draft-missing',
+      draft_environment_id: 'draft-missing',
+      target_environment_id: 'target-2',
+      published_environment_id: null,
+    },
+    {
+      ...runFixture(),
+      id: 'run-published-fallback',
+      draft_environment_id: null,
+      target_environment_id: 'target-3',
+      published_environment_id: 'pub-3',
+    },
+    {
+      ...runFixture(),
+      id: 'run-empty-draft-name',
+      draft_environment_id: 'draft-empty',
+      target_environment_id: 'target-4',
+      published_environment_id: null,
+    },
+  ];
+  mockGetEnvironmentNames.mockResolvedValue(
+    new Map<string, string>([
+      ['draft-1', 'Draft 1'],
+      ['pub-1', 'Published 1'],
+      ['target-1', 'Target 1'],
+      ['target-2', 'Target 2'],
+      ['pub-3', 'Published 3'],
+      ['target-3', 'Target 3'],
+      ['draft-empty', ''],
+      ['target-4', 'Target 4'],
+    ])
+  );
+
+  const responses = await setupRunListResponses(runs, owner);
+
+  expect(mockGetEnvironmentNames).toHaveBeenCalledTimes(1);
+  expect(mockGetEnvironmentNames).toHaveBeenCalledWith(
+    {},
+    ['draft-1', 'pub-1', 'draft-missing', 'target-2', 'pub-3', 'draft-empty', 'target-4'],
+    owner
+  );
+  expect(responses.map(response => response.environmentName)).toEqual([
+    'Draft 1',
+    'Target 2',
+    'Published 3',
+    '',
+  ]);
+  expect(responses.every(response => response.diff === null)).toBe(true);
+  expect(responses.every(response => response.agentState === null)).toBe(true);
+  expect(mockGetEnvironments).not.toHaveBeenCalled();
+  expect(mockGetEnvironment).not.toHaveBeenCalled();
+  expect(mockBuildSetupRunDiff).not.toHaveBeenCalled();
   expect(mockUtsRead).not.toHaveBeenCalled();
+  expect(mockLegacyGetSession).not.toHaveBeenCalled();
+});
+
+it('propagates errors from batched name reads', async () => {
+  mockGetEnvironmentNames.mockRejectedValue(
+    new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'db down' })
+  );
+
+  await expect(setupRunListResponses([runFixture()], owner)).rejects.toMatchObject({
+    code: 'INTERNAL_SERVER_ERROR',
+  });
 });

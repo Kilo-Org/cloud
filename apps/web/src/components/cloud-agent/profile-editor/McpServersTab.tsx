@@ -1,7 +1,7 @@
 /** MCP servers tab for the profile editor. */
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Loader2,
@@ -283,6 +283,7 @@ function parseRecord(raw: string):
 }
 
 function McpForm(props: McpFormProps) {
+  const formId = useId();
   const { profileId, organizationId, onDone, mode } = props;
   const { createMcp, updateMcp } = useProfileMutations({ organizationId });
   const [form, setForm] = useState<FormState>(() =>
@@ -422,9 +423,9 @@ function McpForm(props: McpFormProps) {
       </div>
 
       <div className="grid gap-2">
-        <Label htmlFor="mcp-name">Name</Label>
+        <Label htmlFor={`${formId}-name`}>Name</Label>
         <Input
-          id="mcp-name"
+          id={`${formId}-name`}
           value={form.name}
           onChange={e => update('name', e.target.value)}
           placeholder="my-server"
@@ -435,9 +436,9 @@ function McpForm(props: McpFormProps) {
 
       {form.type === 'local' ? (
         <div className="grid gap-2">
-          <Label htmlFor="mcp-command">Command</Label>
+          <Label htmlFor={`${formId}-command`}>Command</Label>
           <Input
-            id="mcp-command"
+            id={`${formId}-command`}
             value={form.commandText}
             onChange={e => update('commandText', e.target.value)}
             placeholder="npx @example/mcp-server --flag value"
@@ -447,9 +448,9 @@ function McpForm(props: McpFormProps) {
         </div>
       ) : (
         <div className="grid gap-2">
-          <Label htmlFor="mcp-url">URL</Label>
+          <Label htmlFor={`${formId}-url`}>URL</Label>
           <Input
-            id="mcp-url"
+            id={`${formId}-url`}
             value={form.url}
             onChange={e => update('url', e.target.value)}
             placeholder="https://example.com/mcp"

@@ -1,5 +1,8 @@
 /* eslint-disable max-lines -- one screen draws the three automation sections from one draft, and the include-existing rows and severity pickers join their section heading to their accessible name */
-import { getSettingsDirtyState } from '@kilocode/app-shared/security-agent';
+import {
+  getSettingsDirtyState,
+  SECURITY_AUTOMATION_MIN_SEVERITIES,
+} from '@kilocode/app-shared/security-agent';
 import { CircleCheck, Clock, GitPullRequest, ScanSearch, Trash2 } from '@/components/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, View } from 'react-native';
@@ -45,12 +48,17 @@ type ConfidenceThreshold = SecurityAgentConfig['autoDismissConfidenceThreshold']
 
 // Labels mirror apps/web/src/components/security-agent/SecurityConfigSections.tsx
 // so the mobile and web copy for these enums stay in sync.
-const MIN_SEVERITY_OPTIONS = [
-  { value: 'critical', labelKey: 'securityAgent.automation.severityCriticalOnly' },
-  { value: 'high', labelKey: 'securityAgent.automation.severityHighAndAbove' },
-  { value: 'medium', labelKey: 'securityAgent.automation.severityMediumAndAbove' },
-  { value: 'all', labelKey: 'securityAgent.automation.severityAll' },
-] as const satisfies readonly { value: MinSeverity; labelKey: string }[];
+const MIN_SEVERITY_LABEL_KEYS = {
+  critical: 'securityAgent.automation.severityCriticalOnly',
+  high: 'securityAgent.automation.severityHighAndAbove',
+  medium: 'securityAgent.automation.severityMediumAndAbove',
+  all: 'securityAgent.automation.severityAll',
+} satisfies Record<MinSeverity, string>;
+
+const MIN_SEVERITY_OPTIONS = SECURITY_AUTOMATION_MIN_SEVERITIES.map(value => ({
+  value,
+  labelKey: MIN_SEVERITY_LABEL_KEYS[value],
+})) satisfies readonly { value: MinSeverity; labelKey: string }[];
 
 const CONFIDENCE_OPTIONS = [
   { value: 'high', labelKey: 'securityAgent.automation.confidenceHighOnly' },

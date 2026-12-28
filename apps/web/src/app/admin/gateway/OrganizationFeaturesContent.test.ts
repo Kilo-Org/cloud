@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { createRequire } from 'node:module';
 import React, { act, createElement, type ComponentProps } from 'react';
 import type { Root } from 'react-dom/client';
-import type { OrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
+import {
+  ORGANIZATION_FEATURE_DESCRIPTIONS,
+  type OrganizationFeatures,
+} from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type { OrganizationFeaturesContent as ContentComponent } from './OrganizationFeaturesContent';
 
 const activeId = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -10,11 +13,10 @@ const deletedId = 'bbbbbbbb-2222-4222-8222-222222222222';
 const unknownId = 'cccccccc-3333-4333-8333-333333333333';
 const emptyFeatures: OrganizationFeatures = {
   byok_private_providers: [],
-  enkrypt_output_guardrail: [],
-  gateway_settings: [],
   org_permission_policy: [],
 };
 const mockMutate = jest.fn();
+let mockIsPending = false;
 const mockRefetchConfig = jest.fn();
 const mockRefetchPreview = jest.fn();
 const mockConfigQuery: {
@@ -45,8 +47,8 @@ const mockPreviewOptions = jest.fn(
 jest.mock('@tanstack/react-query', () => ({
   useQuery: ({ kind }: { kind: string }) =>
     kind === 'preview' ? mockPreviewQuery : mockConfigQuery,
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
-  useMutation: () => ({ isPending: false, mutate: mockMutate }),
+  useQueryClient: () => ({ invalidateQueries: jest.fn(), setQueryData: jest.fn() }),
+  useMutation: () => ({ isPending: mockIsPending, mutate: mockMutate }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -76,11 +78,10 @@ describe('OrganizationFeaturesContent', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockIsPending = false;
     Object.assign(mockConfigQuery, {
       data: {
         byok_private_providers: [activeId],
-        enkrypt_output_guardrail: [],
-        gateway_settings: [],
         org_permission_policy: [],
       },
       isLoading: false,
@@ -153,24 +154,21 @@ describe('OrganizationFeaturesContent', () => {
   it('shows organization names, IDs and admin links with deleted and unknown labels per feature', () => {
     mockConfigQuery.data = {
       byok_private_providers: [activeId, unknownId],
-      enkrypt_output_guardrail: [activeId],
-      gateway_settings: [deletedId, activeId],
-      org_permission_policy: [activeId],
+      org_permission_policy: [deletedId, activeId],
     };
     mockPreviewQuery.data?.push({ id: deletedId, name: 'Deleted organization', isDeleted: true });
     render();
 
     expect(container.textContent).toContain(
-      'Lets the organization configure Enkrypt output guardrails in AI Guardrails. Existing output guardrails keep running when this feature is removed.'
+      ORGANIZATION_FEATURE_DESCRIPTIONS.byok_private_providers.description
     );
+    expect(container.textContent).not.toContain('Advanced policies');
     const sections = Array.from(container.querySelectorAll('section'));
     expect(sections.map(section => section.querySelector('h3')?.textContent)).toEqual([
       'BYOK private providers (2)',
-      'Enkrypt output guardrails (1)',
-      'Advanced policies (2)',
-      'Organization permission policy (1)',
+      'Organization permission policy (2)',
     ]);
-    expect(Array.from(sections[2].querySelectorAll('a')).map(link => link.textContent)).toEqual([
+    expect(Array.from(sections[1].querySelectorAll('a')).map(link => link.textContent)).toEqual([
       'Deleted organization',
       'Active organization',
     ]);
@@ -185,7 +183,7 @@ describe('OrganizationFeaturesContent', () => {
     const unknown = sections[0].querySelectorAll('li')[1];
     expect(unknown.textContent).toContain('Organization not found');
     expect(unknown.querySelector('a')).toBeNull();
-    const deleted = sections[2].querySelector('li');
+    const deleted = sections[1].querySelector('li');
     expect(deleted?.querySelector('a')?.textContent).toBe('Deleted organization');
     expect(deleted?.querySelector('a')?.getAttribute('href')).toBe(
       `/admin/organizations/${deletedId}`
@@ -197,18 +195,56 @@ describe('OrganizationFeaturesContent', () => {
     expect(button('Save').disabled).toBe(true);
   });
 
+  it('shows refetched data when idle and preserves an active draft across refetches', () => {
+    render();
+
+    mockConfigQuery.data = {
+      byok_private_providers: [unknownId],
+      org_permission_policy: [],
+    };
+    render();
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
+        ?.value
+    ).toBe(unknownId);
+    expect(button('Save').disabled).toBe(true);
+
+    edit('byok_private_providers', activeId);
+    mockConfigQuery.data = {
+      byok_private_providers: [deletedId],
+      org_permission_policy: [],
+    };
+    render();
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
+        ?.value
+    ).toBe(activeId);
+    expect(button('Save').disabled).toBe(false);
+
+    edit('byok_private_providers', deletedId);
+    expect(button('Save').disabled).toBe(true);
+  });
+
+  it('disables the editable textareas while a save is in flight', () => {
+    render();
+    edit('byok_private_providers', deletedId);
+    mockIsPending = true;
+    render();
+
+    expect(
+      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
+        ?.disabled
+    ).toBe(true);
+  });
+
   it('previews unsaved textarea edits with trimmed, lowercase and deduplicated query input', () => {
     render();
     mockPreviewQuery.data = [{ id: deletedId, name: 'New organization', isDeleted: false }];
     edit('byok_private_providers', ` ${deletedId.toUpperCase()} \n\n${deletedId}\n `);
-    edit('enkrypt_output_guardrail', deletedId);
-    edit('gateway_settings', ` ${deletedId.toUpperCase()} \n${deletedId}\n`);
     edit('org_permission_policy', deletedId);
 
     const input = {
       byok_private_providers: [deletedId],
-      enkrypt_output_guardrail: [deletedId],
-      gateway_settings: [deletedId],
       org_permission_policy: [deletedId],
     };
     expect(mockPreviewOptions).toHaveBeenLastCalledWith(input, {
@@ -219,8 +255,8 @@ describe('OrganizationFeaturesContent', () => {
     expect(container.textContent).not.toContain('Active organization');
     expect(
       Array.from(container.querySelectorAll('section a')).map(link => link.textContent)
-    ).toEqual(['New organization', 'New organization', 'New organization', 'New organization']);
-    expect(container.querySelectorAll('section li')).toHaveLength(4);
+    ).toEqual(['New organization', 'New organization']);
+    expect(container.querySelectorAll('section li')).toHaveLength(2);
     expect(button('Save').disabled).toBe(false);
     expect(mockMutate).not.toHaveBeenCalled();
     act(() => button('Save').click());
@@ -243,7 +279,7 @@ describe('OrganizationFeaturesContent', () => {
     act(() => button('Try again').click());
     expect(mockRefetchPreview).toHaveBeenCalledTimes(1);
     expect(mockRefetchConfig).not.toHaveBeenCalled();
-    edit('gateway_settings', deletedId);
+    edit('org_permission_policy', deletedId);
     expect(button('Save').disabled).toBe(false);
 
     Object.assign(mockPreviewQuery, {
@@ -286,7 +322,7 @@ describe('OrganizationFeaturesContent', () => {
       enabled: false,
     });
     expect(Array.from(container.querySelectorAll('section p')).map(p => p.textContent)).toEqual(
-      Array.from({ length: 4 }, () => 'No organizations enabled.')
+      Array.from({ length: 2 }, () => 'No organizations enabled.')
     );
     expect(container.querySelector('[role="status"]')).toBeNull();
     expect(container.querySelector('section li')).toBeNull();

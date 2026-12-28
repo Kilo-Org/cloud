@@ -10,6 +10,7 @@ import {
   observeServiceFeeAssessmentRefunds,
   prepareServiceFeeAssessmentDecision,
   sanitizeServiceFeeAssessmentMetadata,
+  settleLoadedServiceFeeAssessment,
   settleServiceFeeAssessment,
   upsertServiceFeeAssessment,
   type ServiceFeeAssessmentRecord,
@@ -423,6 +424,98 @@ describe('settleServiceFeeAssessment', () => {
         chargedFeeMinor: 400,
       })
     ).rejects.toMatchObject({ field: 'settledProductMinor' });
+  });
+
+  test('settles a loaded pending assessment atomically and skips unchanged replays', async () => {
+    const base = createMemoryAssessmentStore();
+    let updates = 0;
+    const store: ServiceFeeAssessmentStore = {
+      async transact(fn) {
+        return fn(store);
+      },
+      findByAssessmentKey: key => base.findByAssessmentKey(key),
+      insert: record => base.insert(record),
+      update: (key, patch) => {
+        updates++;
+        return base.update(key, patch);
+      },
+    };
+    const pending = await persistPending(store);
+
+    const settled = await store.transact(async tx => {
+      const assessment = await tx.findByAssessmentKey(pending.assessmentKey);
+      if (!assessment) throw new Error('missing assessment');
+      return settleLoadedServiceFeeAssessment({
+        store: tx,
+        assessment,
+        settledAt: ACTIVATION,
+        settledProductMinor: 10_000,
+        grossPaidMinor: 10_500,
+        chargedFeeMinor: 500,
+        pendingTransition: { outcome: 'charged', chargedFeeMinor: 500 },
+        stripeIds: { stripeChargeId: 'ch_loaded' },
+        now: ACTIVATION,
+      });
+    });
+
+    expect(settled).toMatchObject({
+      outcome: 'charged',
+      chargedFeeMinor: 500,
+      settledProductMinor: 10_000,
+      grossPaidMinor: 10_500,
+      settledAt: ACTIVATION.toISOString(),
+      stripeChargeId: 'ch_loaded',
+    });
+    expect(updates).toBe(1);
+
+    updates = 0;
+    const replay = await store.transact(async tx => {
+      const assessment = await tx.findByAssessmentKey(pending.assessmentKey);
+      if (!assessment) throw new Error('missing assessment');
+      return settleLoadedServiceFeeAssessment({
+        store: tx,
+        assessment,
+        settledAt: ACTIVATION,
+        settledProductMinor: 10_000,
+        grossPaidMinor: 10_500,
+        chargedFeeMinor: 500,
+        stripeIds: { stripeChargeId: 'ch_loaded' },
+        now: ACTIVATION,
+      });
+    });
+
+    expect(replay.settledAt).toBe(ACTIVATION.toISOString());
+    expect(updates).toBe(0);
+  });
+
+  test('loaded pending assessment rejects missing transitions and zero-fee settlement of nonzero product', async () => {
+    const store = createMemoryAssessmentStore();
+    const pending = await persistPending(store);
+    const assessment = await store.findByAssessmentKey(pending.assessmentKey);
+    if (!assessment) throw new Error('missing assessment');
+
+    await expect(
+      settleLoadedServiceFeeAssessment({
+        store,
+        assessment,
+        settledAt: ACTIVATION,
+        settledProductMinor: 10_000,
+        grossPaidMinor: 10_500,
+        chargedFeeMinor: 0,
+      })
+    ).rejects.toMatchObject({ reason: 'pending_settlement' });
+
+    await expect(
+      settleLoadedServiceFeeAssessment({
+        store,
+        assessment,
+        settledAt: ACTIVATION,
+        settledProductMinor: 10_000,
+        grossPaidMinor: 10_500,
+        chargedFeeMinor: 0,
+        pendingTransition: { outcome: 'charged', chargedFeeMinor: 0 },
+      })
+    ).rejects.toMatchObject({ reason: 'invalid_amount', field: 'chargedFeeMinor' });
   });
 
   test('caps settled product at the eligible subtotal and can settle exempt or missed rows', async () => {

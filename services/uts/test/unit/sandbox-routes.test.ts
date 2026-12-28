@@ -40,7 +40,6 @@ const config: UtsConfig = {
   endpoints: UTS_ENDPOINTS.development,
   jurisdiction: 'none',
   relyingParty: { rpId: 'localhost', origins: ['http://localhost:3000'] },
-  extensionReleaseClient: false,
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
@@ -125,25 +124,16 @@ const issueBody = {
 };
 
 describe('the sandbox grant routes', () => {
-  it('are 404 in both paths until the switch is on', async () => {
-    for (const path of [UTS_SANDBOX_GRANT_PATH, UTS_SANDBOX_TOKEN_PATH]) {
-      const response = await handleSandboxRequest(request(path, body({})), path, {
-        status: 'off',
-      });
-      expect(response?.status).toBe(404);
-    }
+  it('leaves another path alone', async () => {
     expect(
-      await handleSandboxRequest(request('/elsewhere'), '/elsewhere', { status: 'off' })
+      await handleSandboxRequest(request('/elsewhere'), '/elsewhere', deps().value)
     ).toBeNull();
   });
 
   it('refuse a method other than POST', async () => {
     const { value } = deps();
     for (const path of [UTS_SANDBOX_GRANT_PATH, UTS_SANDBOX_TOKEN_PATH]) {
-      const response = await handleSandboxRequest(request(path), path, {
-        status: 'on',
-        deps: value,
-      });
+      const response = await handleSandboxRequest(request(path), path, value);
       expect(response?.status).toBe(405);
     }
   });
@@ -153,7 +143,7 @@ describe('the sandbox grant routes', () => {
     const missing = await handleSandboxRequest(
       request(UTS_SANDBOX_GRANT_PATH, body(issueBody)),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(missing?.status).toBe(401);
 
@@ -163,7 +153,7 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
       }),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(anotherScope?.status).toBe(403);
     expect(anotherScope?.headers.get('WWW-Authenticate')).toContain('insufficient_scope');
@@ -174,10 +164,12 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer web ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
       }),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(anotherWorkload?.status).toBe(403);
-    expect(anotherWorkload?.headers.get('WWW-Authenticate')).toBeNull();
+    expect(anotherWorkload?.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
   });
 
   it('issue one grant with a canonical scope set, and answer an existing one the same', async () => {
@@ -186,7 +178,7 @@ describe('the sandbox grant routes', () => {
     const response = await handleSandboxRequest(
       request(UTS_SANDBOX_GRANT_PATH, { ...body(issueBody), headers }),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(response?.status).toBe(200);
     expect(await response?.json()).toEqual({ grant_id: GRANT, expires_at: NOW + 3600 });
@@ -207,7 +199,7 @@ describe('the sandbox grant routes', () => {
     const again = await handleSandboxRequest(
       request(UTS_SANDBOX_GRANT_PATH, { ...body(issueBody), headers }),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: existing.value }
+      existing.value
     );
     expect(again?.status).toBe(200);
     expect(await again?.json()).toEqual({ grant_id: GRANT, expires_at: NOW + 60 });
@@ -228,7 +220,7 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
       }),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(response?.status).toBe(200);
     expect(issues.map(issue => issue.requestedAt)).toEqual([new Date(NOW * 1000 - 10_000)]);
@@ -242,7 +234,7 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
       }),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(response?.status).toBe(200);
     expect(issues[0].orgId).toBe(ORG);
@@ -256,7 +248,7 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
       }),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(malformed?.status).toBe(400);
 
@@ -268,18 +260,13 @@ describe('the sandbox grant routes', () => {
           headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
         }),
         UTS_SANDBOX_GRANT_PATH,
-        { status: 'on', deps: bareValue }
+        bareValue
       );
       expect(bare?.status).toBe(400);
     }
     expect(bareIssues).toEqual([]);
 
-    for (const outcome of [
-      'account_inactive',
-      'membership_denied',
-      'session_conflict',
-      'subject_reset',
-    ] as const) {
+    for (const outcome of SANDBOX_GRANT_DENIALS) {
       const denied = deps({ issue: { outcome } });
       const response = await handleSandboxRequest(
         request(UTS_SANDBOX_GRANT_PATH, {
@@ -287,7 +274,7 @@ describe('the sandbox grant routes', () => {
           headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
         }),
         UTS_SANDBOX_GRANT_PATH,
-        { status: 'on', deps: denied.value }
+        denied.value
       );
       expect(response?.status).toBe(403);
       expect(await response?.json()).toEqual({
@@ -315,7 +302,7 @@ describe('the sandbox grant routes', () => {
           headers: { Authorization: `Bearer cloud-agent-next ${route.scope}` },
         }),
         route.path,
-        { status: 'on', deps: { ...value, grants: null } }
+        { ...value, grants: null }
       );
       expect(response?.status).toBe(503);
     }
@@ -329,7 +316,7 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
       }),
       UTS_SANDBOX_TOKEN_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(response?.status).toBe(200);
     expect(await response?.json()).toEqual({
@@ -376,7 +363,7 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
       }),
       UTS_SANDBOX_TOKEN_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(response?.status).toBe(200);
     expect(claims[0]).toMatchObject({
@@ -423,7 +410,7 @@ describe('the sandbox grant routes', () => {
           headers: { Authorization: `Bearer cloud-agent-next ${scope}` },
         }),
         UTS_SANDBOX_GRANT_PATH,
-        { status: 'on', deps: value }
+        value
       );
     expect((await send(UTS_SANDBOX_TOKEN_MINT_SCOPE))?.status).toBe(403);
     expect(
@@ -455,20 +442,14 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
       }),
       UTS_SANDBOX_GRANT_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(response?.status).toBe(204);
     expect(publish.mock.calls).toEqual([[[]]]);
   });
 
   it('answer every statement denial as access_denied with a reason of the closed list', async () => {
-    for (const outcome of [
-      'unknown_grant',
-      'grant_ended',
-      'scope_not_granted',
-      'account_inactive',
-      'membership_denied',
-    ] as const) {
+    for (const outcome of SANDBOX_TOKEN_DENIALS) {
       const { value } = deps({ mint: { outcome } });
       const response = await handleSandboxRequest(
         request(UTS_SANDBOX_TOKEN_PATH, {
@@ -476,7 +457,7 @@ describe('the sandbox grant routes', () => {
           headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
         }),
         UTS_SANDBOX_TOKEN_PATH,
-        { status: 'on', deps: value }
+        value
       );
       expect(response?.status).toBe(403);
       expect(await response?.json()).toEqual({
@@ -498,7 +479,7 @@ describe('the sandbox grant routes', () => {
             headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
           }),
           UTS_SANDBOX_TOKEN_PATH,
-          { status: 'on', deps: routeDeps.value }
+          routeDeps.value
         ),
       };
     };
@@ -533,7 +514,7 @@ describe('the sandbox grant routes', () => {
             headers,
           }),
           UTS_SANDBOX_TOKEN_PATH,
-          { status: 'on', deps: unavailable.value }
+          unavailable.value
         )
       )?.status
     ).toBe(503);
@@ -546,10 +527,36 @@ describe('the sandbox grant routes', () => {
             headers,
           }),
           UTS_SANDBOX_TOKEN_PATH,
-          { status: 'on', deps: misconfigured.value }
+          misconfigured.value
         )
       )?.status
     ).toBe(500);
+  });
+
+  it('fails closed when the store returns an unrecognized denial outcome', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const issue = await handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        ...body(issueBody),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
+      }),
+      UTS_SANDBOX_GRANT_PATH,
+      deps({ issue: { outcome: 'unexpected_outcome' } as unknown as SandboxGrantResult }).value
+    );
+    expect(issue?.status).toBe(500);
+    expect(await issue?.json()).toEqual({ error: 'server_error' });
+
+    const mint = await handleSandboxRequest(
+      request(UTS_SANDBOX_TOKEN_PATH, {
+        ...body({ grant_id: GRANT, scope: PERSONAL }),
+        headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
+      }),
+      UTS_SANDBOX_TOKEN_PATH,
+      deps({ mint: { outcome: 'unexpected_outcome' } as unknown as SandboxTokenResult }).value
+    );
+    expect(mint?.status).toBe(500);
+    expect(await mint?.json()).toEqual({ error: 'server_error' });
+    error.mockRestore();
   });
 
   it('logs a denial without a stack when it refuses a caller', async () => {
@@ -561,7 +568,7 @@ describe('the sandbox grant routes', () => {
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
       }),
       UTS_SANDBOX_TOKEN_PATH,
-      { status: 'on', deps: value }
+      value
     );
     expect(warn).toHaveBeenCalledWith(
       JSON.stringify({

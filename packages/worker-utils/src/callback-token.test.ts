@@ -1,5 +1,13 @@
+import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
+import {
+  CALLBACK_TOKEN_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
+  CODE_REVIEW_ATTEMPT_PROOF_SCOPE,
+  CODE_REVIEW_STATUS_CALLBACK_SCOPE,
+  deriveCallbackToken,
+  verifyCallbackToken,
+} from './callback-token.js';
 import { resetInternalAuthObservation } from './internal-auth-observation.js';
 
 const SECRET = 'test-callback-token-secret';
@@ -10,11 +18,41 @@ const BASE_PARAMS = {
 } as const;
 
 describe('callback tokens', () => {
+  it('accepts only v2 tokens bound to the secret and resource', async () => {
+    const message = 'security-analysis-callback:9:finding-1';
+    const v1 = createHmac('sha256', SECRET).update(`callback:v1:${message}`).digest('hex');
+    const v2 = await deriveCallbackToken(BASE_PARAMS);
+    const tag = createHmac('sha384', SECRET).update(`callback:v2:${message}`).digest('hex');
+    expect(v2).toBe(`v2.${tag}`);
+    const params = { ...BASE_PARAMS, token: v2 };
+    expect(await verifyCallbackToken(params)).toBe(true);
+    expect(await verifyCallbackToken({ ...params, secret: 'wrong' })).toBe(false);
+    expect(await verifyCallbackToken({ ...params, resourceParts: ['finding-2'] })).toBe(false);
+    for (const token of [
+      v1,
+      `v2.${tag.toUpperCase()}`,
+      `${v2}0`,
+      `v2.${v1}`,
+      v2.slice(3),
+      v2.slice(0, -1),
+      `v1.${v2.slice(3)}`,
+    ]) {
+      expect(await verifyCallbackToken({ ...BASE_PARAMS, token })).toBe(false);
+    }
+  });
+
+  it('pins the exported code-review callback wire contract', () => {
+    expect(CALLBACK_TOKEN_HEADER).toBe('X-Callback-Token');
+    expect(CODE_REVIEW_ATTEMPT_PROOF_HEADER).toBe('X-Code-Review-Attempt-Proof');
+    expect(CODE_REVIEW_STATUS_CALLBACK_SCOPE).toBe('code-review-status-callback');
+    expect(CODE_REVIEW_ATTEMPT_PROOF_SCOPE).toBe('code-review-attempt-proof');
+  });
+
   it('derives the same token for the same scope and resource parts', async () => {
     const first = await deriveCallbackToken(BASE_PARAMS);
     const second = await deriveCallbackToken(BASE_PARAMS);
 
-    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(first).toMatch(/^v2\.[0-9a-f]{96}$/);
     expect(second).toBe(first);
   });
 

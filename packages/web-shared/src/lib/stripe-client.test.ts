@@ -18,9 +18,9 @@ let mockList: jest.Mock;
 let mockDel: jest.Mock;
 let mockCaptureMessage: jest.Mock;
 
-// `skipStripeApi` is read once when the module loads, and the local test env
-// turns it on (apps/web/.env.test.local). Reload the module with the real
-// calls enabled, so the Stripe answers below are the ones under test.
+// The local test env turns SKIP_STRIPE_API on (apps/web/.env.test.local). Reload
+// the module with the real calls enabled, so the Stripe answers below are the
+// ones under test.
 async function loadStripeClient() {
   process.env.SKIP_STRIPE_API = 'false';
   process.env.STRIPE_SECRET_KEY = 'sk_test_fixture_one';
@@ -54,6 +54,41 @@ function noSuchCustomer(customerId: string): Error {
     statusCode: 404,
   });
 }
+
+describe('isStripeApiSkipped', () => {
+  it('returns true only outside production when SKIP_STRIPE_API is true', () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.SKIP_STRIPE_API = 'true';
+      Object.assign(process.env, { NODE_ENV: 'test' });
+      expect(client.isStripeApiSkipped()).toBe(true);
+
+      Object.assign(process.env, { NODE_ENV: 'production' });
+      expect(client.isStripeApiSkipped()).toBe(false);
+
+      Object.assign(process.env, { NODE_ENV: 'test' });
+      process.env.SKIP_STRIPE_API = 'false';
+      expect(client.isStripeApiSkipped()).toBe(false);
+    } finally {
+      Object.assign(process.env, { NODE_ENV: originalNodeEnv });
+      process.env.SKIP_STRIPE_API = 'false';
+    }
+  });
+
+  it('reflects SKIP_STRIPE_API changes after module load', () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    try {
+      Object.assign(process.env, { NODE_ENV: 'test' });
+      process.env.SKIP_STRIPE_API = 'false';
+      expect(client.isStripeApiSkipped()).toBe(false);
+      process.env.SKIP_STRIPE_API = 'true';
+      expect(client.isStripeApiSkipped()).toBe(true);
+    } finally {
+      Object.assign(process.env, { NODE_ENV: originalNodeEnv });
+      process.env.SKIP_STRIPE_API = 'false';
+    }
+  });
+});
 
 describe('getStripeClient', () => {
   it('builds no client when the module loads', () => {
@@ -214,6 +249,43 @@ describe('hasPaymentMethodInStripe', () => {
     } finally {
       now.mockRestore();
     }
+  });
+});
+
+describe('isMissingStripeCustomerError', () => {
+  it('matches a resource_missing error code even without the standard message', () => {
+    expect(
+      client.isMissingStripeCustomerError(
+        Object.assign(new Error('Customer does not exist'), {
+          type: 'StripeInvalidRequestError',
+          code: 'resource_missing',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('matches a StripeInvalidRequestError mentioning no such customer case-insensitively', () => {
+    expect(
+      client.isMissingStripeCustomerError(
+        Object.assign(new Error('NO SUCH CUSTOMER: cus_123'), {
+          type: 'StripeInvalidRequestError',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('rejects null, primitives, and unrelated errors', () => {
+    expect(client.isMissingStripeCustomerError(null)).toBe(false);
+    expect(client.isMissingStripeCustomerError('No such customer')).toBe(false);
+    expect(client.isMissingStripeCustomerError(new Error('Invalid API Key provided'))).toBe(false);
+    expect(
+      client.isMissingStripeCustomerError(
+        Object.assign(new Error('No such customer: cus_123'), {
+          type: 'StripeAPIError',
+          code: 'api_error',
+        })
+      )
+    ).toBe(false);
   });
 });
 

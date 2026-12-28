@@ -76,7 +76,7 @@ import {
   type ScenarioEnvironment,
 } from './scenario-capabilities.js';
 import { SHARED_SCENARIOS } from './scenarios-shared.js';
-import { requireScenarioApi, resolveProfile } from './run.js';
+import { buildDeployedConfig, requireScenarioApi, resolveProfile } from './run.js';
 import type { ApiVersion } from './client.js';
 
 const SERVICE_PACKAGE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -333,11 +333,11 @@ export function selectJobs(
 
 async function scenarioEnvironment(profile: Profile): Promise<ScenarioEnvironment> {
   if (profile === 'deployed') {
-    const deployed = bootstrapDeployedProfile();
+    const config = buildDeployedConfig(bootstrapDeployedProfile());
     return createDeployedScenarioEnvironment({
-      surfaceUrl: deployed.workerUrl,
-      bearerToken: deployed.auth.token,
-      internalApiSecret: deployed.e2eInternalApiSecret,
+      surfaceUrl: config.workerUrl,
+      getBearerToken: config.getBearerToken,
+      internalApiSecret: config.internalApiSecret,
     });
   }
   // The local Worker's own settings decide credential containment, and the
@@ -347,11 +347,11 @@ async function scenarioEnvironment(profile: Profile): Promise<ScenarioEnvironmen
   if (profile === 'local') {
     return createLocalScenarioEnvironment({ credentialContainmentEnabled: containment });
   }
-  const deployed = bootstrapDeployedProfile();
+  const config = buildDeployedConfig(bootstrapDeployedProfile());
   return createLocalHttpScenarioEnvironment({
-    surfaceUrl: deployed.workerUrl,
-    bearerToken: deployed.auth.token,
-    internalApiSecret: deployed.e2eInternalApiSecret,
+    surfaceUrl: config.workerUrl,
+    getBearerToken: config.getBearerToken,
+    internalApiSecret: config.internalApiSecret,
     credentialContainmentEnabled: containment,
   });
 }

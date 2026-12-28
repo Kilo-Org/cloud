@@ -6,10 +6,16 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { z } from 'zod';
+import {
+  DEPLOY_INTENT_LEASE_ID,
+  DEPLOY_INTENT_TOKEN_PREFIX,
+  DISPATCH_LEASE_ID,
+  OPERATOR_PAUSE_PREFIX,
+} from '../src/scheduler-dispatch-lock.js';
+import { BENCHMARK_CONTAINER_BUDGET } from '../node_modules/@kilocode/auto-routing-contracts/src/benchmark-budget.mjs';
 
 const directory = fileURLToPath(new URL('..', import.meta.url));
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
-const migrationsDirectory = fileURLToPath(new URL('../migrations/', import.meta.url));
 const token = randomUUID();
 const abort = new AbortController();
 const startedAt = Date.now();
@@ -121,7 +127,7 @@ function runWrangler(args, timeoutMs, signal = abort.signal, capture = false) {
         }
       };
       kill('SIGTERM');
-      killTimer ??= setTimeout(() => kill('SIGKILL'), 250);
+      killTimer ??= setTimeout(() => kill('SIGKILL'), 1000);
     };
     const onAbort = () => terminate(failure?.code ?? 'interrupted');
     const timer = setTimeout(() => terminate('command_timeout'), timeoutMs);
@@ -158,8 +164,6 @@ const leaseRows = z.array(z.object({ lease_until: z.number().int().positive() })
 const ownerRows = z
   .array(z.object({ token: z.string().nullable(), lease_until: z.number().int() }))
   .max(1);
-const OPERATOR_PAUSE_PREFIX = 'operator-pause-';
-const DEPLOY_INTENT_ID = 3;
 const CONTAINER_INPUTS_PREFIX = 'container-inputs:';
 const MAX_TIMER_MS = 2_147_483_647;
 const sqlString = value => `'${value.replaceAll("'", "''")}'`;
@@ -173,6 +177,18 @@ const occupancyRows = z
   )
   .length(1);
 const appliedMigrationRows = z.array(z.object({ name: z.string() }));
+const queueProducer = z
+  .object({
+    binding: z.string().min(1),
+    queue: z.string().min(1),
+  })
+  .passthrough();
+const queueConsumer = z
+  .object({
+    queue: z.string().min(1),
+    max_concurrency: z.number().int().positive(),
+  })
+  .passthrough();
 const workerConfig = z.object({
   name: z.string().min(1),
   containers: z
@@ -183,10 +199,27 @@ const workerConfig = z.object({
           name: z.string().min(1).optional(),
           image: z.string().min(1),
           image_build_context: z.string().min(1).optional(),
+          max_instances: z.number().int().positive(),
         })
         .passthrough()
     )
     .min(1),
+  d1_databases: z
+    .array(
+      z
+        .object({
+          binding: z.string().min(1),
+          migrations_dir: z.string().min(1).optional(),
+        })
+        .passthrough()
+    )
+    .length(1),
+  queues: z
+    .object({
+      producers: z.array(queueProducer),
+      consumers: z.array(queueConsumer),
+    })
+    .passthrough(),
 });
 const isoTime = z
   .string()
@@ -232,12 +265,27 @@ function filesUnder(root) {
  * `containers` configuration, each local image's Dockerfile (which may sit outside
  * its build context) and every file in that build context.
  */
-function containerInputs() {
+function loadWorkerConfig() {
   const errors = [];
   const parsed = workerConfig.safeParse(
     parseJsonc(readFileSync(config, 'utf8'), errors, { allowTrailingComma: true })
   );
   if (errors.length > 0 || !parsed.success) throw new DeploymentError('invalid_configuration');
+  const container = parsed.data.containers.find(
+    entry => entry.class_name === 'BenchRunnerContainer'
+  );
+  const jobsProducer = parsed.data.queues.producers.find(
+    producer => producer.binding === 'BENCH_QUEUE'
+  );
+  const jobsConsumer = parsed.data.queues.consumers.find(
+    consumer => consumer.queue === jobsProducer?.queue
+  );
+  if (
+    container?.max_instances !== BENCHMARK_CONTAINER_BUDGET ||
+    jobsConsumer?.max_concurrency !== BENCHMARK_CONTAINER_BUDGET
+  ) {
+    throw new DeploymentError('invalid_configuration');
+  }
   const hash = createHash('sha256').update(canonicalJson(parsed.data.containers));
   const base = dirname(config);
   const addFile = (role, file) => {
@@ -253,6 +301,14 @@ function containerInputs() {
       : dirname(image);
     for (const file of filesUnder(context)) addFile('context', file);
   }
+  const [d1] = parsed.data.d1_databases;
+  const migrationsDirectory = resolve(base, d1.migrations_dir ?? 'migrations');
+  let migrationNames;
+  try {
+    migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
+  } catch {
+    throw new DeploymentError('invalid_configuration');
+  }
   return {
     hash: hash.digest('hex'),
     applications: new Set(
@@ -260,12 +316,23 @@ function containerInputs() {
         container => container.name ?? `${parsed.data.name}-${container.class_name}`
       )
     ),
+    d1Binding: d1.binding,
+    migrationNames,
   };
 }
 
-async function execute(sql, timeoutMs, signal = abort.signal) {
+function isD1AuthPropagationError(error) {
+  if (!(error instanceof DeploymentError) || error.code !== 'command_failed') return false;
+  const combined = `${error.output?.stdout ?? ''}\n${error.output?.stderr ?? ''}`;
+  return (
+    /Authentication error\s*\[code:\s*10000\]/i.test(combined) ||
+    (/"code"\s*:\s*10000\b/.test(combined) && /Authentication error/i.test(combined))
+  );
+}
+
+async function executeOnce(d1Binding, sql, timeoutMs, signal = abort.signal) {
   const stdout = await runWrangler(
-    ['d1', 'execute', 'BENCH_DB', '--remote', '--json', '--command', sql],
+    ['d1', 'execute', d1Binding, '--remote', '--json', '--command', sql],
     timeoutMs,
     signal,
     true
@@ -287,17 +354,80 @@ async function deploy() {
   const migrationTimeoutMs = duration('MIGRATION_TIMEOUT', 300_000);
   const deployTimeoutMs = duration('DEPLOY_TIMEOUT', 600_000);
   const rolloutTimeoutMs = duration('ROLLOUT_TIMEOUT', 900_000);
+  const authReadyTimeoutMs = duration('AUTH_READY_TIMEOUT', 60_000);
   const renewalMs = Math.floor(leaseMs / 4);
   const safetyMs = Math.min(1_000, Math.floor(leaseMs / 10));
   if (commandTimeoutMs >= leaseMs / 2 || renewalMs < 1 || safetyMs < 1) {
     throw new DeploymentError('invalid_configuration');
   }
-  const inputs = containerInputs();
-  const migrationNames = readdirSync(migrationsDirectory).filter(name => name.endsWith('.sql'));
+  const inputs = loadWorkerConfig();
+  const migrationNames = inputs.migrationNames;
+  let d1Ready = false;
+  let d1AuthDeadline;
+  const authDeadline = () => (d1AuthDeadline ??= Date.now() + authReadyTimeoutMs);
+  const execute = async (
+    sql,
+    timeoutMs,
+    signal = abort.signal,
+    retryUntil = undefined,
+    hardDeadline = undefined
+  ) => {
+    const effectiveRetryUntil =
+      retryUntil === undefined ? authDeadline() : Math.min(authDeadline(), retryUntil);
+    let retryAttempt = 0;
+    let lastAuthError;
+    while (true) {
+      let attemptTimeoutMs = timeoutMs;
+      if (hardDeadline !== undefined) {
+        attemptTimeoutMs = Math.min(attemptTimeoutMs, hardDeadline - Date.now());
+      }
+      if (retryAttempt > 0) {
+        attemptTimeoutMs = Math.min(attemptTimeoutMs, effectiveRetryUntil - Date.now());
+      }
+      if (attemptTimeoutMs <= 0) {
+        throw lastAuthError ?? new DeploymentError('command_timeout');
+      }
+      try {
+        const rows = await executeOnce(inputs.d1Binding, sql, attemptTimeoutMs, signal);
+        d1Ready = true;
+        return rows;
+      } catch (error) {
+        const remainingRetryMs = effectiveRetryUntil - Date.now();
+        if (
+          retryAttempt > 0 &&
+          lastAuthError !== undefined &&
+          error instanceof DeploymentError &&
+          error.code === 'command_timeout' &&
+          remainingRetryMs <= 0
+        ) {
+          throw lastAuthError;
+        }
+        if (
+          d1Ready ||
+          signal.aborted ||
+          !isD1AuthPropagationError(error) ||
+          remainingRetryMs <= 0
+        ) {
+          throw error;
+        }
+        lastAuthError = error;
+        retryAttempt += 1;
+        const waitMs = Math.min(pollMs, 2_000, remainingRetryMs);
+        report('d1_auth_retry', { waitMs });
+        await sleep(waitMs, undefined, { signal });
+        if (
+          Date.now() >= effectiveRetryUntil ||
+          (hardDeadline !== undefined && Date.now() >= hardDeadline)
+        ) {
+          throw error;
+        }
+      }
+    }
+  };
   let attempted = false;
   let deployed = false;
   let intentSet = false;
-  const intentToken = `deploy-intent-${token}`;
+  const intentToken = `${DEPLOY_INTENT_TOKEN_PREFIX}${token}`;
   let pauseToken;
   let maintenance;
   let renewal;
@@ -306,9 +436,10 @@ async function deploy() {
     if (!intentSet) return;
     intentSet = false;
     try {
-      await execute(
+      await executeOnce(
+        inputs.d1Binding,
         `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
-        WHERE id = ${DEPLOY_INTENT_ID} AND token = ${sqlString(intentToken)}`,
+        WHERE id = ${DEPLOY_INTENT_LEASE_ID} AND token = ${sqlString(intentToken)}`,
         commandTimeoutMs,
         new AbortController().signal
       );
@@ -337,9 +468,9 @@ async function deploy() {
     const sql =
       pauseToken === undefined
         ? `UPDATE scheduler_dispatch_lock SET lease_until = ${now + leaseMs}
-        WHERE id = 1 AND token = '${token}' AND lease_until > ${now} RETURNING lease_until`
+        WHERE id = ${DISPATCH_LEASE_ID} AND token = '${token}' AND lease_until > ${now} RETURNING lease_until`
         : `SELECT lease_until FROM scheduler_dispatch_lock
-        WHERE id = 1 AND token = ${sqlString(pauseToken)} AND lease_until > ${now}`;
+        WHERE id = ${DISPATCH_LEASE_ID} AND token = ${sqlString(pauseToken)} AND lease_until > ${now}`;
     if (!acceptLease(await execute(sql, commandTimeoutMs))) throw new DeploymentError(lossCode());
   };
   const renew = () => {
@@ -376,7 +507,13 @@ async function deploy() {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) throw new DeploymentError(reason);
     try {
-      return await execute(sql, Math.min(commandTimeoutMs, remainingMs));
+      return await execute(
+        sql,
+        Math.min(commandTimeoutMs, remainingMs),
+        abort.signal,
+        deadline,
+        deadline
+      );
     } catch (error) {
       if (
         error instanceof DeploymentError &&
@@ -586,7 +723,7 @@ async function deploy() {
     try {
       await executeBeforeDeadline(
         `INSERT INTO scheduler_dispatch_lock (id, token, lease_until)
-        VALUES (${DEPLOY_INTENT_ID}, ${sqlString(intentToken)}, ${lockDeadline})
+        VALUES (${DEPLOY_INTENT_LEASE_ID}, ${sqlString(intentToken)}, ${lockDeadline})
         ON CONFLICT (id) DO UPDATE SET token = excluded.token, lease_until = excluded.lease_until`,
         lockDeadline,
         'lock_timeout'
@@ -596,6 +733,7 @@ async function deploy() {
     } catch (error) {
       if (abort.signal.aborted || !(error instanceof DeploymentError)) throw error;
       if (error.code === 'lock_timeout') throw error;
+      if (isD1AuthPropagationError(error) && Date.now() >= lockDeadline) throw error;
       report('deploy_intent_failed', { reason: error.code });
     }
     while (true) {
@@ -604,7 +742,7 @@ async function deploy() {
       attempted = true;
       const rows = await executeBeforeDeadline(
         `INSERT INTO scheduler_dispatch_lock (id, token, lease_until)
-        VALUES (1, '${token}', ${now + leaseMs})
+        VALUES (${DISPATCH_LEASE_ID}, '${token}', ${now + leaseMs})
         ON CONFLICT (id) DO UPDATE SET token = excluded.token, lease_until = excluded.lease_until
         WHERE scheduler_dispatch_lock.lease_until <= ${now} RETURNING lease_until`,
         lockDeadline,
@@ -613,7 +751,7 @@ async function deploy() {
       if (acceptLease(rows)) break;
       const owner = ownerRows.safeParse(
         await executeBeforeDeadline(
-          'SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = 1',
+          `SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = ${DISPATCH_LEASE_ID}`,
           lockDeadline,
           'lock_timeout'
         )
@@ -673,7 +811,10 @@ async function deploy() {
     await renew();
     phase = 'migrations';
     report('started');
-    await runWrangler(['d1', 'migrations', 'apply', 'BENCH_DB', '--remote'], migrationTimeoutMs);
+    await runWrangler(
+      ['d1', 'migrations', 'apply', inputs.d1Binding, '--remote'],
+      migrationTimeoutMs
+    );
     report('completed');
     await renew();
     phase = 'deploy';
@@ -720,9 +861,10 @@ async function deploy() {
     if (attempted && pauseToken === undefined) {
       phase = 'release';
       try {
-        const rows = await execute(
+        const rows = await executeOnce(
+          inputs.d1Binding,
           `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
-          WHERE id = 1 AND token = '${token}' RETURNING id`,
+          WHERE id = ${DISPATCH_LEASE_ID} AND token = '${token}' RETURNING id`,
           commandTimeoutMs,
           new AbortController().signal
         );

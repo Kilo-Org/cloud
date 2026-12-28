@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import { identityStoreGrantsLive } from '../../src/grants/live';
-import { TestDatabase, insertAccount, insertDeviceSession, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, insertDeviceSession } from './harness';
 
 /**
  * `POST /internal/grants/live`'s read (`uts.live_mobile_grants`) on the app login: exactly the
@@ -81,8 +81,29 @@ describe('the grant liveness read', () => {
       { user_id: account, sid: crypto.randomUUID() },
     ]);
 
-    expect(answer).toEqual([{ user_id: account, sid: live }]);
-    expect(answer.map(pair => pair.sid)).not.toContain(unasked);
+    expect(answer).toEqual({ live: [{ user_id: account, sid: live }], held: [] });
+    expect(answer.live.map(pair => pair.sid)).not.toContain(unasked);
+  });
+
+  it('answers the exact asked sid casing for uppercase and mixed-case UUIDs', async () => {
+    const account = await insertAccount(owner);
+    const grant = await insertGrant(account);
+    const upper = grant.toUpperCase();
+    const mixed = grant.slice(0, 8).toUpperCase() + grant.slice(8);
+
+    const answer = await read()([
+      { user_id: account, sid: upper },
+      { user_id: account, sid: mixed },
+      { user_id: account, sid: upper },
+    ]);
+
+    expect(answer).toEqual({
+      live: [
+        { user_id: account, sid: upper },
+        { user_id: account, sid: mixed },
+      ],
+      held: [],
+    });
   });
 
   it('leaves out a revoked grant, session or account, another client, and an expired grant', async () => {
@@ -118,32 +139,40 @@ describe('the grant liveness read', () => {
       sid,
     }));
 
-    expect(await read()(pairs)).toEqual([{ user_id: account, sid: live }]);
+    expect(await read()(pairs)).toEqual({ live: [{ user_id: account, sid: live }], held: [] });
 
     await owner.query(
       `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
       [account]
     );
-    expect(await read()(pairs)).toEqual([]);
+    expect(await read()(pairs)).toEqual({ live: [], held: [] });
   });
 
-  it('refuses more than 200 pairs or a ragged call instead of answering part of it', async () => {
-    const app = await db.connect('uts_app_a');
-    try {
-      const ids = Array.from({ length: 201 }, () => crypto.randomUUID());
-      expect(
-        await sqlStateOf(() =>
-          app.query('SELECT * FROM uts.live_mobile_grants($1, $2)', [ids.map(() => 'u'), ids])
-        )
-      ).toBe('22004');
-      expect(
-        await sqlStateOf(() =>
-          app.query('SELECT * FROM uts.live_mobile_grants($1, $2)', [['u', 'v'], [ids[0]]])
-        )
-      ).toBe('22004');
-    } finally {
-      await app.end();
-    }
+  it('names a grant whose account a prepared hold masks as held, and leaves out one blocked before the hold', async () => {
+    const account = await insertAccount(owner);
+    const grant = await insertGrant(account);
+    const intentId = crypto.randomUUID();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [intentId, account]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [account]
+    );
+    const pair = { user_id: account, sid: grant };
+    // The read always separates a masked grant; the route keeps it live for the web app so
+    // registration ownership never changes hands, and suppresses delivery for a caller that
+    // asked for the separation.
+    expect(await read()([pair])).toEqual({ live: [], held: [pair] });
+    // A hold that began on an already blocked account never makes the grant live.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE intent_id = $1`,
+      [intentId]
+    );
+    expect(await read()([pair])).toEqual({ live: [], held: [] });
   });
 
   it('fails when the store does not answer, rather than answering no live grant', async () => {

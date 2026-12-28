@@ -1,18 +1,21 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
-  PatProbeResponseSchema,
-  UtsPatLookupResultSchema,
-  type PatLookupBinding,
-  type UtsPatLookupResult,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_SANDBOX_WORKLOAD,
+  type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
-import { LOOKUPS_PER_SECOND_PER_ADDRESS } from '../../src/pat/address-limit';
-import { PatLookup } from '../../src/pat/entrypoint';
-import * as deployed from '../../src/index';
-import * as development from '../../src/dev-index';
-import { createSecret, hexOfHash, secretHash } from '../../src/pat/format';
+import { createSecret, secretHash } from '../../src/pat/format';
+import {
+  INFERENCE_TARGET,
+  SANDBOX_V1_PAT_TARGET,
+  UNIFIED_PAT_LOOKUP_TARGETS,
+  handlePatLookup,
+} from '../../src/pat/http';
+import { hexOfHash } from '../pat-format-support';
 import {
   PAT_LOOKUP_DEADLINE_MS,
   PAT_LOOKUP_LEASE_MS,
@@ -20,18 +23,17 @@ import {
   identityStorePatLookup,
   lookupLimiter,
   lookupPatHash,
+  patTargetKey,
 } from '../../src/pat/lookup';
-import { type PatProbeDeps, handlePatProbe } from '../../src/pat/probe';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { storeFailure } from './oauth-support';
 import { config, env } from './test-env';
-
-/** The PAT lookup, its entrypoint, and the probe route that UTS verifies itself. */
 
 const row = (overrides: Partial<PatRow> = {}): PatRow => ({
   patId: crypto.randomUUID(),
   accountId: 'oauth/pat-runtime',
-  audience: 'uts',
-  scope: 'uts:probe.read',
+  audience: KILO_GATEWAY_AUDIENCE,
+  scope: KILO_GATEWAY_INFERENCE_SCOPE,
   orgId: null,
   expiresAt: new Date(Date.now() + 86_400_000),
   ...overrides,
@@ -59,9 +61,11 @@ describe('the PAT lookup', () => {
       record: {
         patId: found.patId,
         subject: found.accountId,
-        audience: 'uts',
-        scope: 'uts:probe.read',
+        audience: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
         org: null,
+        ssoOrg: null,
         expiresAt: Math.floor(found.expiresAt.getTime() / 1000),
       },
     });
@@ -83,6 +87,50 @@ describe('the PAT lookup', () => {
     }
   });
 
+  it('does not coalesce concurrent lookups of one hash for different targets', async () => {
+    // INFERENCE_TARGET and SANDBOX_V1_PAT_TARGET filter the same hash differently: sharing one
+    // slot would let the inference answer resolve (or refuse) a sandbox lookup.
+    const inferenceKey = patTargetKey(INFERENCE_TARGET);
+    const sandboxKey = patTargetKey(SANDBOX_V1_PAT_TARGET);
+    expect(inferenceKey).not.toBe(sandboxKey);
+    const limiter = lookupLimiter();
+    const hash = await hashOf(createSecret('pat'));
+    const inference = row();
+    const { promise: gate, resolve } = Promise.withResolvers<void>();
+    let inferenceCalls = 0;
+    let sandboxCalls = 0;
+    const first = lookupPatHash(
+      hash,
+      async () => {
+        inferenceCalls += 1;
+        await gate;
+        return inference;
+      },
+      MAX_PAT_LOOKUPS_IN_FLIGHT,
+      limiter,
+      Date.now(),
+      inferenceKey
+    );
+    const second = lookupPatHash(
+      hash,
+      async () => {
+        sandboxCalls += 1;
+        await gate;
+        return null;
+      },
+      MAX_PAT_LOOKUPS_IN_FLIGHT,
+      limiter,
+      Date.now(),
+      sandboxKey
+    );
+    resolve();
+    const [inferenceAnswer, sandboxAnswer] = await Promise.all([first, second]);
+    expect(inferenceCalls).toBe(1);
+    expect(sandboxCalls).toBe(1);
+    expect(inferenceAnswer.status).toBe('found');
+    expect(sandboxAnswer).toEqual({ status: 'not_found' });
+  });
+
   it('answers unavailable when the identity store fails, whatever the failure', async () => {
     for (const failure of ['retryable', 'permanent'] as const) {
       const result = await lookupPatHash(
@@ -98,7 +146,6 @@ describe('the PAT lookup', () => {
 
   it.each([
     ['production', '32', 96],
-    ['staging', '12', 36],
     ['development', '34', 100],
   ] as const)(
     'derives the cap in %s from PAT_LOOKUP_CONNECTIONS %s: %i lookups at once, then rate_limited',
@@ -112,7 +159,8 @@ describe('the PAT lookup', () => {
           : { WEBAUTHN_RP_ID: 'app.kilo.ai', WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io' }),
         PAT_LOOKUP_CONNECTIONS: connections,
       };
-      expect(patLookupsInFlight(target)).toBe(cap);
+      const inFlightCap = patLookupsInFlight(readConfig(target));
+      expect(inFlightCap).toBe(cap);
       const limiter = lookupLimiter();
       const { promise: gate, resolve } = Promise.withResolvers<void>();
       const hash = await hashOf(createSecret('pat'));
@@ -123,14 +171,15 @@ describe('the PAT lookup', () => {
             await gate;
             return row();
           },
-          patLookupsInFlight(target),
+          inFlightCap,
           limiter
         )
       );
       expect(limiter.leases.size).toBe(cap);
-      expect(
-        await lookupPatHash(hash, async () => row(), patLookupsInFlight(target), limiter)
-      ).toEqual({ status: 'rate_limited', retryAfterSeconds: 1 });
+      expect(await lookupPatHash(hash, async () => row(), inFlightCap, limiter)).toEqual({
+        status: 'rate_limited',
+        retryAfterSeconds: 1,
+      });
       resolve();
       expect((await Promise.all(held)).every(result => result.status === 'found')).toBe(true);
       expect(limiter.leases.size).toBe(0);
@@ -155,6 +204,32 @@ describe('the PAT lookup', () => {
     expect(limiter.leases.size).toBe(0);
   });
 
+  it('keeps a timed-out lookup’s slot until its store work settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const limiter = lookupLimiter();
+      const hash = await hashOf(createSecret('pat'));
+      const now = 1_800_000_000_000;
+      const work = Promise.withResolvers<PatRow | null>();
+      const timedOut = lookupPatHash(hash, () => work.promise, 1, limiter, now);
+      await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS);
+      expect(await timedOut).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      // The timed-out query still holds its connection, so the cap still counts it.
+      expect(await lookupPatHash(hash, async () => row(), 1, limiter, now + 1)).toEqual({
+        status: 'rate_limited',
+        retryAfterSeconds: 1,
+      });
+      work.resolve(null);
+      await work.promise;
+      expect(limiter.leases.size).toBe(0);
+      expect((await lookupPatHash(hash, async () => row(), 1, limiter, now + 2)).status).toBe(
+        'found'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers unavailable when a connect hangs, so a lookup ends by its deadline', async () => {
     // TEST-NET-1 (RFC 5737) routes nowhere, so the connect never completes and no password is
     // ever sent; the URL carries none.
@@ -168,206 +243,35 @@ describe('the PAT lookup', () => {
       await lookupPatHash(await hashOf(createSecret('pat')), lookup, 1, limiter, started)
     ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
     expect(Date.now() - started).toBeLessThan(PAT_LOOKUP_DEADLINE_MS + 2000);
-    expect(limiter.leases.size).toBe(0);
+    // The timed-out connect gives its slot back once its own connect deadline ends it.
+    await vi.waitFor(() => expect(limiter.leases.size).toBe(0));
   });
 
-  it('refuses to start staging or production without a valid PAT_LOOKUP_CONNECTIONS', () => {
-    for (const environment of ['production', 'staging'] as const) {
-      const missing: Env = {
-        ...env,
-        UTS_ENVIRONMENT: environment,
-        DO_JURISDICTION: 'eu',
-        PAT_LOOKUP_CONNECTIONS: undefined,
-      };
-      expect(() => readConfig(missing)).toThrow(/PAT_LOOKUP_CONNECTIONS/);
-      for (const invalid of ['0', '-3', '12.5', 'twelve', '']) {
-        expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
-      }
+  it('refuses to start production without a valid PAT_LOOKUP_CONNECTIONS', () => {
+    const missing: Env = {
+      ...env,
+      UTS_ENVIRONMENT: 'production',
+      DO_JURISDICTION: 'eu',
+      WEBAUTHN_RP_ID: 'app.kilo.ai',
+      WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io',
+      PAT_LOOKUP_CONNECTIONS: undefined,
+    };
+    expect(() => readConfig(missing)).toThrow(/PAT_LOOKUP_CONNECTIONS/);
+    for (const invalid of ['0', '-3', '12.5', 'twelve', '']) {
+      expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow(
+        /PAT_LOOKUP_CONNECTIONS/
+      );
     }
+    expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: '32' })).not.toThrow();
     const development: Env = { ...env, PAT_LOOKUP_CONNECTIONS: undefined };
-    expect(readConfig(development).environment).toBe('development');
-    expect(patLookupsInFlight(development)).toBe(MAX_PAT_LOOKUPS_IN_FLIGHT);
+    const config = readConfig(development);
+    expect(config.environment).toBe('development');
+    expect(patLookupsInFlight(config)).toBe(MAX_PAT_LOOKUPS_IN_FLIGHT);
   });
 });
 
-/** One `lookup()` call through `binding`, validated and then disposed as a verifier does. */
-async function lookupThrough(binding: PatLookupBinding, hash: string): Promise<UtsPatLookupResult> {
-  const result = await binding.lookup(hash);
-  const parsed = UtsPatLookupResultSchema.parse(result);
-  if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-    const dispose = result[Symbol.dispose];
-    if (typeof dispose === 'function') dispose.call(result);
-  }
-  return parsed;
-}
-
-describe('the PatLookup entrypoint', () => {
-  it('is a named WorkerEntrypoint export of the deployed and the development entry', () => {
-    expect(deployed.PatLookup).toBe(PatLookup);
-    expect(development.PatLookup).toBe(PatLookup);
-  });
-
-  it('runs the lookup for a listed caller; an unreachable store answers unavailable', async () => {
-    // The test config's PAT config points at a port nothing listens on.
-    expect(await lookupThrough(env.VERIFIER_PAT_LOOKUP, await hashOf(createSecret('pat')))).toEqual(
-      {
-        status: 'unavailable',
-        retryAfterSeconds: 2,
-      }
-    );
-  });
-
-  it('refuses a caller that is not listed, or a binding without props, before any lookup', async () => {
-    for (const binding of [env.OTHER_PAT_LOOKUP, env.PROPLESS_PAT_LOOKUP]) {
-      expect(await lookupThrough(binding, await hashOf(createSecret('pat')))).toEqual({
-        status: 'unavailable',
-        retryAfterSeconds: 60,
-      });
-    }
-  });
-});
-
-function probeRequest(headers: Record<string, string>): Request {
-  return new Request(`${config.endpoints.issuer}/probe/pat`, { headers });
-}
-
-function probeDeps(lookup: PatProbeDeps['lookup']): PatProbeDeps & { lookups: string[] } {
-  const lookups: string[] = [];
-  return {
-    config,
-    lookup: async hash => {
-      lookups.push(hash);
-      return await lookup(hash);
-    },
-    windows: new Map(),
-    now: () => 1_000_000,
-    lookups,
-  };
-}
-
-const ADDRESS = { 'CF-Connecting-IP': '192.0.2.7' };
-
-describe('the PAT probe route', () => {
-  it('answers whose PAT it is for a live probe PAT', async () => {
-    const pat = createSecret('pat');
-    const found = row();
-    const deps = probeDeps(async () =>
-      lookupPatHash(await hashOf(pat), async () => found, MAX_PAT_LOOKUPS_IN_FLIGHT)
-    );
-    const response = await handlePatProbe(
-      probeRequest({ Authorization: `Bearer ${pat}`, ...ADDRESS }),
-      deps
-    );
-    expect(response.status).toBe(200);
-    expect(PatProbeResponseSchema.parse(await response.json())).toEqual({
-      sub: found.accountId,
-      pat_id: found.patId,
-      audience: 'uts',
-      scope: 'uts:probe.read',
-      org: null,
-    });
-    expect(deps.lookups).toEqual([await hashOf(pat)]);
-  });
-
-  it('answers 401 for a revoked or unknown PAT, and 403 for a PAT of another scope', async () => {
-    const pat = createSecret('pat');
-    const gone = await handlePatProbe(
-      probeRequest({ Authorization: `Bearer ${pat}`, ...ADDRESS }),
-      probeDeps(async () => ({ status: 'not_found' }))
-    );
-    expect(gone.status).toBe(401);
-    expect(gone.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
-    const other = await handlePatProbe(
-      probeRequest({ Authorization: `Bearer ${pat}`, ...ADDRESS }),
-      probeDeps(async hash =>
-        lookupPatHash(
-          hash,
-          async () => row({ audience: 'gateway', scope: 'gateway:models.read' }),
-          MAX_PAT_LOOKUPS_IN_FLIGHT
-        )
-      )
-    );
-    expect(other.status).toBe(403);
-  });
-
-  it('refuses a malformed PAT or another credential offline, with no lookup', async () => {
-    const pat = createSecret('pat');
-    const flipped = `${pat.slice(0, 20)}${pat[20] === 'A' ? 'B' : 'A'}${pat.slice(21)}`;
-    for (const value of [flipped, createSecret('bot_key'), 'eyJhbGciOi.x.y', `${pat}x`]) {
-      const deps = probeDeps(async () => ({ status: 'not_found' }));
-      const response = await handlePatProbe(
-        probeRequest({ Authorization: `Bearer ${value}`, ...ADDRESS }),
-        deps
-      );
-      expect(response.status).toBe(401);
-      expect(deps.lookups).toEqual([]);
-    }
-    const missing = await handlePatProbe(
-      probeRequest(ADDRESS),
-      probeDeps(async () => ({ status: 'not_found' }))
-    );
-    expect(missing.status).toBe(401);
-    expect(missing.headers.get('WWW-Authenticate')).toContain('resource_metadata=');
-  });
-
-  it('needs a client address and allows 20 lookups per second from one', async () => {
-    const pat = createSecret('pat');
-    const deps = probeDeps(async () => ({ status: 'not_found' }));
-    expect(
-      (await handlePatProbe(probeRequest({ Authorization: `Bearer ${pat}` }), deps)).status
-    ).toBe(400);
-    const statuses: number[] = [];
-    for (let index = 0; index <= LOOKUPS_PER_SECOND_PER_ADDRESS; index += 1) {
-      statuses.push(
-        (await handlePatProbe(probeRequest({ Authorization: `Bearer ${pat}`, ...ADDRESS }), deps))
-          .status
-      );
-    }
-    expect(statuses.filter(status => status === 401)).toHaveLength(LOOKUPS_PER_SECOND_PER_ADDRESS);
-    expect(statuses.at(-1)).toBe(429);
-    const other = await handlePatProbe(
-      probeRequest({ Authorization: `Bearer ${pat}`, 'CF-Connecting-IP': '192.0.2.8' }),
-      deps
-    );
-    expect(other.status).toBe(401);
-  });
-
-  it('counts the lookups of one IPv6 /64 together, since one subscriber holds the whole /64', async () => {
-    const pat = createSecret('pat');
-    const deps = probeDeps(async () => ({ status: 'not_found' }));
-    const from = (address: string) =>
-      handlePatProbe(
-        probeRequest({ Authorization: `Bearer ${pat}`, 'CF-Connecting-IP': address }),
-        deps
-      );
-    for (let index = 0; index < LOOKUPS_PER_SECOND_PER_ADDRESS; index += 1) {
-      expect((await from(`2001:db8:1:2::${(index + 1).toString(16)}`)).status).toBe(401);
-    }
-    expect((await from('2001:0db8:0001:0002:ffff:0:0:1')).status).toBe(429);
-    expect((await from('2001:db8:1:3::1')).status).toBe(401);
-    // An IPv4-mapped address counts as its IPv4 address.
-    for (let index = 0; index < LOOKUPS_PER_SECOND_PER_ADDRESS; index += 1) {
-      expect((await from('198.51.100.7')).status).toBe(401);
-    }
-    expect((await from('::ffff:198.51.100.7')).status).toBe(429);
-    expect((await from('not an address')).status).toBe(400);
-  });
-
-  it('answers 503 with the retry time when the lookup cannot answer', async () => {
-    for (const result of [
-      { status: 'unavailable', retryAfterSeconds: 2 },
-      { status: 'rate_limited', retryAfterSeconds: 1 },
-    ] as const) {
-      const response = await handlePatProbe(
-        probeRequest({ Authorization: `Bearer ${createSecret('pat')}`, ...ADDRESS }),
-        probeDeps(async () => result)
-      );
-      expect(response.status).toBe(503);
-      expect(response.headers.get('Retry-After')).toBe(String(result.retryAfterSeconds));
-    }
-  });
-
-  it('is served with the protected-resource metadata through the mint Worker', async () => {
+describe('the account protected resource', () => {
+  it('advertises only the account API, not a PAT probe', async () => {
     const ctx = createExecutionContext();
     const metadata = await handleRequest(
       new Request(`${config.endpoints.issuer}/.well-known/oauth-protected-resource`),
@@ -377,11 +281,151 @@ describe('the PAT probe route', () => {
     expect(await metadata.json()).toEqual({
       resource: config.endpoints.issuer,
       authorization_servers: [config.endpoints.issuer],
-      scopes_supported: ['uts:pats.manage', 'uts:bot-keys.manage', 'uts:probe.read'],
+      scopes_supported: ['uts:pats.manage', 'uts:bot-keys.manage', 'openid', 'email'],
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo account API',
     });
-    const probe = await handleRequest(probeRequest({}), env, ctx);
-    expect(probe.status).toBe(401);
+    const probe = await handleRequest(
+      new Request(`${config.endpoints.issuer}/probe/pat`, {
+        headers: {
+          Authorization: `Bearer ${createSecret('pat')}`,
+          'CF-Connecting-IP': '192.0.2.7',
+        },
+      }),
+      env,
+      ctx
+    );
+    expect(probe.status).toBe(404);
+  });
+});
+
+describe('unified POST /internal/pats/lookup workload dispatch', () => {
+  it('routes ai-gateway and cloud-agent-next to their own scope targets and refuses unknown workloads', async () => {
+    const hash = await hashOf(createSecret('pat'));
+    const seenTargets: Array<{ audience: string; scope?: string; scopes?: readonly string[] }> = [];
+    const callAs = async (workload: string) =>
+      handlePatLookup(
+        new Request('https://auth.kilo.ai/internal/pats/lookup', {
+          method: 'POST',
+          headers: {
+            authorization: 'Bearer sts-token',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ hash }),
+        }),
+        {
+          environment: 'production',
+          callers: async () => ({ status: 'verified', workload }),
+          lookup: async (_hash, target) => {
+            seenTargets.push(target);
+            return {
+              status: 'found',
+              record: {
+                patId: '00000000-0000-4000-8000-000000000001',
+                subject: 'user-1',
+                audience: target.audience,
+                scope: target.scope ?? target.scopes?.[0] ?? KILO_GATEWAY_INFERENCE_SCOPE,
+                scopes: target.scopes
+                  ? [...target.scopes]
+                  : [target.scope ?? KILO_GATEWAY_INFERENCE_SCOPE],
+                org: null,
+                ssoOrg: null,
+                expiresAt: Math.floor(Date.now() / 1000) + 3600,
+              },
+            };
+          },
+        }
+      );
+
+    expect((await callAs('ai-gateway')).status).toBe(200);
+    expect((await callAs('cloud-agent-next')).status).toBe(200);
+    const refused = await callAs('other-worker');
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
+    await expect(refused.json()).resolves.toEqual({ error: 'insufficient_scope' });
+    expect(seenTargets).toEqual([INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET]);
+    // The sandbox target and its workload dispatch share the canonical workload contract.
+    expect(SANDBOX_V1_PAT_TARGET.audience).toBe(UTS_SANDBOX_WORKLOAD);
+    expect(UNIFIED_PAT_LOOKUP_TARGETS[UTS_SANDBOX_WORKLOAD]).toBe(SANDBOX_V1_PAT_TARGET);
+  });
+});
+
+describe('PAT lookup WorkOS SSO connection liveness', () => {
+  it('denies org-bound PATs whose original connection is dead and fails closed on authority errors', async () => {
+    const organization = 'org_workos_runtime';
+    const connection = 'conn_workos_runtime';
+    const pat = row({
+      orgId: crypto.randomUUID(),
+      ssoOrg: organization,
+      ssoConnectionId: connection,
+    });
+    let response: UtsSsoResolveResponse = {
+      outcome: 'ok',
+      appOrganizationId: '00000000-0000-4000-8000-000000000001',
+      orgName: 'Org',
+      workosOrganizationId: organization,
+      workosConnectionIds: [connection],
+      workosConnectionId: connection,
+      verifiedDomains: [],
+      enforcement: 'required',
+    };
+    const calls: unknown[] = [];
+    const sso: SsoAuthority = async input => {
+      calls.push(input);
+      return response;
+    };
+    const hash = await hashOf(createSecret('pat'));
+    const lookup = () =>
+      lookupPatHash(
+        hash,
+        async () => pat,
+        MAX_PAT_LOOKUPS_IN_FLIGHT,
+        lookupLimiter(),
+        Date.now(),
+        '',
+        sso
+      );
+
+    expect((await lookup()).status).toBe('found');
+    expect(calls).toEqual([{ kind: 'connection', workosConnectionId: connection }]);
+
+    response = {
+      outcome: 'ok',
+      appOrganizationId: '00000000-0000-4000-8000-000000000001',
+      orgName: 'Org',
+      workosOrganizationId: organization,
+      workosConnectionIds: ['conn_rotated'],
+      workosConnectionId: connection,
+      verifiedDomains: [],
+      enforcement: 'required',
+    };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'not_found' };
+    expect(await lookup()).toEqual({ status: 'not_found' });
+    response = { outcome: 'retry' };
+    expect(await lookup()).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+
+    const personal = row();
+    const personalCalls: unknown[] = [];
+    const personalSso: SsoAuthority = async input => {
+      personalCalls.push(input);
+      return { outcome: 'retry' };
+    };
+    expect(
+      (
+        await lookupPatHash(
+          hash,
+          async () => personal,
+          MAX_PAT_LOOKUPS_IN_FLIGHT,
+          lookupLimiter(),
+          Date.now(),
+          '',
+          personalSso
+        )
+      ).status
+    ).toBe('found');
+    expect(personalCalls).toEqual([]);
   });
 });

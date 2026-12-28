@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { VariantSchema } from './reasoning';
 import { AutoRoutingModeSchema } from './router';
 
 /**
@@ -30,7 +31,7 @@ export const MAX_ROUTING_RECORD_CANDIDATES = 10;
 
 const RoutingRecordCandidateSchema = z.object({
   model: z.string().min(1),
-  variant: z.string().min(1).nullable(),
+  variant: VariantSchema,
   // Benchmark accuracy for this route, 0 to 1.
   accuracy: z.number(),
   // Mean benchmark cost in USD per benchmark case, not per request.
@@ -77,9 +78,7 @@ export const AutoRoutingRecordSchema = z.object({
       override: AutoRoutingModeOverrideSchema.nullable(),
     })
     .nullable(),
-  freshPick: z
-    .object({ model: z.string().min(1), variant: z.string().min(1).nullable() })
-    .nullable(),
+  freshPick: z.object({ model: z.string().min(1), variant: VariantSchema }).nullable(),
   candidates: z.array(RoutingRecordCandidateSchema).max(MAX_ROUTING_RECORD_CANDIDATES).nullable(),
   candidateCount: z.number().int().nonnegative().nullable(),
 });
@@ -119,7 +118,7 @@ export const OptionalAutoRoutingRecordSchema = z
     freshPick: unknownWhenInvalid(
       z.object({
         model: unknownWhenInvalid(z.string().min(1)),
-        variant: unknownWhenInvalid(z.string().min(1)),
+        variant: unknownWhenInvalid(VariantSchema),
       })
     ),
     candidates: unknownWhenInvalid(ConsumerRoutingCandidatesSchema),

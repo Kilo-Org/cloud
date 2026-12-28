@@ -21,7 +21,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
 import { useSideInsetMarginStyle, useSideInsetStyle } from '@/lib/screen-insets';
 import {
-  reconcileVoiceInputLanguageTag,
+  resolveVoiceInputLanguageSelection,
   voiceInputLanguageDisplayName,
   voiceInputLanguageEnglishName,
   voiceInputLanguageLocalizedName,
@@ -32,6 +32,7 @@ import {
   writeVoiceInputLanguage,
 } from '@/lib/voice-input/voice-input-language-preference';
 import { useGatewayTranscriptionPreference } from '@/lib/voice-input/gateway/gateway-transcription-preference';
+import { resolveVoiceInputEngineName } from '@/lib/voice-input/voice-input-engine-mode';
 import { useVoiceRecognitionLanguages } from '@/lib/voice-input/use-voice-recognition-languages';
 
 // The picker sheet renders its own scroll container (`scrollable={false}`), so
@@ -69,13 +70,11 @@ type VoiceLanguageOption = {
   searchTerms: readonly string[];
 };
 
-function automaticOption(t: TFunction): VoiceLanguageOption {
+function automaticOption(t: TFunction, description: string): VoiceLanguageOption {
   return {
     tag: null,
     label: t('voiceLanguage.automatic'),
-    // Automatic resolves from the active app language and the device's
-    // locales, so the device wording names what the row actually does.
-    description: t('language.deviceLanguage'),
+    description,
     searchTerms: [],
   };
 }
@@ -195,7 +194,9 @@ function DeviceVoiceLanguages({
   const uiLanguage = getResolvedLanguage();
   const options = useMemo<VoiceLanguageOption[]>(
     () => [
-      automaticOption(t),
+      // Device Automatic resolves from the app language and the device's
+      // locales, so the device wording names what the row actually does.
+      automaticOption(t, t('language.deviceLanguage')),
       ...languages.map(tag => {
         const englishName = voiceInputLanguageEnglishName(tag);
         const localizedName = voiceInputLanguageLocalizedName(tag, uiLanguage);
@@ -236,12 +237,16 @@ function DeviceVoiceLanguages({
   }
 
   // The stored tag may have been chosen in gateway mode (an app language), so
-  // map it onto the device's locales before checking a row: otherwise no row
-  // is checked while the settings row still names a language.
+  // resolve it through the active-mode resolver before checking a row: the
+  // settings row uses the same resolver, so the two can never drift.
+  const selection = resolveVoiceInputLanguageSelection(chosen, {
+    status: 'ready',
+    tags: languages,
+  });
   return (
     <VoiceLanguageList
       options={options}
-      chosen={reconcileVoiceInputLanguageTag(chosen, languages)}
+      chosen={selection.status === 'language' ? selection.tag : null}
       query={query}
       onSelect={onSelect}
     />
@@ -260,6 +265,7 @@ export function VoiceLanguagePickerSheet() {
   const router = useRouter();
   const { gatewayTranscriptionEnabled, hasLoaded: gatewayTranscriptionLoaded } =
     useGatewayTranscriptionPreference();
+  const engine = resolveVoiceInputEngineName(gatewayTranscriptionEnabled);
   const chosen = useVoiceInputLanguage();
   const chosenLoaded = useVoiceInputLanguageLoaded();
   const [query, setQuery] = useState('');
@@ -283,7 +289,15 @@ export function VoiceLanguagePickerSheet() {
   const uiLanguage = getResolvedLanguage();
   const gatewayOptions = useMemo<VoiceLanguageOption[]>(
     () => [
-      automaticOption(t),
+      // Gateway Automatic resolves to the in-app language without consulting
+      // the device's locales, so name that language instead of "Device
+      // language", localized in the active app language. The search-name table
+      // omits a language's own name, so fall back to its endonym.
+      automaticOption(
+        t,
+        voiceInputLanguageLocalizedName(uiLanguage, uiLanguage) ??
+          voiceInputLanguageDisplayName(uiLanguage)
+      ),
       ...languageRows('', uiLanguage).map(row => ({
         tag: row.tag,
         label: row.endonym,
@@ -304,16 +318,22 @@ export function VoiceLanguagePickerSheet() {
   // never runs in gateway mode.
   let content: ReactNode = <SkeletonRows />;
   if (gatewayTranscriptionLoaded && chosenLoaded) {
-    content = gatewayTranscriptionEnabled ? (
-      <VoiceLanguageList
-        options={gatewayOptions}
-        chosen={reconcileVoiceInputLanguageTag(chosen, SUPPORTED_LANGUAGES)}
-        query={query}
-        onSelect={onSelect}
-      />
-    ) : (
-      <DeviceVoiceLanguages chosen={chosen} query={query} onSelect={onSelect} />
-    );
+    if (engine === 'gateway') {
+      const selection = resolveVoiceInputLanguageSelection(chosen, {
+        status: 'ready',
+        tags: SUPPORTED_LANGUAGES,
+      });
+      content = (
+        <VoiceLanguageList
+          options={gatewayOptions}
+          chosen={selection.status === 'language' ? selection.tag : null}
+          query={query}
+          onSelect={onSelect}
+        />
+      );
+    } else {
+      content = <DeviceVoiceLanguages chosen={chosen} query={query} onSelect={onSelect} />;
+    }
   }
 
   return (

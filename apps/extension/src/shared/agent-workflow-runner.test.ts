@@ -1,18 +1,14 @@
 /* eslint-disable max-lines -- Comprehensive test suite covering all feature states of the workflow runner; splitting would obscure coverage relationships. */
-import { describe, expect, it } from 'vitest';
-import { buildWorkflowPageCode, runWorkflow } from './agent-workflow-runner';
-import { hashWorkflowScript } from './agent-workflows';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildWorkflowPageCode,
+  runWorkflow,
+  scriptEnvelopeSchema,
+  workflowScriptResultSchema,
+} from './agent-workflow-runner';
+import { WORKFLOW_NAVIGATION_TIMEOUT_MS, hashWorkflowScript } from './agent-workflows';
 import type { AgentWorkflow } from './agent-workflows';
-
-interface EvalTabOkResult {
-  ok: true;
-  value: unknown;
-}
-interface EvalTabErrResult {
-  ok: false;
-  error: string;
-}
-type EvalTabResult = EvalTabOkResult | EvalTabErrResult;
+import type { EvalTabResult } from './tab-debugger';
 
 const createDeps = (overrides?: {
   evalResponses?: EvalTabResult[];
@@ -27,7 +23,7 @@ const createDeps = (overrides?: {
   const tabUrls = overrides?.tabUrls ?? [];
 
   return {
-    evalInTab: (_tabId: number, _code: string): Promise<EvalTabResult> => {
+    evalInTab: (_tabId: number, _code: string, _expectedOrigin: string): Promise<EvalTabResult> => {
       const result = evalResponses[evalIdx];
       evalIdx++;
       return Promise.resolve(
@@ -137,6 +133,72 @@ describe('runWorkflow function', () => {
     expect(deps.navigateUrls).toStrictEqual(['https://shop.example.com/page2']);
   });
 
+  it('passes the workflow scope origin to evalInTab on every page', async () => {
+    const workflow = await buildApprovedWorkflow({
+      script: `
+        if (!state.first) {
+          return { navigate: 'https://shop.example.com/page2', state: { first: true } };
+        }
+        return { done: true, result: 'done' };
+      `,
+    });
+    const expectedOrigins: string[] = [];
+    const deps = createDeps({
+      evalResponses: [
+        {
+          ok: true,
+          value: {
+            dryRunActions: [],
+            ok: true,
+            value: { navigate: 'https://shop.example.com/page2', state: { first: true } },
+          },
+        },
+        { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'done' } } },
+      ],
+      tabUrls: ['https://shop.example.com/page1', 'https://shop.example.com/page2'],
+    });
+    const capturingDeps = {
+      ...deps,
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
+        expectedOrigins.push(expectedOrigin);
+        return deps.evalInTab(tabId, code, expectedOrigin);
+      },
+    };
+
+    const result = await runWorkflow(capturingDeps, { tabId: 1, workflow });
+
+    expect(result).toStrictEqual({ ok: true, pagesVisited: 2, result: 'done' });
+    expect(expectedOrigins).toStrictEqual(['https://shop.example.com', 'https://shop.example.com']);
+  });
+
+  it('fails immediately on an origin-mismatch eval error without retrying as navigation', async () => {
+    const workflow = await buildApprovedWorkflow();
+    let evals = 0;
+    const deps = createDeps();
+    const countingDeps = {
+      ...deps,
+      evalInTab: (
+        _tabId: number,
+        _code: string,
+        _expectedOrigin: string
+      ): Promise<EvalTabResult> => {
+        evals += 1;
+        return Promise.resolve({
+          error: 'Origin mismatch: expected https://shop.example.com, got https://evil.example.',
+          ok: false,
+        });
+      },
+    };
+
+    const result = await runWorkflow(countingDeps, { tabId: 1, workflow });
+
+    expect(result).toMatchObject({
+      error: 'Origin mismatch: expected https://shop.example.com, got https://evil.example.',
+      ok: false,
+    });
+    expect(evals).toBe(1);
+  });
+
   it('recovers when a real click navigates mid-eval and destroys the context', async () => {
     const workflow = await buildApprovedWorkflow();
     const deps = createDeps({
@@ -150,6 +212,89 @@ describe('runWorkflow function', () => {
     const result = await runWorkflow(deps, { tabId: 1, workflow });
     expect(result).toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
   }, 10_000);
+
+  it('waits for event-driven navigation during click-navigation recovery', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const { promise: navigationDone, resolve: finishNavigation } = Promise.withResolvers<void>();
+    const waitForNavigation = vi.fn(() => navigationDone);
+    let evalCalls = 0;
+    const baseDeps = createDeps({
+      evalResponses: [
+        { error: '{"code":-32000,"message":"Execution context was destroyed."}', ok: false },
+        { ok: true, value: { dryRunActions: [], ok: true, value: { done: true, result: 'ok' } } },
+      ],
+      tabUrls: ['https://shop.example.com/search', 'https://shop.example.com/results'],
+    });
+    const deps = {
+      ...baseDeps,
+      evalInTab: (tabId: number, code: string, expectedOrigin: string): Promise<EvalTabResult> => {
+        evalCalls += 1;
+        return baseDeps.evalInTab(tabId, code, expectedOrigin);
+      },
+      waitForNavigation,
+    };
+    const controller = new AbortController();
+
+    let settled = false;
+    const runPromise = runWorkflow(deps, {
+      signal: controller.signal,
+      tabId: 1,
+      workflow,
+    });
+    void (async (): Promise<void> => {
+      await runPromise;
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter also requires CalledOnce.
+      expect(waitForNavigation).toHaveBeenCalledOnce();
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(evalCalls).toBe(1);
+
+    finishNavigation();
+
+    await expect(runPromise).resolves.toStrictEqual({ ok: true, pagesVisited: 1, result: 'ok' });
+    expect(evalCalls).toBe(2);
+    expect(waitForNavigation).toHaveBeenCalledExactlyOnceWith(1, {
+      previousUrl: 'https://shop.example.com/search',
+      signal: controller.signal,
+      timeoutMs: WORKFLOW_NAVIGATION_TIMEOUT_MS,
+    });
+  });
+
+  it('stops immediately when aborted during the fallback navigation-recovery wait', async () => {
+    const workflow = await buildApprovedWorkflow();
+    const baseDeps = createDeps({
+      evalResponses: [
+        { error: '{"code":-32000,"message":"Execution context was destroyed."}', ok: false },
+      ],
+    });
+    const { promise: evalStarted, resolve: markEvalStarted } = Promise.withResolvers<void>();
+    const deps = {
+      ...baseDeps,
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
+        markEvalStarted();
+        return baseDeps.evalInTab(tabId, code, expectedOrigin);
+      },
+    };
+    const controller = new AbortController();
+    vi.useFakeTimers();
+    try {
+      const runPromise = runWorkflow(deps, {
+        signal: controller.signal,
+        tabId: 1,
+        workflow,
+      });
+      await evalStarted;
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      await expect(runPromise).resolves.toStrictEqual({ error: 'Run stopped.', ok: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('does not treat a destroyed context as navigation in a dry run', async () => {
     const workflow = await buildApprovedWorkflow();
@@ -731,8 +876,12 @@ describe('runWorkflow function', () => {
 
     // Override evalInTab to abort after it returns.
     const originalEvalInTab = deps.evalInTab;
-    deps.evalInTab = (tabId: number, code: string): Promise<EvalTabResult> => {
-      const result = originalEvalInTab(tabId, code);
+    deps.evalInTab = (
+      tabId: number,
+      code: string,
+      expectedOrigin: string
+    ): Promise<EvalTabResult> => {
+      const result = originalEvalInTab(tabId, code, expectedOrigin);
       controller.abort();
       return Promise.resolve(result);
     };
@@ -796,6 +945,39 @@ describe('runWorkflow function', () => {
       ok: true,
       pagesVisited: 2,
       result: 'done',
+    });
+  });
+
+  it('dry run keeps accumulated actions when the page limit is exceeded', async () => {
+    const navigateReturns = Array.from({ length: 21 }, (_unused, idx) => ({
+      ok: true as const,
+      value: {
+        dryRunActions: [{ action: 'click', selector: `.next-${String(idx)}` }],
+        ok: true as const,
+        value: {
+          navigate: `https://shop.example.com/page${String(idx + 1)}`,
+          state: { page: idx },
+        },
+      },
+    }));
+    const workflow = await buildApprovedWorkflow();
+    const deps = createDeps({
+      evalResponses: navigateReturns,
+      tabUrls: Array.from(
+        { length: 20 },
+        (_unused, idx) => `https://shop.example.com/page${String(idx)}`
+      ),
+    });
+
+    const result = await runWorkflow(deps, { dryRun: true, tabId: 1, workflow });
+    expect(result).toStrictEqual({
+      dryRunActions: Array.from({ length: 20 }, (_unused, idx) => ({
+        action: 'click',
+        selector: `.next-${String(idx)}`,
+      })),
+      error:
+        'Workflow exceeded the page limit (20 pages). The script returned { navigate } on every page. Branch on state so the results page returns { done: true, result } — e.g. first page returns { navigate: url, state: { searched: true } }, and when state.searched is true the script reads the results and finishes.',
+      ok: false,
     });
   });
 });
@@ -885,9 +1067,9 @@ describe('workflow params and input', () => {
     });
     const capturingDeps = {
       ...deps,
-      evalInTab: (tabId: number, code: string) => {
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
         evalCodes.push(code);
-        return deps.evalInTab(tabId, code);
+        return deps.evalInTab(tabId, code, expectedOrigin);
       },
     };
     const workflow = await buildApprovedWorkflow({
@@ -950,9 +1132,9 @@ describe('workflow params and input', () => {
     });
     const capturingDeps = {
       ...deps,
-      evalInTab: (tabId: number, code: string) => {
+      evalInTab: (tabId: number, code: string, expectedOrigin: string) => {
         evalCodes.push(code);
-        return deps.evalInTab(tabId, code);
+        return deps.evalInTab(tabId, code, expectedOrigin);
       },
     };
     const workflow = await buildApprovedWorkflow();
@@ -1080,5 +1262,42 @@ describe('run input bound', () => {
       ok: false,
     });
     expect(deps.navigateUrls).toStrictEqual([]);
+  });
+});
+
+describe('workflow script envelope contracts', () => {
+  it('parses an ok envelope without dryRunActions and defaults dryRunActions to []', () => {
+    expect(
+      scriptEnvelopeSchema.parse({ ok: true, value: { done: true, result: 42 } })
+    ).toStrictEqual({
+      dryRunActions: [],
+      ok: true,
+      value: { done: true, result: 42 },
+    });
+  });
+
+  it('parses a failed envelope with dryRunActions and dryRunUnverified', () => {
+    expect(
+      scriptEnvelopeSchema.parse({
+        dryRunActions: [{ action: 'click', selector: '#go' }],
+        dryRunUnverified: true,
+        error: 'not found',
+        ok: false,
+      })
+    ).toStrictEqual({
+      dryRunActions: [{ action: 'click', selector: '#go' }],
+      dryRunUnverified: true,
+      error: 'not found',
+      ok: false,
+    });
+  });
+
+  it('parses the { done: true, result } completion shape with or without result', () => {
+    expect(workflowScriptResultSchema.parse({ done: true, result: 'ok' })).toStrictEqual({
+      done: true,
+      result: 'ok',
+    });
+    expect(workflowScriptResultSchema.parse({ done: true })).toStrictEqual({ done: true });
+    expect(workflowScriptResultSchema.safeParse({ done: false, result: 'no' }).success).toBe(false);
   });
 });

@@ -7,16 +7,7 @@
  */
 export { DevUtsFeedDO as UtsFeedDO } from './dev-feed';
 export { CredentialIssuanceFixtureOutbox } from './dev-issuance-receipts';
-export { UtsAuditRelayDO } from './dos/UtsAuditRelayDO';
-export { UtsKeySetDO } from './dos/UtsKeySetDO';
-export { UtsLoginRotationDO } from './dos/UtsLoginRotationDO';
-export { UtsManagerAuthDO } from './dos/UtsManagerAuthDO';
-export { UtsSignerDO } from './dos/UtsSignerDO';
-export { FeedReads } from './feed/reads';
-export { PatLookup } from './pat/entrypoint';
-export { SignerKeys } from './signer-keys';
-export { SubjectRevocation } from './subjects/entrypoint';
-export { TicketRedeemer } from './tickets/redeemer';
+export * from './shared-exports';
 
 import { type DevEnv, handleDevRequest } from './dev';
 import { scheduled } from './scheduled';

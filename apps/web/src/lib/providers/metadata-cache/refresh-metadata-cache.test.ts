@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -16,10 +16,19 @@ import {
   openRouterGatewayModelsSource,
   vercelGatewayModelsSource,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-provider-models-with-aliases';
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
-import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
-import { refreshMetadataCache } from './refresh-metadata-cache';
+import {
+  modelsDevCatalogSource,
+  modelsDevPricingSource,
+} from '@/lib/providers/direct-byok/models-dev';
+import {
+  findStaleMetadataCacheSources,
+  METADATA_CACHE_STALE_AFTER_MS,
+  refreshMetadataCache,
+} from './refresh-metadata-cache';
 
 const PROVIDER_MODELS_URL_PREFIX = 'https://openrouter.ai/api/frontend/v1/models/find?';
 const MODEL_ENDPOINTS_URL_PATTERN = /\/models\/.+\/endpoints$/;
@@ -67,10 +76,12 @@ function gatewayModelIds(prefix = 'vendor') {
   return Array.from({ length: 100 }, (_, index) => `${prefix}/model-${index}`);
 }
 
+function gatewayModelsForIds(ids: string[]) {
+  return { data: ids.map((id, index) => ({ id, name: `Model ${index}` })) };
+}
+
 function gatewayModels(prefix = 'vendor') {
-  return {
-    data: gatewayModelIds(prefix).map((id, index) => ({ id, name: `Model ${index}` })),
-  };
+  return gatewayModelsForIds(gatewayModelIds(prefix));
 }
 
 function openRouterEndpointsUrl(modelId: string) {
@@ -129,7 +140,19 @@ beforeEach(async () => {
     [openRouterGatewayModelsSource.url, () => Response.json(gatewayModels())],
     [vercelGatewayModelsSource.url, () => Response.json(gatewayModels())],
     [openRouterProvidersSource.url, () => Response.json({ data: providers(10) })],
+    [
+      openRouterZdrSource.url,
+      () =>
+        Response.json({
+          data: gatewayModelIds().map(model_id => ({
+            model_id,
+            tag: 'vendor',
+            safety_retention: false,
+          })),
+        }),
+    ],
     [modelsDevCatalogSource.url, () => Response.json(modelsDevCatalog())],
+    [modelsDevPricingSource.url, () => Response.json(modelsDevCatalog())],
   ]);
   fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const url = String(input);
@@ -274,7 +297,7 @@ describe('refreshMetadataCache', () => {
     expect(new Date(row.updated_at).getTime()).toBeGreaterThan(Date.parse(oldUpdatedAt));
   });
 
-  it('finishes every other write before failing the run on a database write error', async () => {
+  it('stops later phases when the first database batch write fails', async () => {
     const insert = db.insert.bind(db);
     let insertCalls = 0;
     jest.spyOn(db, 'insert').mockImplementation(table => {
@@ -288,9 +311,47 @@ describe('refreshMetadataCache', () => {
     const rows = await db
       .select({ url: ai_gateway_metadata_cache.url })
       .from(ai_gateway_metadata_cache);
-    expect(rows).toHaveLength(new Set(fetchedUrls()).size - 1);
+    expect(rows).toHaveLength(0);
     expect(fetchedUrls().some(url => url.startsWith(PROVIDER_MODELS_URL_PREFIX))).toBe(false);
     expect(staleWarnings()).toEqual([]);
+  });
+
+  it('settles every other queued batch write in the phase before rethrowing a write error', async () => {
+    const names = Array.from({ length: 120 }, (_, index) => `Provider ${index}`);
+    respond(openRouterProvidersSource.url, () => Response.json({ data: names.map(provider) }));
+    const insert = db.insert.bind(db);
+    let insertCalls = 0;
+    jest.spyOn(db, 'insert').mockImplementation(table => {
+      insertCalls += 1;
+      if (insertCalls === 2) throw new Error('batch write failed');
+      return insert(table);
+    });
+
+    await expect(refreshMetadataCache()).rejects.toThrow('batch write failed');
+
+    const rows = await db
+      .select({ url: ai_gateway_metadata_cache.url })
+      .from(ai_gateway_metadata_cache);
+    const providerModelRows = rows.filter(row => row.url.startsWith(PROVIDER_MODELS_URL_PREFIX));
+    // 120 provider-model sources split into 50/50/20 batches; the failed batch leaves 70 stored.
+    expect(providerModelRows).toHaveLength(70);
+    expect(fetchedUrls().some(url => MODEL_ENDPOINTS_URL_PATTERN.test(url))).toBe(false);
+  });
+
+  it('writes refreshed sources in bounded multi-row upsert batches', async () => {
+    const insert = db.insert.bind(db);
+    let insertCalls = 0;
+    jest.spyOn(db, 'insert').mockImplementation(table => {
+      insertCalls += 1;
+      return insert(table);
+    });
+
+    const summary = await refreshMetadataCache();
+
+    const uniqueFetched = new Set(fetchedUrls()).size;
+    expect(summary.failed_count).toBe(0);
+    expect(insertCalls).toBeGreaterThan(1);
+    expect(insertCalls * 10).toBeLessThanOrEqual(uniqueFetched);
   });
 
   it('refreshes the model list of each fetched provider', async () => {
@@ -304,6 +365,21 @@ describe('refreshMetadataCache', () => {
       const row = await readRow(openRouterProviderModelsSource(name).url);
       expect(row?.data).toEqual({ data: { models: [] } });
     }
+  });
+
+  it('refreshes a provider model list that contains latest aliases without a updated_at', async () => {
+    const source = openRouterProviderModelsSource('Together');
+    respond(source.url, () => Response.json(providerModelsWithLatestAliases));
+    respond(openRouterProvidersSource.url, () =>
+      Response.json({ data: [provider('Together'), ...providers(9)] })
+    );
+
+    const summary = await refreshMetadataCache();
+
+    const row = await readRow(source.url);
+    expect(row?.data).toEqual(providerModelsWithLatestAliases);
+    expect(source.parse(row?.data).map(model => model.slug)).toEqual(['moonshotai/kimi-k2.6']);
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
   });
 
   it('refreshes provider model lists from the stored providers list when the live list fails', async () => {
@@ -328,8 +404,11 @@ describe('refreshMetadataCache', () => {
     const urls = fetchedUrls().filter(
       url => !url.startsWith(PROVIDER_MODELS_URL_PREFIX) && !MODEL_ENDPOINTS_URL_PATTERN.test(url)
     );
-    expect(urls.at(-1)).toBe(modelsDevCatalogSource.url);
-    expect(urls.at(-2)).toBe(openRouterModelsMetadataSource.url);
+    // The two stored sources are the only ones with a row, and both are scheduled after the
+    // never-stored sources; concurrent fetching does not order the two relative to each other.
+    expect(urls.slice(-2).toSorted()).toEqual(
+      [modelsDevCatalogSource.url, openRouterModelsMetadataSource.url].toSorted()
+    );
   });
 
   it('warns only about failed sources last stored over a day ago or never stored', async () => {
@@ -460,5 +539,255 @@ describe('refreshMetadataCache', () => {
     expect(endpointsUrls).toHaveLength(1);
     expect(summary).toMatchObject({ failed_count: 199, stale_count: 0 });
     expect(staleWarnings()).toEqual([]);
+  });
+
+  it('starts model endpoint fetches from the stored gateway lists while provider-model work is held open', async () => {
+    await storeRow(openRouterGatewayModelsSource.url, gatewayModels(), hoursAgo(1));
+    await storeRow(vercelGatewayModelsSource.url, gatewayModels(), hoursAgo(1));
+    const heldProviderModelsUrl = openRouterProviderModelsSource('Provider 0').url;
+    let releaseProviderModels!: () => void;
+    const providerModelsGate = new Promise<void>(resolve => {
+      releaseProviderModels = resolve;
+    });
+    let signalProviderModelsStarted!: () => void;
+    const providerModelsStarted = new Promise<void>(resolve => {
+      signalProviderModelsStarted = resolve;
+    });
+    const fetchResponse = fetchSpy.getMockImplementation();
+    if (!fetchResponse) throw new Error('fetch mock is missing');
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === heldProviderModelsUrl) {
+        signalProviderModelsStarted();
+        await providerModelsGate;
+      }
+      return fetchResponse(input, init);
+    });
+
+    const refresh = refreshMetadataCache();
+    const outcome = refresh.then(
+      () => 'resolved' as const,
+      () => 'rejected' as const
+    );
+    const endpointUrlsWhileHeld = { openRouter: [] as string[], vercel: [] as string[] };
+    try {
+      const started = await Promise.race([
+        providerModelsStarted.then(() => true),
+        outcome.then(() => false),
+      ]);
+      expect(started).toBe(true);
+      endpointUrlsWhileHeld.openRouter = fetchedEndpointsUrls(OPENROUTER.apiUrl);
+      endpointUrlsWhileHeld.vercel = fetchedEndpointsUrls(VERCEL_AI_GATEWAY.apiUrl);
+    } finally {
+      releaseProviderModels();
+    }
+    const summary = await refresh;
+
+    expect(endpointUrlsWhileHeld.openRouter).toContain(openRouterEndpointsUrl('vendor/model-0'));
+    expect(endpointUrlsWhileHeld.vercel).toContain(vercelEndpointsUrl('vendor/model-0'));
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('reconciles speculative endpoints with added and removed models', async () => {
+    const sharedIds = gatewayModelIds().slice(0, 50);
+    const removedIds = gatewayModelIds('removed').slice(0, 50);
+    const addedIds = gatewayModelIds('added').slice(0, 50);
+    await storeRow(
+      openRouterGatewayModelsSource.url,
+      gatewayModelsForIds([...sharedIds, ...removedIds]),
+      hoursAgo(1)
+    );
+    respond(openRouterGatewayModelsSource.url, () =>
+      Response.json(gatewayModelsForIds([...sharedIds, ...addedIds]))
+    );
+
+    const summary = await refreshMetadataCache();
+
+    const removedUrls = removedIds.map(openRouterEndpointsUrl);
+    const currentUrls = [...sharedIds, ...addedIds].map(openRouterEndpointsUrl);
+    const urls = fetchedUrls();
+    const fetchCounts = new Map<string, number>();
+    for (const url of urls) fetchCounts.set(url, (fetchCounts.get(url) ?? 0) + 1);
+    expect(removedUrls.every(url => fetchCounts.get(url) === 1)).toBe(true);
+    expect(currentUrls.every(url => fetchCounts.get(url) === 1)).toBe(true);
+    const rows = await db
+      .select({ url: ai_gateway_metadata_cache.url })
+      .from(ai_gateway_metadata_cache);
+    const storedUrls = new Set(rows.map(row => row.url));
+    expect(removedUrls.some(url => storedUrls.has(url))).toBe(false);
+    expect(currentUrls.every(url => storedUrls.has(url))).toBe(true);
+    expect(summary.source_count).toBe(new Set(urls).size - removedUrls.length);
+    expect(summary).toMatchObject({ failed_count: 0, stale_count: 0 });
+  });
+
+  it('settles speculative endpoint fetches and leaves them uncommitted when a provider-model write fails', async () => {
+    await storeRow(openRouterGatewayModelsSource.url, gatewayModels('stored'), hoursAgo(1));
+    const heldUrl = openRouterEndpointsUrl('stored/model-0');
+    let releaseHeldEndpoint!: () => void;
+    const heldEndpointGate = new Promise<void>(resolve => {
+      releaseHeldEndpoint = resolve;
+    });
+    let signalHeldEndpointStarted!: () => void;
+    const heldEndpointStarted = new Promise<void>(resolve => {
+      signalHeldEndpointStarted = resolve;
+    });
+    const fetchResponse = fetchSpy.getMockImplementation();
+    if (!fetchResponse) throw new Error('fetch mock is missing');
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (String(input) === heldUrl) {
+        signalHeldEndpointStarted();
+        await heldEndpointGate;
+      }
+      return fetchResponse(input, init);
+    });
+
+    const insert = db.insert.bind(db);
+    let insertCalls = 0;
+    let signalWriteFailed!: () => void;
+    const writeFailed = new Promise<void>(resolve => {
+      signalWriteFailed = resolve;
+    });
+    jest.spyOn(db, 'insert').mockImplementation(table => {
+      insertCalls += 1;
+      if (insertCalls === 2) {
+        signalWriteFailed();
+        throw new Error('provider write failed');
+      }
+      return insert(table);
+    });
+
+    const refresh = refreshMetadataCache();
+    const outcome = refresh.then(
+      () => 'resolved' as const,
+      () => 'rejected' as const
+    );
+    try {
+      const endpointStarted = await Promise.race([
+        heldEndpointStarted.then(() => true),
+        outcome.then(() => false),
+      ]);
+      expect(endpointStarted).toBe(true);
+      await writeFailed;
+      const beforeRelease = await Promise.race([
+        outcome,
+        new Promise<'pending'>(resolve => setImmediate(() => resolve('pending'))),
+      ]);
+      expect(beforeRelease).toBe('pending');
+    } finally {
+      releaseHeldEndpoint();
+    }
+    await expect(refresh).rejects.toThrow('provider write failed');
+
+    const rows = await db
+      .select({ url: ai_gateway_metadata_cache.url })
+      .from(ai_gateway_metadata_cache);
+    expect(rows.some(row => row.url === openRouterGatewayModelsSource.url)).toBe(true);
+    expect(rows.some(row => MODEL_ENDPOINTS_URL_PATTERN.test(row.url))).toBe(false);
+  });
+});
+
+describe('findStaleMetadataCacheSources', () => {
+  const providerModelsUrl = (name: string) => openRouterProviderModelsSource(name).url;
+  let now: Date;
+
+  async function setAge(url: string, ageMs: number) {
+    await db
+      .update(ai_gateway_metadata_cache)
+      .set({ updated_at: new Date(now.getTime() - ageMs).toISOString() })
+      .where(eq(ai_gateway_metadata_cache.url, url));
+  }
+
+  beforeEach(async () => {
+    await refreshMetadataCache();
+    now = new Date();
+  });
+
+  it('reports nothing when every source was just refreshed', async () => {
+    await expect(findStaleMetadataCacheSources(now, 50)).resolves.toEqual({
+      count: 0,
+      oldestUpdatedAt: null,
+      sources: [],
+    });
+  });
+
+  it('reports stale sources, oldest first, while the newest row is fresh', async () => {
+    const oldestUrl = providerModelsUrl('Provider 1');
+    const middleUrl = openRouterEndpointsUrl('vendor/model-1');
+    const newestStaleUrl = modelsDevCatalogSource.url;
+    await setAge(newestStaleUrl, 2 * DAY_MS);
+    await setAge(oldestUrl, 5 * DAY_MS);
+    await setAge(middleUrl, 3 * DAY_MS);
+    await setAge(providerModelsUrl('Provider 0'), HOUR_MS);
+
+    const result = await findStaleMetadataCacheSources(now, 50);
+
+    expect(result.count).toBe(3);
+    expect(result.oldestUpdatedAt).toEqual(new Date(now.getTime() - 5 * DAY_MS));
+    expect(result.sources).toEqual([
+      { url: oldestUrl, updatedAt: new Date(now.getTime() - 5 * DAY_MS) },
+      { url: middleUrl, updatedAt: new Date(now.getTime() - 3 * DAY_MS) },
+      { url: newestStaleUrl, updatedAt: new Date(now.getTime() - 2 * DAY_MS) },
+    ]);
+  });
+
+  it('treats a row exactly as old as the refresh job threshold as stale', async () => {
+    await setAge(modelsDevCatalogSource.url, METADATA_CACHE_STALE_AFTER_MS);
+    await setAge(openRouterEmbeddingModelsMetadataSource.url, METADATA_CACHE_STALE_AFTER_MS - 1);
+
+    const result = await findStaleMetadataCacheSources(now, 50);
+
+    expect(result.sources.map(source => source.url)).toEqual([modelsDevCatalogSource.url]);
+  });
+
+  it('ignores stale rows of sources that the refresh no longer fetches', async () => {
+    const staleAt = new Date(now.getTime() - 9 * DAY_MS).toISOString();
+    await storeRow(openRouterEndpointsUrl('vendor/removed-model'), {}, staleAt);
+    await storeRow(providerModelsUrl('Removed Provider'), {}, staleAt);
+
+    await expect(findStaleMetadataCacheSources(now, 50)).resolves.toMatchObject({
+      count: 0,
+      sources: [],
+    });
+  });
+
+  it('lists a catalog or provider-models source that was never stored, but not an endpoints source', async () => {
+    const missingProviderUrl = providerModelsUrl('Provider 2');
+    await db
+      .delete(ai_gateway_metadata_cache)
+      .where(
+        inArray(ai_gateway_metadata_cache.url, [
+          missingProviderUrl,
+          modelsDevCatalogSource.url,
+          openRouterEndpointsUrl('vendor/model-3'),
+        ])
+      );
+    await setAge(providerModelsUrl('Provider 4'), 2 * DAY_MS);
+
+    const result = await findStaleMetadataCacheSources(now, 50);
+
+    expect(result.count).toBe(3);
+    expect(result.oldestUpdatedAt).toEqual(new Date(now.getTime() - 2 * DAY_MS));
+    expect(result.sources.map(source => source.url).toSorted()).toEqual(
+      [modelsDevCatalogSource.url, missingProviderUrl, providerModelsUrl('Provider 4')].toSorted()
+    );
+    expect(result.sources.slice(0, 2).every(source => source.updatedAt === null)).toBe(true);
+    expect(result.sources[2]).toEqual({
+      url: providerModelsUrl('Provider 4'),
+      updatedAt: new Date(now.getTime() - 2 * DAY_MS),
+    });
+  });
+
+  it('counts every stale source but lists at most the limit, oldest first', async () => {
+    const modelIds = gatewayModelIds().slice(0, 5);
+    for (const [index, modelId] of modelIds.entries()) {
+      await setAge(openRouterEndpointsUrl(modelId), (index + 2) * DAY_MS);
+    }
+
+    const result = await findStaleMetadataCacheSources(now, 3);
+
+    expect(result.count).toBe(5);
+    expect(result.oldestUpdatedAt).toEqual(new Date(now.getTime() - 6 * DAY_MS));
+    expect(result.sources.map(source => source.url)).toEqual(
+      [4, 3, 2].map(index => openRouterEndpointsUrl(modelIds[index]))
+    );
   });
 });

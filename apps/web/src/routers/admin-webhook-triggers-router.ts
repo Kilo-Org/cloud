@@ -18,7 +18,7 @@ import {
 } from '@/lib/webhook-trigger-validation';
 import {
   getWorkerTrigger,
-  listWorkerRequests,
+  listWorkerAdminRequestSummaries,
   buildInboundUrl,
 } from '@/lib/webhook-agent/webhook-agent-client';
 import {
@@ -43,7 +43,7 @@ const AdminTriggerGetInput = AdminTriggerScopeSchema.and(
 
 const AdminTriggerRequestsInput = AdminTriggerGetInput.and(
   z.object({
-    limit: z.number().min(1).max(100).default(50),
+    limit: z.number().int().min(1).max(100).default(50),
   })
 );
 
@@ -92,30 +92,6 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
   get: adminProcedure.input(AdminTriggerGetInput).query(async ({ input }) => {
     const { scope, id } = resolveScope(input);
 
-    const whereClause =
-      scope === 'org'
-        ? and(
-            eq(cloud_agent_webhook_triggers.organization_id, id),
-            eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId)
-          )
-        : and(
-            eq(cloud_agent_webhook_triggers.user_id, id),
-            eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
-            isNull(cloud_agent_webhook_triggers.organization_id)
-          );
-
-    const [trigger] = await db
-      .select({
-        id: cloud_agent_webhook_triggers.id,
-        triggerId: cloud_agent_webhook_triggers.trigger_id,
-      })
-      .from(cloud_agent_webhook_triggers)
-      .where(whereClause);
-
-    if (!trigger) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
-    }
-
     const workerResult = await getWorkerTrigger(
       scope === 'user' ? id : undefined,
       scope === 'org' ? id : undefined,
@@ -149,7 +125,11 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
   }),
 
   getRequestLogs: sessionViewerProcedure
-    .input(AdminTriggerGetInput.and(z.object({ requestId: z.string().uuid() })))
+    .input(
+      AdminTriggerGetInput.and(
+        z.object({ requestId: z.string().uuid(), cursor: z.string().optional() })
+      )
+    )
     .query(async ({ input, ctx }) => {
       const { scope, id } = resolveScope(input);
       const [trigger] = await db
@@ -175,12 +155,20 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
         message: 'Viewed webhook trigger request logs',
         metadata: { triggerId: input.triggerId, requestId: input.requestId },
       });
-      return getWebhookRequestLogs(
-        scope === 'user' ? id : undefined,
-        scope === 'org' ? id : undefined,
-        input.triggerId,
-        input.requestId
-      );
+      return input.cursor !== undefined
+        ? getWebhookRequestLogs(
+            scope === 'user' ? id : undefined,
+            scope === 'org' ? id : undefined,
+            input.triggerId,
+            input.requestId,
+            { cursor: input.cursor }
+          )
+        : getWebhookRequestLogs(
+            scope === 'user' ? id : undefined,
+            scope === 'org' ? id : undefined,
+            input.triggerId,
+            input.requestId
+          );
     }),
 
   listRequests: sessionViewerProcedure
@@ -188,31 +176,7 @@ export const adminWebhookTriggersRouter = createTRPCRouter({
     .query(async ({ input }): Promise<AdminWebhookRequestSummary[]> => {
       const { scope, id } = resolveScope(input);
 
-      const whereClause =
-        scope === 'org'
-          ? and(
-              eq(cloud_agent_webhook_triggers.organization_id, id),
-              eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId)
-            )
-          : and(
-              eq(cloud_agent_webhook_triggers.user_id, id),
-              eq(cloud_agent_webhook_triggers.trigger_id, input.triggerId),
-              isNull(cloud_agent_webhook_triggers.organization_id)
-            );
-
-      const [trigger] = await db
-        .select({
-          id: cloud_agent_webhook_triggers.id,
-          triggerId: cloud_agent_webhook_triggers.trigger_id,
-        })
-        .from(cloud_agent_webhook_triggers)
-        .where(whereClause);
-
-      if (!trigger) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
-      }
-
-      const result = await listWorkerRequests(
+      const result = await listWorkerAdminRequestSummaries(
         scope === 'user' ? id : undefined,
         scope === 'org' ? id : undefined,
         input.triggerId,

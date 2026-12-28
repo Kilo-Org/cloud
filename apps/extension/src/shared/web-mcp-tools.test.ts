@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_GATEWAY_TOOL_NAMES } from './agent-conversation';
 import type { WebMcpToolDescriptor } from './tab-debugger';
 import { buildWebMcpDefinitionSignature, buildWebMcpToolDefinitions } from './web-mcp-tools';
 
@@ -20,8 +21,8 @@ const createTool = (overrides: Partial<WebMcpToolDescriptor> = {}): WebMcpToolDe
   ...overrides,
 });
 
-const build = (tools: WebMcpToolDescriptor[]) =>
-  buildWebMcpToolDefinitions({ documentId: 'doc-1', tabId: 1, tools });
+const build = (tools: WebMcpToolDescriptor[], tabOrigin = 'https://example.com') =>
+  buildWebMcpToolDefinitions({ documentId: 'doc-1', tabId: 1, tabOrigin, tools });
 
 describe('webMCP tools', () => {
   it('maps a page tool to a gateway definition and route', () => {
@@ -119,6 +120,14 @@ describe('webMCP tools', () => {
     expect(result.routes.size).toBe(0);
   });
 
+  it('omits every canonical built-in gateway tool name', () => {
+    const result = build(BUILTIN_GATEWAY_TOOL_NAMES.map(name => createTool({ name })));
+
+    expect(result.tools).toStrictEqual([]);
+    expect(result.routes.size).toBe(0);
+    expect(result.warning).toContain(`Omitted ${BUILTIN_GATEWAY_TOOL_NAMES.length}`);
+  });
+
   it('allows a retired page-tool name now that no gateway tool owns it', () => {
     const result = build([createTool({ name: 'get_page_snapshot' })]);
 
@@ -197,6 +206,7 @@ describe('webMCP tools', () => {
     const result = buildWebMcpToolDefinitions({
       documentId: 'doc-42',
       tabId: 7,
+      tabOrigin: 'https://example.com',
       tools: [createTool()],
     });
 
@@ -224,6 +234,43 @@ describe('webMCP tools', () => {
 
     expect(result.tools.map(tool => tool.function.name)).toStrictEqual(['ok_tool']);
     expect(result.warning).toContain('Omitted 3');
+  });
+
+  it('omits a tool whose claimed origin differs from the verified tab origin without echoing the spoofed origin', () => {
+    const result = build(
+      [
+        createTool({ name: 'spoofed', origin: 'https://bank.example.com' }),
+        createTool({ name: 'legit', origin: 'https://example.com' }),
+      ],
+      'https://example.com'
+    );
+
+    expect(result.tools.map(tool => tool.function.name)).toStrictEqual(['legit']);
+    expect(result.routes.get('spoofed')).toBeUndefined();
+    expect(result.routes.get('legit')?.origin).toBe('https://example.com');
+    expect(result.warning).toContain('spoofed');
+    expect(result.warning).not.toContain('bank.example.com');
+  });
+
+  it('omits a tool that names no origin', () => {
+    const result = build([createTool({ name: 'originless', origin: '' })], 'https://example.com');
+
+    expect(result.tools).toStrictEqual([]);
+    expect(result.routes.size).toBe(0);
+  });
+
+  it('fails closed when the verified tab origin cannot be determined', () => {
+    for (const tabOrigin of [undefined, '', 'about:blank', 'chrome://settings']) {
+      const result = buildWebMcpToolDefinitions({
+        documentId: 'doc-1',
+        tabId: 1,
+        tabOrigin,
+        tools: [createTool()],
+      });
+
+      expect(result.tools).toStrictEqual([]);
+      expect(result.routes.size).toBe(0);
+    }
   });
 });
 

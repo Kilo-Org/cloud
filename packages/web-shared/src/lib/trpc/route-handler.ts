@@ -13,6 +13,10 @@ import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-a
 import { stepUpRefusalPayload } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { logTRPCError } from '@kilocode/web-shared/lib/trpc/error-utils';
+import {
+  SessionCheckUnavailableError,
+  sessionCheckResponseHeaders,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { ModelStatsLoadClient } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 
 type ErrorResponse = { error: string; message?: string };
@@ -23,7 +27,10 @@ type ErrorResponse = { error: string; message?: string };
  */
 export function createTRPCRouteHandler<TCaller>(
   createCaller: (ctx: TRPCContext) => TCaller,
-  options?: { fromDb?: ModelStatsLoadClient }
+  options?: {
+    fromDb?: ModelStatsLoadClient;
+    mapError?: (error: unknown) => NextResponse<ErrorResponse> | undefined;
+  }
 ) {
   /**
    * Wraps a tRPC procedure call with standard error handling for Next.js API routes
@@ -49,12 +56,23 @@ export function createTRPCRouteHandler<TCaller>(
       const result = await handler(caller);
       return NextResponse.json(result);
     } catch (error) {
+      const mapped = options?.mapError?.(error);
+      if (mapped !== undefined) return mapped;
       // A selected UTS browser session's final answer goes out as it is: its status, body,
       // `no-store` and Retry-After. It is no server error, so it is not logged.
       if (error instanceof UtsBrowserSessionRefusal) return error.response;
       if (error instanceof TRPCError) {
         // The UTS gate's answer goes out as it is, with its challenge and Retry-After.
         if (error.cause instanceof KiloApiUtsRefusal) return error.cause.response;
+        if (error.cause instanceof SessionCheckUnavailableError) {
+          return NextResponse.json(
+            { error: error.message, message: error.message },
+            {
+              status: 503,
+              headers: { 'cache-control': 'no-store', ...sessionCheckResponseHeaders([error]) },
+            }
+          );
+        }
         if (error.cause instanceof StepUpRequiredError) {
           return NextResponse.json(
             {

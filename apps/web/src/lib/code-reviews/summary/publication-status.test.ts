@@ -9,6 +9,7 @@ import {
 } from '../terminal-reason-copy';
 import {
   classifyCodeReviewPublication,
+  verifyBitbucketReviewSummaryPublication,
   verifyGitLabReviewSummaryPublication,
 } from './publication-status';
 
@@ -211,6 +212,61 @@ describe('classifyCodeReviewPublication', () => {
   });
 });
 
+describe('council verdict block stripping', () => {
+  it('strips council verdict blocks in linear time with many unclosed start markers', () => {
+    const body = [
+      KILO_REVIEW_MARKER,
+      '## Code Review Summary',
+      '',
+      COUNCIL_VERDICT_BLOCK_START.repeat(20_000),
+      'trailing summary',
+    ].join('\n');
+
+    const startedAt = performance.now();
+    const status = classifyCodeReviewPublication({
+      kind: 'summary',
+      summaryBody: body,
+      previousSummaryBody: '<!-- kilo-review -->\n## Code Review Summary\n\nOther',
+      previousSummaryObserved: true,
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(status).toBe('published');
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it('preserves unmatched start markers instead of stripping them', () => {
+    const baseSummary = `${KILO_REVIEW_MARKER}\n## Code Review Summary`;
+    expect(
+      classifyCodeReviewPublication({
+        kind: 'summary',
+        summaryBody: `${baseSummary}\n${COUNCIL_VERDICT_BLOCK_START}`,
+        previousSummaryBody: baseSummary,
+        previousSummaryObserved: true,
+      })
+    ).toBe('published');
+  });
+
+  it('removes complete pairs even when multiple start markers precede one end', () => {
+    const baseSummary = `${KILO_REVIEW_MARKER}\n## Code Review Summary`;
+    expect(
+      classifyCodeReviewPublication({
+        kind: 'summary',
+        summaryBody: [
+          baseSummary,
+          COUNCIL_VERDICT_BLOCK_START,
+          'first',
+          COUNCIL_VERDICT_BLOCK_START,
+          'second',
+          COUNCIL_VERDICT_BLOCK_END,
+        ].join('\n'),
+        previousSummaryBody: baseSummary,
+        previousSummaryObserved: true,
+      })
+    ).toBe('unchanged');
+  });
+});
+
 describe('verifyGitLabReviewSummaryPublication', () => {
   const failureNotice = [
     KILO_REVIEW_MARKER,
@@ -402,5 +458,60 @@ describe('verifyGitLabReviewSummaryPublication', () => {
     expect(
       verify({ complete: false, trustedNotes: [{ noteId: 12, body: currentSummary }] })
     ).toEqual({ kind: 'unknown', reason: 'incomplete_scan' });
+  });
+});
+
+describe('verifyBitbucketReviewSummaryPublication', () => {
+  const attemptStartedAt = '2026-06-24T13:30:00.000Z';
+
+  it('records published when the summary was updated during the attempt', () => {
+    expect(
+      verifyBitbucketReviewSummaryPublication({
+        summary: { commentId: 7, updatedAt: '2026-06-24T13:45:00.000Z' },
+        attemptStartedAt,
+      })
+    ).toEqual({ kind: 'published', commentId: 7 });
+  });
+
+  it('records published when the summary was created at the attempt start', () => {
+    expect(
+      verifyBitbucketReviewSummaryPublication({
+        summary: { commentId: 7, updatedAt: attemptStartedAt },
+        attemptStartedAt,
+      })
+    ).toEqual({ kind: 'published', commentId: 7 });
+  });
+
+  it('records missing when the complete read found no summary', () => {
+    expect(verifyBitbucketReviewSummaryPublication({ summary: null, attemptStartedAt })).toEqual({
+      kind: 'missing',
+    });
+  });
+
+  it('records missing for a stale summary from a previous attempt', () => {
+    expect(
+      verifyBitbucketReviewSummaryPublication({
+        summary: { commentId: 7, updatedAt: '2026-06-23T12:00:00.000Z' },
+        attemptStartedAt,
+      })
+    ).toEqual({ kind: 'missing' });
+  });
+
+  it('stays unknown when the attempt start is unavailable', () => {
+    expect(
+      verifyBitbucketReviewSummaryPublication({
+        summary: { commentId: 7, updatedAt: '2026-06-24T13:45:00.000Z' },
+        attemptStartedAt: null,
+      })
+    ).toEqual({ kind: 'unknown', reason: 'attempt_time_unavailable' });
+  });
+
+  it('stays unknown when the summary time is unreadable', () => {
+    expect(
+      verifyBitbucketReviewSummaryPublication({
+        summary: { commentId: 7, updatedAt: 'not-a-date' },
+        attemptStartedAt,
+      })
+    ).toEqual({ kind: 'unknown', reason: 'summary_time_unavailable' });
   });
 });

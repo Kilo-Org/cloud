@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isBrokenPairingUrl,
   isUsableStoredEndpoint,
+  localAgentStoredEndpointSchema,
   parseLoopbackSocketUrl,
   parsePairingUrl,
 } from './pairing';
@@ -125,5 +126,26 @@ describe('loopback-only socket validation', () => {
     ).toBe(false);
     expect(isUsableStoredEndpoint({ hubId: 'nope', key: KEY, ws: WS })).toBe(false);
     expect(isUsableStoredEndpoint({ hubId: HUB_ID, key: 'short', ws: WS })).toBe(false);
+  });
+
+  it('validates stored endpoints with the canonical schema', () => {
+    expect(
+      localAgentStoredEndpointSchema.parse({ extra: 'dropped', hubId: HUB_ID, key: KEY, ws: WS })
+    ).toStrictEqual({ hubId: HUB_ID, key: KEY, ws: WS });
+    expect(
+      localAgentStoredEndpointSchema.safeParse({ hubId: 'nope', key: KEY, ws: WS }).success
+    ).toBe(false);
+    expect(
+      localAgentStoredEndpointSchema.safeParse({ hubId: HUB_ID, key: '', ws: WS }).success
+    ).toBe(false);
+    expect(
+      localAgentStoredEndpointSchema.safeParse({ hubId: HUB_ID, key: KEY, ws: '' }).success
+    ).toBe(false);
+  });
+
+  it('accepts persisted endpoints carrying the optional connection stamp', () => {
+    const stamped = { hubId: HUB_ID, key: KEY, lastConnectedAt: 10, ws: WS };
+
+    expect(isUsableStoredEndpoint(stamped)).toBe(true);
   });
 });

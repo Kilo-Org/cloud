@@ -1,3 +1,4 @@
+import { KILO_AUTO_MODEL_NAMESPACE_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 import {
   getStepFinishRoutedModel,
   type RoutedModelRef,
@@ -184,7 +185,7 @@ export function getSessionCostBreakdown(
  * by the same rule.
  */
 export function isHiddenAutoModelRow(model: { providerID: string; modelID: string }): boolean {
-  return model.providerID === 'kilo' && model.modelID.startsWith('kilo-auto/');
+  return model.providerID === 'kilo' && model.modelID.startsWith(KILO_AUTO_MODEL_NAMESPACE_PREFIX);
 }
 
 /** Models rows that should render in the context-sheet Models section. */

@@ -38,8 +38,8 @@ function useActiveSessionsLiveSync(): void {
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const { organizationId, isLoaded } = useOrganization();
-  const { token, isLoading, isSigningOut, authEpoch } = useAuth();
-  const enabled = Boolean(token) && !isLoading && !isSigningOut && isLoaded;
+  const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
+  const enabled = hasSession && !isLoading && !isSigningOut && isLoaded;
 
   // Each per-context owner also owns and releases its own lease.
   useEffect(() => {
@@ -114,7 +114,7 @@ function useNeedsInputLocalNotifications(): void {
   const queryClient = useQueryClient();
   const trpc = useTRPC();
   const { organizationId, isLoaded } = useOrganization();
-  const { token, isLoading, isSigningOut } = useAuth();
+  const { hasSession, isLoading, isSigningOut } = useAuth();
   const pathname = usePathname();
   const input = useMemo(() => buildActiveSessionsTrayInput(organizationId), [organizationId]);
   const queryKey = useMemo(() => trpc.activeSessions.list.queryKey(input), [trpc, input]);
@@ -124,7 +124,7 @@ function useNeedsInputLocalNotifications(): void {
     [trpc]
   );
   const preferencesQueryHash = useMemo(() => hashKey(preferencesQueryKey), [preferencesQueryKey]);
-  const enabled = Boolean(token) && !isLoading && !isSigningOut && isLoaded;
+  const enabled = hasSession && !isLoading && !isSigningOut && isLoaded;
   // The ack store answers "not acked" for every raise while it loads, so a plan
   // derived then would post a notification for a raise the person already
   // answered. The phase is a plan input: it sits in `recompute`'s dependency
@@ -224,7 +224,20 @@ function useNeedsInputLocalNotifications(): void {
     return queryClient.getQueryCache().subscribe(event => {
       // A rows change re-plans from scratch; a preference change re-plans so
       // turning `agentAttention` off dismisses a raise already on screen.
-      if (event.query.queryHash === queryHash || event.query.queryHash === preferencesQueryHash) {
+      if (event.query.queryHash !== queryHash && event.query.queryHash !== preferencesQueryHash) {
+        return;
+      }
+      // Only events that can change the data feeding the plan re-plan: an added
+      // query can carry hydrated rows, a removed query clears them, and a
+      // successful update or state replacement changes the rows or preference.
+      // Observer churn, invalidations, fetch progress and errors leave the data
+      // untouched.
+      if (
+        event.type === 'added' ||
+        event.type === 'removed' ||
+        (event.type === 'updated' &&
+          (event.action.type === 'success' || event.action.type === 'setState'))
+      ) {
         recompute();
       }
     });

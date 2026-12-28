@@ -1,7 +1,8 @@
+import { VERCEL_LOGO_BASE } from '@/lib/providers/vercel-logo-url';
+
 export type ContentSecurityPolicyOptions = {
   isDevelopment?: boolean;
   connectSrcUrls?: Array<string | undefined>;
-  guidedFormOrigin?: string;
 };
 
 export type ContentSecurityPolicyMode = 'enforce' | 'report-only' | 'off';
@@ -44,6 +45,7 @@ export function getConfiguredConnectSrcOrigins(
       ? env.NEXT_PUBLIC_SESSION_SYNC_URL || 'http://localhost:8817'
       : undefined;
   return compactUnique([
+    originFromUrl(env.NEXT_PUBLIC_SENTRY_DSN),
     originFromUrl(env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL),
     originFromUrl(env.NEXT_PUBLIC_SESSION_INGEST_WS_URL),
     originFromUrl(sessionSyncUrl),
@@ -74,7 +76,6 @@ export function getContentSecurityPolicyHeaderName(mode: ContentSecurityPolicyMo
 export function buildContentSecurityPolicy({
   isDevelopment = false,
   connectSrcUrls,
-  guidedFormOrigin,
 }: ContentSecurityPolicyOptions = {}): string {
   const configuredConnectSrcUrls = connectSrcUrls ?? getConfiguredConnectSrcOrigins();
   const scriptSrc = compactUnique([
@@ -86,6 +87,7 @@ export function buildContentSecurityPolicy({
     'https://utt.impactcdn.com',
     'https://login.kilo.ai',
     'https://login-test.kilo.ai',
+    'https://e.kilo.ai',
     'https://js.stripe.com',
     'https://*.js.stripe.com',
     'https://checkout.stripe.com',
@@ -97,6 +99,7 @@ export function buildContentSecurityPolicy({
   const connectSrc = compactUnique([
     "'self'",
     'https://auth.kilo.ai',
+    'https://e.kilo.ai',
     'https://us.i.posthog.com',
     'https://us-assets.i.posthog.com',
     'https://api.stripe.com',
@@ -121,7 +124,7 @@ export function buildContentSecurityPolicy({
     'base-uri': ["'self'"],
     'object-src': ["'none'"],
     'frame-ancestors': ["'self'"],
-    'form-action': compactUnique(["'self'", originFromUrl(guidedFormOrigin)]),
+    'form-action': ["'self'"],
     'script-src': scriptSrc,
     'connect-src': connectSrc,
     'img-src': [
@@ -143,6 +146,9 @@ export function buildContentSecurityPolicy({
       'https://*.churnkey.co',
       'https://www.gravatar.com',
       'https://openrouter.ai',
+      'https://t0.gstatic.com/faviconV2',
+      'https://placehold.co/100',
+      VERCEL_LOGO_BASE,
       KILO_CHAT_R2_ATTACHMENT_ORIGIN,
     ],
     'style-src': ["'self'", "'unsafe-inline'"],
@@ -167,4 +173,30 @@ export function buildContentSecurityPolicy({
   return Object.entries(directives)
     .map(([directive, sources]) => `${directive} ${sources.join(' ')}`)
     .join('; ');
+}
+
+type CspHeader = Readonly<{ headerName: string; headerValue: string }>;
+let configuredHeader: { key: string; header: CspHeader | null } | undefined;
+
+export function getConfiguredContentSecurityPolicyHeader(): CspHeader | null {
+  const isDevelopment = process.env.NODE_ENV === 'development';
+  const mode = getContentSecurityPolicyMode(process.env);
+  const headerName = getContentSecurityPolicyHeaderName(mode);
+  if (!headerName) {
+    configuredHeader = undefined;
+    return null;
+  }
+  const connectSrcUrls = getConfiguredConnectSrcOrigins(process.env);
+  // Key directly on the derived inputs passed to `buildContentSecurityPolicy` so adding a new
+  // env var to either helper can never serve a stale cached policy.
+  const key = `${headerName}\0${isDevelopment ? '1' : '0'}\0${connectSrcUrls.join('\n')}`;
+  if (configuredHeader?.key === key) {
+    return configuredHeader.header;
+  }
+  const header: CspHeader = {
+    headerName,
+    headerValue: buildContentSecurityPolicy({ isDevelopment, connectSrcUrls }),
+  };
+  configuredHeader = { key, header };
+  return header;
 }

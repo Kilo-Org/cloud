@@ -4,6 +4,8 @@ import {
   type BenchmarkConfig,
   type BenchmarkModelSummary,
   type BenchmarkModelTotals,
+  type BenchmarkRegistryFailedEntry,
+  type BenchmarkRegistryResponse,
   type BenchmarkRoutingTableResponse,
   type BenchmarkRun,
 } from '@kilocode/auto-routing-contracts';
@@ -27,7 +29,14 @@ import {
   runLeftRunningSet,
   toBenchmarkModelOptions,
 } from './BenchmarksSection';
-import { formatRunProgress, formatTotalUsd, RoutingTableView } from './benchmark-formatting';
+import { countRetryablePlatformFailedEntries } from './FailedModelsTable';
+import {
+  formatCostPerAccuracy,
+  formatRunProgress,
+  formatTotalUsd,
+  formatUsd,
+  RoutingTableView,
+} from './benchmark-formatting';
 import { formatAdminTime, relativeAge, runMentionsModel } from './admin-time';
 
 // The expanded row is the only hook-using component rendered here; the query
@@ -142,6 +151,23 @@ describe('platform model selection', () => {
         reasoningVariants: ['instant', 'thinking'],
       })
     ).toBe('All 2 efforts: instant, thinking · Measurement status unavailable');
+  });
+
+  it('excludes blank reasoning variant keys from the supported efforts label', () => {
+    expect(
+      effortCoverageForModel({
+        id: 'model',
+        name: 'Model',
+        reasoningVariants: ['', '  ', 'low'],
+      })
+    ).toBe('All 1 efforts: low · Measurement status unavailable');
+    expect(
+      effortCoverageForModel({
+        id: 'model',
+        name: 'Model',
+        reasoningVariants: ['', '   '],
+      })
+    ).toBe('Default (no configurable effort) · Measurement status unavailable');
   });
 
   it('counts measured exact efforts and shows pending/failed efforts without counting stale or other-model entries', () => {
@@ -414,6 +440,16 @@ describe('run cost totals', () => {
   });
 });
 
+describe('per-unit benchmark costs', () => {
+  it('keeps fractional-cent precision instead of rounding to two decimals', () => {
+    expect(formatUsd(null)).toBe('—');
+    expect(formatUsd(0.012)).toBe('$0.012');
+    expect(formatUsd(0.0625)).toBe('$0.0625');
+    expect(formatUsd(1.234)).toBe('$1.234');
+    expect(formatCostPerAccuracy({ accuracy: 0.8, avgCostUsd: 0.05 })).toBe('$0.0625');
+  });
+});
+
 describe('per-model totals from route rows', () => {
   /**
    * One route row. `costedCases` defaults to every case, the ordinary shape of
@@ -534,6 +570,19 @@ describe('per-model totals from route rows', () => {
       summary('vendor/high', 'debugging/bug_fixing', 0.9, 0.01, 10),
     ]);
     expect(totals.map(t => t.model)).toEqual(['vendor/high', 'vendor/low']);
+  });
+
+  it('breaks equal-accuracy ties by lowest known cost with unknown costs last', () => {
+    const totals = modelTotalsFromSummaries([
+      summary('vendor/unknown', 'debugging/bug_fixing', 0.9, null, 10),
+      summary('vendor/expensive', 'debugging/bug_fixing', 0.9, 0.02, 10),
+      summary('vendor/cheap', 'debugging/bug_fixing', 0.9, 0.01, 10),
+    ]);
+    expect(totals.map(t => t.model)).toEqual([
+      'vendor/cheap',
+      'vendor/expensive',
+      'vendor/unknown',
+    ]);
   });
 
   it('treats an empty worker aggregate as absent instead of hiding the route rows', () => {
@@ -964,5 +1013,99 @@ describe('benchmark run completion refresh', () => {
       'hidden-by-filter',
     ]);
     expect(responseRunningRunIds({ runs })).toEqual(['listed-running']);
+  });
+});
+
+describe('requeue failed platform models count', () => {
+  const now = Date.now();
+  const pastRetry = new Date(now - 3_600_000).toISOString();
+  const futureRetry = new Date(now + 3_600_000).toISOString();
+
+  function failedEntry(
+    model: string,
+    queues: BenchmarkRegistryFailedEntry['queues'],
+    failure: BenchmarkRegistryFailedEntry['failure']
+  ): BenchmarkRegistryFailedEntry {
+    return { model, variant: null, queues, runId: null, failure };
+  }
+
+  function retryable(after = futureRetry): BenchmarkRegistryFailedEntry['failure'] {
+    return {
+      kind: 'retryable',
+      failureClass: 'provider_unavailable',
+      reason: 'Benchmark lane did not finish.',
+      attempts: 1,
+      firstFailedAt: '2026-11-20T11:00:00.000Z',
+      lastFailedAt: '2026-11-20T12:00:00.000Z',
+      retryAfter: after,
+    };
+  }
+
+  function permanent(): BenchmarkRegistryFailedEntry['failure'] {
+    return {
+      kind: 'permanent',
+      failureClass: 'catalog_absent',
+      reason: 'Not in the catalog.',
+      attempts: 1,
+      firstFailedAt: '2026-11-20T11:00:00.000Z',
+      lastFailedAt: '2026-11-20T12:00:00.000Z',
+      cause: 'terminal_class',
+    };
+  }
+
+  function registry(
+    failedEntries: BenchmarkRegistryFailedEntry[] | undefined,
+    platformFailed = 0,
+    requeueablePlatformFailed?: number
+  ): BenchmarkRegistryResponse {
+    return {
+      engineIdentity: 'v1:abc',
+      router: 'efficient',
+      repetitions: 1,
+      platform: { pending: 0, running: 0, ready: 0, failed: platformFailed },
+      user: { pending: 0, running: 0, ready: 0, failed: 0 },
+      ...(failedEntries === undefined ? {} : { failedEntries }),
+      ...(requeueablePlatformFailed === undefined ? {} : { requeueablePlatformFailed }),
+    };
+  }
+
+  it('prefers the worker eligible count over the failed-entry fallback', () => {
+    expect(
+      countRetryablePlatformFailedEntries(
+        registry([failedEntry('vendor/platform', ['platform'], retryable())], 4, 3)
+      )
+    ).toBe(3);
+  });
+
+  it('counts nothing when no failed entry is retryable in the platform queue', () => {
+    expect(countRetryablePlatformFailedEntries(registry([]))).toBe(0);
+    expect(countRetryablePlatformFailedEntries(registry(undefined))).toBe(0);
+  });
+
+  it('counts every retryable platform pair, including one still in backoff', () => {
+    expect(
+      countRetryablePlatformFailedEntries(
+        registry([
+          failedEntry('vendor/due', ['platform'], retryable(pastRetry)),
+          failedEntry('vendor/backoff', ['platform'], retryable(futureRetry)),
+        ])
+      )
+    ).toBe(2);
+  });
+
+  it('leaves permanent and user-only failures out', () => {
+    expect(
+      countRetryablePlatformFailedEntries(
+        registry([
+          failedEntry('vendor/permanent', ['platform'], permanent()),
+          failedEntry('vendor/user-only', ['user'], retryable()),
+          failedEntry('vendor/platform', ['platform'], retryable()),
+        ])
+      )
+    ).toBe(1);
+  });
+
+  it('falls back to the worker aggregate when the reply predates failedEntries', () => {
+    expect(countRetryablePlatformFailedEntries(registry(undefined, 5))).toBe(5);
   });
 });

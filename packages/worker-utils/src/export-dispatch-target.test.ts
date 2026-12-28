@@ -42,6 +42,32 @@ describe('export dispatch target', () => {
     }
   });
 
+  it('dual-verifies: accepts dedicated-signed and legacy-signed, refuses wrong-secret tokens', async () => {
+    const dedicated = 'synthetic-dedicated-dispatch-key';
+    const dual = { ...verification, secret: dedicated, fallbackSecret: verification.secret };
+    const dedicatedToken = await mintExportDispatchTarget({
+      ...target,
+      secret: dedicated,
+      nowSeconds: verification.nowSeconds,
+    });
+    const legacyToken = await mintExportDispatchTarget(verification);
+    const wrongToken = await mintExportDispatchTarget({
+      ...target,
+      secret: 'wrong-key',
+      nowSeconds: verification.nowSeconds,
+    });
+
+    await expect(verifyExportDispatchTarget({ ...dual, token: dedicatedToken })).resolves.toBe(
+      true
+    );
+    await expect(verifyExportDispatchTarget({ ...dual, token: legacyToken })).resolves.toBe(true);
+    await expect(verifyExportDispatchTarget({ ...dual, token: wrongToken })).resolves.toBe(false);
+    // Without a fallback, the dedicated secret alone refuses the legacy token.
+    await expect(
+      verifyExportDispatchTarget({ ...verification, secret: dedicated, token: legacyToken })
+    ).resolves.toBe(false);
+  });
+
   it('rejects a correctly signed token for another audience', async () => {
     const token = await signTarget('user-data-export', EXPORT_DISPATCH_TARGET_TTL_SECONDS);
     await expect(verifyExportDispatchTarget({ ...verification, token })).resolves.toBe(false);

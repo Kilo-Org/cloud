@@ -2,19 +2,37 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import type { KiloApiUtsPolicy } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { browserSsoContextFromProvenance } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  freshStaffSessionRefusal,
+  getUserFromAuth,
+  refreshUtsPasskeyVerifiedAt,
+  type GetAuthResponse,
+} from '@kilocode/web-shared/lib/user/server';
+import type {
+  KiloApiUtsPolicy,
+  KiloApiUtsScope,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import type { OrgPendingInteractionsGrant, UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  browserSessionReadEpoch,
+  SessionCheckUnavailableError,
+  type RequestSessionMintSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
+import type { KiloPassSubscriptionState } from '@kilocode/web-shared/lib/kilo-pass/state';
 import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentAuthorityProcedures,
+  cloudAgentNextProcedurePrefix,
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
+import { countArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
   authViaTokenFromHeaders,
   clientIpFromHeaders,
@@ -24,6 +42,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   deriveCredentialKind,
+  isBrowserSessionCredential,
   type AdminStepUpDecision,
   type AdminStepUpState,
   type PrivilegedActionClass,
@@ -33,6 +52,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   actionClassForAdminProcedure,
+  derivedTargetForAdminProcedure,
   markPrivilegedGuard,
   resolvesOwnStepUp,
   targetIdFieldForAdminProcedure,
@@ -42,8 +62,10 @@ import {
 import {
   admitStaff,
   differentOperationError,
+  isAppOriginMutationRequest,
   staffRefusalTrpcError,
   type StaffAdmission,
+  type StaffAdmissionResult,
   type StaffAuthorization,
   type StaffProof,
 } from '@kilocode/web-shared/lib/admin/admin-guard';
@@ -54,9 +76,14 @@ import {
   runAdminAuditScope,
   type AdminAuditSpec,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
-import { stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
+
+import {
+  freshUtsSessionStepUpState,
+  stepUpDecisionCovers,
+} from '@kilocode/web-shared/lib/admin/step-up-guard';
+
 import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
 import {
   AccountBlockedError,
@@ -64,6 +91,7 @@ import {
   KiloApiUtsRefusal,
   trpcErrorFormatter,
 } from '@kilocode/web-shared/lib/trpc/transport';
+import { cloudAgentSelfTargetMiddleware } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
 import {
   appUpdateRequiredError,
   enforceMinimumVersion,
@@ -73,6 +101,7 @@ import {
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import {
   buildTimingLine,
+  extractTimingError,
   readClientDimensions,
   shouldLogTiming,
 } from '@kilocode/web-shared/lib/observability/request-timing';
@@ -133,7 +162,19 @@ export type TRPCContext = {
   webSessionPepper?: string | null;
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
+  /** UTS-verified passkey `auth_time` when the live UTS browser session `amr` includes `'passkey'`. */
+  utsPasskeyVerifiedAt?: Date;
   scopedUtsBrowserSession?: true;
+  /**
+   * The scoped UTS browser session this request authenticated with, resolved once at the
+   * boundary: a procedure mints from it without re-reading the authority or the issuer.
+   */
+  utsBrowserSession?: RequestSessionMintSession;
+  /**
+   * The browser-session read epoch captured before this request's auth read, set only for a
+   * scoped UTS browser session. Unchanged later means nothing invalidated that read since.
+   */
+  utsBrowserSessionReadEpoch?: number;
   /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
   interactiveUtsBrowser?: true;
   /**
@@ -142,6 +183,63 @@ export type TRPCContext = {
    * procedures, rate limits and business records still act for `user`.
    */
   userBearerFamily?: 'uts';
+  orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
+  /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
+  utsGrant?: {
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    authenticatedAt?: number;
+    kid?: string;
+  };
+  utsVerifiedScope?: KiloApiUtsScope;
+  /**
+   * @deprecated Use `signedOrganizationId`. Retained only as an accepted input on
+   * direct caller fixtures; `createTRPCContext` never sets it.
+   */
+  utsSignedOrganizationId?: string;
+  /**
+   * A verified interactive UTS user bearer's `amr`. A personal bearer names no organization, so
+   * the organization procedure that resolves its input applies that organization's SSO policy.
+   * `ssoOrganizationId` is the WorkOS organization the token signed through (`sso_org`), absent
+   * on a token minted before that provenance was recorded.
+   */
+  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+  /**
+   * Verified browser-session SSO provenance, present for an interactive
+   * browser credential (legacy NextAuth or UTS browser session): the Kilo
+   * source organization the session signed through, and the WorkOS
+   * organization a UTS browser session attests. Organization procedures
+   * enforce the target's live SSO policy against it.
+   */
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+  /**
+   * The organization the credential itself signs, in canonical spelling: a target-bound UTS
+   * bearer's route organization or a legacy API token's signed claim. Absent for a personal
+   * credential and for an organization selected only by a mutable header.
+   */
+  signedOrganizationId?: string;
+  /**
+   * A delegated MCP call token whose signed tenant is personal (`org: null`). The grant covers
+   * only the caller's personal namespace: organization access checks fail closed for every
+   * organization, however the procedure derives its tenant.
+   */
+  utsPersonalScopeOnly?: true;
+  /**
+   * The verified UTS user bearer's signed `sid`: the UTS grant it was minted from. Set only with
+   * `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerSid?: string;
+  /**
+   * The verified UTS user bearer's OAuth `client_id`: the same token the gate verified. Set only
+   * with `userBearerFamily`, and only when the token carries one.
+   */
+  userBearerClientId?: string;
+  /**
+   * The signed `org` a verified UTS bearer bound to this request, in canonical spelling: the
+   * route's own organization. Absent for a personal UTS token and every legacy credential.
+   */
+  organizationId?: string;
   /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
@@ -155,6 +253,11 @@ export type TRPCContext = {
    * request.
    */
   adminStepUpDecision?: AdminStepUpDecision;
+  /**
+   * The admin network allowlist verdict the admission reached. Set with the
+   * admitted audit context; a refused request records nothing.
+   */
+  networkDecision?: 'allowed' | 'denied';
   /**
    * Credential and privileged-inventory entry resolved once by the admin guard,
    * so specialized guards chained after it cannot name a different credential
@@ -187,6 +290,13 @@ export type TRPCContext = {
   stepUpClaims?: Set<string>;
   // Populated by `createTRPCContext` and read by the min-version middleware.
   headersList?: Headers;
+  /**
+   * Opaque request-scoped object created once by `createTRPCContext` and carried by reference on
+   * every procedure context in the same HTTP batch, even though middleware `next({ ctx })`
+   * shallow-merges produce a new context object per call. Domain helpers use it as a `WeakMap`
+   * key to coalesce work within one request.
+   */
+  requestCache?: object;
   // `performance.now()` when the mobile control-plane budget started, set by
   // `createTRPCContext` so the procedure middleware shares the same 10s window
   // as the shared auth read. Absent for web/CLI callers and test constructors.
@@ -200,6 +310,14 @@ export type TRPCContext = {
    * which it must after a write invalidation.
    */
   fromDb?: ModelStatsLoadClient;
+  /**
+   * Subscription state a page already read from Postgres for this user, so
+   * prefetched Kilo Pass queries reuse it instead of repeating the read.
+   */
+  preloadedKiloPassState?: {
+    userId: string;
+    state: KiloPassSubscriptionState | null;
+  };
 };
 
 /**
@@ -214,6 +332,11 @@ export type CreateTRPCContextOpts = {
   fromDb?: ModelStatsLoadClient;
   /** Derived from the parsed calls or an explicit REST scope, never a request header. */
   uts?: KiloApiUtsPolicy;
+  /**
+   * An authentication result the caller already resolved for this request. Ignored
+   * when `uts` is set, so UTS-scoped requests always run their scoped verification.
+   */
+  resolvedAuth?: GetAuthResponse;
 };
 
 function utsRefusalCode(status: number): TRPCError['code'] {
@@ -282,12 +405,12 @@ export function contextAuthRefusal(
   },
   headersList: Pick<Headers, 'get'> | null | undefined
 ): TRPCError | null {
-  // A UTS browser session that could not be checked is neither signed in nor signed out: a
+  // A presented credential that could not be checked is neither signed in nor signed out: a
   // retryable 503, never the AuthContextError that makes a client sign out.
   if (auth.sessionCheckUnavailable) {
     return new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
-      message: 'The browser session could not be checked; retry later',
+      message: 'The credential could not be checked; retry later',
       cause: new SessionCheckUnavailableError(auth.sessionCheckUnavailable.retryAfterSeconds),
     });
   }
@@ -338,23 +461,26 @@ export function readContextAuth(opts: {
   info?: ControlPlaneRequestInfo;
   startedAt?: number;
   uts?: KiloApiUtsPolicy;
+  resolvedAuth?: GetAuthResponse;
 }) {
   return withControlPlaneBudget({
     path: controlPlanePathFromInfo(opts.info),
     type: controlPlaneTypeFromInfo(opts.info),
     headersList: opts.headersList,
     next: () =>
-      getUserFromAuth({
-        adminOnly: false,
-        requestHeaders: opts.headersList,
-        requestPathname: opts.requestPathname,
-        // A refused account still owns the session it is signing out of. The
-        // admission covers only the cleanup procedures (see
-        // admitsRefusedAccount), so every other call keeps the block refusal
-        // in contextAuthRefusal.
-        allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
-        ...(opts.uts !== undefined && { uts: opts.uts }),
-      }),
+      opts.uts === undefined && opts.resolvedAuth !== undefined
+        ? Promise.resolve(opts.resolvedAuth)
+        : getUserFromAuth({
+            adminOnly: false,
+            requestHeaders: opts.headersList,
+            requestPathname: opts.requestPathname,
+            // A refused account still owns the session it is signing out of. The
+            // admission covers only the cleanup procedures (see
+            // admitsRefusedAccount), so every other call keeps the block refusal
+            // in contextAuthRefusal.
+            allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
+            ...(opts.uts !== undefined && { uts: opts.uts }),
+          }),
     startedAt: opts.startedAt,
     surface: 'context',
   });
@@ -372,6 +498,7 @@ export function readContextAuth(opts: {
 export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<TRPCContext> => {
   const headersList = opts?.req?.headers ?? (await headers());
   const startedAt = performance.now();
+  const readEpoch = browserSessionReadEpoch();
   const {
     user,
     deviceSessionId,
@@ -383,17 +510,30 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
+    utsPasskeyVerifiedAt,
     scopedUtsBrowserSession,
+    utsBrowserSession,
     userBearerFamily,
+    orgPendingInteractionsGrant,
+    organizationId,
+    signedOrganizationId: authSignedOrganizationId,
+    utsPersonalScopeOnly,
+    utsInteractiveSso,
+    userBearerSid,
+    userBearerClientId,
+    utsGrant,
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
+    ssoSourceOrganizationId,
+    browserSessionSsoOrganization,
   } = await readContextAuth({
     headersList,
     requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
     info: opts?.info,
     startedAt,
     uts: opts?.uts,
+    resolvedAuth: opts?.resolvedAuth,
   });
   if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
@@ -421,6 +561,11 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
   if (refusal !== null || !user) throw refusal;
   if (userBearerFamily !== 'uts') setTag('userId', user.id);
   const authViaToken = authViaTokenFromHeaders(headersList);
+  const signedOrganizationId =
+    authSignedOrganizationId ??
+    (opts?.uts !== undefined && 'scope' in opts.uts && opts.uts.organizationId !== undefined
+      ? opts.uts.organizationId.toLowerCase()
+      : undefined);
   return {
     user,
     deviceSessionId,
@@ -438,10 +583,33 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
-    ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
+    ...(utsPasskeyVerifiedAt !== undefined && { utsPasskeyVerifiedAt }),
+    ...(scopedUtsBrowserSession === true && {
+      scopedUtsBrowserSession,
+      utsBrowserSessionReadEpoch: readEpoch,
+    }),
+    ...(utsBrowserSession !== undefined && { utsBrowserSession }),
     userBearerFamily,
+    ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
+    ...(organizationId !== undefined && { organizationId }),
+    ...(signedOrganizationId !== undefined && { signedOrganizationId }),
+    ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
+    ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
+    ...(webSessionId !== undefined &&
+      userBearerFamily !== 'uts' &&
+      browserSsoContextFromProvenance({
+        ssoSourceOrganizationId,
+        browserSessionSsoOrganization,
+      })),
+    ...(userBearerSid !== undefined && { userBearerSid }),
+    ...(userBearerClientId !== undefined && { userBearerClientId }),
+    ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
+    ...(userBearerFamily === 'uts' &&
+      opts?.uts &&
+      'scope' in opts.uts && { utsVerifiedScope: opts.uts.scope }),
     ip: clientIpFromHeaders(headersList),
     headersList,
+    requestCache: {},
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))
       ? startedAt
       : undefined,
@@ -455,6 +623,21 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
  */
 export type TRPCMeta = {
   adminAudit?: AdminAuditSpec;
+  uts?: KiloApiUtsScope;
+  utsAlternate?: KiloApiUtsScope;
+  /**
+   * Narrows the UTS scope's admitted client ids for this procedure only. The receiver
+   * policy intersects it with the scope registry entry, so it can refuse a client the
+   * scope otherwise admits but can never admit one the scope refuses.
+   */
+  utsClients?: readonly string[];
+  /** The procedure compares its input organization with the verified token before access. */
+  utsOrganizationBound?: true;
+  /**
+   * Withheld from the MCP catalog and target-bound MCP invoke, for example a paid operation
+   * that needs an in-app cost confirmation first. First-party tRPC/UTS callers keep access.
+   */
+  mcpExcluded?: true;
 };
 
 // Avoid exporting the entire t-object
@@ -476,14 +659,14 @@ const sentryMiddleware = t.middleware(
  * driven directly in `init-timing.test.ts`; `baseProcedure.use` accepts it as a
  * regular middleware function.
  */
-export type TimingMiddlewareOptions<TResult extends { ok: boolean }> = {
+export type TimingMiddlewareOptions<TResult extends { ok: boolean; error?: unknown }> = {
   path: string;
   type: ProcedureType;
   ctx: TRPCContext;
   next: () => Promise<TResult>;
 };
 
-export const timingMiddleware = async <TResult extends { ok: boolean }>({
+export const timingMiddleware = async <TResult extends { ok: boolean; error?: unknown }>({
   path,
   type,
   ctx,
@@ -495,7 +678,10 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
   const result = await next();
   const durationMs = performance.now() - start;
   const dimensions = readClientDimensions(ctx.headersList);
-  if (!shouldLogTiming({ client: dimensions.client })) return result;
+  const errorInfo = result.ok ? {} : extractTimingError(result.error);
+  if (!shouldLogTiming({ client: dimensions.client, ok: result.ok, status: errorInfo.status })) {
+    return result;
+  }
   console.log(
     JSON.stringify(
       buildTimingLine({
@@ -504,6 +690,7 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
         procedureType: type, // 'query' | 'mutation' | 'subscription'
         durationMs: Math.round(durationMs),
         ok: result.ok,
+        ...errorInfo,
         userId: ctx.userBearerFamily === 'uts' ? null : (ctx.user?.id ?? null),
         dimensions,
       })
@@ -596,6 +783,7 @@ export const createCallerFactory = t.createCallerFactory;
 const cloudAgentAuthorityMiddleware = t.middleware(
   async ({ ctx, path, type, getRawInput, next }) => {
     if (ctx.cloudAgentAuthority === undefined) return next();
+    const rawInput = await getRawInput();
     try {
       if (ctx.cloudAgentAuthority.ownerId !== ctx.user.id) {
         throw new Error('Invalid scoped caller');
@@ -606,19 +794,55 @@ const cloudAgentAuthorityMiddleware = t.middleware(
       if (cloudAgentAuthorityProcedureKind(path) !== type) {
         throw new Error('Cloud Agent authority procedure kind mismatch');
       }
-      validateCloudAgentAuthorityRequest(ctx.cloudAgentAuthority, path, await getRawInput());
+      validateCloudAgentAuthorityRequest(ctx.cloudAgentAuthority, path, rawInput);
     } catch {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent authority denied' });
+    }
+    // The scope checks above already ran. A malformed artifact path is refused
+    // here, before the organization membership lookup and before the procedure
+    // input parser; every other procedure keeps its input parsing order.
+    if (
+      path ===
+      `${cloudAgentNextProcedurePrefix(ctx.cloudAgentAuthority)}.getWorkspaceArtifactDownloadUrl`
+    ) {
+      const reason = workspaceArtifactDownloadPathError(rawInput);
+      if (reason !== undefined) {
+        countArtifactPathRefusal(reason);
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Invalid workspace artifact path (${reason})`,
+        });
+      }
     }
     return next();
   }
 );
+// A cookie-authenticated mutation must prove the app's own pages sent it:
+// `SameSite=Lax` still carries the session cookie on a simple POST from a
+// sibling origin under the same site, so the cookie alone is not that proof
+// (the same rule the staff admission applies). Bearer credentials (CLI,
+// mobile, internal STS and delegated callers) and in-process server callers
+// carry no ambient cookie authority and are exempt, as are queries.
+const csrfOriginMiddleware = t.middleware(({ ctx, type, next }) => {
+  if (type !== 'mutation' || ctx.headersList === undefined) return next();
+  const credential = ctx.credential ?? deriveContextCredential(ctx);
+  if (!isBrowserSessionCredential(credential)) return next();
+  if (!isAppOriginMutationRequest(ctx.headersList)) {
+    throw staffRefusalTrpcError({ kind: 'cross_origin' });
+  }
+  return next();
+});
+
 export const baseProcedure = t.procedure
+  .use(csrfOriginMiddleware)
   .use(cloudAgentAuthorityMiddleware)
   .use(timingMiddleware)
   .use(controlPlaneBudgetMiddleware)
   .use(minimumVersionMiddleware)
   .use(sentryMiddleware)
+  // Inside the Sentry middleware: a mapped refusal reaches Sentry as a 4xx, so
+  // the deliberate self-target answer is not filed as a defect.
+  .use(cloudAgentSelfTargetMiddleware)
   .use(auditContextMiddleware);
 
 export type AdminAttribution = {
@@ -663,6 +887,8 @@ export type StaffAuthorityContext = Pick<
   | 'credential'
   | 'webSessionId'
   | 'webSessionPepper'
+  | 'browserSessionFamily'
+  | 'utsPasskeyVerifiedAt'
   | 'headersList'
   | 'trpcPath'
   | 'trpcType'
@@ -676,6 +902,74 @@ export type StaffAuthorityContext = Pick<
 // primary row the first admission read, so a later one does not read it again.
 type StaffCallState = { admissions: Map<string, Promise<StaffAdmission>>; primaryUser?: User };
 const staffStateByCall = new WeakMap<Set<string>, StaffCallState>();
+
+/**
+ * Runs one staff admission with the request's fresh session check, then retries
+ * once after a UTS passkey step-up refresh when the current step-up proof is
+ * missing. Shared by `requireStaffAuthority` and the admin procedure guard so
+ * both paths keep the same security checks.
+ *
+ * The context reused the shared UTS session read, which can trail the issuer by
+ * its cache window; every admission of this HTTP request shares one fresh
+ * issuer read.
+ */
+async function admitStaffWithStepUpRetry(
+  ctx: StaffAuthorityContext,
+  params: {
+    primaryUser?: User;
+    surface: 'trpc' | 'rest';
+    route: string | null;
+    method: string | null;
+    actionClass: PrivilegedActionClass;
+    proof: StaffProof;
+  }
+): Promise<StaffAdmissionResult> {
+  const headersList = ctx.headersList ?? new Headers();
+  const run = (passkeyAt: Date | undefined) =>
+    admitStaff({
+      user: ctx.user,
+      primaryUser: params.primaryUser,
+      credential: ctx.credential,
+      webSessionId: ctx.webSessionId,
+      webSessionPepper: ctx.webSessionPepper,
+      utsPasskeyVerifiedAt: passkeyAt,
+      headers: headersList,
+      surface: params.surface,
+      route: params.route,
+      method: params.method,
+      actionClass: params.actionClass,
+      proof: params.proof,
+      freshSession: readOnly =>
+        freshStaffSessionRefusal({
+          userId: ctx.user.id,
+          webSessionId: ctx.webSessionId,
+          credential: ctx.credential,
+          headers: headersList,
+          readOnly,
+        }),
+    });
+  let result = await run(ctx.utsPasskeyVerifiedAt);
+  if (
+    !result.ok &&
+    result.refusal.kind === 'step_up' &&
+    ctx.browserSessionFamily === 'uts' &&
+    ctx.webSessionId &&
+    ctx.headersList &&
+    !isOperationStepUpClass(params.actionClass) &&
+    freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, params.actionClass) === null
+  ) {
+    const refreshed = await refreshUtsPasskeyVerifiedAt(
+      ctx.headersList,
+      ctx.user.id,
+      ctx.webSessionId
+    );
+    if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
+      ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
+      result = await run(ctx.utsPasskeyVerifiedAt);
+    }
+  }
+  return result;
+}
 
 /**
  * Staff authority for a procedure outside `adminProcedure`, such as an
@@ -741,13 +1035,8 @@ export async function requireStaffAuthority(
   }
 
   const admit = async () => {
-    const result = await admitStaff({
-      user: ctx.user,
+    const result = await admitStaffWithStepUpRetry(ctx, {
       primaryUser: upstream?.user ?? state?.primaryUser,
-      credential: ctx.credential,
-      webSessionId: ctx.webSessionId,
-      webSessionPepper: ctx.webSessionPepper,
-      headers: ctx.headersList ?? new Headers(),
       surface,
       route,
       method,
@@ -807,6 +1096,12 @@ function adminProcedureProof(params: {
     target: async () => {
       const unbound: PrivilegedTarget = { kind: params.targetKind, id: null };
       if (!isAdminStepUpEnabled() || !isOperationStepUpClass(params.actionClass)) return unbound;
+
+      const derived = derivedTargetForAdminProcedure(params.path);
+      if (derived !== null) {
+        const id = derived.id(await params.getRawInput());
+        return id === null ? unbound : { kind: derived.kind, id };
+      }
       const field = targetIdFieldForAdminProcedure(params.path);
       if (field === null) return unbound;
       const id = targetIdFromInput(field, await params.getRawInput());
@@ -838,7 +1133,7 @@ type AdminGuardFn = Parameters<typeof t.middleware>[0];
 const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
   async ({ ctx, meta, path, type, getRawInput, next }) => {
     const attribution = resolveAdminAttribution(ctx, path, type);
-    const isBearer = attribution.credential !== 'session';
+    const isBearer = !isBrowserSessionCredential(attribution.credential);
     const emitDenied = (ip: string | null = ctx.ip ?? null) =>
       emitPrivilegedAccessEvent({
         surface: 'trpc',
@@ -863,7 +1158,9 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
     const admitAndContinue = async (onStaffSession?: () => void) => {
       const markStaffSession = (current: User) => {
         if (auditContext !== null) return;
-        auditContext = { ...ctx, user: current };
+        // The network check ran before this point, so the recorded request is a
+        // network-admitted one. The feed reports the verdict, never the address.
+        auditContext = { ...ctx, user: current, networkDecision: 'allowed' };
         onStaffSession?.();
       };
       const proof = adminProcedureProof({
@@ -873,19 +1170,14 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         getRawInput,
         authorize: async current => markStaffSession(current),
       });
-      const result = await admitStaff({
-        user: ctx.user,
-        credential: ctx.credential,
-        webSessionId: ctx.webSessionId,
-        webSessionPepper: ctx.webSessionPepper,
-        headers: ctx.headersList ?? new Headers(),
+      const result = await admitStaffWithStepUpRetry(ctx, {
         surface: 'trpc',
         route: path,
+        // The procedure type: a mutation needs origin proof whatever HTTP method was stamped.
         method: type,
         actionClass: attribution.actionClass,
         proof,
       });
-
       if (!result.ok && result.refusal.kind === 'not_staff') {
         if (isBearer) emitDenied();
         throw staffRefusalTrpcError(result.refusal);
@@ -922,6 +1214,9 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         user: admission.user,
         adminAttribution: attribution,
         adminAdmission: admission,
+        // The network allowlist admitted this request; the audit context and the
+        // admin-actions feed report that verdict without the raw address.
+        networkDecision: 'allowed' as const,
         ...(admission.decision && {
           adminStepUpState: admission.stepUp,
           adminStepUpDecision: admission.decision,

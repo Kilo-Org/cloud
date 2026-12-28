@@ -57,6 +57,11 @@ vi.mock('@/lib/trpc', () => {
   return { useTRPC: () => trpc };
 });
 
+vi.mock('@/lib/hooks/use-session-mutations', () => {
+  const renameSession = vi.fn();
+  return { useSessionMutations: () => ({ renameSession }) };
+});
+
 const readFilterRecord = vi.hoisted(() => vi.fn<(storageKey: string) => Promise<string | null>>());
 vi.mock('expo-secure-store', () => ({
   getItemAsync: readFilterRecord,
@@ -204,7 +209,13 @@ vi.mock('@/components/ui/text', async () => {
   };
 });
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ token: 'account', isLoading: false, isSigningOut: false, authEpoch: 0 }),
+  useAuth: () => ({
+    hasSession: true,
+    token: 'account',
+    isLoading: false,
+    isSigningOut: false,
+    authEpoch: 0,
+  }),
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => ({

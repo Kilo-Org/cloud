@@ -1,3 +1,5 @@
+import { insideBurstWindow } from './burst-window';
+
 /**
  * Tap-burst guard for a list whose row actions sit underneath a form sheet.
  *
@@ -49,5 +51,5 @@ export function markSheetClosed(state: SheetRowTapGuardState, now: number): void
  * that dismissed the sheet. Every row action asks before it acts.
  */
 export function claimRowPress(state: SheetRowTapGuardState, now: number): boolean {
-  return now - state.closedAt >= SHEET_ROW_TAP_GUARD_MS;
+  return !insideBurstWindow(state.closedAt, now, SHEET_ROW_TAP_GUARD_MS);
 }

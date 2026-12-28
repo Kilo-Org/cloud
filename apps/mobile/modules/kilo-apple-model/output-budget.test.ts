@@ -6,6 +6,7 @@ import { fileURLToPath, URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
+import { NATIVE_TOOL_SCHEMA_LIMITS } from '../../src/lib/chat/native-tool-schema-bounds';
 import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
 
 const moduleSource = readFileSync(
@@ -70,6 +71,60 @@ it('uses the counted transcript budget for generation and reported truncation', 
   expect(inferSource).toContain('usageSource == "reported"');
   expect(inferSource).toContain('outputTokens >= responseLimit');
   expect(inferSource).toContain('completion.stop = "maxTokens"');
+  expect(inferSource).toContain('AppleModelStreamDelta.appendOnlyDelta');
+  expect(inferSource).toContain('AppleModelBudget.reusableInputTokens');
+  expect(inferSource).toContain('responseLimit.inputTokens');
+  expect(inferSource).toContain('responseLimit.inputEntryCount');
+  const inferDefer = /defer \{[^}]*\}/.exec(inferSource)?.[0] ?? '';
+  expect(inferDefer).toContain('abandonRound(token)');
+  expect(inferDefer).toContain('retry = AppleModelRetry()');
+  expect(inferDefer).toContain('toolCallCache.reset()');
+
+  const answerSource = swiftFunctionSource('answer');
+  expect(answerSource).toContain('open.index.claim(name: name, arguments: arguments)');
+  expect(answerSource).toContain('newestCalls(in: reference)');
+  expect(normalizedModuleSource).toMatch(/@available\(iOS 26\.0, \*\) fileprivate func answer\(/);
+
+  const newestCallsSource = swiftFunctionSource('newestCalls');
+  expect(newestCallsSource).toContain('toolCallCache.newest(in: session.transcript');
+  expect(normalizedModuleSource).toMatch(/@available\(iOS 26\.0, \*\) private func newestCalls\(/);
+
+  const streamDeltaSource = readFileSync(
+    new URL('ios/AppleModelStreamDelta.swift', import.meta.url),
+    'utf8'
+  );
+  expect(streamDeltaSource).toContain('withUTF8');
+  expect(streamDeltaSource).toContain('memcmp');
+  expect(streamDeltaSource).not.toContain('next.utf8.starts(with: output.utf8)');
+  expect(streamDeltaSource).not.toContain('next.utf8.dropFirst');
+
+  const budgetSource = readFileSync(new URL('ios/AppleModelBudget.swift', import.meta.url), 'utf8');
+  expect(budgetSource).toContain('static func reusableInputTokens(');
+
+  const toolRoundSource = readFileSync(
+    new URL('ios/AppleModelToolRound.swift', import.meta.url),
+    'utf8'
+  );
+  expect(toolRoundSource).toContain('struct AppleModelNewestToolCallCache');
+  expect(toolRoundSource).toContain('final class AppleModelToolCallIndex');
+
+  const toolsSource = swiftFunctionSource('tools');
+  expect(toolsSource).toContain('ToolSchema.decodeBounded');
+
+  const toolSchemaSource = readFileSync(
+    new URL('ios/AppleModelToolSchema.swift', import.meta.url),
+    'utf8'
+  );
+  expect(toolSchemaSource).toContain('static let maxRawBytes = 32 * 1024');
+  expect(NATIVE_TOOL_SCHEMA_LIMITS.maxRawBytes).toBe(32 * 1024);
+  expect(toolSchemaSource).toContain(`static let maxDepth = ${NATIVE_TOOL_SCHEMA_LIMITS.maxDepth}`);
+  expect(toolSchemaSource).toContain(`static let maxNodes = ${NATIVE_TOOL_SCHEMA_LIMITS.maxNodes}`);
+  expect(toolSchemaSource).toContain(
+    `static let maxNameBytes = ${NATIVE_TOOL_SCHEMA_LIMITS.maxNameBytes}`
+  );
+  expect(toolSchemaSource).toContain(
+    `static let maxChoices = ${NATIVE_TOOL_SCHEMA_LIMITS.maxChoices}`
+  );
 });
 
 // The skip decision and the compiler the body receives come from the one probe
@@ -77,6 +132,7 @@ it('uses the counted transcript budget for generation and reported truncation', 
 if (toolchain === undefined) {
   it.skip('executes the native budget boundary checks');
   it.skip('executes bounded native recovery checks');
+  it.skip('executes bounded native tool schema checks');
 } else {
   it('executes the native budget boundary checks', () => {
     runSwiftChecks(toolchain, {
@@ -91,6 +147,30 @@ if (toolchain === undefined) {
       prefix: 'apple-model-retry-',
       binaryName: 'retry-tests',
       sources: ['ios/AppleModelRetry.swift', 'tests/AppleModelRetryTests.swift'],
+    });
+  });
+
+  it('executes bounded native tool schema checks', () => {
+    runSwiftChecks(toolchain, {
+      prefix: 'apple-model-tool-schema-',
+      binaryName: 'tool-schema-tests',
+      sources: ['ios/AppleModelToolSchema.swift', 'tests/AppleModelToolSchemaTests.swift'],
+    });
+  });
+
+  it('executes native streaming delta checks', () => {
+    runSwiftChecks(toolchain, {
+      prefix: 'apple-model-stream-delta-',
+      binaryName: 'stream-delta-tests',
+      sources: ['ios/AppleModelStreamDelta.swift', 'tests/AppleModelStreamDeltaTests.swift'],
+    });
+  });
+
+  it('executes native tool round checks', () => {
+    runSwiftChecks(toolchain, {
+      prefix: 'apple-model-tool-round-',
+      binaryName: 'tool-round-tests',
+      sources: ['ios/AppleModelToolRound.swift', 'tests/AppleModelToolRoundTests.swift'],
     });
   });
 }

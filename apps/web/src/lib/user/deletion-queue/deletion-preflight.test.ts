@@ -1,20 +1,51 @@
+import '@/tests/setup/mock-device-session-realtime';
 import { eq } from 'drizzle-orm';
-import { user_deletion_requests } from '@kilocode/db/schema';
+import {
+  kilo_pass_subscriptions,
+  kiloclaw_subscriptions,
+  user_deletion_requests,
+} from '@kilocode/db/schema';
 import {
   UserDeletionCloudSubjectResolution,
   UserDeletionRequestStatus,
 } from '@kilocode/db/schema-types';
+import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
+import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import {
+  cachedInferenceToken,
+  clearBotInferenceTokenCache,
+  inferenceBindingKey,
+  startInferenceExchange,
+  type InferenceBinding,
+} from '@/lib/bot/inference-token-cache';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { DeletionHmacError } from './deletion-hmac';
 import { runDeletionPreflight } from '@/lib/user/deletion-queue/deletion-preflight';
 import { resolveTicketEmail } from '@/lib/user/deletion-queue/deletion-ticket-resolve';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 
 jest.mock('@/lib/user/deletion-queue/deletion-ticket-resolve', () => ({
   resolveTicketEmail: jest.fn(),
 }));
 
+jest.mock('@/lib/user', () => {
+  const actual = jest.requireActual('@/lib/user');
+  return {
+    ...actual,
+    assertNoLiveSubscriptionsForSoftDelete: jest.fn(actual.assertNoLiveSubscriptionsForSoftDelete),
+  };
+});
+
 const resolveTicketEmailMock = jest.mocked(resolveTicketEmail);
+const assertNoLiveSubscriptionsMock = jest.mocked(assertNoLiveSubscriptionsForSoftDelete);
 
 async function enqueueTicket(ticket = '#9001') {
   const admin = await insertTestUser({
@@ -34,6 +65,9 @@ describe('runDeletionPreflight ticket resolution', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
     resolveTicketEmailMock.mockReset();
+    assertNoLiveSubscriptionsMock.mockClear();
+    resetOpenAiChatGptConnectorCacheForTest();
+    clearBotInferenceTokenCache();
   });
 
   it('parks delete-ready missing as attention', async () => {
@@ -76,6 +110,41 @@ describe('runDeletionPreflight ticket resolution', () => {
       UserDeletionCloudSubjectResolution.AuthoritativeAbsence
     );
     expect(request?.preflight_attention_code).toBeNull();
+  });
+
+  it('retries ticket resolution when the HMAC credential is unavailable, then resumes', async () => {
+    resolveTicketEmailMock.mockResolvedValue({ kind: 'resolved', email: 'resolved@example.com' });
+    const requestId = await enqueueTicket();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DELETION_AUDIT_HMAC_KEY: '',
+    });
+    try {
+      await expect(runDeletionPreflight(requestId)).resolves.toEqual({
+        kind: 'skipped',
+        reason: 'retryable',
+      });
+    } finally {
+      env.restore();
+    }
+    await expect(runDeletionPreflight(requestId)).resolves.toEqual({
+      kind: 'promoted',
+      userId: null,
+    });
+  });
+
+  it('propagates malformed ticket email HMAC keys to the worker', async () => {
+    resolveTicketEmailMock.mockResolvedValue({ kind: 'resolved', email: 'resolved@example.com' });
+    const requestId = await enqueueTicket();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DELETION_AUDIT_HMAC_KEY: 'malformed',
+    });
+    try {
+      await expect(runDeletionPreflight(requestId)).rejects.toThrow(DeletionHmacError);
+    } finally {
+      env.restore();
+    }
   });
 
   it('refuses a resolved relay target', async () => {
@@ -175,6 +244,103 @@ describe('runDeletionPreflight ticket resolution', () => {
     expect(request?.preflight_attention_code).toBe('protected_self');
   });
 
+  it('parks a user with an active Kilo Pass subscription as kilo_pass_active', async () => {
+    const user = await insertTestUser({ google_user_email: 'pass-subscriber@example.com' });
+    await db.insert(kilo_pass_subscriptions).values({
+      kilo_user_id: user.id,
+      provider_subscription_id: 'sub_preflight_pass',
+      stripe_subscription_id: 'sub_preflight_pass',
+      tier: KiloPassTier.Tier19,
+      cadence: KiloPassCadence.Monthly,
+      status: 'active',
+      cancel_at_period_end: false,
+    });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'pass-subscriber@example.com',
+    });
+    const requestId = await enqueueTicket('#9004');
+
+    const result = await runDeletionPreflight(requestId);
+
+    expect(result).toEqual({ kind: 'attention', code: 'kilo_pass_active' });
+    const [request] = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.id, requestId));
+    expect(request?.status).toBe(UserDeletionRequestStatus.Pending);
+    expect(request?.preflight_attention_code).toBe('kilo_pass_active');
+  });
+
+  it('parks a user with a live KiloClaw subscription as kiloclaw_subscription_active', async () => {
+    const user = await insertTestUser({ google_user_email: 'claw-subscriber@example.com' });
+    await db.insert(kiloclaw_subscriptions).values({
+      user_id: user.id,
+      kiloclaw_price_version: LEGACY_KILOCLAW_PRICE_VERSION,
+      plan: 'standard',
+      status: 'active',
+    });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'claw-subscriber@example.com',
+    });
+    const requestId = await enqueueTicket('#9005');
+
+    const result = await runDeletionPreflight(requestId);
+
+    expect(result).toEqual({ kind: 'attention', code: 'kiloclaw_subscription_active' });
+    const [request] = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.id, requestId));
+    expect(request?.status).toBe(UserDeletionRequestStatus.Pending);
+    expect(request?.preflight_attention_code).toBe('kiloclaw_subscription_active');
+  });
+
+  it('classifies subscription blockers by structured kind instead of message text', async () => {
+    const user = await insertTestUser({ google_user_email: 'misleading-message@example.com' });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'misleading-message@example.com',
+    });
+    const requestId = await enqueueTicket('#9006');
+    assertNoLiveSubscriptionsMock.mockImplementationOnce(async () => {
+      throw new SoftDeletePreconditionError(
+        `User ${user.id} has an active Kilo Pass subscription.`,
+        'kiloclaw'
+      );
+    });
+
+    const result = await runDeletionPreflight(requestId);
+
+    expect(result).toEqual({ kind: 'attention', code: 'kiloclaw_subscription_active' });
+    const [request] = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.id, requestId));
+    expect(request?.preflight_attention_code).toBe('kiloclaw_subscription_active');
+  });
+
+  it('rethrows subscription preconditions without a structured kind', async () => {
+    await insertTestUser({ google_user_email: 'untyped-precondition@example.com' });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'untyped-precondition@example.com',
+    });
+    const requestId = await enqueueTicket('#9007');
+    assertNoLiveSubscriptionsMock.mockImplementationOnce(async () => {
+      throw new SoftDeletePreconditionError('User has an active Kilo Pass subscription.');
+    });
+
+    await expect(runDeletionPreflight(requestId)).rejects.toThrow(SoftDeletePreconditionError);
+    const [request] = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.id, requestId));
+    expect(request?.status).toBe(UserDeletionRequestStatus.Pending);
+    expect(request?.preflight_attention_code).toBeNull();
+  });
+
   it('promotes a ticket that resolves to a current Cloud user', async () => {
     const user = await insertTestUser({ google_user_email: 'ticket-user@example.com' });
     resolveTicketEmailMock.mockResolvedValue({
@@ -193,5 +359,64 @@ describe('runDeletionPreflight ticket resolution', () => {
     expect(request?.user_id).toBe(user.id);
     expect(request?.target_email).toBe('ticket-user@example.com');
     expect(request?.cloud_subject_resolution).toBe(UserDeletionCloudSubjectResolution.CurrentUser);
+  });
+
+  it('invalidates the connector cache after the deletion access commits', async () => {
+    const user = await insertTestUser({ google_user_email: 'preflight-cache@example.com' });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'preflight-cache@example.com',
+    });
+    const requestId = await enqueueTicket();
+    writeOpenAiChatGptConnectorCache(user.id, false, openAiChatGptConnectorCacheGeneration());
+
+    const result = await runDeletionPreflight(requestId);
+
+    expect(result).toEqual({ kind: 'promoted', userId: user.id });
+    expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
+  });
+
+  it('evicts cached bot inference tokens for the promoted user after the deletion access commits', async () => {
+    const user = await insertTestUser({ google_user_email: 'preflight-tokens@example.com' });
+    const other = await insertTestUser({ google_user_email: 'preflight-other@example.com' });
+    resolveTicketEmailMock.mockResolvedValue({
+      kind: 'resolved',
+      email: 'preflight-tokens@example.com',
+    });
+    const requestId = await enqueueTicket();
+    const expiresAt = Math.floor(Date.now() / 1000) + 300;
+    const deletedBinding: InferenceBinding = {
+      platform: 'slack',
+      integrationId: '00000000-0000-4000-8000-000000000013',
+      providerAccountId: 'preflight-deleted-account',
+      subject: user.id,
+      organizationId: null,
+    };
+    const otherBinding: InferenceBinding = {
+      ...deletedBinding,
+      integrationId: '00000000-0000-4000-8000-000000000014',
+      providerAccountId: 'preflight-other-account',
+      subject: other.id,
+    };
+    const deletedKey = inferenceBindingKey(deletedBinding);
+    const otherKey = inferenceBindingKey(otherBinding);
+    await startInferenceExchange(deletedKey, deletedBinding, async () => ({
+      value: 'preflight-deleted-token',
+      expiresAt,
+      resource: 'https://example.com',
+    }));
+    await startInferenceExchange(otherKey, otherBinding, async () => ({
+      value: 'preflight-other-token',
+      expiresAt,
+      resource: 'https://example.com',
+    }));
+    expect(cachedInferenceToken(deletedKey)).toBeDefined();
+    expect(cachedInferenceToken(otherKey)).toBeDefined();
+
+    const result = await runDeletionPreflight(requestId);
+
+    expect(result).toEqual({ kind: 'promoted', userId: user.id });
+    expect(cachedInferenceToken(deletedKey)).toBeUndefined();
+    expect(cachedInferenceToken(otherKey)).toBeDefined();
   });
 });

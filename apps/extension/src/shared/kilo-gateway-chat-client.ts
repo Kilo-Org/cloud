@@ -1,19 +1,15 @@
-import type { KiloBrowserToolName } from './browser-tool-contract';
+import type {
+  BuiltinGatewayToolName,
+  KiloBrowserToolName,
+  RemoteMcpAgentToolName,
+} from './agent-conversation';
 
 export type WebMcpGatewayToolName = string & { readonly __webMcpToolName: unique symbol };
 
 export type KiloGatewayToolName =
-  | 'delete_workflow'
-  | 'get_memory'
-  | 'get_workflow'
-  | 'run_workflow'
-  | 'save_memory'
-  | 'save_workflow'
-  | 'search_memories'
-  | 'search_workflows'
-  | 'web_search'
+  | BuiltinGatewayToolName
   | KiloBrowserToolName
-  | `mcp_${string}`
+  | RemoteMcpAgentToolName
   | WebMcpGatewayToolName;
 
 export type KiloGatewayChatContentPart =

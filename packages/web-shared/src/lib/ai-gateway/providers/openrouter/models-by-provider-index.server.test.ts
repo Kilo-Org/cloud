@@ -1,6 +1,11 @@
 import { beforeAll, describe, expect, it } from '@jest/globals';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import {
+  isPartnerCustomLlm,
+  type PartnerCustomLlm,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { partnerCustomLlmDefinition } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import type {
   NormalizedOpenRouterResponse,
@@ -9,6 +14,7 @@ import type {
 import {
   buildDataCollectionRequiredModelIds,
   buildModelIdToProviderSlugsIndex,
+  buildModelNonTrainingProviderSlugsIndex,
   createModelsByProviderIndexLoader,
   getEndpointProviderSlugs,
   narrowProviderSlugsToVariant,
@@ -60,7 +66,7 @@ function makeSnapshot(): NormalizedOpenRouterResponse {
     name: slug,
     displayName: slug,
     slug,
-    dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+    dataPolicy: { noTraining: true, zdr: true, canPublish: false },
     models,
   }));
   return {
@@ -102,7 +108,7 @@ describe('buildModelIdToProviderSlugsIndex', () => {
       name: 'Synthetic',
       displayName: 'Synthetic',
       slug: 'synthetic',
-      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      dataPolicy: { noTraining: true, zdr: true, canPublish: false },
       byokOnly: true,
       models: [snapshotModel(MODEL, 'standard'), snapshotModel('only/byok', 'standard')],
     });
@@ -120,7 +126,7 @@ describe('buildModelIdToProviderSlugsIndex', () => {
         name: 'Z-AI',
         displayName: 'Z-AI',
         slug: 'Z-AI',
-        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        dataPolicy: { noTraining: true, zdr: true, canPublish: false },
         models: [snapshotModel('z-ai/glm-6', 'standard')],
       },
     ];
@@ -138,14 +144,14 @@ describe('buildDataCollectionRequiredModelIds', () => {
       name: slug,
       displayName: slug,
       slug,
-      dataPolicy: { training, retainsPrompts: true, canPublish: false },
+      dataPolicy: { noTraining: !training, zdr: false, canPublish: false },
       models,
     };
   }
 
   function withTraining(model: OpenRouterModel, training: boolean): OpenRouterModel {
     return model.endpoint
-      ? { ...model, endpoint: { ...model.endpoint, data_policy: { training } } }
+      ? { ...model, endpoint: { ...model.endpoint, data_policy: { noTraining: !training } } }
       : model;
   }
 
@@ -190,6 +196,52 @@ describe('buildDataCollectionRequiredModelIds', () => {
     ];
 
     expect(buildDataCollectionRequiredModelIds(snapshot)).toEqual(new Set([FREE_MODEL]));
+  });
+});
+
+describe('buildModelNonTrainingProviderSlugsIndex', () => {
+  it('tracks non-training provider slugs per model variant and skips byokOnly providers', () => {
+    const snapshot = makeSnapshot();
+    snapshot.providers = [
+      {
+        name: 'Novita',
+        displayName: 'Novita',
+        slug: 'Novita',
+        dataPolicy: { noTraining: false, zdr: false, canPublish: false },
+        models: [
+          snapshotModel('vendor/mixed', 'standard'),
+          snapshotModel('vendor/all-train', 'standard'),
+        ],
+      },
+      {
+        name: 'DeepInfra',
+        displayName: 'DeepInfra',
+        slug: 'DeepInfra',
+        dataPolicy: { noTraining: true, zdr: false, canPublish: false },
+        models: [snapshotModel('vendor/mixed', 'standard')],
+      },
+      {
+        name: 'Fireworks',
+        displayName: 'Fireworks',
+        slug: 'fireworks',
+        dataPolicy: { noTraining: true, zdr: true, canPublish: false },
+        models: [snapshotModel('vendor/zdr-ok', 'standard')],
+      },
+      {
+        name: 'Synthetic',
+        displayName: 'Synthetic',
+        slug: 'synthetic',
+        dataPolicy: { noTraining: true, zdr: true, canPublish: false },
+        byokOnly: true,
+        models: [snapshotModel('vendor/all-train', 'standard')],
+      },
+    ];
+
+    const index = buildModelNonTrainingProviderSlugsIndex(snapshot);
+
+    expect(index.get('vendor/mixed')).toEqual(new Set(['deepinfra']));
+    expect(index.get('vendor/zdr-ok')).toEqual(new Set(['fireworks']));
+    expect(index.get('vendor/all-train')).toEqual(new Set());
   });
 });
 
@@ -249,7 +301,7 @@ describe('createModelsByProviderIndexLoader', () => {
     const snapshot = makeSnapshot();
     snapshot.providers = snapshot.providers.map(provider =>
       provider.slug === 'nvidia'
-        ? { ...provider, dataPolicy: { ...provider.dataPolicy, training: true } }
+        ? { ...provider, dataPolicy: { ...provider.dataPolicy, noTraining: false } }
         : provider
     );
     let calls = 0;
@@ -271,6 +323,27 @@ describe('createModelsByProviderIndexLoader', () => {
     expect(calls).toBe(2);
   });
 
+  it('reuses one empty data-collection set while snapshot reads keep failing', async () => {
+    let calls = 0;
+    const { getDataCollectionRequiredModelIds } = createModelsByProviderIndexLoader({
+      fetchSnapshot: async () => {
+        calls += 1;
+        throw new Error('database unavailable');
+      },
+      fetchOpenRouterModels: async () => storedModels,
+      fetchVercelModels: async () => ({}),
+      ttlMs: 60_000,
+      nowMs: () => 0,
+    });
+
+    const first = await getDataCollectionRequiredModelIds();
+    const second = await getDataCollectionRequiredModelIds();
+
+    expect(first).toEqual(new Set());
+    expect(second).toBe(first);
+    expect(calls).toBe(2);
+  });
+
   it('resolves variant-specific providers for suffixed ids', async () => {
     const { getProviderSlugsForModel } = loader();
 
@@ -278,6 +351,70 @@ describe('createModelsByProviderIndexLoader', () => {
     await expect(getProviderSlugsForModel(MODEL)).resolves.toEqual(
       new Set(['deepinfra', 'coreweave'])
     );
+  });
+
+  it('uses the pinned variant endpoints for aliases without their own tags', async () => {
+    const alias = '~vendor/latest';
+    const free = `${alias}:free`;
+    const snapshot = makeSnapshot();
+    for (const provider of snapshot.providers) {
+      provider.models.push(snapshotModel(alias, provider.slug === 'nvidia' ? 'free' : 'standard'));
+    }
+    const { getProviderSlugsForModel } = createModelsByProviderIndexLoader({
+      fetchSnapshot: async () => snapshot,
+      fetchOpenRouterModels: async () => ({
+        ...storedModels,
+        [alias]: { ...storedModel(alias, []), alias_target: { slug: MODEL } },
+        [free]: { ...storedModel(free, []), alias_target: { slug: FREE_MODEL } },
+      }),
+      fetchVercelModels: async () => ({}),
+      ttlMs: 60_000,
+      nowMs: () => 0,
+    });
+    await expect(getProviderSlugsForModel(free)).resolves.toEqual(new Set(['nvidia']));
+    await expect(getProviderSlugsForModel(alias)).resolves.toEqual(
+      new Set(['deepinfra', 'coreweave'])
+    );
+  });
+
+  it('keeps a listed partner that no gateway endpoint names, only for the model it serves', async () => {
+    const alias = '~vendor/latest';
+    const snapshot = makeSnapshot();
+    snapshot.providers[0].models.push(snapshotModel(alias, 'standard'));
+    snapshot.providers.push({
+      ...snapshot.providers[0],
+      slug: 'acme',
+      models: [snapshotModel(MODEL, 'standard'), snapshotModel(alias, 'standard')],
+    });
+    const partner = {
+      public_id: MODEL,
+      encrypted_api_key: null,
+      definition: partnerCustomLlmDefinition('acme'),
+    };
+    if (!isPartnerCustomLlm(partner)) throw new Error('Expected a partner');
+    const lookup = (partners: ReadonlyMap<string, PartnerCustomLlm>) =>
+      createModelsByProviderIndexLoader({
+        fetchSnapshot: async () => snapshot,
+        fetchOpenRouterModels: async () => ({
+          ...storedModels,
+          [alias]: { ...storedModel(alias, []), alias_target: { slug: MODEL } },
+        }),
+        fetchVercelModels: async () => ({}),
+        fetchPartners: async () => partners,
+        ttlMs: 60_000,
+        nowMs: () => 0,
+      }).getProviderSlugsForModels([MODEL, alias, FREE_MODEL]);
+
+    await expect(lookup(new Map([[MODEL, partner]]))).resolves.toEqual(
+      new Map([
+        [MODEL, new Set(['deepinfra', 'coreweave', 'acme'])],
+        [alias, new Set(['deepinfra', 'acme'])],
+        [FREE_MODEL, new Set(['nvidia'])],
+      ])
+    );
+    const withoutPartners = await lookup(new Map());
+    expect(withoutPartners.get(MODEL)).toEqual(new Set(['deepinfra', 'coreweave']));
+    expect(withoutPartners.get(alias)).toEqual(new Set(['deepinfra']));
   });
 
   it('keeps the collapsed providers when no endpoint metadata is stored', async () => {
@@ -333,7 +470,7 @@ describe('createModelsByProviderIndexLoader', () => {
         name: slug,
         displayName: slug,
         slug,
-        dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+        dataPolicy: { noTraining: true, zdr: true, canPublish: false },
         models: [snapshotModel(modelId, 'standard')],
       }));
       const { getProviderSlugsForModel } = loader(
@@ -364,6 +501,47 @@ describe('createModelsByProviderIndexLoader', () => {
     await expect(getProviderSlugsForModel(FREE_MODEL)).resolves.toEqual(new Set(['nvidia']));
   });
 
+  it('fetches model-id overrides once per batch and applies them to alias targets', async () => {
+    const alias = '~anthropic/latest';
+    const snapshot = makeSnapshot();
+    snapshot.providers = ['anthropic', 'google-vertex', 'novita'].map(slug => ({
+      name: slug,
+      displayName: slug,
+      slug,
+      dataPolicy: { noTraining: true, zdr: true, canPublish: false },
+      models: [snapshotModel(alias, 'standard'), snapshotModel(OVERRIDDEN_MODEL, 'standard')],
+    }));
+    let overrideReads = 0;
+    const { getProviderSlugsForModels } = createModelsByProviderIndexLoader({
+      fetchSnapshot: async () => snapshot,
+      fetchOpenRouterModels: async () => ({
+        ...storedModels,
+        [alias]: { ...storedModel(alias, []), alias_target: { slug: OVERRIDDEN_MODEL } },
+        [OVERRIDDEN_MODEL]: storedModel(OVERRIDDEN_MODEL, ['anthropic']),
+      }),
+      fetchVercelModels: async () => ({
+        [OVERRIDDEN_VERCEL_MODEL]: {
+          ...storedModel(OVERRIDDEN_VERCEL_MODEL, []),
+          endpoints: [{ provider_name: 'vertexAnthropic' }],
+        },
+      }),
+      fetchVercelModelIdOverrides: async () => {
+        overrideReads += 1;
+        return new Map([[OVERRIDDEN_MODEL, OVERRIDDEN_VERCEL_MODEL]]);
+      },
+      ttlMs: 60_000,
+      nowMs: () => 0,
+    });
+
+    await expect(getProviderSlugsForModels([alias, alias, OVERRIDDEN_MODEL])).resolves.toEqual(
+      new Map([
+        [alias, new Set(['anthropic', 'google-vertex'])],
+        [OVERRIDDEN_MODEL, new Set(['anthropic', 'google-vertex'])],
+      ])
+    );
+    expect(overrideReads).toBe(1);
+  });
+
   it('maps model and provider IDs when retaining Vercel endpoints', async () => {
     const modelId = OVERRIDDEN_MODEL;
     const vercelModelId = OVERRIDDEN_VERCEL_MODEL;
@@ -372,7 +550,7 @@ describe('createModelsByProviderIndexLoader', () => {
       name: slug,
       displayName: slug,
       slug,
-      dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+      dataPolicy: { noTraining: true, zdr: true, canPublish: false },
       models: [snapshotModel(modelId, 'standard')],
     }));
     const { getProviderSlugsForModel } = loader(

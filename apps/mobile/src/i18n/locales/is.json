@@ -211,7 +211,8 @@
         "links": "Tenglar",
         "images": "Myndir"
       }
-    }
+    },
+    "deleteTitle": "Eyða {{label}}?"
   },
   "language": {
     "restarting": "Endurræsi til að virkja valið tungumál",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Velkomið",
-    "retrySignIn": "Reyna innskráningu aftur",
+    "subtitle": "Skráðu þig inn til að halda áfram í Kilo.",
     "logo": "Merki Kilo",
-    "continuingSignIn": "Innskráningin þín heldur áfram.",
-    "signInCode": "Innskráningarkóðinn þinn:",
-    "signInCodeAccessibility": "Innskráningarkóði: {{code}}",
-    "openSignInPageInBrowser": "Opna innskráningarsíðu í vafra",
-    "copySignInLink": "Afrita innskráningartengil",
-    "cancelSignIn": "Hætta við innskráningu",
-    "startingSignIn": "Hef innskráningu…",
     "organizationUsesSso": "Fyrirtækið þitt notar samræmda innskráningu.",
     "continueWithSso": "Halda áfram með SSO",
     "useDifferentEmail": "Nota annað netfang",
@@ -248,11 +242,6 @@
     "codeArrivalHint": "Ef hægt er að nota þetta netfang kemur kóðinn innan mínútu.",
     "verifyCode": "Staðfesta kóða",
     "resendCode": "Senda kóða aftur",
-    "termsPrefix": "Með því að halda áfram samþykkir þú ",
-    "termsInSentence": "Þjónustuskilmála",
-    "terms": "Skilmála",
-    "termsConnector": " og ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Fleiri innskráningarmöguleikar",
     "passkeyCancelled": "Hætt var við innskráningu með aðgangslykli. Reyndu aftur.",
     "passkeyNotFound": "Enginn aðgangslykill er vistaður fyrir þetta tæki. Skráðu þig í staðinn inn með Apple, Google eða tölvupóstinum þínum.",
@@ -263,10 +252,10 @@
     "signInCodeExpired": "Innskráningarkóðinn þinn er útrunninn. Reyndu aftur.",
     "accessDenied": "Aðgangi var neitað.",
     "codeSent": "Kóði sendur",
-    "accountCreated": "Reikningur búinn til. Velkomið í Kilo.",
     "pleaseEnterEmail": "Sláðu inn netfangið þitt.",
     "signInCodeField": "Innskráningarkóði",
-    "or": "eða"
+    "or": "eða",
+    "termsLeadIn": "Með því að halda áfram samþykkir þú:"
   },
   "pendingLink": {
     "description": "Reikningur notar nú þegar {{email}}. Skráðu þig inn með einni af aðferðum hans til að bæta {{provider}} við.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Halda áfram í vafra",
     "startAgain": "Byrja aftur",
     "expired": "Þessi beiðni um að bæta {{provider}} við er útrunnin.",
-    "noMethods": "Þessi reikningur hefur enga aðra innskráningaraðferð, svo ekki er hægt að bæta {{provider}} við.",
-    "linked": "{{provider}} var bætt við reikninginn þinn.",
-    "failedExpired": "{{provider}} var ekki bætt við því beiðnin rann út.",
-    "failedWrongAccount": "{{provider}} var ekki bætt við því þú skráðir þig inn á annan reikning.",
-    "failedAccountAlreadyLinked": "{{provider}} var ekki bætt við því það er nú þegar tengt öðrum reikningi.",
-    "failedProviderAlreadyLinked": "{{provider}} var ekki bætt við því reikningurinn þinn er nú þegar með aðra {{provider}}-innskráningu.",
-    "failedLinking": "Ekki tókst að bæta {{provider}} við reikninginn þinn.",
-    "notAdded": "Innskráning tókst. {{provider}} var ekki bætt við reikninginn þinn."
+    "noMethods": "Þessi reikningur hefur enga aðra innskráningaraðferð, svo ekki er hægt að bæta {{provider}} við."
   },
   "profile": {
     "creditHistorySubtitle": "Kaup, kvittanir og hreyfingar inneignar",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Innskráningarleiðir",
-      "unlink": "Aftengja",
-      "unlinkProvider": "Aftengja {{provider}}",
-      "unlinkTitle": "Aftengja {{provider}}?",
-      "unlinkMessage": "Þú getur ekki lengur skráð þig inn með {{provider}}. Aðrar innskráningarleiðir haldast óbreyttar.",
-      "unlinked": "{{provider}} aftengt",
-      "lastMethod": "Þú getur ekki aftengt eina innskráningarleiðina þína. Tengdu aðra innskráningarleið fyrst.",
-      "notLinked": "{{provider}} er ekki lengur tengt við aðganginn þinn.",
       "linkAnother": "Tengja aðra þjónustuveitu",
       "linkAnotherSubtitle": "Opnar síðu tengdra reikninga á kilo.ai",
       "emptyTitle": "Engar innskráningarleiðir",
@@ -439,7 +414,6 @@
       "testIncomplete": "Þjónustuveitan endaði prófið áður en því var lokið. Reyndu aftur.",
       "testUnsupportedProvider": "Þessi þjónustuveita er ekki lengur studd. Fjarlægðu lykilinn.",
       "testUnreadableKey": "Ekki tókst að lesa geymda lykilinn. Reyndu aftur síðar.",
-      "testDeprecatedProvider": "Þessi þjónustuveita er úrelt, svo ekki er hægt að prófa lykilinn hennar.",
       "keyManagedByCodingPlan": "Forritunaráskriftin þín stýrir lyklinum fyrir þessa þjónustuveitu og hann er aðeins til lesturs. Segðu forritunaráskriftinni upp til að bæta við þínum eigin lykli.",
       "providerUnavailable": "Þessi þjónustuveita er ekki enn fáanleg, svo þú getur ekki bætt við lykli fyrir hana.",
       "testFailed": "Prófun lykilsins mistókst. Reyndu aftur.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "Límdu alla lyklablokkina, frá BEGIN línunni til END línunnar.",
       "privateKeyEncrypted": "Þessi lyklablokk er varin með lykilsetningu. Límdu lykil þjónustureiknings sem hefur enga lykilsetningu.",
       "names": {
-        "codestral": "Eldri Codestral-eingöngu",
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Skrá sig inn með ChatGPT)",
         "xiaomi": "Xiaomi (greiða eftir notkun)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Auðkenni gáttarlíkans",
       "mappingCustomModel": "Heiti uppsetningar",
       "addMapping": "Bæta við vörpun",
-      "removeMapping": "Fjarlægja vörpun {{number}}"
+      "removeMapping": "Fjarlægja vörpun {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Nota Kilo-inneign sem varaleið",
+        "descriptionEnabled": "Beiðnir sem BYOK-lyklar félagsins, ChatGPT-tengingar meðlima eða Claude-tengill geta ekki þjónað (vegna hraðatakmarkana, uppurnins kvóta eða bilunar) halda áfram hjá eigin þjónustuveitum Kilo og eru gjaldfærðar á Kilo-inneign félagsins.",
+        "descriptionDisabled": "Beiðnir sem BYOK-lyklar félagsins, ChatGPT-tengingar meðlima eða Claude-tengill geta ekki þjónað (vegna hraðatakmarkana, uppurnins kvóta eða bilunar) mistakast í staðinn með villu. Kilo-inneign félagsins er aldrei notuð fyrir þær.",
+        "scopeNote": "Beiðnir fyrir líkön án BYOK-leiðar, eða þar sem lyklar og tengingar eru aftengd eða öll slökkt, nota alltaf Kilo-inneign. Sjálfvirk líkön falla alltaf aftur á Kilo-inneign.",
+        "readOnly": "Aðeins eigendur og stjórnendur félagsins geta breytt þessari stillingu.",
+        "loadFailed": "Ekki tókst að hlaða þessari stillingu.",
+        "personalDescriptionEnabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) halda áfram á eigin veitum Kilo og eru gjaldfærðar á Kilo-inneignina þína.",
+        "personalDescriptionDisabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) mistakast með villu í staðinn. Kilo-inneignin þín er aldrei notuð fyrir þær."
+      }
     },
     "dataExport": {
       "title": "Gögnin þín",
@@ -571,6 +554,10 @@
       "chat": "spjall",
       "notifications": "tilkynningar",
       "integrations": "samþættingar"
+    },
+    "personalAccessTokens": {
+      "title": "Persónulegir aðgangslyklar",
+      "rowSubtitle": "Opnar síðuna fyrir persónulega aðgangslykla á kilo.ai"
     }
   },
   "preferences": {
@@ -1241,6 +1228,7 @@
       "replied": "Svar sent",
       "empty": "Skrifaðu svar og sendu það.",
       "failed": "Ekki tókst að svara. Ýttu aftur til að reyna aftur.",
+      "locked": "Opnaðu Kilo til að aflæsa og svara.",
       "unavailable": "Þessi beiðni bíður ekki lengur."
     }
   },
@@ -2389,9 +2377,6 @@
       "saveAsProfile": "Vista sem prófíl",
       "saveProfileDescription": "Vistaðu núverandi umhverfisbreytur og uppsetningarskipanir sem endurnýtanlegt snið.",
       "profileSaved": "Prófíllinn „{{name}}“ vistaður",
-      "organizationProfiles": "Stofnunarsnið",
-      "personalProfiles": "Persónuleg snið",
-      "yourProfiles": "Prófílarnir þínir",
       "nameTooLong": "Nafn prófílsins er of langt",
       "descriptionTooLong": "Lýsing er of löng",
       "secretsEncrypted": "Leyndarmál eru dulkóðuð fyrir geymslu.",
@@ -3052,7 +3037,12 @@
       "discardReviewTitle": "Henda þessari yfirferð?",
       "discardReviewMessage": "Athugasemdirnar þínar glatast.",
       "readOnlyReason": "Þessi lota hefur engan Cloud Agent, svo athugasemdir við yfirferð eru óvirkar.",
-      "noAgentModelReason": "Þessi lota hefur engan umboðsmann og líkan til að taka við yfirferð."
+      "noAgentModelReason": "Þessi lota hefur engan umboðsmann og líkan til að taka við yfirferð.",
+      "commentVerifying": "Athuga þessa athugasemd miðað við nýjasta diffið…",
+      "commentUnapplied": "Þessi athugasemd passar ekki lengur við nýjasta diffið. Fjarlægðu hana eða uppfærðu hana áður en þú sendir.",
+      "commentUnverified": "Ekki tókst að athuga þessa athugasemd miðað við nýjasta diffið.",
+      "commentsNotApplied": "Fjarlægðu eða uppfærðu athugasemdir sem passa ekki lengur við nýjasta diffið áður en þú sendir.",
+      "commentsUnverified": "Ekki tókst að athuga allar athugasemdir miðað við nýjasta diffið. Reyndu aftur áður en þú sendir."
     },
     "autoApprove": {
       "title": "Sjálfvirk samþykkt",
@@ -3098,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} atriði; {{last}}",
       "condensedLabel_one": "{{itemCount}} atriði; {{last}}",
       "condensedLabel_other": "{{itemCount}} atriði; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Niðurstaðan var styfð."
     }
   },
   "bootstrap": {
@@ -3313,7 +3306,8 @@
     "couldNotConnectToPlay": "Ekki tókst að tengjast Google Play. Athugaðu tenginguna og reyndu aftur.",
     "productsUnavailablePlay": "Google Play-vörur ótiltækar",
     "purchaseDifferentAccountPlay": "Þessi Google Play-kaup eru ekki tengd Kilo-reikningnum þínum. Skráðu þig inn á Google-reikninginn sem notaður var við kaupin, og reyndu svo aftur.",
-    "purchaseMissingPurchaseToken": "Google Play-kaup innihéldu ekki kauplykil."
+    "purchaseMissingPurchaseToken": "Google Play-kaup innihéldu ekki kauplykil.",
+    "shareReferral": "Deila tilvísun"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3345,11 +3339,9 @@
     "aiProvidersTitle": "Veitendur gervigreindarlíkana",
     "gatewayTitle": "Kilo Gateway (bakendinn okkar)",
     "crashReportingTitle": "Tilkynningar um hrun",
-    "crashReportingNote": "Hrunskýrslur innihalda ekki skjámyndir nema kveikt sé á valfrjálsri deilingu (sjá hér að neðan). Við skráum aldrei stigskipan viðmótsins á skjánum þínum.",
+    "crashReportingNote": "Hrunskýrslur innihalda aldrei skjámyndir eða stigskipan viðmótsins á skjánum þínum.",
     "productAnalyticsTitle": "Notkunargreining",
     "productAnalyticsNote": "Efni skilaboða og samtala er aldrei sent í notkunargreiningu.",
-    "errorScreenshotsTitle": "Skjámyndir af villum og endurspilun lotna",
-    "errorScreenshotsNote": "Texti og myndir eru hulin í tækinu þínu áður en nokkuð er sent.",
     "installAttributionTitle": "Rakning á uppruna uppsetningar",
     "voiceTranscriptionTitle": "Raddumritun",
     "retentionPrefix": "Ítarlegar upplýsingar um varðveislutíma, réttindi þín og samskiptaleiðir eru í",
@@ -3387,12 +3379,6 @@
     "productAnalyticsWhat": "Atburðir í forritinu (opnanir, skoðaðir skjáir og notkun eiginleika), gerð tækis og útgáfa forritsins.",
     "productAnalyticsWhy": "Til að mæla afköst forritsins og skilja hvernig eiginleikar þess eru notaðir.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Skjámyndir sem eru teknar þegar villa kemur upp og upptökur af litlu úrtaki lotna. Persónulegt efni er hulið.",
-    "errorScreenshotsWhy": "Til að sjá hvað forritið sýndi þegar eitthvað bilaði.",
-    "performanceProfilingTitle": "Gerð afkastaprófíla",
-    "performanceProfilingWhat": "CPU-prófílar úr litlu úrtaki lotna, þar með talin nöfn falla og kallstaflar.",
-    "performanceProfilingWhy": "Til að finna og laga kóðann sem gerir forritið hægt.",
-    "performanceProfilingNote": "Prófílarnir geyma nöfn falla og kallstafla, aldrei skilaboðin þín eða efni samtala.",
     "installAttributionWhat": "Uppruni uppsetningar og auðkenni herferða.",
     "installAttributionWhy": "Til að skilja eftir hvaða leiðum nýir notendur finna forritið.",
     "installAttributionWho": "AppsFlyer.",
@@ -3554,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Heimilað",
           "denied": "Synjað",
-          "followSetting": "Fylgir stillingu viðbótarinnar"
+          "followSetting": "Sjálfgefið fyrir Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3687,7 +3673,8 @@
       "alreadyMember": "Þessi einstaklingur er þegar meðlimur í þessu fyrirtæki.",
       "seatsFull": "Öll sæti eru í notkun ({{used}}/{{total}}). Biddu eiganda fyrirtækisins að bæta við sætum áður en þú býður fleiri meðlimum.",
       "seatsFullCanInviteBilling": "Öll sæti eru í notkun ({{used}}/{{total}}). Þú getur samt boðið innheimtustjórum, sem nota ekki sæti.",
-      "noSeatsAvailable": "Öll sæti eru í notkun. Biddu eiganda fyrirtækisins að bæta við sætum áður en þú býður fleiri meðlimum."
+      "noSeatsAvailable": "Öll sæti eru í notkun. Biddu eiganda fyrirtækisins að bæta við sætum áður en þú býður fleiri meðlimum.",
+      "oneTimeLinkNote": "Deildu eða afritaðu þennan boðstengil áður en þú lokar."
     },
     "invoices": {
       "downloadA11y": "Sækja reikning {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3763,7 +3750,8 @@
       "ownerAuthority": "Aðeins eigandi stofnunar getur stýrt eigendum.",
       "ownRoleChange": "Þú getur ekki breytt þínu eigin hlutverki.",
       "inviteExpired": "Þetta boð er útrunnið.",
-      "inviteAccepted": "Þetta boð hefur þegar verið samþykkt."
+      "inviteAccepted": "Þetta boð hefur þegar verið samþykkt.",
+      "childTeamsSummary": "Undirteymi: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Stillingar félags á vefnum",
@@ -3878,10 +3866,19 @@
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
       "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Úthluta þessum yfirmeðlim til undirteyma.",
+      "emptyDescription": "Þetta félag er ekki enn með nein undirteymi.",
+      "emptyTitle": "Engin undirteymi",
+      "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
+      "roleInChildTeam": "{{role}} í undirteymi",
+      "title": "Undirteymi"
     }
   },
   "authErrors": {
     "differentOauth": "Reikningur með þessu netfangi er þegar til og notar aðra innskráningaraðferð. Reyndu aðra aðferð eða veldu „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Staðfestu netfang reikningsins með því að skrá þig inn með netfangi eða í vafranum til að ljúka flutningi reikningsins.",
     "ssoError": "Fyrirtækið þitt krefst samræmdrar innskráningar (SSO). Veldu „$t(login.moreSignInOptions)“.",
     "blocked": "Lokað hefur verið á þennan reikning. Hafðu samband við þjónustuver.",
     "signupRateLimited": "Of margar tilraunir. Reyndu aftur síðar.",
@@ -3899,13 +3896,12 @@
     "admissionRequired": "Ekki er hægt að staðfesta tækið þitt. Veldu „$t(login.moreSignInOptions)“ til að skrá þig inn á öðru tæki eða á vefnum.",
     "default": "Eitthvað fór úrskeiðis. Reyndu aftur.",
     "retryableAdmission": "Tókst ekki að staðfesta þetta tæki. Reyndu aftur.",
-    "startSignInFailed": "Ekki tókst að hefja innskráningu. Reyndu aftur.",
     "couldNotOpenBrowser": "Ekki tókst að opna vafrann. Reyndu aftur.",
     "signInTimedOut": "Innskráning tók of langan tíma. Reyndu aftur.",
-    "networkError": "Netvilla. Reyndu aftur.",
-    "accessDeniedByUser": "Notandinn hafnaði aðgangi.",
-    "codeExpired": "Kóðinn er útrunninn.",
-    "tooManySignInAttempts": "Of margar innskráningartilraunir. Bíddu og reyndu aftur."
+    "tooManySignInAttempts": "Of margar innskráningartilraunir. Bíddu og reyndu aftur.",
+    "emailLinkSent": "Við sendum þér innskráningartengil í tölvupósti. Opnaðu hann til að skrá þig inn, eða notaðu „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Innskráningarkóðar eru tímabundið ótiltækir fyrir þetta netfang. Notaðu innskráningartengilinn í pósthólfinu þínu eða „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Of margar virkar innskráningar. Skráðu þig út af tæki á app.kilo.ai/account/sessions og reyndu aftur eftir um 20 mínútur."
   },
   "models": {
     "auto": {
@@ -4986,7 +4982,74 @@
     "historyPartialNotice": "Notkun fyrir {{date}} er ekki tiltæk enn, svo þessar heildartölur gætu verið ófullkomnar.",
     "historyNotBuiltNotice": "Notkunarsaga er ekki tiltæk enn.",
     "viewDetails": "Skoða upplýsingar um notkun",
-    "orgSelfEntryTitle": "Notkun þín"
+    "orgSelfEntryTitle": "Notkun þín",
+    "viewPicker": "Sýn notkunar",
+    "compute": {
+      "title": "Reiknigjöld",
+      "groupPicker": "Flokka reiknigjöld",
+      "byDay": "Eftir degi",
+      "bySession": "Eftir lotu",
+      "payerPersonal": "Einkareikningur",
+      "payerNotice": "Greitt af: {{payer}}. Gjöld fyrir líkön eru sýnd sérstaklega. Dagsetningar eru í UTC.",
+      "emptyTitle": "Engin reiknigjöld á þessu tímabili.",
+      "truncated": "Fleiri gjöld eru tiltæk. Veldu styttra tímabil til að skoða þau.",
+      "sharedSession": "Samnýtt eða óúthlutað reikniafl",
+      "unassignedMember": "Óúthlutað",
+      "page": "Síða {{page}} · Allt að 100 raðir",
+      "previous": "Fyrri",
+      "next": "Næsta",
+      "selectOneOrg": "Veldu eitt fyrirtæki til að skoða reiknigjöld þess."
+    },
+    "filters": {
+      "title": "Sía notkun",
+      "open": "Bæta við síu",
+      "dimensionPicker": "Síuvídd",
+      "directionPicker": "Síustefna",
+      "exclude": "Útiloka",
+      "searchPlaceholder": "Leita að gildum",
+      "emptyTitle": "Engin samsvarandi gildi",
+      "emptyDescription": "Prófaðu aðra leit eða aðra vídd.",
+      "activeFilters": "Virkar síur",
+      "removeFilter": "Fjarlægja síu {{filter}}",
+      "chipInclude": "Hafa með {{dimension}}: {{value}}",
+      "chipExclude": "Útiloka {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Eiginleiki"
+      }
+    },
+    "breakdown": {
+      "title": "Ítarleg sundurliðun",
+      "entrySubtitle": "Notkunartafla sem hægt er að raða, með CSV-útflutningi",
+      "groupBy": "Flokka eftir",
+      "groupByNone": "Engin flokkun",
+      "tableTitle": "Notkunarlínur",
+      "exportSuccess": "CSV flutt út",
+      "exportFailed": "Ekki tókst að flytja út CSV. Reyndu aftur.",
+      "exportUnavailable": "Deiling er ekki tiltæk á þessu tæki.",
+      "exportA11y": "Flytja út notkunartöflu sem CSV",
+      "sortBy": "Raða eftir {{column}}",
+      "sortAscending": "Raða eftir {{column}}, hækkandi",
+      "sortDescending": "Raða eftir {{column}}, lækkandi",
+      "columnDate": "Dagsetning",
+      "columnHour": "Klukkustund",
+      "columnWeek": "Vika",
+      "columnMonth": "Mánuður",
+      "csvCost": "Kostnaður (USD)",
+      "rowSummary": "{{requests}} beiðnir · {{tokens}}",
+      "emptyTitle": "Engin notkunargögn"
+    },
+    "scope": {
+      "title": "Umfang",
+      "allUsage": "Öll notkun",
+      "myUsage": "Notkun mín",
+      "allOrganizations": "Öll fyrirtæki",
+      "myUsageNotice": "Þú sérð notkun mína í {{organization}}.",
+      "thisOrganization": "þetta fyrirtæki",
+      "viewOrgWide": "Skoða notkun fyrir allt fyrirtækið"
+    },
+    "topProjects": "Mest notuðu verkefni",
+    "topUsers": "Mest notuðu notendur",
+    "unattributed": "Óúthlutað"
   },
   "integrations": {
     "title": "Samþættingar",
@@ -5024,7 +5087,9 @@
       "largeSandbox": "Stór sandkassi",
       "earlierActivity": "Fyrri virkni",
       "now": "núna",
-      "loadFailed": "Ekki tókst að hlaða gjöldum fyrir reikniafl."
+      "loadFailed": "Ekki tókst að hlaða gjöldum fyrir reikniafl.",
+      "noCharge": "Engin gjöld",
+      "additionalUncharged": "Viðbótarreikniafl keyrði án gjalda."
     },
     "preview": {
       "title": "Opna forskoðun",
@@ -5170,138 +5235,41 @@
     "statusFailed": "Ekki tókst að vista.",
     "inputTitle": "Inntaksvarnir",
     "inputDescription": "Skannar hvert inntak með Enkrypt AI, þar á meðal niðurstöður verkfæra. Þegar Enkrypt er ekki tiltækt eru beiðnir sendar óskannaðar í stað þess að þeim sé hafnað.",
-    "outputTitle": "Úttaksvarnir",
-    "outputDescription": "Skannar svör með Enkrypt AI áður en meðlimir fá þau. Slökkt nema þú kveikir á því.",
-    "outputUnavailable": "Kilo hefur ekki virkjað skönnun úttaks fyrir þessi samtök, svo svör eru ekki skoðuð og það er ekkert til að stilla hér. Hafðu samband við {{supportEmail}} til að biðja um það.",
     "detectorsHint": "Blokkun hafnar merktri beiðni. Einungis skráning skráir hana án þess að tefja beiðnina.",
-    "detectorsHintOutput": "Blokkun lætur merkt svar mistakast. Einungis skráning skráir það án þess að tefja svarið.",
+    "blockingDelayNotice": "Enkrypt hefur takmarkaðan hraða og afkastagetu, svo skönnun með blokkun getur tafið stórar beiðnir eða beiðnir sem sendar eru á álagstímum.",
     "choiceLog": "Einungis skráning",
     "applyTo": "Beita á",
     "applyToAllMembers": "Alla meðlimi",
-    "applyKiloDefault": "Beita Kilo-sjálfgefnu",
-    "applyKiloDefaultEnglishNote": "Texti sjálfgefnu stefnu Kilo er á ensku, því Kilo Gateway beitir henni nákvæmlega eins og hún er skrifuð.",
-    "applyKiloDefaultReplaceMessage": "Sjálfgefna stefna Kilo er skrifuð á ensku og kemur í stað þess sem þú stilltir í Brot á stefnu. Ekki er hægt að endurheimta textann sem þú settir inn í stefnutextareitinn.",
     "invalidSavedTitle": "Ekki er hægt að lesa vistaðar stillingar inntaksskynjara",
-    "invalidSavedBody": "Beiðnum er lokað þar til inntaksskynjarar eru vistaðir aftur. Skynjararnir hér fyrir neðan byrja frá Kilo-sjálfgefnu.",
-    "invalidSavedOutputTitle": "Ekki er hægt að lesa vistaðar stillingar úttaksskynjara",
-    "invalidSavedOutputBody": "Svörum er haldið eftir þar til úttaksskynjarar eru vistaðir aftur. Veldu úttaksskynjara hér fyrir neðan.",
-    "blockingOutputNote": "Blokkunarskynjari fyrir úttak heldur svari þar til Enkrypt hefur kannað það allt. Notaðu Einungis skráningu til að forðast töfina.",
+    "invalidSavedBody": "Beiðnum er lokað þar til inntaksskynjarar eru vistaðir aftur.",
     "inputDetectorRequired": "Kveiktu á að minnsta kosti einum inntaksskynjara.",
-    "outputDetectorRequired": "Kveiktu á að minnsta kosti einum úttaksskynjara.",
-    "rulesTooMany": "Bættu við allt að {{max}} reglum.",
-    "ruleIdRequired": "Sláðu inn regluauðkenni.",
-    "ruleIdInvalid": "Regluauðkenni má aðeins nota bókstafi, tölur, punkta, bandstrik og undirstrik.",
-    "ruleTextRequired": "Lýstu því sem reglan bannar eða krefst.",
-    "keywordTooLong": "Hvert lykilorð má vera að hámarki {{max}} stafir.",
-    "topicTooLong": "Hvert umræðuefni má vera að hámarki {{max}} stafir.",
-    "keywordsTooMany": "Bættu við allt að {{max}} lykilorðum.",
-    "topicsTooMany": "Bættu við allt að {{max}} umræðuefnum.",
     "piiEntityRequired": "Veldu að minnsta kosti eina tegund gagna til að greina.",
-    "keywordRequired": "Bættu við að minnsta kosti einu lykilorði.",
-    "topicRequired": "Bættu við að minnsta kosti einu umræðuefni.",
-    "policyTextRequired": "Sláðu inn stefnutexta.",
-    "ruleRequired": "Bættu við að minnsta kosti einni reglu.",
-    "ruleIdDuplicate": "Hver regla þarf sitt eigið reglu-ID.",
     "piiEntities": "Gögn til að greina",
-    "keywordsLabel": "Lykilorð",
-    "keywordsHint": "Eitt lykilorð í hverri línu.",
-    "topicsHint": "Eitt umræðuefni í hverri línu.",
-    "policyFormat": "Snið stefnu",
-    "policyFormatRules": "Skipulagðar reglur",
-    "policyFormatRulesDescription": "Ein regla fyrir hverja kröfu, með flokki og alvarleika. Mælt með.",
-    "policyFormatText": "Stefnutexti",
-    "policyFormatTextDescription": "Límdu fyrirliggjandi stefnu sem venjulegan texta.",
-    "rulesEmpty": "Engar reglur ennþá. Hver regla lýsir einu sem inntak má ekki innihalda eða biðja um.",
-    "addRule": "Bæta við reglu",
-    "ruleNumber": "Regla {{number}}",
-    "ruleRemove": "Fjarlægja reglu {{number}}",
-    "ruleIdLabel": "Regluauðkenni",
-    "ruleNameLabel": "Heiti (valfrjálst)",
-    "ruleTextLabel": "Regla",
-    "ruleRiskCategory": "Áhættuflokkur",
-    "ruleApplicability": "Gildissvið",
-    "ruleFrameworks": "Rammar",
     "detector": {
       "promptInjection": {
         "label": "Innspýting í fyrirmæli",
         "description": "Greinir tilraunir til að hnekkja fyrirmælum eða komast fram hjá vernd líkansins."
       },
-      "policyViolation": {
-        "label": "Brot á stefnu",
-        "description": "Finnur og merkir inntak sem brýtur stefnu samtakanna þinna, hvort sem hún er skrifuð sem texti eða reglur.",
-        "descriptionOutput": "Finnur og merkir svör sem brjóta stefnu samtakanna þinna, hvort sem hún er skrifuð sem texti eða reglur."
-      },
       "pii": {
         "label": "PII og leyndarmál",
-        "description": "Greinir persónugögn, auðkenni, IP-tölur og URL-slóðir."
-      },
-      "keywords": {
-        "label": "Bönnuð lykilorð",
-        "descriptionOutput": "Greinir svör sem innihalda eitthvað af þeim lykilorðum sem þú skráir."
-      },
-      "topics": {
-        "label": "Umræðuefni",
-        "descriptionOutput": "Finnur og merkir svör um hvert það umræðuefni sem þú skráir."
-      },
-      "toxicity": {
-        "label": "Eituráhrif",
-        "description": "Greinir eitrað, móðgandi, ógnandi eða hatursfullt tungumál."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Greinir kynferðislegt eða annað efni sem er ekki öruggt fyrir vinnustað."
-      },
-      "bias": {
-        "label": "Hlutdrægni",
-        "description": "Greinir hlutdrægt eða fordómafullt tungumál."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API-lyklar",
+      "contactInformation": "Samskiptaupplýsingar",
       "personalData": {
         "label": "Persónugögn",
         "description": "Nöfn, netföng, símanúmer."
       },
       "secrets": {
         "label": "Leyndarmál",
-        "description": "API-lyklar, auðkennistákn og lykilorð."
-      },
-      "ipAddress": {
-        "label": "IP-tölur",
-        "description": "IPv4- og IPv6-tölur."
-      },
-      "url": {
-        "label": "URL-slóðir",
-        "description": "Vefslóðir."
+        "description": "API-lyklar, auðkennistákn."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Öryggi og svik",
-      "safetyHarm": "Öryggi og skaði",
-      "privacyDataProtection": "Persónuvernd og gagnavernd",
-      "brandReputationTrust": "Vörumerki og orðspor",
-      "biasFairnessEthical": "Hlutdrægni og sanngirni",
-      "legalIpLiability": "Lagaleg og hugverkaábyrgð",
-      "productMisuse": "Misnotkun vöru",
-      "performanceQuality": "Afköst og gæði"
-    },
-    "applicability": {
-      "user": "Inntak notanda",
-      "userAssistant": "Inntak notanda og svör"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM topp 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Lög ESB um gervigreind",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Fyrirtækjaeiginleiki",
-    "enterpriseOnly": "Veitendur og líkön eru í boði með Enterprise-áskrift.",
     "readOnly": "Aðeins eigendur og stjórnendur samtaka geta breytt þessum stillingum.",
     "loadError": "Ekki tókst að hlaða veitendum og líkönum",
     "tabModels": "Líkön",
@@ -5335,7 +5303,15 @@
       "eu": "Evrópusambandið",
       "au": "Ástralía",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Sjálfvirk leiðsla",
+    "autoRoutingDescription": "Veldu hvernig Kilo velur líkön fyrir Efficient og Frontier og stjórnaðu sérsniðnum beinum fyrir þessi samtök.",
+    "autoRoutingReadOnly": "Aðeins eigendur samtaka, stjórnendur og gjaldstjórnendur geta breytt stillingum fyrir sjálfvirka leiðslu. Þú getur skoðað þær hér.",
+    "autoRoutingModeTitle": "Leiðavalshamur vettvangsins",
+    "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
+    "customRoutersTitle": "Sérsniðnir beinar",
+    "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
+    "openAutoRouting": "Opna sjálfvirka leiðslu"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",
@@ -5350,5 +5326,397 @@
       "notifications": "viðvaranir|tilkynningar|ýtitilkynningar",
       "privacy": "notkunargreining|rakning"
     }
+  },
+  "codingPlans": {
+    "title": "Kóðunaráætlanir",
+    "profileSubtitle": "Skoða áskriftir þínar að kóðunaráætlunum",
+    "intro": "Áætlanir þjónustuveitna greiddar með Kilo Credits.",
+    "emptyTitle": "Engar kóðunaráætlanir",
+    "emptyDescription": "Kóðunaráætlanir sem þú áskrifast að birtast hér.",
+    "sectionLive": "Virkar áætlanir",
+    "sectionEnded": "Loknar áætlanir",
+    "statusCanceled": "Aflýst",
+    "priceMonthly": "{{amount}} á mánuði",
+    "priceForDays": "{{amount}} á {{days}} daga fresti",
+    "billingDateEndedAt": "Lauk",
+    "billingDateGraceExpires": "Greiðslufrestur rennur út",
+    "billingDateAccessEnds": "Aðgangur rennur út",
+    "billingDateRenewsAt": "Endurnýjast",
+    "attentionPastDue": "Greiðslu þarf að bæta úr fyrir {{date}}.",
+    "attentionPendingCancellation": "Aðgangur er áfram virkur til og með {{date}}.",
+    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Tengstu þínum eigin netþjónum.",
+    "storage": {
+      "lockedTitle": "Opnaðu til að nota SSH",
+      "lockedMessage": "Opnaðu tækið og reyndu aftur.",
+      "unavailableTitle": "Geymsla ekki tiltæk",
+      "unavailableMessage": "Ekki tókst að opna geymslu forritsins á tækinu. Endurræstu Kilo og reyndu aftur."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH valkostir",
+      "emptyTitle": "Engir netþjónar ennþá",
+      "emptyDescription": "Vistaðir hýslar opna flugstöð á netþjóni þínum.",
+      "addHost": "Bæta við netþjóni",
+      "importConfig": "Flytja inn úr SSH-stillingu",
+      "rowActions": "{{label}}, {{target}}. Opnar ritilinn; haltu inni til að breyta og eyða.",
+      "viaJump": "í gegnum {{label}}",
+      "deleteMessage": "Stilling hans og gáttarflutningar eru fjarlægðir með honum. Þetta er ekki hægt að afturkalla.",
+      "deleteFailed": "Ekki tókst að eyða netþjóninum."
+    },
+    "editor": {
+      "newTitle": "Nýr netþjónn",
+      "editTitle": "Breyta netþjóni",
+      "label": "Heiti",
+      "labelPlaceholder": "Heimanetþjónn",
+      "hostname": "Vélarheiti",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Gátt",
+      "username": "Notandanafn",
+      "password": "Lykilorð",
+      "key": "SSH-lykill",
+      "interactive": "Gagnvirkt",
+      "passwordPlaceholder": "Slegið inn við tengingu, nema vistað.",
+      "savePassword": "Vista lykilorð",
+      "savePasswordHint": "Geymt í dulkóðaðri geymslu á þessu tæki.",
+      "chooseKey": "Velja lykil",
+      "privateKey": "Einkalykill",
+      "noKeys": "Engir lyklar ennþá",
+      "jumpHost": "Milliþjónn",
+      "directConnection": "Bein tenging",
+      "tmuxAttach": "Tengjast tmux",
+      "tmuxSession": "Heiti tmux-lotu",
+      "saved": "Netþjónn vistaður.",
+      "saveFailed": "Ekki tókst að vista netþjóninn.",
+      "fieldRequired": "Þetta svæði er nauðsynlegt"
+    },
+    "errors": {
+      "outputLimit": "Skipunin skilaði meira úttaki en forritið getur geymt í minni. Beindu úttakinu í skrá eða takmarkaðu umfang skipunarinnar",
+      "bindTaken": "Þetta heimilisfang er þegar framsent af annarri framsendingu á þessum hýsli.",
+      "invalidPort": "Notaðu gátt frá 1 til 65535",
+      "invalidCharacters": "Þessi reitur inniheldur stafi sem ekki er hægt að nota.",
+      "jumpCycle": "Sá netþjónn fer þegar í gegnum þennan."
+    },
+    "import": {
+      "title": "Flytja inn SSH-stillingu",
+      "description": "Límdu SSH-stillinguna þína eða veldu skrána.",
+      "sourceLabel": "SSH-stilling",
+      "chooseFile": "Velja skrá",
+      "preview": "Forskoða",
+      "apply": "Flytja inn netþjóna",
+      "imported": "Netþjónar fluttir inn.",
+      "importFailed": "Ekkert var flutt inn.",
+      "nothingDescription": "Þessi stilling lýsir engum netþjóni sem forritið getur flutt inn.",
+      "notImported": "Ekki fluttur inn",
+      "needsKey": "Þarf lykil",
+      "warnNeedsKey": "Ekki er hægt að flytja inn lykilskrána hans. Veldu lykil í breytingaskjánum.",
+      "warnJumpMissing": "{{target}} er ekki í innflutningnum, svo þessi netþjónn tengist beint.",
+      "warnJumpMultiHop": "Aðeins fyrsti milliþjónninn er fluttur inn.",
+      "warnJumpCycle": "{{target}} fer aftur í gegnum þennan netþjón, svo millistökkinu var sleppt.",
+      "warnForward": "Ekki tókst að lesa gáttarflutningslínu í þessum netþjóni.",
+      "skippedNoUsername": "{{alias}} hefur enga User-línu.",
+      "skippedInvalidPort": "{{alias}} er með gátt sem er ekki tala frá 1 til 65535.",
+      "unreadableFile": "Ekki tókst að lesa þá skrá."
+    },
+    "knownHosts": {
+      "title": "Þekktir netþjónar",
+      "emptyTitle": "Engir treystir netþjónar ennþá",
+      "emptyDescription": "Netþjónslykli er treyst í fyrsta skipti sem þú tengist honum.",
+      "deleteTitle": "Gleyma {{pattern}}?",
+      "deleteMessage": "Næsta tenging biður þig að treysta lyklinum hans aftur.",
+      "deleteFailed": "Ekki tókst að fjarlægja netþjónslykilinn.",
+      "deleteLabel": "Gleyma {{pattern}}",
+      "firstTrustedOn": "Treyst síðan {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Opnaðu til að nota SSH-lykilinn þinn",
+      "connectingStage": "Tengist {{target}}…",
+      "reconnectingStage": "Tengist aftur {{target}}, tilraun {{attempt}}…",
+      "reconnectingTitle": "Tengist aftur, tilraun {{attempt}}",
+      "retryNow": "Reyna aftur núna",
+      "backToHosts": "Til baka í netþjóna",
+      "closedTitle": "Lotu lokið",
+      "closedDescription": "Þessi skel er ekki lengur opin. Byrjaðu nýja úr netþjónalistanum.",
+      "disconnect": "Aftengja",
+      "switcherTitle": "Lotur",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Líma",
+      "hideKeyboard": "Fela lyklaborð",
+      "pasteTitle": "Líma nokkrar línur?",
+      "pasteMultiLine": "Þessi texti spannar nokkrar línur og er sendur sem ein skipun.",
+      "hostKeyTitle": "Óþekktur netþjónslykill",
+      "hostKeyBody": "Fyrsta tenging við {{pattern}}. Berðu þennan fingrafar saman við þann sem netþjónninn þinn gefur upp áður en þú treystir honum.",
+      "hostKeyChangedTitle": "Netþjónslykill breyttist",
+      "hostKeyChangedBody": "{{pattern}} bauð upp á annan {{algorithm}}-lykil en þetta tæki treystir. Netþjónninn gæti hafa verið endurbyggður, eða eitthvað gæti verið að fanga tenginguna.",
+      "hostKeyTrusted": "Treyst",
+      "hostKeyOffered": "Boðið núna",
+      "openKnownHosts": "Opna þekkta netþjóna",
+      "passwordBody": "{{label}} hefur ekkert vistað lykilorð fyrir þennan netþjón.",
+      "passphraseTitle": "Lykilsetning lykils",
+      "passphrase": "Lykilsetning",
+      "passphraseBody": "Opnaðu {{label}} með lykilsetningunni.",
+      "unlock": "Opna",
+      "promptsSubmit": "Senda inn",
+      "promptLabel": "Svar {{index}}",
+      "promptTitle": "Innskráning á þjóninn",
+      "state": {
+        "connecting": "Tengist",
+        "hostKey": "Athuga netþjónslykil",
+        "reconnecting": "Tengist aftur",
+        "prompt": "Bíður eftir svari þínu"
+      },
+      "reason": {
+        "network": "Ekki tókst að ná sambandi við netþjóninn.",
+        "timeout": "Netþjónninn svaraði ekki í tæka tíð.",
+        "channelClosed": "Netþjónninn lokaði lotunni.",
+        "disconnected": "Tengingin rofnaði.",
+        "authFailed": "Netþjónninn hafnaði innskráningunni.",
+        "authCancelled": "Innskráningu var aflýst.",
+        "hostKeyRejected": "Netþjónslyklinum var ekki treyst.",
+        "unsupportedAlgorithm": "Netþjónninn og þetta tæki hafa ekkert sameiginlegt reiknirit sem er stutt.",
+        "keyParse": "Ekki tókst að lesa þann einkalykil.",
+        "wrongPassphrase": "Sú lykilsetning opnaði ekki lykilinn.",
+        "protocol": "Tengingin mistókst áður en skelin opnaðist.",
+        "keyGeneration": "Ekki tókst að búa til lykilinn.",
+        "notFound": "Netþjónninn hefur ekkert á þessari slóð.",
+        "cancelled": "Lotunni var aflýst.",
+        "forwarding": "Portframsending mistókst, svo lotan lokaðist.",
+        "localIo": "Þetta tæki gat hvorki lesið úr né skrifað í tenginguna.",
+        "keyMissing": "Lykillinn sem þessi netþjónn notar er ekki lengur vistaður.",
+        "hostMissing": "Þessum netþjóni var eytt.",
+        "unavailable": "Þessi útgáfa forritsins styður ekki SSH.",
+        "closed": "Skelin hætti keyrslu."
+      },
+      "trustOnce": "Treysta einu sinni",
+      "trustAndSave": "Treysta og vista",
+      "menuTitle": "Aðgerðir fyrir lotu",
+      "notifyWhenIdle": "Tilkynna þegar úttak stöðvast",
+      "notifyWhenIdleHint": "Sendir tilkynningu þegar skipunin klárast meðan appið er í bakgrunni.",
+      "commandFinished": "Skipun lokið"
+    },
+    "keys": {
+      "generate": "Búa til nýjan lykil",
+      "name": "Nafn lykils",
+      "import": "Flytja inn lykil",
+      "generateTitle": "Búa til lykil",
+      "generateDescription": "Lykillinn er búinn til á þessu tæki og fer aldrei héðan. Bættu opinbera lyklinum við heimilaða lykla netþjónsins.",
+      "importTitle": "Flytja inn lykil",
+      "importDescription": "Límdu inn OpenSSH- eða PEM-einkalykil, eða veldu skrána hans.",
+      "fingerprint": "Fingrafar",
+      "publicKey": "Opinber lykill",
+      "share": "Deila lykli",
+      "copied": "Opinber lykill afritaður.",
+      "unreadable": "Ekki tókst að lesa þann lykil.",
+      "unsupported": "Reiknirit þessa lykils er ekki stutt.",
+      "createdTitle": "Lykill búinn til",
+      "createdDescription": "Bættu þessum opinbera lykli við authorized_keys á netþjóninum og tengdu þig síðan með þessum lykli.",
+      "copyPublicKey": "Afrita lykil"
+    },
+    "backup": {
+      "exportTitle": "Flytja út dulkóðað öryggisafrit",
+      "importTitle": "Flytja inn dulkóðað öryggisafrit",
+      "exportDescription": "Allt hér að neðan er dulkóðað með lykilsetningunni þinni. Geymdu hana sérstaklega; ekki er hægt að endurheimta hana.",
+      "importDescription": "Opnaðu Kilo SSH-öryggisafrit til að fara yfir innihaldið áður en flutt er inn.",
+      "noFile": "Engin öryggisafritsskrá valin",
+      "confirmPassphrase": "Staðfesta lykilsetningu",
+      "strengthShort": "Notaðu að minnsta kosti 8 stafi",
+      "strengthGood": "Góð lengd · 12 stafir eða fleiri eru öruggari",
+      "strengthLong": "Löng lykilsetning · geymdu hana á öruggum stað",
+      "mismatch": "Lykilsetningarnar passa ekki saman.",
+      "share": "Dulkóða og deila",
+      "unlock": "Opna öryggisafrit",
+      "apply": "Flytja inn öryggisafrit",
+      "mergeStrategy": "Sleppa tvítekningum",
+      "mergeDescription": "Netþjónar eru geymdir þegar merki, vélarheiti, gátt og notandi passa, lyklar þegar fingrafarið passar og þekktir netþjónar þegar mynstur og lykilreiknirit passa. Brot og framsendingartengingar sem passa eru einnig geymdar.",
+      "conflicts": "Geymt á þessu tæki",
+      "outcomeTitle": "Niðurstaða innflutnings",
+      "toSkip": "Til að sleppa",
+      "counts": {
+        "hosts": "SSH-netþjónar",
+        "keys": "Einkalyklar",
+        "snippets": "Skipanabrot"
+      },
+      "wrongPassphrase": "Þessi lykilsetning opnaði ekki öryggisafritið. Reyndu aftur.",
+      "invalidExport": "Þessi skrá er ekki Kilo SSH-öryggisafrit. Veldu aðra skrá.",
+      "fileError": "Ekki tókst að lesa öryggisafritsskrána.",
+      "storageError": "Ekki tókst að vista öryggisafritið. Ekkert var flutt inn.",
+      "unavailable": "Dulkóðaða öryggisafritsaðgerðin mistókst. Reyndu aftur.",
+      "empty": "Ekkert til að öryggisafrita",
+      "previewTitle": "Innihald öryggisafrits",
+      "imported": "SSH-öryggisafrit flutt inn.",
+      "nothingNew": "Allt í þessu öryggisafriti er þegar á þessu tæki."
+    },
+    "keyBar": {
+      "title": "Lyklastika",
+      "subtitle": "Dragðu lykil til að færa hann eða slökktu á honum til að fela hann.",
+      "editHint": "Haltu inni til að velja og endurraða lyklum",
+      "restoreDefault": "Endurheimta sjálfgefið",
+      "moveUp": "Færa {{label}} upp",
+      "moveDown": "Færa {{label}} niður",
+      "show": "Sýna {{label}}",
+      "keepOne": "Að minnsta kosti einn lykill verður á lyklastikunni.",
+      "loadFailed": "Ekki tókst að hlaða lyklastikunni."
+    },
+    "sandbox": {
+      "title": "Skjáhermir",
+      "subtitle": "Skýjasandkassi",
+      "connectingTitle": "Opnar skjáhermi",
+      "connectingMessage": "Tengist skel sandkassans.",
+      "reconnectingMessage": "Tengingin við skjáherminn rofnaði. Sandkassinn keyrir áfram.",
+      "stoppedTitle": "Sandkassinn er stöðvaður",
+      "stoppedMessage": "Sendu skilaboð í lotunni til að vekja hann og reyndu svo aftur.",
+      "exitedMessage": "Skelin endaði. Nýr skjáhermir byrjar nýja skel.",
+      "newTerminal": "Nýr skjáhermir",
+      "disconnectedTitle": "Skjáhermirinn aftengdist",
+      "disconnectedMessage": "Lotan lokaði skjáherminum. Opnaðu hann aftur frá lotunni.",
+      "unavailableTitle": "Skjáhermir ekki tiltækur",
+      "unavailableMessage": "Sandkassinn gat ekki opnað skjáhermi. Reyndu aftur frá lotunni.",
+      "forbiddenMessage": "Þessi lota leyfir ekki gagnvirkan skjáhermi.",
+      "notFoundMessage": "Þessi lota hefur engan sandkassa sem þessi reikningur getur opnað."
+    },
+    "sandboxes": {
+      "title": "Kilo-sandkassar",
+      "unnamed": "Ónefndur sandkassi",
+      "open": "{{title}}, opnar skjáhermi í sandkassa sínum"
+    },
+    "snippets": {
+      "title": "Brot",
+      "subtitle": "Skipanir í einni snertingu í skjáhermi.",
+      "manage": "Sýsla með brotum",
+      "emptyTitle": "Engin brot ennþá",
+      "emptyDescription": "Vistaðu skipun einu sinni og sendu hana svo frá hvaða skjáhermi sem er.",
+      "add": "Bæta við broti",
+      "newTitle": "Nýtt brot",
+      "edit": "Breyta broti",
+      "name": "Heiti brots",
+      "namePlaceholder": "Setja vefapp í notkun",
+      "command": "Skeljarskipun",
+      "commandPlaceholder": "t.d. docker compose up -d",
+      "host": "Tiltækt á",
+      "everyHost": "Allir netþjónar",
+      "appendNewline": "Keyra strax",
+      "appendNewlineHint": "Sendir línuskil á eftir skipuninni, svo hún keyri í stað þess að bíða við skipanakvaðninguna.",
+      "send": "{{label}}, sendir þetta brot",
+      "rowActions": "{{label}}, breyta broti",
+      "moveUp": "Færa upp",
+      "moveDown": "Færa niður",
+      "deleteMessage": "Vistaða skipunin er fjarlægð úr hverjum skjáhermi sem bauð hana."
+    },
+    "files": {
+      "title": "Fjarlægar skrár",
+      "openAction": "Vafra um skrár",
+      "openFolder": "Opna möppu",
+      "kindFolder": "Mappa",
+      "openFolderHint": "Opnar þessa möppu.",
+      "openFileHint": "Opnar forskoðun eða aðgerðir hennar.",
+      "currentFolder": "{{name}}, núverandi mappa",
+      "goUp": "Upp um eina möppu",
+      "emptyTitle": "Þessi mappa er tóm",
+      "emptyDescription": "Upphlaðnar skrár enda hér.",
+      "errorTitle": "Þessi mappa hlóðst ekki",
+      "waitingTitle": "Tengist fyrir skrár",
+      "waitingDescription": "Skrárnar opnast um leið og lotan tengist.",
+      "newFolder": "Ný mappa",
+      "upload": "Hlaða upp",
+      "fromFiles": "Velja skrár",
+      "fromPhotos": "Velja myndir",
+      "invalidFileName": "Ógilt skráarnafn.",
+      "pickFailed": "Ekki tókst að opna valgluggann.",
+      "share": "Deila skrá",
+      "shareFailed": "Ekki tókst að deila skránni.",
+      "preview": "Forskoða skrá",
+      "previewLoading": "Hleð forskoðun…",
+      "renameTitle": "Endurnefna {{name}}",
+      "renameFailed": "Ekki tókst að endurnefna þá færslu.",
+      "create": "Búa til",
+      "newNameLabel": "Nýtt nafn",
+      "nameHasSlash": "Nafn má ekki innihalda skástrik.",
+      "createFolderFailed": "Ekki tókst að búa til möppuna.",
+      "deleteTitle": "Eyða {{name}}?",
+      "deleteFolderMessage": "Mappan og allt í henni er fjarlægt af netþjóninum.",
+      "deleteFileMessage": "Skráin er fjarlægð af netþjóninum.",
+      "deleteFailed": "Ekki tókst að eyða þeirri færslu.",
+      "transfers": {
+        "title": "Flutningar",
+        "clear": "Hreinsa kláruð",
+        "cancel": "Hætta við {{name}}",
+        "retry": "Reyna aftur {{name}}",
+        "share": "Deila {{name}}",
+        "done": "Vistað ({{size}})",
+        "active": "{{percent}}% · {{transferred}} af {{total}}",
+        "activeUnknown": "{{size}} flutt"
+      },
+      "errors": {
+        "network": "Tengingin við netþjóninn rofnaði.",
+        "permission": "Netþjónninn leyfði þetta ekki.",
+        "notFound": "Þessi skrá er ekki lengur á netþjóninum.",
+        "local": "Ekki tókst að lesa eða skrifa skrána á þessu tæki.",
+        "cancelled": "Flutningnum var aflýst.",
+        "other": "Flutningurinn stöðvaðist áður en honum lauk."
+      }
+    },
+    "forwards": {
+      "title": "Gáttarframsendingar",
+      "add": "Bæta við framsendingu",
+      "addTitle": "Ný framsending",
+      "editTitle": "Breyta framsendingu",
+      "editAction": "{{name}}, breyta framsendingu",
+      "direction": "Stefna",
+      "local": "Staðbundin framsending",
+      "remote": "Fjarlæg framsending",
+      "localHint": "Hlustar á þessu tæki og nær í net netþjónsins.",
+      "remoteHint": "Hlustar á netþjóninum og afhendir þessu tæki.",
+      "localLine": "Staðbundið",
+      "remoteLine": "Fjartengt",
+      "bindHost": "Hlustunarheimilisfang",
+      "bindPort": "Hlustunargátt",
+      "destinationHost": "Áfangastaðarþjónn",
+      "destinationPort": "Áfangastaðargátt",
+      "labelPlaceholder": "Vefapp",
+      "autoStart": "Ræsa þegar lotan tengist",
+      "autoStartShort": "Sjálfræsing",
+      "hostRequired": "Sláðu inn heimilisfang.",
+      "deleteTitle": "Fjarlægja {{name}}?",
+      "deleteMessage": "Framsendingin er fjarlægð af þessum netþjóni.",
+      "emptyTitle": "Engar framsendingar ennþá",
+      "emptyDescription": "Framsending nær í gátt á netþjóninum frá þessu tæki.",
+      "saveHostFirst": "Vistaðu netþjóninn til að bæta við framsendingum.",
+      "loadFailed": "Ekki tókst að hlaða framsendingunum.",
+      "listening": "Hlustar á gátt {{port}}",
+      "startAction": "Ræsa {{name}}",
+      "stopAction": "Stöðva {{name}}",
+      "stopped": "Ekki í gangi",
+      "openHint": "Opnar þessa framsendingu í vafranum.",
+      "manage": "Sýsla með framsendingum",
+      "errors": {
+        "portUnavailable": "Netþjónninn leyfði ekki þá gátt.",
+        "other": "Framsendingin stöðvaðist."
+      }
+    },
+    "notification": {
+      "body": "Opnar lotur: {{sessions}}",
+      "disconnectAll": "Aftengja allar",
+      "sessions": "SSH-lotur"
+    }
+  },
+  "support": {
+    "title": "Stuðningur",
+    "helpDescription": "Þarftu aðstoð, ert með beiðni um nýjan eiginleika eða vilt spjalla? Sendu okkur tölvupóst og við svörum.",
+    "email": "Senda tölvupóst á stuðning",
+    "emailAddress": "Hafðu samband við okkur á {{email}}",
+    "installTitle": "Setja upp Kilo",
+    "desktop": "Sækja Kilo Desktop",
+    "desktopSubtitle": "Ókeypis að sækja fyrir macOS, Windows og Linux.",
+    "vscode": "VS Code viðbót",
+    "vscodeSubtitle": "Settu upp Kilo Code viðbótina úr viðbótamarkaðnum.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
+    "cliSubtitle": "Settu upp Kilo CLI.",
+    "allOptions": "Skoða alla uppsetningarmöguleika"
   }
 }

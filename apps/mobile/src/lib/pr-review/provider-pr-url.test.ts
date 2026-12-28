@@ -182,6 +182,7 @@ describe('parseProviderPrUrl — GitLab', () => {
     expect(parseProviderPrUrl('https://gitlab.com/g//r/-/merge_requests/1')).toBeNull();
     expect(parseProviderPrUrl('https://gitlab.com/g/r/-/merge_requests/abc')).toBeNull();
     expect(parseProviderPrUrl('https://gitlab.com/g/r/-/merge_requests/0')).toBeNull();
+    expect(parseProviderPrUrl('https://gitlab.com/g/r/-/merge_requests/007')).toBeNull();
   });
 
   it('rejects a lone "-" inside the project path — only the separator may be one', () => {
@@ -233,6 +234,12 @@ describe('parseProviderPrUrl — Bitbucket', () => {
     ).toBeNull();
     expect(parseProviderPrUrl('https://bitbucket.org/acme/pull-requests/42')).toBeNull();
     expect(parseProviderPrUrl('https://bitbucket.org/acme/api/pull-requests/x')).toBeNull();
+  });
+
+  it('rejects leading-zero ids and malformed workspace/repository slugs', () => {
+    expect(parseProviderPrUrl('https://bitbucket.org/acme/api/pull-requests/042')).toBeNull();
+    expect(parseProviderPrUrl('https://bitbucket.org/-acme/api/pull-requests/42')).toBeNull();
+    expect(parseProviderPrUrl('https://bitbucket.org/acme/.api/pull-requests/42')).toBeNull();
   });
 });
 

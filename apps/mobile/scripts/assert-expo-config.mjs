@@ -8,14 +8,19 @@ import { createContractFailures } from './contract-failures.mjs';
 
 import { ENV_KEYS } from '../src/lib/env-keys.js';
 import {
+  ANDROID_DEFAULT_NOTIFICATION_CHANNEL,
   CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS,
   SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
 } from '../src/lib/android-notification-channels.js';
+import { ANDROID_PACKAGE_NAME } from '../src/lib/android-app-identity.js';
+import { APP_HOST } from '../src/lib/url-contract.js';
+import IOS_APP_CONTRACT from '../plugins/ios-app-contract.json' with { type: 'json' };
 import {
   SPLASH_BACKGROUND_COLOR,
   SPLASH_LOGO_IMAGE,
   SPLASH_LOGO_SIZE,
 } from '../src/lib/splash-branding.js';
+import { PERMISSION_PROMPT_PLIST_KEYS } from '../src/i18n/permission-prompt-locales.ts';
 
 // Contract values mirrored from app.config.ts (bundle id, package, scheme,
 // orientation, associated domain, blocked and requested permissions, and
@@ -26,13 +31,11 @@ import {
 // these must match the resolved build-time output, not the raw app.config.ts
 // source.
 const BUNDLE_IDENTIFIER = 'com.kilocode.kiloapp';
-const ANDROID_PACKAGE = 'com.kilocode.kiloapp';
 const LEGACY_SCHEME = 'kiloapp';
 const UTS_CALLBACK_SCHEME = 'com.kilocode.kiloapp';
 // The one host this app claims on the web. The universal-link claim, the
-// passkey relying-party claim and the Expo Head origin below derive from it, so
-// the three forms cannot name different hosts.
-const APP_HOST = 'app.kilo.ai';
+// passkey relying-party claim and the Expo Head origin below derive from the
+// shared APP_HOST constant, so the forms cannot name different hosts.
 const ASSOCIATED_DOMAIN = `applinks:${APP_HOST}`;
 // The passkey relying-party claim on iOS. The claim is split by platform: iOS
 // carries its half here (the Associated Domains entitlement the platform
@@ -48,6 +51,14 @@ const HEAD_ORIGIN = `https://${APP_HOST}`;
 // Time Sensitive Notifications capability: the iOS half of the needs-input
 // raise's `interruptionLevel: 'timeSensitive'` break-through contract.
 const TIME_SENSITIVE_ENTITLEMENT = 'com.apple.developer.usernotifications.time-sensitive';
+// App Store Connect export compliance: modules/kilo-ssh ships non-exempt
+// encryption (SSH transport ciphers and the age export format), so the flag
+// must be present and true in every build profile.
+const NON_EXEMPT_ENCRYPTION_KEY = 'ITSAppUsesNonExemptEncryption';
+// Apple's Documents file-sharing keys. Enabling either exposes the whole iOS
+// Documents directory read-write in Files and Finder, where the app keeps its
+// SQLCipher database and downloaded GGUF models. Neither may be enabled.
+const IOS_DOCUMENTS_SHARING_KEYS = ['UIFileSharingEnabled', 'LSSupportsOpeningDocumentsInPlace'];
 const BLOCKED_PERMISSIONS = [
   'android.permission.READ_MEDIA_IMAGES',
   'android.permission.READ_MEDIA_VIDEO',
@@ -63,14 +74,9 @@ const REQUESTED_PERMISSIONS = ['android.permission.ACCESS_NOTIFICATION_POLICY'];
 const SENTRY_PLUGIN = '@sentry/react-native/expo';
 const BUILD_PROPERTIES_PLUGIN = 'expo-build-properties';
 const NOTIFICATIONS_PLUGIN = 'expo-notifications';
-// The Android channel Firebase falls back to when an FCM message omits
-// `channel_id`, mirrored from app.config.ts. It must be a channel the app
-// creates — CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS in
-// src/lib/android-notification-channels.js, which src/lib/notifications.ts
-// builds its writer from — or Android drops the fallback push, and it must be
-// created with sound: the fallback carries needs-input/chat alerts for an
-// unversioned token, so the silent progress channel must never be named here.
-const ANDROID_DEFAULT_NOTIFICATION_CHANNEL = 'needs-input';
+// The Android fallback channel Firebase uses when an FCM message omits
+// `channel_id`, imported from src/lib/android-notification-channels.js: it must
+// be a sounding channel the app creates, never the silent progress channel.
 // expo-task-manager instantiates its headless app loader by name from
 // AndroidManifest metadata. R8 does not keep it (its `@DoNotStrip` is on the
 // constructor, not the class), so without this rule a minified release removes
@@ -136,15 +142,6 @@ const DEV_CLIENT_PLUGIN_OPTIONS = {
   showMenuAtLaunch: false,
   skipOnboarding: true,
 };
-const PERMISSION_PROMPT_PLIST_KEYS = [
-  'NSCameraUsageDescription',
-  'NSPhotoLibraryUsageDescription',
-  'NSLocalNetworkUsageDescription',
-  'NSMicrophoneUsageDescription',
-  'NSSpeechRecognitionUsageDescription',
-  'NSFaceIDUsageDescription',
-  'NSUserTrackingUsageDescription',
-];
 
 const mobileDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -274,18 +271,16 @@ check(
   config.ios?.bundleIdentifier === BUNDLE_IDENTIFIER,
   `ios.bundleIdentifier must be "${BUNDLE_IDENTIFIER}"`
 );
-check(config.android?.package === ANDROID_PACKAGE, `android.package must be "${ANDROID_PACKAGE}"`);
-const useUts = process.env.EXPO_PUBLIC_MOBILE_TOKEN_ISSUER === 'uts';
 check(
-  useUts
-    ? Array.isArray(config.scheme) &&
-        config.scheme.length === 2 &&
-        config.scheme[0] === LEGACY_SCHEME &&
-        config.scheme[1] === UTS_CALLBACK_SCHEME
-    : config.scheme === LEGACY_SCHEME,
-  useUts
-    ? 'UTS builds must register both schemes, with Kilo links first'
-    : 'legacy builds must register only the Kilo link scheme'
+  config.android?.package === ANDROID_PACKAGE_NAME,
+  `android.package must be "${ANDROID_PACKAGE_NAME}"`
+);
+check(
+  Array.isArray(config.scheme) &&
+    config.scheme.length === 2 &&
+    config.scheme[0] === LEGACY_SCHEME &&
+    config.scheme[1] === UTS_CALLBACK_SCHEME,
+  'the scheme must register both schemes, with Kilo links first'
 );
 
 // Rotation and resizing contract: all device orientations enabled (portrait +
@@ -327,6 +322,29 @@ check(
   `ios.associatedDomains must contain "${PASSKEY_ASSOCIATED_DOMAIN}"`
 );
 
+// Android App Links must claim the same https host as the iOS association and
+// the handoff origin. Expo emits one verified VIEW intent filter per host; the
+// BROWSABLE and DEFAULT categories are required for a link to open the app.
+const intentFilters = config.android?.intentFilters ?? [];
+check(
+  Array.isArray(intentFilters) &&
+    intentFilters.some(
+      filter =>
+        filter?.action === 'VIEW' &&
+        filter?.autoVerify === true &&
+        ['BROWSABLE', 'DEFAULT'].every(category => filter?.category?.includes(category)) &&
+        Array.isArray(filter?.data) &&
+        filter.data.length > 0 &&
+        filter.data.every(
+          entry =>
+            entry?.scheme === 'https' &&
+            entry?.host === APP_HOST &&
+            typeof entry?.pathPattern === 'string'
+        )
+    ),
+  `android.intentFilters must include a verified VIEW App Link for https://${APP_HOST} with BROWSABLE and DEFAULT categories`
+);
+
 // Session handoff: expo-router's Head builds the advertised NSUserActivity URL
 // from extra.router.headOrigin and throws in development when it is missing
 // (expo-router/build/head/url.js), so an empty `router` silently disables every
@@ -343,6 +361,17 @@ check(
   config.ios?.entitlements?.[TIME_SENSITIVE_ENTITLEMENT] === true,
   `ios.entitlements must enable the Time Sensitive Notifications capability (${TIME_SENSITIVE_ENTITLEMENT})`
 );
+check(
+  config.ios?.infoPlist?.[NON_EXEMPT_ENCRYPTION_KEY] === true,
+  `ios.infoPlist.${NON_EXEMPT_ENCRYPTION_KEY} must be true`
+);
+for (const key of IOS_DOCUMENTS_SHARING_KEYS) {
+  const value = config.ios?.infoPlist?.[key];
+  check(
+    value === undefined || value === false,
+    `ios.infoPlist.${key} must not be enabled (the app keeps internal files and models in Documents)`
+  );
+}
 
 const blockedPermissions = config.android?.blockedPermissions ?? [];
 check(
@@ -463,14 +492,15 @@ check(
 // this assertion share one evaluation, so a production config that carried it
 // would fail here before Apple sees it.
 if (profile === 'production') {
-  const FILE_PROVIDER_TESTING_MODE = 'com.apple.developer.fileprovider.testing-mode';
+  const FILE_PROVIDER_TESTING_MODE = IOS_APP_CONTRACT.fileProviderTestingModeEntitlement;
+  const FILE_PROVIDER_TESTING_INFO_PLIST_KEY = IOS_APP_CONTRACT.fileProviderTestingInfoPlistKey;
   check(
     !(FILE_PROVIDER_TESTING_MODE in (config.ios?.entitlements ?? {})),
     `a production build must not carry the ${FILE_PROVIDER_TESTING_MODE} app entitlement`
   );
   check(
-    !('KiloArtifactsFileProviderTesting' in (config.ios?.infoPlist ?? {})),
-    'a production build must not carry the KiloArtifactsFileProviderTesting Info.plist key'
+    !(FILE_PROVIDER_TESTING_INFO_PLIST_KEY in (config.ios?.infoPlist ?? {})),
+    `a production build must not carry the ${FILE_PROVIDER_TESTING_INFO_PLIST_KEY} Info.plist key`
   );
   check(
     !(FILE_PROVIDER_TESTING_MODE in (fileProviderExtension?.entitlements ?? {})),

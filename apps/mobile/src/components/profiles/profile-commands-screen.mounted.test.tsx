@@ -35,8 +35,10 @@ type RenderedQueryError = {
 const h = vi.hoisted(() => ({
   error: vi.fn(),
   connectivity: 'online' as string,
+  fieldRenders: new Map<string, number>(),
   query: {
     data: undefined as TestCommands | undefined,
+    dataUpdatedAt: 0 as number | undefined,
     error: undefined as unknown,
     isError: false,
     isPending: true,
@@ -98,7 +100,13 @@ vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', async () => {
   const { createElement, useRef } = await import('react');
   return {
-    FormField: (props: { defaultValue?: string; onChangeText?: (value: string) => void }) => {
+    FormField: (props: {
+      label?: string;
+      defaultValue?: string;
+      onChangeText?: (value: string) => void;
+    }) => {
+      const label = props.label ?? '';
+      h.fieldRenders.set(label, (h.fieldRenders.get(label) ?? 0) + 1);
       // Native uncontrolled text only accepts defaultValue when mounted.
       const nativeText = useRef(props.defaultValue);
       return createElement('FormField', {
@@ -139,11 +147,13 @@ function pressEmptyAction(renderer: Awaited<ReturnType<typeof mountScreen>>['ren
 describe('ProfileCommandsScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    h.fieldRenders.clear();
     resetFormDraftsForTests();
     permissionState.permission = 'allowed';
     h.connectivity = 'online';
     Object.assign(h.query, {
       data: undefined,
+      dataUpdatedAt: 0,
       error: undefined,
       isError: false,
       isPending: true,
@@ -275,6 +285,38 @@ describe('ProfileCommandsScreen', () => {
     unmount();
   });
 
+  it('edits a command as a multi-line script and stores its line breaks unchanged', async () => {
+    h.query.data = testCommands();
+    h.query.isPending = false;
+    h.mutations.setCommands.mutateAsync.mockResolvedValue({ success: true });
+    const script = [
+      'if [ -f pnpm-lock.yaml ]; then',
+      '  pnpm install --frozen-lockfile',
+      'fi',
+    ].join('\n');
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    changeRowText(renderer.root, 0, script);
+
+    // The row's field holds a script: it keeps the line breaks, and the
+    // keyboard's return key only inserts a newline, so no return saves it.
+    const field = findFields(renderer.root)[0];
+    expect(field?.props.multiline).toBe(true);
+    expect(field?.props.onSubmitEditing).toBeUndefined();
+    expect(field?.props.nativeText).toBe(script);
+
+    commitRow(renderer.root, 0);
+
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      commands: [script],
+    });
+
+    unmount();
+  });
+
   it('happy: moving a row persists the reordered list', async () => {
     h.query.data = testCommands(['a', 'b']);
     h.query.isPending = false;
@@ -288,6 +330,22 @@ describe('ProfileCommandsScreen', () => {
       profileId: 'profile-1',
       commands: ['b', 'a'],
     });
+
+    unmount();
+  });
+
+  it('re-renders only the edited command row on each keystroke', async () => {
+    h.query.data = testCommands(['alpha', 'beta', 'gamma']);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    const before = new Map(h.fieldRenders);
+
+    changeRowText(renderer.root, 1, 'beta edited');
+
+    expect(h.fieldRenders.get('Command 1')).toBe(before.get('Command 1'));
+    expect(h.fieldRenders.get('Command 3')).toBe(before.get('Command 3'));
+    expect(h.fieldRenders.get('Command 2')).toBeGreaterThan(before.get('Command 2') ?? 0);
 
     unmount();
   });
@@ -605,6 +663,58 @@ describe('ProfileCommandsScreen', () => {
       profileId: 'profile-1',
       commands: ['newer draft'],
     });
+    unmount();
+  });
+
+  it('replaces a clean draft with a blank row when refreshed server truth arrives', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressButton(renderer.root);
+    expect(findFields(renderer.root)).toHaveLength(2);
+
+    h.query.data = testCommands(['remote edit']);
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root).map(field => field.props.nativeText)).toEqual(['remote edit']);
+    unmount();
+  });
+
+  it('keeps the rows mounted and preserves a blank draft row on an identical refetch', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressButton(renderer.root);
+    const rowRenders = h.fieldRenders.get('Command 1');
+
+    h.query.data = testCommands(['old']);
+    h.query.dataUpdatedAt = 1;
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+
+    expect(findFields(renderer.root).map(field => field.props.nativeText)).toEqual(['old', '']);
+    expect(h.fieldRenders.get('Command 1')).toBe(rowRenders);
+    unmount();
+  });
+
+  it('preserves a dirty edit while advancing its baseline to refreshed server truth', async () => {
+    h.query.data = testCommands(['old']);
+    h.query.isPending = false;
+    const { renderer, queryClient, unmount } = await mountScreen();
+    changeRowText(renderer.root, 0, 'draft');
+
+    h.query.data = testCommands(['remote edit']);
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findFields(renderer.root)[0]?.props.nativeText).toBe('draft');
+
+    // Returning to the new server truth is clean against the advanced baseline.
+    changeRowText(renderer.root, 0, 'remote edit');
+    commitRow(renderer.root, 0);
+    expect(h.mutations.setCommands.mutateAsync).not.toHaveBeenCalled();
     unmount();
   });
 

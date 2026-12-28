@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- one contract suite for the App Intents surface: the Swift intents, their copy, and the app-target source set share fixtures that only read correctly together */
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+// eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
 import { tmpdir } from 'node:os';
 // eslint-disable-next-line import/no-nodejs-modules -- vitest-only contract check, runs in node, never bundled into the app
@@ -23,11 +25,12 @@ import {
   APP_ACTION_IDS,
   APP_ACTION_SLUGS,
   type AppActionId,
-  type AppActionRequest,
   appActionUrl,
   parseAppActionUrl,
 } from '../../src/lib/app-actions/app-action-contract';
 import { SUPPORTED_LANGUAGES } from '../../src/i18n/languages';
+import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { readSource, REPRESENTATIVE, swiftBlock } from './action-contract.test-helpers';
 
 // The native module is not built on this host, so this suite reads the sources
 // it ships. Each check is a contract between two files that must not drift: the
@@ -36,11 +39,7 @@ import { SUPPORTED_LANGUAGES } from '../../src/i18n/languages';
 
 const iosModuleDirectory = new URL('ios/', import.meta.url);
 
-function readSource(name: string): string {
-  return readFileSync(fileURLToPath(new URL(name, iosModuleDirectory)), 'utf8');
-}
-
-const intents = readSource('AppIntents/KiloAppIntents.swift');
+const intents = readSource('ios/AppIntents/KiloAppIntents.swift');
 const jsBridgeSource = readFileSync(
   fileURLToPath(new URL('../../src/lib/app-actions/native-bridge.ts', import.meta.url)),
   'utf8'
@@ -75,25 +74,6 @@ const URL_ACTIONS = ['OpenNeedsInput', 'OpenSession', 'OpenPullRequest'] as cons
 /** The lines that hand a label to the App Intents metadata extractor. */
 const LABEL_LINE =
   /static var title: LocalizedStringResource|@Parameter\(title:|shortTitle:|String\(localized:/;
-
-/** The body of the braced block `declaration` opens in `source`, braces balanced. */
-function swiftBlock(source: string, declaration: string): string {
-  const start = source.indexOf(declaration);
-  expect(start, `${declaration} is not declared`).toBeGreaterThanOrEqual(0);
-  const open = source.indexOf('{', start);
-  let depth = 0;
-  for (let index = open; index < source.length; index += 1) {
-    if (source[index] === '{') {
-      depth += 1;
-    } else if (source[index] === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(open, index + 1);
-      }
-    }
-  }
-  throw new Error(`${declaration} is never closed`);
-}
 
 /** The body of `struct <name>: … { … }` in the intents source. */
 function swiftStruct(name: string): string {
@@ -212,17 +192,6 @@ describe('the four App Intents', () => {
 describe('the Swift action URLs', () => {
   const literals = [...intents.matchAll(/kiloapp:\/\/\/actions\/[a-z-]+/g)].map(match => match[0]);
 
-  /** One request per action, used to compare the Swift slug against the grammar. */
-  const REPRESENTATIVE: Record<AppActionId, AppActionRequest> = {
-    StartAgent: { action: 'StartAgent', prompt: 'Summarize the open pull request' },
-    OpenNeedsInput: { action: 'OpenNeedsInput' },
-    OpenSession: { action: 'OpenSession', sessionId: 'session-under-test' },
-    OpenPullRequest: {
-      action: 'OpenPullRequest',
-      pullRequest: 'https://github.com/Kilo-Org/cloud/pull/1',
-    },
-  };
-
   function actionOf(literal: string): AppActionId {
     const slug = literal.slice(literal.lastIndexOf('/') + 1);
     const action = APP_ACTION_IDS.find(id => APP_ACTION_SLUGS[id] === slug);
@@ -249,13 +218,26 @@ describe('the Swift action URLs', () => {
       expect(intents, `${field} is not sent`).toContain(`"${field}"`);
     }
   });
+
+  it('refuses StartAgent before dispatch while App Lock is engaged', () => {
+    const body = swiftStruct('StartAgentIntent');
+    const lockCheck = body.indexOf('if KiloSessionCatalogStore.isLocked() {');
+    const refusal = body.indexOf('throw Self.reported(.refused(message: nil, retryable: true))');
+    const bridge = body.indexOf(
+      '.result(value: try await KiloAppActionBridge.shared.perform(payload: payload))'
+    );
+
+    expect(lockCheck).toBeGreaterThan(-1);
+    expect(refusal).toBeGreaterThan(lockCheck);
+    expect(bridge).toBeGreaterThan(refusal);
+  });
 });
 
 describe('the session entity catalog', () => {
-  const entity = readSource('AppIntents/KiloSessionEntity.swift');
-  const catalog = readSource('KiloSessionCatalog.swift');
-  const visible = readSource('AppIntents/KiloVisibleSession.swift');
-  const module = readSource('KiloAppActionsModule.swift');
+  const entity = readSource('ios/AppIntents/KiloSessionEntity.swift');
+  const catalog = readSource('ios/KiloSessionCatalog.swift');
+  const visible = readSource('ios/AppIntents/KiloVisibleSession.swift');
+  const module = readSource('ios/KiloAppActionsModule.swift');
 
   it('resolves a session by id, by list, and by title', () => {
     expect(entity).toContain('struct KiloSessionEntity: AppEntity {');
@@ -317,6 +299,8 @@ describe('the session entity catalog', () => {
     expect(catalog).toContain('guard visibility.isVisible else');
     expect(catalog).toContain('UIApplication.didEnterBackgroundNotification');
     expect(catalog).toContain('UIApplication.didBecomeActiveNotification');
+    expect(catalog).toContain('KiloSessionCatalogStore.handleDidBecomeActive()');
+    expect(catalog).not.toContain('clearBackgroundedAt');
     expect(catalog).toContain('static func setVisible(');
     expect(module).toContain('func setSessionCatalogVisible(visible: Bool)');
     // The switch and the interval arrive together, and turning the lock off
@@ -378,12 +362,40 @@ describe('the session entity catalog', () => {
   });
 
   it('declares the new intent without a new slug or a new provider entry', () => {
+    expect(intents).toContain('struct OpenNamedSessionIntent: AppIntent {');
     const intent = swiftStruct('OpenNamedSessionIntent');
     expect(intent).toContain('@Parameter(title: "Session")');
     expect(intent).toContain('var session: KiloSessionEntity');
     expect(intent).toContain('KiloAppActionTarget.openSession');
     expect(intent).not.toContain('kiloapp:///');
   });
+
+  const toolchain = swiftToolchain();
+  const runSwiftCatalogChecks = ([command, ...compilerArgs]: SwiftToolchain) => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-session-catalog-'));
+    const binary = join(directory, 'catalog-tests');
+    try {
+      execFileSync(command, [
+        ...compilerArgs,
+        '-parse-as-library',
+        fileURLToPath(new URL('ios/KiloSessionCatalog.swift', import.meta.url)),
+        fileURLToPath(new URL('tests/KiloSessionCatalogTests.swift', import.meta.url)),
+        '-o',
+        binary,
+      ]);
+      expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  if (toolchain === undefined) {
+    it.skip('executes the native session catalog foreground-lock checks');
+  } else {
+    it('executes the native session catalog foreground-lock checks', () => {
+      runSwiftCatalogChecks(toolchain);
+    });
+  }
 });
 
 describe('the App Intent copy', () => {
@@ -587,11 +599,11 @@ describe('the app-target source set', () => {
   });
 
   it('keeps the intents out of the pod, which has no bundle for them', () => {
-    const podspec = readSource('KiloAppActions.podspec');
+    const podspec = readSource('ios/KiloAppActions.podspec');
     expect(podspec).toContain("s.exclude_files = '**/AppIntents/**/*'");
 
     for (const name of readdirSync(iosModuleDirectory).filter(entry => entry.endsWith('.swift'))) {
-      const source = readSource(name);
+      const source = readSource(`ios/${name}`);
       expect(
         source,
         `${name} declares an App Intents type and must live in ios/AppIntents`

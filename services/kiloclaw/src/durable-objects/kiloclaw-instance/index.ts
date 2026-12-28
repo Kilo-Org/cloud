@@ -9,7 +9,13 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import type { KiloClawEnv } from '../../types';
+import { kiloChatSandboxDestroyAuth } from '../../kilo-chat-binding';
+import {
+  assertWritableKiloClawEnvelope,
+  assertWritableKiloClawEnvelopes,
+} from '../../kms-envelope';
 import { getInstanceById, getInstanceByIdIncludingDestroyed, getWorkerDb } from '../../db';
 import type { OpenclawFileWriteValidation } from '../gateway-controller-types';
 import type {
@@ -27,6 +33,7 @@ import type {
 import {
   DEFAULT_INSTANCE_FEATURES,
   DEFAULT_VECTOR_MEMORY_MODEL,
+  GOOGLE_CREDENTIALS_TARGET_CHANGED,
   ProviderStateSchema,
 } from '../../schemas/instance-config';
 import type { FlyVolume, FlyVolumeSnapshot } from '../../fly/types';
@@ -91,7 +98,13 @@ import type {
 } from '../gateway-controller-types';
 
 // Domain modules
-import type { InstanceMutableState, InstanceStatus, DestroyResult } from './types';
+import { timingSafeEqual } from '@kilocode/encryption';
+import type {
+  InstanceMutableState,
+  InstanceStatus,
+  DestroyResult,
+  AuthorizeCheckinResult,
+} from './types';
 import { getAppKey, getFlyConfig } from './types';
 import {
   applyProviderState,
@@ -213,6 +226,7 @@ type PendingRegistryCleanup = {
 const PENDING_REGISTRY_CLEANUP_KEY = 'pendingRegistryCleanup';
 const SKIP_PROVISION_RESERVATION_RELEASE_KEY = 'skipProvisionReservationRelease';
 const REGISTRY_CLEANUP_RETRY_MS = 60_000;
+const CLAIM_TTL_MS = 60_000;
 
 const JSON_LOG_STRING_ESCAPES: Record<string, string> = {
   '\b': '\\b',
@@ -239,8 +253,25 @@ function formatJsonLogString(value: string): string {
 }
 
 export class KiloClawInstance extends DurableObject<KiloClawEnv> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads only: loadState() hydrates in-memory fields from storage and
+    // these three return that state (plus the provider adapter's static
+    // capabilities) without writing storage or calling a provider.
+    // getStatus/getDebugState stay unmarked: they dispatch a live Fly check.
+    // authorizeCheckin stays unmarked: it claims instanceReadyEmailClaimUntil
+    // and can persist instanceReadyEmailSent when checkReady is true.
+    retryable(
+      this.prototype.getProviderMetadata,
+      this.prototype.getGmailOidcEmail,
+      this.prototype.getConfig
+    );
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
+  private instanceReadyEmailClaimUntil = 0;
 
   // Kept as `loadState` for backward compat with tests that cast to access private methods.
   private async loadState(): Promise<void> {
@@ -844,6 +875,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   ): Promise<{ sandboxId: string }> {
     const provisionStart = performance.now();
     await this.loadState();
+    assertWritableKiloClawEnvelopes(this.env, config.encryptedSecrets);
+    assertWritableKiloClawEnvelopes(this.env, config.channels);
 
     if (this.s.status === 'destroying') {
       throw new Error('Cannot provision: instance is being destroyed');
@@ -855,12 +888,15 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       throw new Error('Cannot provision: instance is restoring from snapshot');
     }
 
-    // For instance-keyed DOs (instanceId provided), derive sandboxId from instanceId.
-    // For legacy userId-keyed DOs, derive from userId.
-    const sandboxId = opts?.instanceId
-      ? sandboxIdFromInstanceId(opts.instanceId)
-      : sandboxIdFromUserId(userId);
     const isNew = !this.s.status;
+    // Keep sandboxId immutable across re-provisions so KMS AADs bound to this DO never drift.
+    // For new instance-keyed DOs, derive from instanceId; for legacy userId-keyed DOs, from userId.
+    const sandboxId =
+      !isNew && this.s.sandboxId
+        ? this.s.sandboxId
+        : opts?.instanceId
+          ? sandboxIdFromInstanceId(opts.instanceId)
+          : sandboxIdFromUserId(userId);
     if (opts?.instanceId && !opts.freshProvision && isNew) {
       throw Object.assign(new Error('Instance not provisioned'), {
         status: 404,
@@ -1314,7 +1350,11 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
     if (this.s.channelsApplyPending) {
       try {
-        const patch = await buildChannelConfigPatch(this.env, this.s.channels);
+        const patch = await buildChannelConfigPatch(
+          this.env,
+          this.s.sandboxId ?? '',
+          this.s.channels
+        );
         if (patch) {
           await gateway.patchOpenclawConfig(this.s, this.env, patch);
         }
@@ -1513,7 +1553,11 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     if (Object.keys(secretsPatch).length > 0) {
       if (includesAddition && this.s.status === 'running' && getRuntimeId(this.s)) {
         try {
-          const configPatch = await buildChannelConfigPatch(this.env, this.s.channels);
+          const configPatch = await buildChannelConfigPatch(
+            this.env,
+            this.s.sandboxId ?? '',
+            this.s.channels
+          );
           if (configPatch) {
             await gateway.patchOpenclawConfig(this.s, this.env, configPatch);
           }
@@ -1554,6 +1598,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     meta?: Record<string, CustomSecretMeta>
   ): Promise<{ configured: SecretFieldKey[] }> {
     await this.loadState();
+    assertWritableKiloClawEnvelopes(this.env, patch);
 
     // Separate catalog secrets (keyed by field key) from custom secrets
     // (keyed directly by env var name).
@@ -1629,9 +1674,6 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       }
     }
 
-    const hasChannels = Object.keys(channelsSubset).length > 0;
-    this.s.channels = hasChannels ? (channelsSubset as PersistedState['channels']) : null;
-
     // Build cleaned catalog secrets (non-null only)
     const cleanedSecrets: Record<string, EncryptedEnvelope> = {};
     for (const [key, value] of Object.entries(currentSecrets)) {
@@ -1652,6 +1694,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       const envName = FIELD_KEY_TO_ENV_VAR.get(key) ?? key;
       remappedSecrets[envName] = value;
     }
+    assertWritableKiloClawEnvelopes(this.env, remappedSecrets);
+
+    const hasChannels = Object.keys(channelsSubset).length > 0;
+    this.s.channels = hasChannels ? (channelsSubset as PersistedState['channels']) : null;
     const hasSecrets = Object.keys(remappedSecrets).length > 0;
     this.s.encryptedSecrets = hasSecrets ? remappedSecrets : null;
 
@@ -1705,9 +1751,14 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
    * Does NOT restart the machine; the caller should prompt the user to restart.
    */
   async updateGoogleCredentials(
-    credentials: GoogleCredentials
+    credentials: GoogleCredentials,
+    expectedSandboxId?: string
   ): Promise<{ googleConnected: boolean }> {
     await this.loadState();
+    if (expectedSandboxId !== undefined && this.s.sandboxId !== expectedSandboxId) {
+      throw new Error(GOOGLE_CREDENTIALS_TARGET_CHANGED);
+    }
+    assertWritableKiloClawEnvelope(this.env, credentials.gogConfigTarball);
 
     this.s.googleCredentials = credentials;
     this.s.gmailPushOidcEmail = credentials.gmailPushOidcEmail ?? null;
@@ -2741,7 +2792,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     // for this sandbox. Failure is non-fatal — orphaned data is unreachable.
     if (this.env.KILO_CHAT && this.s.sandboxId) {
       try {
-        const result = await this.env.KILO_CHAT.destroySandboxData(this.s.sandboxId);
+        const result = await this.env.KILO_CHAT.destroySandboxData(
+          this.s.sandboxId,
+          await kiloChatSandboxDestroyAuth(this.env, this.ctx)
+        );
         if (!result.ok) {
           doWarn(this.s, 'kilo-chat sandbox cleanup partially failed (non-fatal)', {
             failedConversations: result.failedConversations,
@@ -3098,30 +3152,103 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     };
   }
 
+  private async claimInstanceReady(): Promise<boolean> {
+    if (this.s.instanceReadyEmailSent || this.instanceReadyEmailClaimUntil > Date.now()) {
+      return false;
+    }
+
+    // If the instance was provisioned more than 6 hours ago, don't notify.
+    if (this.s.provisionedAt && this.s.provisionedAt < Date.now() - 1000 * 60 * 60 * 6) {
+      const previous = this.s.instanceReadyEmailSent;
+      this.s.instanceReadyEmailSent = true;
+      try {
+        await this.persist({ instanceReadyEmailSent: true });
+      } catch (error) {
+        this.s.instanceReadyEmailSent = previous;
+        throw error;
+      }
+      return false;
+    }
+
+    this.instanceReadyEmailClaimUntil = Date.now() + CLAIM_TTL_MS;
+    return true;
+  }
+
   /**
-   * Atomically check-and-set the instance ready flag. Returns shouldNotify: true
-   * on the first call per provision lifecycle, false on all subsequent calls.
-   * Used by the controller checkin handler to trigger the one-time "instance
-   * ready" email.
+   * Atomically claim the one-time instance ready notification. Returns
+   * shouldNotify: true on the first call per provision lifecycle, false on all
+   * subsequent or concurrent calls. The flag is only persisted once the
+   * notification succeeds via confirmInstanceReadyEmailSent().
    */
   async tryMarkInstanceReady(): Promise<{
     shouldNotify: boolean;
     userId: string | null;
   }> {
     await this.loadState();
+    const shouldNotify = await this.claimInstanceReady();
+    return { shouldNotify, userId: this.s.userId };
+  }
+
+  /**
+   * Authenticate a controller checkin and, when requested, claim the
+   * one-time instance ready notification in the same DO RPC.
+   */
+  async authorizeCheckin(input: {
+    apiKey: string;
+    checkReady: boolean;
+  }): Promise<AuthorizeCheckinResult> {
+    await this.loadState();
+    if (!this.s.kilocodeApiKey || !timingSafeEqual(input.apiKey, this.s.kilocodeApiKey)) {
+      return { authorized: false };
+    }
+    if (!input.checkReady) {
+      return {
+        authorized: true,
+        userId: this.s.userId,
+        readiness: { status: 'skipped' },
+      };
+    }
+    try {
+      const shouldNotify = await this.claimInstanceReady();
+      return {
+        authorized: true,
+        userId: this.s.userId,
+        readiness: { status: 'ok', shouldNotify },
+      };
+    } catch (err) {
+      doError(this.s, 'instance-ready claim failed during checkin', { error: toLoggable(err) });
+      return {
+        authorized: true,
+        userId: this.s.userId,
+        readiness: { status: 'failed' },
+      };
+    }
+  }
+
+  /**
+   * Persist that the instance ready email was delivered and release the claim.
+   */
+  async confirmInstanceReadyEmailSent(): Promise<void> {
+    await this.loadState();
+    this.instanceReadyEmailClaimUntil = 0;
     if (this.s.instanceReadyEmailSent) {
-      return { shouldNotify: false, userId: this.s.userId };
+      return;
     }
-
+    const previous = this.s.instanceReadyEmailSent;
     this.s.instanceReadyEmailSent = true;
-    await this.persist({ instanceReadyEmailSent: true });
-
-    // If the instance was provisioned more than 6 hours ago, don't notify.
-    if (this.s.provisionedAt && this.s.provisionedAt < Date.now() - 1000 * 60 * 60 * 6) {
-      return { shouldNotify: false, userId: this.s.userId };
+    try {
+      await this.persist({ instanceReadyEmailSent: true });
+    } catch (error) {
+      this.s.instanceReadyEmailSent = previous;
+      throw error;
     }
+  }
 
-    return { shouldNotify: true, userId: this.s.userId };
+  /**
+   * Release a failed claim so a subsequent check-in retries the notification.
+   */
+  async releaseInstanceReadyEmailClaim(): Promise<void> {
+    this.instanceReadyEmailClaimUntil = 0;
   }
 
   async listVolumeSnapshots(): Promise<FlyVolumeSnapshot[]> {

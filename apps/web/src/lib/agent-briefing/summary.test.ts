@@ -61,7 +61,9 @@ describe('briefing model pricing', () => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
     jest.mocked(getUnavailableModelIds).mockResolvedValue(new Set<string>());
     jest.mocked(getPreferredProviderOrderConfig).mockResolvedValue({ rules: [] });
-    jest.mocked(getCustomPricingConfig).mockResolvedValue({ free_models: [] });
+    jest
+      .mocked(getCustomPricingConfig)
+      .mockResolvedValue({ free_models: [], expensive_models: [] });
     jest
       .mocked(getRawOpenRouterModels)
       .mockResolvedValue({ data: [aion] } satisfies OpenRouterModelsResponse);

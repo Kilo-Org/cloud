@@ -1,5 +1,3 @@
-import { withDORetry } from '@kilocode/worker-utils';
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { Hono, type Context, type Next } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
@@ -11,18 +9,24 @@ import {
   sessionSyncUserGate,
   type Principal,
 } from './auth';
-import { requestContext } from './request-context';
+import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { authorizeCloudAgentUpload } from './cloud-agent-upload';
-import { uploadBlob } from './blob-upload';
+import { uploadBlob, type UploadedBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
-import { internal, internalReceiver } from './internal';
-import { isOverloaded, overloaded, rpcError, ServiceOverloaded } from './overload';
+import { internal } from './internal';
+import { internalReceiver } from './internal-receiver';
 import {
-  ERROR_STATUS,
+  failureCause,
+  isOverloaded,
+  isRetryableDurableObjectFailure,
+  overloaded,
+} from './overload';
+import {
   LIMITS,
   decodeCursor,
-  errorBody,
   fail,
   hashSchema,
   ok,
@@ -33,10 +37,12 @@ import {
   type Result,
   type SyncError,
 } from './protocol';
+import { failureResponse as failure } from './http-error';
 import { rateLimit } from './rate-limit';
+import { declaredLength, readRequestJson, readRequestText } from './request-body';
 import {
   diagnostic,
-  phase,
+  metricsEnabled,
   jsonResponse,
   requestMetrics,
   requestRoute,
@@ -46,20 +52,16 @@ import {
 import { live } from './live/routes';
 import { LiveTicketError } from './live/ticket';
 import { notifications } from './notifications/routes';
+import { parseTraceContext, traceLogFields } from './trace';
 
-type AppContext = { Bindings: Env; Variables: { principal: Principal } };
+type AppContext = {
+  Bindings: Env;
+  Variables: { principal: Principal; hostedProducer: HostedProducer | undefined };
+};
 type C = Context<AppContext>;
 
 function json(body: unknown, status: number): Response {
   return jsonResponse(body, { status, headers: { 'cache-control': 'no-store' } });
-}
-
-function failure(error: SyncError): Response {
-  const response = json(errorBody(error), ERROR_STATUS[error.code]);
-  if (error.code === 'tenant_unavailable') response.headers.set('Retry-After', '60');
-  if (error.code === 'rate_limited') response.headers.set('Retry-After', '60');
-  if (error.code === 'service_overloaded') response.headers.set('Retry-After', '3');
-  return response;
 }
 
 function respond<T>(result: Result<T>): Response {
@@ -70,89 +72,108 @@ function invalid(error: z.ZodError): SyncError {
   return { code: 'invalid_request', message: z.prettifyError(error).slice(0, 2000) };
 }
 
-/** Calls the session object of the authenticated tenant with retries for transient failures. */
+/** Fixed log label: an overload cause, or the transient reset/transport class. */
+function durableObjectFailureOutcome(error: unknown): string {
+  return isOverloaded(error) ? failureCause(error) : 'transient_failure';
+}
+
+/**
+ * Calls the session object of the authenticated tenant once; the runtime owns retrying, except
+ * an idempotent operation retries one transient non-overload failure on a fresh stub.
+ */
 async function call<T>(
   c: C,
   sessionID: string,
   operation: (stub: DurableObjectStub<SessionSyncDO>) => Promise<Result<T>>,
-  name: DiagnosticOperation
+  name: DiagnosticOperation,
+  options: { idempotent?: boolean } = {}
 ): Promise<Result<T>> {
   const tenant = c.get('principal').tenant;
+  const trace = parseTraceContext(c.req.raw.headers);
+  const maxAttempts = options.idempotent === true ? 2 : 1;
   return timed(c.req.raw, 'doMs', async () => {
-    const result = await withDORetry(
-      () => {
-        try {
-          return getSessionSyncDOStub(c.env, { tenant, sessionID });
-        } catch (error) {
+    for (let attempt = 1; ; attempt++) {
+      const canRetry = attempt < maxAttempts;
+      let stub: DurableObjectStub<SessionSyncDO>;
+      try {
+        stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
+      } catch (error) {
+        const retryTransient =
+          canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
+        if (!retryTransient) {
           diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
-          throw rpcError(error);
         }
-      },
-      async stub => {
-        try {
-          return await phase(c.env, name, 'rpc', () => operation(stub), tenant.type);
-        } catch (error) {
-          throw rpcError(error);
+        if (retryTransient) continue;
+        if (isRetryableDurableObjectFailure(error)) {
+          console.warn({
+            event: 'session_sync_do_unavailable',
+            operation: name,
+            stage: 'rpc_lookup',
+            outcome: durableObjectFailureOutcome(error),
+            ...traceLogFields(trace),
+          });
+          return overloaded();
         }
-      },
-      `SessionSyncDO.${name}`
-    ).catch((error: unknown) => {
-      if (error instanceof ServiceOverloaded) return overloaded();
-      throw error;
-    });
-    if (!result.ok) {
-      diagnostic(c.env, {
-        operation: name,
-        stage: 'rpc',
-        tenant: tenant.type,
-        outcome: result.error.code,
-        cause: 'typed_result',
-      });
+        throw error;
+      }
+      const started = metricsEnabled(c.env) ? performance.now() : 0;
+      let result: Result<T>;
+      try {
+        result = await operation(stub);
+      } catch (error) {
+        const retryTransient =
+          canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
+        if (!retryTransient && metricsEnabled(c.env)) {
+          diagnostic(c.env, {
+            operation: name,
+            stage: 'rpc',
+            tenant: tenant.type,
+            durationMs: performance.now() - started,
+            error,
+          });
+        }
+        if (retryTransient) continue;
+        if (isRetryableDurableObjectFailure(error)) {
+          console.warn({
+            event: 'session_sync_do_unavailable',
+            operation: name,
+            stage: 'rpc',
+            outcome: durableObjectFailureOutcome(error),
+            ...traceLogFields(trace),
+          });
+          return overloaded();
+        }
+        throw error;
+      }
+      if (metricsEnabled(c.env)) {
+        diagnostic(c.env, {
+          operation: name,
+          stage: 'rpc',
+          tenant: tenant.type,
+          durationMs: performance.now() - started,
+        });
+      }
+      if (!result.ok) {
+        diagnostic(c.env, {
+          operation: name,
+          stage: 'rpc',
+          tenant: tenant.type,
+          outcome: result.error.code,
+          cause: 'typed_result',
+        });
+      }
+      const metrics = requestMetrics(c.req.raw);
+      if (
+        metrics &&
+        result &&
+        typeof result === 'object' &&
+        'r2Ms' in result &&
+        typeof result.r2Ms === 'number'
+      )
+        metrics.r2Ms += result.r2Ms;
+      return result;
     }
-    const metrics = requestMetrics(c.req.raw);
-    if (
-      metrics &&
-      result &&
-      typeof result === 'object' &&
-      'r2Ms' in result &&
-      typeof result.r2Ms === 'number'
-    )
-      metrics.r2Ms += result.r2Ms;
-    return result;
   });
-}
-
-function declaredLength(request: Request): number | undefined {
-  const header = request.headers.get('content-length');
-  if (header === null || !/^\d+$/.test(header)) return undefined;
-  return Number(header);
-}
-
-/** Reads a bounded body as exact UTF-8 text; a byte-order mark stays part of the text. */
-async function readText(request: Request, max: number): Promise<Result<string>> {
-  const declared = declaredLength(request);
-  if (declared !== undefined && declared > max) {
-    return fail('request_too_large', `The body exceeds ${max} bytes`);
-  }
-  if (!request.body) return fail('invalid_request', 'A JSON body is required');
-  const read = await readBoundedStream(request.body as ReadableStream<Uint8Array>, max);
-  if (!read.ok) return fail('request_too_large', `The body exceeds ${max} bytes`);
-  try {
-    return ok(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(read.bytes));
-  } catch {
-    return fail('invalid_request', 'The body is not valid UTF-8');
-  }
-}
-
-async function readJson(request: Request, max: number): Promise<Result<unknown>> {
-  const text = await readText(request, max);
-  if (!text.ok) return text;
-  try {
-    const value: unknown = JSON.parse(text.value);
-    return ok(value);
-  } catch {
-    return fail('invalid_request', 'The body is not valid JSON');
-  }
 }
 
 /** Consumes a retry body without canceling its reusable HTTP connection. */
@@ -198,51 +219,73 @@ app.get(internalReceiver.metadataPath, c => {
 });
 app.route('/internal', internal);
 
-// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker's verifier is unconfigured.
 app.get('/.well-known/oauth-protected-resource', c =>
-  sessionSyncUserGate.metadata({
-    mode: c.env.USER_BEARER_ACCEPT,
-    environment: c.env.ENVIRONMENT,
-    feed: c.env.UTS_FEED,
-  })
+  sessionSyncUserGate.metadata({ environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED })
 );
 
-app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env, requestContext(c)));
+app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env, honoExecutionCtx(c)));
 app.route('/v1', live);
 app.route('/v1', notifications);
 
-app.use('/v1/sessions/*', async (c, next) => {
-  const principal =
-    (await authorizeTranscript(c.req.raw, c.env, requestContext(c))) ??
-    (await authorizeCloudAgentUpload(c.req.raw, c.env)) ??
-    (await authorize(c.req.raw, c.env, requestContext(c)));
-  if (principal instanceof Response) return principal;
-  c.set('principal', principal);
-  const metrics = requestMetrics(c.req.raw);
-  if (metrics) metrics.tenant = principal.tenant.type;
-  // Reads and batches buy request credits in their session object.
-  if (c.req.method === 'PUT' || c.req.method === 'DELETE') {
-    const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID);
-    if (denied) return denied;
-  }
-  if (c.req.method === 'PUT' && /^\/v1\/sessions\/[^/]+\/blobs\/[^/]+$/.test(c.req.path)) {
-    const blobDenied = await rateLimit(c.env.USER_BLOB_LIMITER, principal.userID);
-    if (blobDenied) return blobDenied;
-  }
-  await next();
-});
+function sessionAccess(localWrite: boolean) {
+  return async (c: C, next: Next) => {
+    const transcript = await authorizeTranscript(c.req.raw, c.env, honoExecutionCtx(c));
+    if (transcript instanceof Response) return transcript;
+    let principal: Principal | undefined = transcript;
+    let hostedProducer: HostedProducer | undefined;
+    if (principal === undefined) {
+      // The Cloud Agent upload credential carries the authenticated runtime allocation; a human or
+      // local CLI credential never does, so a hosted session can never be written by one.
+      const upload = await authorizeCloudAgentUpload(c.req.raw, c.env);
+      if (upload instanceof Response) return upload;
+      if (upload !== undefined) {
+        principal = upload.principal;
+        hostedProducer = upload.hostedProducer;
+      }
+    }
+    if (principal === undefined) {
+      const human = await authorize(
+        c.req.raw,
+        c.env,
+        honoExecutionCtx(c),
+        sessionSyncUserGate,
+        localWrite
+      );
+      if (human instanceof Response) return human;
+      principal = human;
+    }
+    c.set('principal', principal);
+    c.set('hostedProducer', hostedProducer);
+    const metrics = requestMetrics(c.req.raw);
+    if (metrics) metrics.tenant = principal.tenant.type;
+    // Reads and batches buy request credits in their session object.
+    if (c.req.method === 'PUT' || c.req.method === 'DELETE') {
+      const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID);
+      if (denied) return denied;
+    }
+    if (c.req.method === 'PUT' && /^\/v1\/sessions\/[^/]+\/blobs\/[^/]+$/.test(c.req.path)) {
+      const blobDenied = await rateLimit(c.env.USER_BLOB_LIMITER, principal.userID);
+      if (blobDenied) return blobDenied;
+    }
+    await next();
+  };
+}
 
-app.get('/v1/sessions/:id', async c => {
+const sessionRead = sessionAccess(false);
+const sessionWrite = sessionAccess(true);
+
+app.get('/v1/sessions/:id', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value };
   return respond(await call(c, input.sessionID, async s => await s.getState(input), 'getState'));
 });
 
-app.put('/v1/sessions/:id', async c => {
+app.put('/v1/sessions/:id', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
-  const body = await readJson(c.req.raw, LIMITS.controlBytes);
+  const body = await readRequestJson(c.req.raw, LIMITS.controlBytes);
   if (!body.ok) return failure(body.error);
   const request = registerRequestSchema.safeParse(body.value);
   if (!request.success) return failure(invalid(request.error));
@@ -251,12 +294,17 @@ app.put('/v1/sessions/:id', async c => {
     sessionID: sessionID.value,
     request: request.data,
   };
-  const result = await call(c, input.sessionID, async s => await s.register(input), 'register');
+  const result = await call(
+    c,
+    input.sessionID,
+    async s => await s.register(input, c.get('hostedProducer')),
+    'register'
+  );
   if (!result.ok) return failure(result.error);
   return json(result.value.state, result.value.created ? 201 : 200);
 });
 
-app.delete('/v1/sessions/:id', async c => {
+app.delete('/v1/sessions/:id', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value };
@@ -265,22 +313,28 @@ app.delete('/v1/sessions/:id', async c => {
   );
 });
 
-app.post('/v1/sessions/:id/batches', async c => {
+app.post('/v1/sessions/:id/batches', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   // The DO validates and hashes the exact body, so a retry must repeat it verbatim.
-  const body = await readText(c.req.raw, LIMITS.batchBytes);
+  const body = await readRequestText(c.req.raw, LIMITS.batchBytes);
   if (!body.ok) return failure(body.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value, body: body.value };
   return respond(
-    await call(c, input.sessionID, async s => await s.applyBatch(input), 'applyBatch')
+    await call(
+      c,
+      input.sessionID,
+      async s => await s.applyBatch(input, c.get('hostedProducer')),
+      'applyBatch',
+      { idempotent: true }
+    )
   );
 });
 
-app.put('/v1/sessions/:id/status', async c => {
+app.put('/v1/sessions/:id/status', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
-  const body = await readJson(c.req.raw, 2048);
+  const body = await readRequestJson(c.req.raw, 2048);
   if (!body.ok) return failure(body.error);
   const request = statusRequestSchema.safeParse(body.value);
   if (!request.success) return failure(invalid(request.error));
@@ -289,10 +343,17 @@ app.put('/v1/sessions/:id/status', async c => {
     sessionID: sessionID.value,
     request: request.data,
   };
-  return respond(await call(c, input.sessionID, stub => stub.setStatus(input), 'setStatus'));
+  return respond(
+    await call(
+      c,
+      input.sessionID,
+      stub => stub.setStatus(input, c.get('hostedProducer')),
+      'setStatus'
+    )
+  );
 });
 
-app.get('/v1/sessions/:id/entities', async c => {
+app.get('/v1/sessions/:id/entities', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const query = pageQuerySchema.safeParse(c.req.query());
@@ -320,7 +381,7 @@ app.get('/v1/sessions/:id/entities', async c => {
   });
 });
 
-app.put('/v1/sessions/:id/blobs/:hash', async c => {
+app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const hash = hashSchema.safeParse(c.req.param('hash'));
@@ -341,7 +402,12 @@ app.put('/v1/sessions/:id/blobs/:hash', async c => {
     sessionID: sessionID.value,
     blob: { hash: hash.data, bytes },
   };
-  const begun = await call(c, input.sessionID, async s => await s.beginBlob(input), 'beginBlob');
+  const begun = await call(
+    c,
+    input.sessionID,
+    async s => await s.beginBlob(input, c.get('hostedProducer')),
+    'beginBlob'
+  );
   if (!begun.ok) return failure(begun.error);
   const body = (c.req.raw.body ?? new Blob([]).stream()) as ReadableStream<Uint8Array>;
   if (begun.value.status === 'ready') {
@@ -352,31 +418,50 @@ app.put('/v1/sessions/:id/blobs/:hash', async c => {
   const upload = begun.value;
   const attemptInput = { ...input, attempt: begun.value.attempt };
 
-  let uploaded: Result<null>;
+  const executionCtx = honoExecutionCtx(c);
+  let uploaded: Result<UploadedBlob | null>;
   try {
     uploaded = await timed(c.req.raw, 'r2Ms', () =>
-      uploadBlob(c.env.SESSION_SYNC_R2, upload, body, hash.data, bytes)
+      uploadBlob(
+        c.env.SESSION_SYNC_R2,
+        upload,
+        body,
+        hash.data,
+        bytes,
+        executionCtx ? promise => executionCtx.waitUntil(promise) : undefined
+      )
     );
   } catch (error) {
-    await call(c, input.sessionID, async s => await s.abortBlob(attemptInput), 'abortBlob');
+    await call(
+      c,
+      input.sessionID,
+      async s => await s.abortBlob(attemptInput, c.get('hostedProducer')),
+      'abortBlob'
+    );
     throw error;
   }
   if (!uploaded.ok) {
-    await call(c, input.sessionID, async s => await s.abortBlob(attemptInput), 'abortBlob');
+    await call(
+      c,
+      input.sessionID,
+      async s => await s.abortBlob(attemptInput, c.get('hostedProducer')),
+      'abortBlob'
+    );
     return failure(uploaded.error);
   }
 
   const committed = await call(
     c,
     input.sessionID,
-    async s => await s.commitBlob(attemptInput),
+    async s =>
+      await s.commitBlob(attemptInput, c.get('hostedProducer'), uploaded.value ?? undefined),
     'commitBlob'
   );
   if (!committed.ok) return failure(committed.error);
   return json(committed.value, committed.value.created ? 201 : 200);
 });
 
-app.get('/v1/sessions/:id/blobs/:hash', async c => {
+app.get('/v1/sessions/:id/blobs/:hash', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const hash = hashSchema.safeParse(c.req.param('hash'));
@@ -403,14 +488,19 @@ app.get('/v1/sessions/:id/blobs/:hash', async c => {
   });
 });
 
+app.use('/v1/sessions/*', sessionRead);
 app.notFound(() => failure({ code: 'not_found', message: 'Route not found' }));
 
 app.onError((error, c) => {
-  if (isOverloaded(error)) {
-    return failure({
-      code: 'service_overloaded',
-      message: 'The service is temporarily overloaded',
+  const trace = parseTraceContext(c.req.raw.headers);
+  if (isRetryableDurableObjectFailure(error)) {
+    console.warn({
+      event: 'session_sync_do_unavailable',
+      path: requestRoute(c.req.raw),
+      outcome: durableObjectFailureOutcome(error),
+      ...traceLogFields(trace),
     });
+    return failure(overloaded().error);
   }
   if (error instanceof LiveTicketError) {
     return json({ error: { code: error.code, message: error.message } }, error.status);
@@ -418,6 +508,7 @@ app.onError((error, c) => {
   console.error('session-sync request failed', {
     path: requestRoute(c.req.raw),
     error: error.name,
+    ...traceLogFields(trace),
   });
   return failure({ code: 'internal_error', message: 'Internal error' });
 });

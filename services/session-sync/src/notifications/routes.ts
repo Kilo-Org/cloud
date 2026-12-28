@@ -1,18 +1,18 @@
 import { Hono } from 'hono';
 
-import { authorize, authorizeUtsAccount } from '../auth';
+import { authorize } from '../auth';
 import { getSessionNotificationsDOStub } from '../dos/SessionNotificationsDO';
 import type { Env } from '../env';
-import { requireWebSocketUpgrade, socketTicket } from '../live/protocol';
-import { forwardLiveTicket, mintTicket, redeemLiveTicket, verifyTicket } from '../live/ticket';
-import { isOpaqueUtsTicket } from '../live/uts-ticket';
+import { authorizeSocketTicket, mintTicket } from '../live/ticket';
+import { NOTIFICATION_SOCKET_CONTRACT } from './protocol';
 import { rateLimit } from '../rate-limit';
-import { requestContext } from '../request-context';
+import { sanitizeTraceRequest } from '../trace';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 export const notifications = new Hono<{ Bindings: Env }>();
 
 notifications.post('/notifications/ticket', async c => {
-  const principal = await authorize(c.req.raw, c.env, requestContext(c));
+  const principal = await authorize(c.req.raw, c.env, honoExecutionCtx(c));
   if (principal instanceof Response) return principal;
   const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID);
   if (denied) return denied;
@@ -21,49 +21,23 @@ notifications.post('/notifications/ticket', async c => {
       c.req.raw,
       c.env,
       principal,
-      'session-notifications',
-      'viewer',
+      NOTIFICATION_SOCKET_CONTRACT.audience,
+      NOTIFICATION_SOCKET_CONTRACT.role,
       undefined,
-      requestContext(c)
+      honoExecutionCtx(c)
     )
   );
 });
 
 notifications.get('/notifications', async c => {
-  const upgradeRequired = requireWebSocketUpgrade(c.req.raw);
-  if (upgradeRequired) return upgradeRequired;
-  const token = socketTicket(c.req.raw);
-  const invalid = () =>
-    c.json(
-      { error: { code: 'invalid_ticket', message: 'A notification ticket is required' } },
-      401
-    );
-  if (!token) return invalid();
-  if (isOpaqueUtsTicket(token)) {
-    const redeemed = await redeemLiveTicket(c.env, token, 'session-notifications', 'viewer');
-    if (!redeemed.ok) {
-      return redeemed.retryable
-        ? c.json(
-            {
-              error: {
-                code: 'auth_unavailable',
-                message: 'Authentication is temporarily unavailable',
-              },
-            },
-            503
-          )
-        : invalid();
-    }
-    const ticket = redeemed.ticket;
-    const denied =
-      (await rateLimit(c.env.USER_REQUEST_LIMITER, ticket.userID)) ??
-      (await authorizeUtsAccount(c.env, ticket));
-    if (denied) return denied;
-    return getSessionNotificationsDOStub(c.env, ticket.userID).fetch(
-      await forwardLiveTicket(c.req.raw, c.env, ticket, requestContext(c))
-    );
-  }
-  const ticket = await verifyTicket(token, c.env, 'session-notifications', requestContext(c));
-  if (!ticket) return invalid();
-  return getSessionNotificationsDOStub(c.env, ticket.userID).fetch(c.req.raw);
+  const authorized = await authorizeSocketTicket(c.req.raw, c.env, {
+    audience: NOTIFICATION_SOCKET_CONTRACT.audience,
+    invalidMessage: 'A notification ticket is required',
+    scope: () => ({ role: NOTIFICATION_SOCKET_CONTRACT.role }),
+    ctx: honoExecutionCtx(c),
+  });
+  if (authorized instanceof Response) return authorized;
+  return getSessionNotificationsDOStub(c.env, authorized.ticket.userID).fetch(
+    sanitizeTraceRequest(authorized.request)
+  );
 });

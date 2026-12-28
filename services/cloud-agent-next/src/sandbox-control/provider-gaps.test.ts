@@ -30,53 +30,14 @@ const RETIRED = 'The retired runtime starts no new compute.';
  */
 const PROVIDER_GAPS: readonly ProviderGap[] = [
   {
-    provider: 'aws',
-    feature: 'workspaceSnapshots',
-    class: 'gap',
-    reason: 'AWS workspace archives are outside the MVP.',
-  },
-  {
-    provider: 'aws',
-    feature: 'environmentSnapshots',
-    class: 'gap',
-    reason: 'Prepared environment archive capture and restore are not wired yet.',
-  },
-  {
-    provider: 'aws',
-    feature: 'egressProxy',
-    class: 'gap',
-    reason: 'The forced proxy and verified allocation admission are not wired yet.',
-  },
-  {
-    provider: 'aws',
-    feature: 'egressProxySeesAll',
-    class: 'gap',
-    reason: 'The forced proxy and tunnel audit are not wired yet.',
-  },
-  {
-    provider: 'aws',
+    provider: 'aws-ec2',
     feature: 'meteredBilling',
     class: 'intentional',
-    reason: 'The customer pays AWS; Kilo does not meter BYOC compute.',
+    reason: 'The customer pays AWS.',
   },
-  {
-    provider: 'vercel',
-    feature: 'workspaceSnapshots',
-    class: 'gap',
-    reason: 'The adapter has no per-workspace capture and restore.',
-  },
-  {
-    provider: 'vercel',
-    feature: 'egressProxySeesAll',
-    class: 'intentional',
-    reason: 'Vercel forwards listed hosts only; other names fail in DNS.',
-  },
-  {
-    provider: 'vercel',
-    feature: 'meteredBilling',
-    class: 'intentional',
-    reason: 'The customer pays Vercel; Kilo does not meter BYOC compute.',
-  },
+  { provider: 'vercel', feature: 'workspaceSnapshots', class: 'retired', reason: RETIRED },
+  { provider: 'vercel', feature: 'egressProxySeesAll', class: 'retired', reason: RETIRED },
+  { provider: 'vercel', feature: 'meteredBilling', class: 'retired', reason: RETIRED },
   { provider: 'cloudflare', feature: 'preview', class: 'retired', reason: RETIRED },
   { provider: 'cloudflare', feature: 'workspaceSnapshots', class: 'retired', reason: RETIRED },
   { provider: 'cloudflare', feature: 'environmentSnapshots', class: 'retired', reason: RETIRED },

@@ -22,6 +22,7 @@ import { FindingAnalysisPanel } from './finding-analysis-panel';
 import { FindingRemediationPanel } from './finding-remediation-panel';
 import { Skeleton } from '@/components/ui/skeleton';
 import { type SecurityFinding } from '@/lib/security-agent';
+import { SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE } from '@/lib/security-agent-ledger';
 import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-refusal-copy';
 import { FindingDetailScreen } from './finding-detail-screen';
 
@@ -438,6 +439,22 @@ describe('FindingDetailScreen dismiss retry card states', () => {
     };
     const card = renderScreen().root.findByType(SecurityCommandRetryCard);
     expect(card.props).toMatchObject({ lastError, retryable });
+  });
+
+  it.each([
+    ['marker with retryable false', SECURITY_LEDGER_PERSISTENCE_FAILED_MESSAGE, false],
+    ['legacy null retryable', 'Network error', null],
+  ] as const)('matches the sheet retry rule for a %s draft', (_label, lastError, retryable) => {
+    dismissDraft.draft = {
+      reason: 'not_used',
+      comment: '',
+      lastError,
+      lastErrorKey: null,
+      retryable,
+    };
+    const card = renderScreen().root.findByType(SecurityCommandRetryCard);
+
+    expect(card.props.retryable).toBe(true);
   });
 
   it('gives a billing role the plan step under a stored trial refusal', () => {

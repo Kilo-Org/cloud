@@ -91,6 +91,12 @@ describe('classifyGitHubHttpError', () => {
     expect(result.message).toBe('Repository was archived so is read-only.');
   });
 
+  it('uses the FORBIDDEN fallback message for empty-message 403 responses', () => {
+    const result = classifyGitHubHttpError(httpError(403, ''));
+    expect(result.code).toBe('FORBIDDEN');
+    expect(result.message).toBe('You do not have permission to perform this action on this PR');
+  });
+
   it('prefers rate-limit classification over integration-access wording on 403', () => {
     const resetSeconds = Math.floor(NOW / 1000) + 60;
     const result = classifyGitHubHttpError(
@@ -163,6 +169,12 @@ describe('classifyGitHubHttpError', () => {
     expect(result.message).toContain('Merge commits');
   });
 
+  it('uses the BAD_REQUEST fallback message for empty-message 422 responses', () => {
+    const result = classifyGitHubHttpError(httpError(422, ''));
+    expect(result.code).toBe('BAD_REQUEST');
+    expect(result.message).toBe('GitHub rejected this request');
+  });
+
   it('maps 405 to CONFLICT with GitHub message', () => {
     const result = classifyGitHubHttpError(
       httpError(405, '405 Method Not Allowed: Merge method not allowed')
@@ -179,9 +191,21 @@ describe('classifyGitHubHttpError', () => {
     expect(result.message).toContain('Merge conflict');
   });
 
+  it('uses the CONFLICT fallback message for empty-message 409 responses', () => {
+    const result = classifyGitHubHttpError(httpError(409, ''));
+    expect(result.code).toBe('CONFLICT');
+    expect(result.message).toBe('GitHub reported a conflict for this PR');
+  });
+
   it('maps 5xx to BAD_GATEWAY with a human message', () => {
     const result = classifyGitHubHttpError(httpError(502, 'Bad Gateway'));
     expect(result.code).toBe('BAD_GATEWAY');
+  });
+
+  it('uses the BAD_GATEWAY fallback message for empty-message 5xx responses', () => {
+    const result = classifyGitHubHttpError(httpError(502, ''));
+    expect(result.code).toBe('BAD_GATEWAY');
+    expect(result.message).toBe('GitHub returned an unexpected error');
   });
 
   it('falls back to BAD_GATEWAY for non-Error inputs', () => {

@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { type ReviewSide } from '@kilocode/app-shared/pr-review';
+import { providerPrCheckRollupStatus } from '@kilocode/app-shared/provider-review';
 import { z } from 'zod';
 
 import {
@@ -21,6 +23,8 @@ import {
 import {
   GitHubPrReviewAuthorSchema,
   GitHubPrReviewOverviewSchema,
+  GitHubPrReviewReviewDecisionSchema,
+  GitHubPrReviewReviewerStateSchema,
   type GitHubPrReviewOverview,
 } from './dtos';
 
@@ -89,10 +93,8 @@ export type OverviewGraphQlData = {
 } | null;
 
 function normalizeReviewDecision(value: string | null): GitHubPrReviewOverview['reviewDecision'] {
-  if (value === 'APPROVED' || value === 'CHANGES_REQUESTED' || value === 'REVIEW_REQUIRED') {
-    return value;
-  }
-  return null;
+  const parsed = GitHubPrReviewReviewDecisionSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /** REST `{ login, avatar_url }` -> the DTO author shape, or null when unusable. */
@@ -109,18 +111,9 @@ function restAuthor(
   return parsed.success ? parsed.data : null;
 }
 
-const REVIEW_STATES = new Set<OverviewReviewer['state']>([
-  'APPROVED',
-  'CHANGES_REQUESTED',
-  'COMMENTED',
-  'DISMISSED',
-  'PENDING',
-]);
-
 function normalizeReviewState(value: string): OverviewReviewer['state'] | null {
-  return REVIEW_STATES.has(value as OverviewReviewer['state'])
-    ? (value as OverviewReviewer['state'])
-    : null;
+  const parsed = GitHubPrReviewReviewerStateSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 /**
@@ -308,29 +301,18 @@ export function buildChecksResult(args: {
   const merged = [...checkRunDtos, ...statusDtos];
   const rollup = {
     total: merged.length,
-    success: merged.filter(c => rollupState(c.status, c.conclusion) === 'success').length,
-    failure: merged.filter(c => rollupState(c.status, c.conclusion) === 'failure').length,
-    pending: merged.filter(c => rollupState(c.status, c.conclusion) === 'pending').length,
-    skipped: merged.filter(c => rollupState(c.status, c.conclusion) === 'skipped').length,
+    success: merged.filter(c => providerPrCheckRollupStatus(c.status, c.conclusion) === 'success')
+      .length,
+    failure: merged.filter(c => providerPrCheckRollupStatus(c.status, c.conclusion) === 'failure')
+      .length,
+    pending: merged.filter(c => providerPrCheckRollupStatus(c.status, c.conclusion) === 'pending')
+      .length,
+    skipped: merged.filter(c => providerPrCheckRollupStatus(c.status, c.conclusion) === 'skipped')
+      .length,
   };
   return args.truncated
     ? { checkRuns: merged, rollup, truncated: true }
     : { checkRuns: merged, rollup };
-}
-
-// Classify a merged check/status into exactly one rollup bucket. Anything that
-// has not reached a terminal conclusion (non-completed status, or completed
-// with a null/unknown conclusion) counts as pending so no check is dropped.
-function rollupState(
-  status: string,
-  conclusion: string | null
-): 'success' | 'failure' | 'pending' | 'skipped' {
-  if (status !== 'completed') return 'pending';
-  const value = conclusion ?? '';
-  if (/^success$/i.test(value)) return 'success';
-  if (/failure|error|cancelled|timed_out|action_required|stale/i.test(value)) return 'failure';
-  if (/skipped|neutral/i.test(value)) return 'skipped';
-  return 'pending';
 }
 
 type PullRequestFileInput = {
@@ -417,7 +399,7 @@ export type GraphQlReviewThreadInput = {
   startLine?: number | null;
   originalLine?: number | null;
   originalStartLine?: number | null;
-  diffSide?: 'LEFT' | 'RIGHT' | null;
+  diffSide?: ReviewSide | null;
   diffHunk?: string | null;
   comments: GraphQlReviewCommentInput[];
 };
@@ -456,13 +438,32 @@ export function buildReviewThreadsResult(args: {
   hasNextPage: boolean;
   endCursor: string | null;
   /**
-   * Whether the caller stopped reading issue comments at the page ceiling.
-   * Only `true` reaches the result, so a thread list under the ceiling keeps
-   * the shape it always had.
+   * Whether the caller stopped reading issue comments at the page or byte
+   * ceiling. Only `true` reaches the result, so a thread list under the
+   * ceiling keeps the shape it always had.
    */
   conversationTruncated?: boolean;
+  /**
+   * Whether any review thread stopped reading its comments at the page or byte
+   * ceiling. Only `true` reaches the result.
+   */
+  threadCommentsTruncated?: boolean;
+  /**
+   * Whether review thread metadata was clamped or dropped to fit the response
+   * byte ceiling. Only `true` reaches the result.
+   */
+  threadsTruncated?: boolean;
 }): GitHubPrReviewReviewThreadsResult {
-  const { threads, conversation, page, hasNextPage, endCursor, conversationTruncated } = args;
+  const {
+    threads,
+    conversation,
+    page,
+    hasNextPage,
+    endCursor,
+    conversationTruncated,
+    threadCommentsTruncated,
+    threadsTruncated,
+  } = args;
   const dtos: GitHubPrReviewReviewThread[] = threads.map(t => {
     const subjectType: 'LINE' | 'FILE' = t.subjectType === 'FILE' ? 'FILE' : 'LINE';
     const diffSide = t.diffSide === 'LEFT' || t.diffSide === 'RIGHT' ? t.diffSide : null;
@@ -490,9 +491,12 @@ export function buildReviewThreadsResult(args: {
     conversation: conversation.map(mapReviewComment),
     nextCursor,
   };
-  return GitHubPrReviewReviewThreadsResultSchema.parse(
-    conversationTruncated ? { ...base, truncated: true } : base
-  );
+  return GitHubPrReviewReviewThreadsResultSchema.parse({
+    ...base,
+    ...(conversationTruncated ? { truncated: true } : {}),
+    ...(threadCommentsTruncated ? { threadCommentsTruncated: true } : {}),
+    ...(threadsTruncated ? { threadsTruncated: true } : {}),
+  });
 }
 
 // A GraphQL `search(type: ISSUE)` node. GitHub can return non-PullRequest

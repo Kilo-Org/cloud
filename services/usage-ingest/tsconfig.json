@@ -9,5 +9,5 @@
     "lib": ["ESNext"],
     "types": ["@cloudflare/workers-types", "./worker-configuration.d.ts", "node"]
   },
-  "include": ["src/**/*.ts", "worker-configuration.d.ts", "vitest.config.ts"]
+  "include": ["src/**/*.ts", "bench/**/*.ts", "worker-configuration.d.ts", "vitest.config.ts"]
 }

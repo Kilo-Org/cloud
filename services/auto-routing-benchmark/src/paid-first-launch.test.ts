@@ -2,8 +2,25 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
-import { BenchmarkPaidPlanError, computeEngineIdentity, startPaidRequestRun } from './run';
-import { SERVING_RECONCILE_INCOMPLETE_REASON, SERVING_REUSE_CASE_MARKER } from './paid-case-store';
+import {
+  BenchmarkPaidPlanError,
+  PAID_PLAN_COVERAGE_LOST_REASON,
+  PAID_PLAN_UNAVAILABLE_REASON,
+  computeEngineIdentity,
+  startPaidRequestRun,
+} from './run';
+import { reconcilePaidBenchmarkRequests } from './paid-benchmark';
+import {
+  platformCoverageStatements,
+  SERVING_RECONCILE_INCOMPLETE_REASON,
+  SERVING_REUSE_CASE_MARKER,
+} from './paid-case-store';
+import {
+  PARKED_REQUESTED_AT,
+  insertRun,
+  markProfilesRunningForRun,
+  releaseUncommittedRunClaimsStatement,
+} from './db';
 
 /**
  * A first paid request for a pool the platform has never measured — the R09 case. On real
@@ -69,16 +86,24 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
   });
 
   /** Register an active request whose plan has `pairs` fully staged as queued slots. */
-  /** A bitset of `bits` bits with every bit set to `value`. */
-  function bitset(bits: number, value: boolean): string {
+  /** A bitset of `bits` bits set for every bit `isSet` accepts. */
+  function bitsetFrom(bits: number, isSet: (bit: number) => boolean): string {
     const bytes = new Uint8Array(Math.max(1, Math.ceil(bits / 8)));
-    if (value) bytes.fill(0xff);
+    for (let bit = 0; bit < bits; bit += 1)
+      if (isSet(bit)) bytes[bit >> 3] = (bytes[bit >> 3] ?? 0) | (1 << (bit & 7));
     return Buffer.from(bytes).toString('base64');
   }
 
   function seedActiveRequest(
     pairs: { model: string; variant: string }[],
-    options: { status?: string; serving?: readonly string[]; stage?: boolean } = {}
+    options: {
+      status?: string;
+      serving?: readonly string[];
+      covered?: readonly string[];
+      slotCovered?: (model: string, caseId: string, rep: number) => boolean;
+      latchedCovered?: boolean;
+      stage?: boolean;
+    } = {}
   ): string {
     const requestId = 'req-first';
     const at = '2026-11-20T00:00:00.000Z';
@@ -86,6 +111,13 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     // the repetition count, the engine identity and each pair's `serving` verdict all come
     // from here, and are what the launch is compared against.
     const serving = new Set(options.serving ?? []);
+    const covered = new Set(options.covered ?? []);
+    const slotCovered = (model: string, caseIndex: number, rep: number) => {
+      if (serving.has(model)) return false;
+      if (!options.slotCovered) return covered.has(model);
+      const caseId = cases[caseIndex]?.id;
+      return caseId === undefined ? false : options.slotCovered(model, caseId, rep);
+    };
     const plan = {
       version: 1,
       router: 'efficient',
@@ -93,14 +125,24 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       revision: ACTIVE_MEASUREMENT_REVISION,
       repetitions: REPETITIONS,
       caseIds: cases.map(benchCase => benchCase.id),
-      pairs: pairs.map(pair => ({
-        model: pair.model,
-        variant: pair.variant,
-        serving: serving.has(pair.model),
-        missing: bitset(cases.length * REPETITIONS, !serving.has(pair.model)),
-        covered: bitset(cases.length * REPETITIONS, false),
-        cost: cases.map(() => (serving.has(pair.model) ? 0 : 1)),
-      })),
+      pairs: pairs.map(pair => {
+        const bitCount = cases.length * REPETITIONS;
+        return {
+          model: pair.model,
+          variant: pair.variant,
+          serving: serving.has(pair.model),
+          missing: bitsetFrom(bitCount, () => !serving.has(pair.model)),
+          covered: bitsetFrom(bitCount, bit =>
+            slotCovered(pair.model, Math.floor(bit / REPETITIONS), bit % REPETITIONS)
+          ),
+          cost: cases.map((_, caseIndex) => {
+            if (serving.has(pair.model)) return 0;
+            for (let rep = 0; rep < REPETITIONS; rep += 1)
+              if (!slotCovered(pair.model, caseIndex, rep)) return 1;
+            return 0;
+          }),
+        };
+      }),
       counts: { reused: 0, covered: 0, shared: 0, exclusive: 0 },
       estimateMicrodollars: 0,
       maximumMicrodollars: 0,
@@ -132,22 +174,41 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       `INSERT INTO paid_benchmark_request_cases
         (request_id, engine_identity, model, variant, rep, case_id, status,
           covered_by_kilo, charged_microdollars, reason, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, 0, NULL, ?)`
+      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, NULL, ?)`
     );
     const stageRun = sqlite.prepare(
       `INSERT INTO benchmark_case_runs
         (engine_identity, model, variant, rep, case_id, status, generation,
           platform_covered, result_usable, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'queued', 1, 0, 0, ?, ?)`
+      VALUES (?, ?, ?, ?, ?, 'queued', 1, ?, 0, ?, ?)`
     );
     // The plan freezes its repetition count, and the engine measures efficient pools three
     // times, so a confirmed plan stages every rep 0..2 — not just rep 0.
     if (options.stage === false) return requestId;
     for (const pair of pairs.filter(candidate => !serving.has(candidate.model)))
-      for (const benchCase of cases)
+      for (const [caseIndex, benchCase] of cases.entries())
         for (let rep = 0; rep < REPETITIONS; rep += 1) {
-          stage.run(requestId, engineIdentity, pair.model, pair.variant, rep, benchCase.id, at);
-          stageRun.run(engineIdentity, pair.model, pair.variant, rep, benchCase.id, at, at);
+          const isCovered = slotCovered(pair.model, caseIndex, rep);
+          stage.run(
+            requestId,
+            engineIdentity,
+            pair.model,
+            pair.variant,
+            rep,
+            benchCase.id,
+            isCovered ? 1 : 0,
+            at
+          );
+          stageRun.run(
+            engineIdentity,
+            pair.model,
+            pair.variant,
+            rep,
+            benchCase.id,
+            options.latchedCovered && isCovered ? 1 : 0,
+            at,
+            at
+          );
         }
     sqlite
       .prepare('UPDATE paid_benchmark_requests SET plan_cases = ?, staged_cases = ? WHERE id = ?')
@@ -159,14 +220,14 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     return requestId;
   }
 
-  function profileRow(model: string) {
+  function profileRow(model: string, repetitions = REPETITIONS) {
     return sqlite
       .prepare(
         `SELECT status, run_id, platform_requested, user_requested FROM benchmark_profiles
         WHERE router = 'efficient' AND model = ? AND variant = '' AND engine_identity = ?
-          AND repetitions = 3`
+          AND repetitions = ?`
       )
-      .get(model, engineIdentity) as
+      .get(model, engineIdentity, repetitions) as
       | {
           status: string;
           run_id: string | null;
@@ -1012,5 +1073,889 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     expect(runCount()).toBe(0);
     expect(sent).toEqual([]);
     expect(providerCalls).toBe(0);
+  });
+
+  // --- retryable failure reopen -------------------------------------------------------
+
+  it('reopens a retryable failed pair so the paid run can claim it', async () => {
+    // The pair's last platform attempt failed retryably: the row is neither serving evidence
+    // nor claimable, so without the reopen the launch would report `pairs_claimed` forever
+    // while nobody measured it. The owner's confirmation is the retry authorization.
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_reason, failure_class, failure_attempts, model_failure_attempts,
+            first_failed_at, retry_after, requested_at, updated_at, completed_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'failed', NULL,
+          'provider is unavailable', 'provider_unavailable', 2, 1,
+          '2026-11-20T01:00:00.000Z', '2026-12-01T00:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z',
+          '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 1, skipped: [] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    // The retry clears what described the last failure but keeps the budget counters and the
+    // first failure instant, so the permanent-failure rule still applies to later attempts.
+    const reopened = sqlite
+      .prepare(
+        `SELECT failure_reason, retry_after, failure_attempts, model_failure_attempts,
+          first_failed_at, completed_at FROM benchmark_profiles
+        WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+          AND engine_identity = ? AND repetitions = 3`
+      )
+      .get(engineIdentity);
+    expect(reopened).toEqual({
+      failure_reason: null,
+      retry_after: null,
+      failure_attempts: 2,
+      model_failure_attempts: 1,
+      first_failed_at: '2026-11-20T01:00:00.000Z',
+      completed_at: null,
+    });
+    // The run's snapshot names the reopened pair, so its lanes cover the staged plan.
+    expect(sqlite.prepare('SELECT model FROM run_models WHERE run_id = ?').all(runId)).toEqual([
+      { model: 'vendor/alpha' },
+    ]);
+    expect(sent).toEqual([{ runId, kind: 'decider', model: 'vendor/alpha', schedulerWake: true }]);
+    expect(providerCalls).toBe(0);
+  });
+
+  it('refuses a plan with a permanently unavailable pair without claiming its sibling', async () => {
+    const requestId = seedActiveRequest([
+      { model: 'vendor/alpha', variant: '' },
+      { model: 'vendor/beta', variant: '' },
+    ]);
+    // `unavailable` is terminal: retrying cannot fix it, so the whole plan can never complete.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/beta', '', ?, ?, 'unavailable', NULL,
+          'catalog_absent', 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity, REPETITIONS + 1);
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    // The refusal is one guarded write: the request is durably failed with a non-retryable
+    // fresh-estimate reason, and its claim on the sibling is handed back. No run is created.
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['plan_unavailable'] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    expect(profileRow('vendor/beta', REPETITIONS + 1)?.status).toBe('unavailable');
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: PAID_PLAN_UNAVAILABLE_REASON,
+      failure_retryable: 0,
+    });
+    // The close marks this request's remaining display rows failed; nothing stays live.
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+    // A second activation cannot launch a failed request.
+    expect(await startPaidRequestRun(env, requestId)).toEqual({
+      runId: null,
+      claimed: 0,
+      skipped: ['request_not_active'],
+    });
+    // The reconcile has nothing left to do and leaves the durable close in place.
+    const summary = await reconcilePaidBenchmarkRequests({
+      ...env,
+      KILO_WEB_API_BASE_URL: 'https://web.test',
+    });
+    expect(summary.failed).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(providerCalls).toBe(0);
+  });
+
+  it('does not fail the request when a re-admitted pair wins before the refusal write', async () => {
+    // The launch observed beta unavailable and releases alpha. Before the guarded refusal
+    // executes, an operator re-admits beta and a concurrent launcher commits the run. The
+    // refusal must write nothing and the running request must stay active.
+    const requestId = seedActiveRequest([
+      { model: 'vendor/alpha', variant: '' },
+      { model: 'vendor/beta', variant: '' },
+    ]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/beta', '', ?, 3, 'unavailable', NULL,
+          'catalog_absent', 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+    const runId = `user-paid-${requestId}`;
+    const baseDb = sqliteD1(sqlite);
+    let raced = false;
+    const db = {
+      prepare(sqlText: string) {
+        if (
+          !raced &&
+          sqlText.includes("SET status = 'failed', failure_reason = ?, failure_retryable = ?")
+        ) {
+          raced = true;
+          sqlite
+            .prepare(
+              `UPDATE benchmark_profiles SET status = 'pending', failure_reason = NULL
+              WHERE router = 'efficient' AND model = 'vendor/beta' AND variant = ''
+                AND engine_identity = ? AND repetitions = 3`
+            )
+            .run(engineIdentity);
+          sqlite
+            .prepare(
+              `INSERT INTO benchmark_runs
+                (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+                  max_concurrency, repetitions, engine_identity, benchmark_user_id,
+                  benchmark_org_id, measurement_revision, admission_marker)
+              VALUES (?, 'efficient', 'decider', 'user', 'running', ?, 0.7, 3, 0, 3, ?,
+                'bot-internal-1', 'bench-org', 3, 'admitted:test')`
+            )
+            .run(runId, '2026-11-20T01:00:00.000Z', engineIdentity);
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+
+    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+
+    expect(raced).toBe(true);
+    expect(result).toEqual({ runId, claimed: 0, skipped: ['run_exists'] });
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(countRows('SELECT COUNT(*) AS n FROM benchmark_runs WHERE id = ?', runId)).toBe(1);
+  });
+
+  it('releases a partial claim instead of creating a doomed run', async () => {
+    // Alpha is claimable, beta is live under another run. A run whose snapshot omitted beta
+    // would fail initialization with "Paid benchmark plan names a pair missing from its run.",
+    // so the launch hands alpha back and attaches for one later pass instead.
+    const requestId = seedActiveRequest([
+      { model: 'vendor/alpha', variant: '' },
+      { model: 'vendor/beta', variant: '' },
+    ]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('owner-run', 'efficient', 'decider', 'user', 'running',
+          '2026-11-20T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/beta', '', ?, 3, 'running', 'owner-run', ?, ?, 0, 0)`
+      )
+      .run(engineIdentity, '2026-11-20T01:00:00.000Z', '2026-11-20T01:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    // The pair this launch took is back in the queue with no owner...
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    // ...and the other run's claim is untouched.
+    expect(profileRow('vendor/beta')).toEqual({
+      status: 'running',
+      run_id: 'owner-run',
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    // No run was created for this request and nothing was woken.
+    expect(runCount()).toBe(1);
+    expect(
+      countRows('SELECT COUNT(*) AS n FROM benchmark_runs WHERE id = ?', `user-paid-${requestId}`)
+    ).toBe(0);
+    expect(sent).toEqual([]);
+    expect(providerCalls).toBe(0);
+  });
+
+  it('does not reopen a failed pair whose live chunk still owns the next attempt', async () => {
+    // A queued/active scheduler chunk is work this engine still owns. Reopening the row would
+    // let the paid run measure the same pair twice, so the launch attaches and waits.
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('live-chunk-run', 'efficient', 'decider', 'platform', 'running',
+          '2026-11-20T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'failed', NULL,
+          'provider_unavailable', 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks
+          (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+        VALUES ('live-chunk', 'live-chunk-run', 'vendor/alpha', '', '[]', 0, 0, '[]', 'active')`
+      )
+      .run();
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(profileRow('vendor/alpha')?.status).toBe('failed');
+    // Only the chunk's own run exists: no partial run was created for the request.
+    expect(runCount()).toBe(1);
+    expect(sent).toEqual([]);
+    expect(providerCalls).toBe(0);
+  });
+
+  // --- launch concurrency fences ------------------------------------------------------
+
+  /** The run a paid launch writes, so admission can be exercised directly. */
+  function paidRunInput(runId: string) {
+    return {
+      id: runId,
+      router: 'efficient' as const,
+      kind: 'decider' as const,
+      startedAt: '2026-11-20T00:00:00.000Z',
+      min_accuracy: 0.7,
+      switch_cost_factor: 3,
+      best_accuracy_switch_threshold: 0.05,
+      max_concurrency: 0,
+      benchmark_user_id: 'bot-internal-1',
+      benchmark_org_id: 'bench-org',
+      repetitions: REPETITIONS,
+      classifier_max_p95_latency_ms: null,
+      engine_identity: engineIdentity,
+      measurement_revision: ACTIVE_MEASUREMENT_REVISION,
+      purpose: 'user' as const,
+    };
+  }
+
+  function paidRunModel(runId: string) {
+    return {
+      run_id: runId,
+      model: 'vendor/alpha',
+      variant: '',
+      enqueued: true,
+      reasoning_effort: null,
+    };
+  }
+
+  it('refuses paid run admission when a concurrent release dropped its claims', async () => {
+    // A launcher claims its profiles, then writes the run. If another pass released those
+    // claims in that window, admitting the run would leave a snapshot naming pairs nobody
+    // owns, which initialization fails forever. Admission re-proves the claims itself.
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    const runId = `user-paid-${requestId}`;
+    // `seedActiveRequest` stages plan slots only, so seed the pending registry row a launch
+    // enrolls before its claim. Without it the claim below returns nothing and the fence is
+    // never reached.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 0, 0)`
+      )
+      .run(engineIdentity, '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z');
+    const current = { router: 'efficient' as const, engineIdentity, repetitions: REPETITIONS };
+    const entries = [{ model: 'vendor/alpha', variant: null as string | null }];
+    expect(await markProfilesRunningForRun(env.BENCH_DB, runId, entries, current)).toEqual(entries);
+    await env.BENCH_DB.batch([releaseUncommittedRunClaimsStatement(env.BENCH_DB, runId)]);
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+
+    const refused = await insertRun(env.BENCH_DB, paidRunInput(runId), [paidRunModel(runId)], [], {
+      requireProfileClaims: true,
+    });
+    expect(refused.admitted).toBe(false);
+    expect(runCount()).toBe(0);
+
+    // Positive control: with the pair claimed again, the same admission succeeds.
+    expect(await markProfilesRunningForRun(env.BENCH_DB, runId, entries, current)).toEqual(entries);
+    expect(
+      await insertRun(env.BENCH_DB, paidRunInput(runId), [paidRunModel(runId)], [], {
+        requireProfileClaims: true,
+      })
+    ).toEqual({ admitted: true });
+    expect(runCount()).toBe(1);
+  });
+
+  it('does not claim a queued remeasure when a pair becomes ready during the launch', async () => {
+    // L8: a paid launch never re-measures a serving pair. Here alpha becomes ready with a
+    // queued remeasure between the readiness read and the claim; the claim fallback must not
+    // take it, because the guarded release only returns `benchmark_profiles` rows and the
+    // remeasure would stay orphaned under this run id.
+    const requestId = seedActiveRequest([
+      { model: 'vendor/alpha', variant: '' },
+      { model: 'vendor/beta', variant: '' },
+    ]);
+    const at = '2026-11-20T02:00:00.000Z';
+    const baseDb = sqliteD1(sqlite);
+    let injected = false;
+    const db = {
+      prepare(sqlText: string) {
+        if (
+          !injected &&
+          sqlText.includes(
+            'ON CONFLICT (router, model, variant, engine_identity, repetitions) DO NOTHING'
+          )
+        ) {
+          injected = true;
+          sqlite
+            .prepare(
+              `INSERT INTO benchmark_profiles
+                (router, model, variant, engine_identity, repetitions, status, run_id,
+                  requested_at, updated_at, completed_at, platform_requested, user_requested)
+              VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'ready', 'ready-run', ?, ?, ?, 0, 0)`
+            )
+            .run(engineIdentity, at, at, at);
+          sqlite
+            .prepare(
+              `INSERT INTO profile_remeasures
+                (router, model, variant, engine_identity, repetitions, run_id, requested_at,
+                  claimed_at)
+              VALUES ('efficient', 'vendor/alpha', '', ?, 3, NULL, ?, NULL)`
+            )
+            .run(engineIdentity, at);
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+
+    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+
+    expect(injected).toBe(true);
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    // The ready row and its queued remeasure are untouched; beta's claim was handed back.
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'ready',
+      run_id: 'ready-run',
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT run_id, claimed_at FROM profile_remeasures
+          WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+            AND engine_identity = ? AND repetitions = 3`
+        )
+        .get(engineIdentity)
+    ).toEqual({ run_id: null, claimed_at: null });
+    expect(profileRow('vendor/beta')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it('does not reopen a failed pair whose owning run is still live', async () => {
+    // A failed row whose `run_id` still names a running run is being retried by that run's
+    // initialization; reopening it would let the paid launch steal the pair mid-retry.
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            measurement_revision, admission_marker)
+        VALUES ('owner-retry-run', 'efficient', 'decider', 'user', 'running',
+          '2026-11-20T01:00:00.000Z', 0.7, 3, 0, 3, ?, 'bot-internal-1', 'bench-org', 3,
+          'admitted:test')`
+      )
+      .run(engineIdentity);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id,
+            failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+            platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'failed', 'owner-retry-run',
+          'run_init_failed', 1, '2026-11-20T01:00:00.000Z',
+          '2026-11-20T00:00:00.000Z', '2026-11-20T01:00:00.000Z', 0, 0)`
+      )
+      .run(engineIdentity);
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'failed',
+      run_id: 'owner-retry-run',
+      platform_requested: 0,
+      user_requested: 0,
+    });
+    expect(runCount()).toBe(1);
+    expect(sent).toEqual([]);
+  });
+
+  const latchMembership = (model = 'vendor/alpha') =>
+    platformCoverageStatements(env.BENCH_DB, {
+      membership: {
+        router: 'efficient',
+        engineIdentity,
+        model,
+        variant: '',
+        repetitions: REPETITIONS,
+      },
+    });
+
+  it('fails a stale covered quote on a parked platform pair with a fresh estimate', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      covered: ['vendor/alpha'],
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['plan_coverage_lost'] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: PAID_PLAN_COVERAGE_LOST_REASON,
+      failure_retryable: 1,
+    });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status IN ('queued', 'running')`,
+        requestId
+      )
+    ).toBe(0);
+    expect(runCount()).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it('keeps the request active when platform ownership returns before the coverage close', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      covered: ['vendor/alpha'],
+    });
+    const runId = `user-paid-${requestId}`;
+    // A concurrent launcher already claimed the profile row but has not inserted its run.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'running', ?, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, runId, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
+    const baseDb = sqliteD1(sqlite);
+    let restored = false;
+    const db = {
+      prepare(sqlText: string) {
+        if (
+          !restored &&
+          sqlText.includes("SET status = 'failed', failure_reason = ?, failure_retryable = ?")
+        ) {
+          restored = true;
+          sqlite
+            .prepare(
+              `UPDATE benchmark_profiles SET requested_at = ?
+              WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+                AND engine_identity = ? AND repetitions = 3`
+            )
+            .run('2026-11-20T01:00:00.000Z', engineIdentity);
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+
+    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+
+    expect(restored).toBe(true);
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    // The deferred close neither fails the request nor releases the concurrent claim.
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' AND covered_by_kilo = 1`,
+        requestId
+      )
+    ).toBe(cases.length * REPETITIONS);
+    expect(runCount()).toBe(0);
+  });
+
+  it('keeps the request active when a platform case latch lands before the coverage close', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      covered: ['vendor/alpha'],
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
+    const baseDb = sqliteD1(sqlite);
+    let latched = false;
+    const db = {
+      prepare(sqlText: string) {
+        if (
+          !latched &&
+          sqlText.includes("SET status = 'failed', failure_reason = ?, failure_retryable = ?")
+        ) {
+          latched = true;
+          sqlite
+            .prepare(
+              `UPDATE benchmark_case_runs SET platform_covered = 1
+              WHERE engine_identity = ? AND model = 'vendor/alpha' AND variant = ''`
+            )
+            .run(engineIdentity);
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+
+    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+
+    expect(latched).toBe(true);
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
+    expect(
+      sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
+    ).toEqual({ status: 'active' });
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND status = 'queued' AND covered_by_kilo = 1`,
+        requestId
+      )
+    ).toBe(cases.length * REPETITIONS);
+    expect(runCount()).toBe(0);
+  });
+
+  it('releases uncommitted profile claims when the coverage close commits', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      covered: ['vendor/alpha'],
+    });
+    const runId = `user-paid-${requestId}`;
+    // A concurrent launcher claimed the registry row, then our close failed the request.
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'running', ?, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, runId, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    expect(result).toEqual({ runId: null, claimed: 0, skipped: ['plan_coverage_lost'] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'pending',
+      run_id: null,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(
+      sqlite
+        .prepare(
+          'SELECT status, failure_reason, failure_retryable FROM paid_benchmark_requests WHERE id = ?'
+        )
+        .get(requestId)
+    ).toEqual({
+      status: 'failed',
+      failure_reason: PAID_PLAN_COVERAGE_LOST_REASON,
+      failure_retryable: 1,
+    });
+    // The released claim makes the concurrent launcher's admission fence refuse the run.
+    expect(
+      await insertRun(env.BENCH_DB, paidRunInput(runId), [paidRunModel(runId)], [], {
+        requireProfileClaims: true,
+      })
+    ).toEqual(expect.objectContaining({ admitted: false }));
+    expect(runCount()).toBe(0);
+  });
+
+  it('preserves a parked failed platform request time when a paid launch reopens it', async () => {
+    const requestId = seedActiveRequest([
+      { model: 'vendor/parked', variant: '' },
+      { model: 'vendor/precutover', variant: '' },
+    ]);
+    const insertFailed = sqlite.prepare(
+      `INSERT INTO benchmark_profiles
+        (router, model, variant, engine_identity, repetitions, status, run_id,
+          failure_class, failure_attempts, first_failed_at, requested_at, updated_at,
+          platform_requested, user_requested)
+      VALUES ('efficient', ?, '', ?, 3, 'failed', NULL,
+        'run_init_failed', 1, '2026-11-20T00:00:00.000Z', ?, '2026-11-20T00:00:00.000Z', 1, 0)`
+    );
+    insertFailed.run('vendor/parked', engineIdentity, PARKED_REQUESTED_AT);
+    insertFailed.run('vendor/precutover', engineIdentity, '2025-12-01T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 2, skipped: [] });
+    for (const [model, expectedRequestedAt] of [
+      ['vendor/parked', PARKED_REQUESTED_AT],
+      ['vendor/precutover', '2025-12-01T00:00:00.000Z'],
+    ] as const) {
+      expect(profileRow(model)).toEqual({
+        status: 'running',
+        run_id: runId,
+        platform_requested: 1,
+        user_requested: 0,
+      });
+      expect(
+        sqlite
+          .prepare(
+            `SELECT requested_at FROM benchmark_profiles
+            WHERE router = 'efficient' AND model = ? AND variant = '' AND engine_identity = ?
+              AND repetitions = 3`
+          )
+          .get(model, engineIdentity)
+      ).toEqual({ requested_at: expectedRequestedAt });
+      // The user claim's membership latch must not cover the reopened parked row.
+      await env.BENCH_DB.batch(latchMembership(model));
+    }
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model IN ('vendor/parked', 'vendor/precutover') AND platform_covered = 1`
+      )
+    ).toBe(0);
+    expect(sent).toEqual([{ runId, kind: 'decider', model: 'vendor/parked', schedulerWake: true }]);
+  });
+
+  it('claims a pre-cutover ready unranked platform row at user cost without latching coverage', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'ready', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, '2025-12-01T00:00:00.000Z', '2026-11-20T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 1, skipped: [] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT requested_at FROM benchmark_profiles
+          WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+            AND engine_identity = ? AND repetitions = 3`
+        )
+        .get(engineIdentity)
+    ).toEqual({ requested_at: '2025-12-01T00:00:00.000Z' });
+    await env.BENCH_DB.batch(latchMembership());
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model = 'vendor/alpha' AND platform_covered = 1`
+      )
+    ).toBe(0);
+    expect(sent).toEqual([{ runId, kind: 'decider', model: 'vendor/alpha', schedulerWake: true }]);
+  });
+
+  it('claims the user-paid slots of a mixed quote on a parked platform pair', async () => {
+    const coveredCase = cases[0];
+    if (!coveredCase) throw new Error('expected at least one decider case');
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }], {
+      slotCovered: (_model, caseId, rep) => caseId === coveredCase.id && rep === 0,
+      latchedCovered: true,
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 1, skipped: [] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    await env.BENCH_DB.batch(latchMembership());
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model = 'vendor/alpha' AND platform_covered = 1`
+      )
+    ).toBe(1);
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model = 'vendor/alpha' AND platform_covered = 0`
+      )
+    ).toBe(cases.length * REPETITIONS - 1);
+  });
+
+  it('lets a user-funded request measure a parked platform pair without latching coverage', async () => {
+    const requestId = seedActiveRequest([{ model: 'vendor/alpha', variant: '' }]);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles
+          (router, model, variant, engine_identity, repetitions, status, run_id, requested_at,
+            updated_at, platform_requested, user_requested)
+        VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
+      )
+      .run(engineIdentity, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
+
+    const result = await startPaidRequestRun(env, requestId);
+
+    const runId = `user-paid-${requestId}`;
+    expect(result).toEqual({ runId, claimed: 1, skipped: [] });
+    expect(profileRow('vendor/alpha')).toEqual({
+      status: 'running',
+      run_id: runId,
+      platform_requested: 1,
+      user_requested: 0,
+    });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT requested_at FROM benchmark_profiles
+          WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+            AND engine_identity = ? AND repetitions = 3`
+        )
+        .get(engineIdentity)
+    ).toEqual({ requested_at: PARKED_REQUESTED_AT });
+    // Exercise the same membership latch a user case claim adds to its batch.
+    await env.BENCH_DB.batch(latchMembership());
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM benchmark_case_runs
+        WHERE model = 'vendor/alpha' AND platform_covered = 1`
+      )
+    ).toBe(0);
+    expect(
+      countRows(
+        `SELECT COUNT(*) AS n FROM paid_benchmark_request_cases
+        WHERE request_id = ? AND covered_by_kilo = 1`,
+        requestId
+      )
+    ).toBe(0);
+    expect(sent).toEqual([{ runId, kind: 'decider', model: 'vendor/alpha', schedulerWake: true }]);
   });
 });

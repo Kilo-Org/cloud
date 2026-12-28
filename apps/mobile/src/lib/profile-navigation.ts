@@ -15,6 +15,13 @@ export const PROFILE_TAB_HREF = '/(app)/(tabs)/(3_profile)' as Href;
 export const CREDIT_HISTORY_HREF = '/(app)/(tabs)/(3_profile)/credit-history' as Href;
 
 /**
+ * The Coding Plans subscription list in the Profile tab's Stack. The list is
+ * read-only: it shows owned subscriptions and leaves purchase and cancellation
+ * to the web billing surface.
+ */
+export const CODING_PLANS_HREF = '/(app)/(tabs)/(3_profile)/coding-plans' as Href;
+
+/**
  * The Connected services screen in the Profile tab's Stack, where a person
  * connects the GitHub or GitLab account that lists repositories. The scope
  * rides as `org`, so an empty state opened in an organization's scope lands on

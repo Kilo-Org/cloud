@@ -1,0 +1,64 @@
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
+import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
+import { agent_configs, organizations, security_findings } from '@kilocode/db/schema';
+import {
+  SecurityPrincipalRequestSchema,
+  UTS_SECURITY_PRINCIPAL_SCOPE,
+} from '@kilocode/uts-contracts';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { defaultOrganizationPrincipalQuery } from '../../work-grants/job-link';
+
+const GRANTS = [{ scope: UTS_SECURITY_PRINCIPAL_SCOPE, workload: 'uts', caller: 'uts' }];
+const NO_STORE = { 'Cache-Control': 'no-store' };
+
+export async function POST(request: Request): Promise<Response> {
+  const authorization = await verifyInternalServiceCall(request, GRANTS, {
+    error: 'temporarily_unavailable',
+  });
+  if (!authorization.ok) return authorization.response;
+
+  const input = SecurityPrincipalRequestSchema.safeParse(await request.json().catch(() => null));
+  if (!input.success)
+    return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
+  const { org, target } = input.data;
+  const [principal] = await db
+    .select({
+      subject: sql<string | null>`(${defaultOrganizationPrincipalQuery(org)})`,
+      config: agent_configs.config,
+    })
+    .from(security_findings)
+    .innerJoin(
+      organizations,
+      and(
+        eq(organizations.id, security_findings.owned_by_organization_id),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .innerJoin(
+      agent_configs,
+      and(
+        eq(agent_configs.owned_by_organization_id, security_findings.owned_by_organization_id),
+        eq(agent_configs.agent_type, 'security_scan'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.is_enabled, true)
+      )
+    )
+    .where(
+      and(
+        eq(security_findings.id, target.slice('finding:'.length)),
+        eq(security_findings.owned_by_organization_id, org),
+        eq(security_findings.status, 'open')
+      )
+    )
+    .limit(1);
+
+  if (
+    !principal ||
+    principal.subject === null ||
+    !parseSecurityAgentConfig(principal.config).auto_analysis_enabled
+  ) {
+    return Response.json({ error: 'not_found' }, { status: 404, headers: NO_STORE });
+  }
+  return Response.json({ subject: principal.subject }, { headers: NO_STORE });
+}

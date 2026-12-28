@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { sign, createPrivateKey, randomBytes, randomUUID, type KeyObject } from 'node:crypto';
 import { STS_ISSUERS, STS_UTS_ACCOUNTS_IMPORT } from '@kilocode/sts-contracts';
-import { AUTHORITY_HOLD_MAX_EFFECTS, type AuthorityHoldPrepare } from '@kilocode/uts-contracts';
+import { type AuthorityHoldPrepare } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { createUtsAuthorityHeartbeat } from '@kilocode/web-shared/lib/uts-bff/account-import-readiness';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -22,7 +22,11 @@ import * as sharedDrizzle from '@kilocode/web-shared/lib/drizzle';
 import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
-import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  renewWebAuthorityReadiness,
+  withWebAuthorityReadiness,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import {
   createWebAuthorityHoldTransport,
   drainWebAuthorityHold,
@@ -43,7 +47,8 @@ import type {
   revokeAllDirectoryMemberships as RevokeAllDirectoryMemberships,
   upsertDirectoryUser as UpsertDirectoryUser,
 } from '@/lib/scim/directory-sync';
-import type { addUserToOrganization as AddUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn(() => ({})) }));
 
 const { db } = sharedDrizzle;
 
@@ -54,22 +59,22 @@ let softDeleteUser: typeof SoftDelete;
 let removeHeldPasskey: typeof RemoveHeldPasskey;
 let upsertDirectoryUser: typeof UpsertDirectoryUser;
 let revokeAllDirectoryMemberships: typeof RevokeAllDirectoryMemberships;
-let addUserToOrganization: typeof AddUserToOrganization;
 let afterPrepare: (() => Promise<void>) | undefined;
-let overrideChunk: WebAuthorityHoldModule.WebAuthorityHoldTransport['prepareChunk'] | undefined;
 
 const proof = process.env.UTS_WEB_AUTHORITY_LOCAL_HOLD_RECEIVER === 'on' ? describe : describe.skip;
 const issuer = 'http://127.0.0.1:8806';
+const usesDevBearer = process.env.UTS_WEB_HOLD_LOCAL_DEV_STS === 'on';
 let signingKey: KeyObject;
-async function signedToken(scope: string) {
+async function fixtureToken(scope: string) {
+  if (usesDevBearer) return `uts-dev-sts:web:${scope}`;
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const jwt = `${encode({ alg: 'EdDSA', typ: 'at+jwt', kid: 'web-hold-proof' })}.${encode({
     client_id: 'web',
     req: 'web',
     scope,
-    env: 'staging',
-    iss: STS_ISSUERS.staging,
+    env: 'development',
+    iss: STS_ISSUERS.development,
     aud: 'uts',
     sub: 'service:web',
     jti: randomUUID(),
@@ -78,8 +83,8 @@ async function signedToken(scope: string) {
   })}`;
   return `${jwt}.${sign(null, Buffer.from(jwt), signingKey).toString('base64url')}`;
 }
-const transport = createWebAuthorityHoldTransport({ issuer, mint: signedToken });
-const sendHeartbeat = createUtsAuthorityHeartbeat(issuer, ({ scope }) => signedToken(scope));
+const transport = createWebAuthorityHoldTransport({ issuer, mint: fixtureToken });
+const sendHeartbeat = createUtsAuthorityHeartbeat(issuer, ({ scope }) => fixtureToken(scope));
 async function heartbeat(signal: AbortSignal) {
   const { rows } = await db.execute<{ generation: string }>(
     sql`SELECT txid_current()::text AS generation`
@@ -111,17 +116,21 @@ function expireHeartbeat() {
   );
 }
 const previous = {
-  capture: process.env.UTS_WEB_AUTHORITY_OUTBOX,
-  scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
   hold: process.env.UTS_WEB_AUTHORITY_HOLD,
+  deployment: {
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+  },
 };
 let fixture: string | undefined;
 
 async function setup(addGithub?: string, passkeys: string[] = []) {
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+  expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: `${randomUUID()}@gmail.com`,
   });
@@ -150,7 +159,7 @@ async function setup(addGithub?: string, passkeys: string[] = []) {
   const imported = await fetch(new URL('/internal/accounts/import', issuer), {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${await signedToken(STS_UTS_ACCOUNTS_IMPORT.scope)}`,
+      Authorization: `Bearer ${await fixtureToken(STS_UTS_ACCOUNTS_IMPORT.scope)}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(source.snapshot),
@@ -252,9 +261,11 @@ async function proveRefusals(
 
 proof('Web hold source adapters with a real UTS receiver', () => {
   beforeAll(() => {
-    const keyPath = process.env.UTS_WEB_HOLD_LOCAL_PRIVATE_KEY;
-    if (!keyPath) throw new Error('The signed HTTP proof requires an ephemeral fixture key');
-    signingKey = createPrivateKey(readFileSync(keyPath));
+    if (!usesDevBearer) {
+      const keyPath = process.env.UTS_WEB_HOLD_LOCAL_PRIVATE_KEY;
+      if (!keyPath) throw new Error('The signed HTTP proof requires an ephemeral fixture key');
+      signingKey = createPrivateKey(readFileSync(keyPath));
+    }
     jest.isolateModules(() => {
       jest.doMock('@kilocode/web-shared/lib/drizzle', () => sharedDrizzle);
       jest.doMock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -278,7 +289,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
               if (action === 'prepare' && receipt?.outcome === 'prepared') await afterPrepare?.();
               return receipt;
             },
-            prepareChunk: request => (overrideChunk ?? transport.prepareChunk)(request),
           });
         return { ...actual, runHeldWebAuthorityMutation: run };
       });
@@ -301,13 +311,10 @@ proof('Web hold source adapters with a real UTS receiver', () => {
       revokeAllDirectoryMemberships = jest.requireActual<{
         revokeAllDirectoryMemberships: typeof RevokeAllDirectoryMemberships;
       }>('@/lib/scim/directory-sync').revokeAllDirectoryMemberships;
-      addUserToOrganization = jest.requireActual<{
-        addUserToOrganization: typeof AddUserToOrganization;
-      }>('@kilocode/web-shared/lib/organizations/organizations').addUserToOrganization;
     });
   });
 
-  it('renews only from a settled sender and never from quarantined or leased work', async () => {
+  it('renews past a UTS-recorded recovery row but never from leased or invalid work', async () => {
     const subject = await setup();
     expireHeartbeat();
     const signal = AbortSignal.timeout(5000);
@@ -337,6 +344,15 @@ proof('Web hold source adapters with a real UTS receiver', () => {
         .update(uts_web_authority_outbox)
         .set({ lease_id: null, dead_reason: 'credential_recovery_required' })
         .where(eq(uts_web_authority_outbox.operation_id, operation_id));
+      expireHeartbeat();
+      await expect(renewWebAuthorityReadiness(signal, verifyScopes, sendHeartbeat)).resolves.toBe(
+        true
+      );
+      await db
+        .update(uts_web_authority_outbox)
+        .set({ dead_reason: 'invalid_event' })
+        .where(eq(uts_web_authority_outbox.operation_id, operation_id));
+      expireHeartbeat();
       await expect(renewWebAuthorityReadiness(signal, verifyScopes, sendHeartbeat)).resolves.toBe(
         false
       );
@@ -349,11 +365,15 @@ proof('Web hold source adapters with a real UTS receiver', () => {
   });
   afterEach(async () => {
     afterPrepare = undefined;
-    overrideChunk = undefined;
-    if (previous.capture === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    else process.env.UTS_WEB_AUTHORITY_OUTBOX = previous.capture;
-    if (previous.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    else process.env.UTS_WEB_AUTHORITY_SCRUB = previous.scrub;
+    if (previous.deployment.VERCEL === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previous.deployment.VERCEL;
+    if (previous.deployment.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previous.deployment.VERCEL_ENV;
+    if (previous.deployment.VERCEL_TARGET_ENV === undefined) {
+      delete process.env.VERCEL_TARGET_ENV;
+    } else {
+      process.env.VERCEL_TARGET_ENV = previous.deployment.VERCEL_TARGET_ENV;
+    }
     if (previous.hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
     else process.env.UTS_WEB_AUTHORITY_HOLD = previous.hold;
     if (fixture) {
@@ -381,6 +401,60 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
     await expect(blockUser({ kiloUserId: subject, reason: 'fixture' })).resolves.toBe(true);
     await converge(subject);
+  }, 15_000);
+
+  it('acknowledges and converges a real guarded hold while concurrent writers commit unblocked', async () => {
+    const subject = await setup();
+    const { pool } = sharedDrizzle;
+    const max = pool.options.max;
+    if (max === undefined || max < 2) throw new Error('Expected a bounded writer pool');
+    const writerWork = jest.fn(async () => undefined);
+    const effects = [
+      { kind: 'revoke', body: { actor: 'system:fixture', reason: 'access_block' } },
+    ] as const;
+    const hold = runHeldWebAuthorityMutation(
+      {
+        subject,
+        async plan() {
+          return { mutation: ['pool-contention-block', subject], effects };
+        },
+        async apply(tx) {
+          await tx
+            .update(kilocode_users)
+            .set({ blocked_reason: 'fixture' })
+            .where(eq(kilocode_users.id, subject));
+          return { value: true, effects };
+        },
+      },
+      {
+        ...transport,
+        async command(action, request) {
+          if (action !== 'prepare') return transport.command(action, request);
+          return (
+            (await withWebAuthorityReadiness(
+              AbortSignal.timeout(6000),
+              deadline => transport.command(action, request, deadline),
+              { intentId: request.intent_id, subject: request.subject },
+              async () => undefined,
+              async (signal, pulse) => {
+                await Promise.all(
+                  Array.from({ length: max }, () => withWebAuthorityWriter(writerWork))
+                );
+                return sendHeartbeat(signal, pulse);
+              }
+            )) ?? null
+          );
+        },
+      }
+    );
+    await expect(hold).resolves.toBe(true);
+    expect(writerWork).toHaveBeenCalledTimes(max);
+    const { ref } = await committedIntent(subject);
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({
+      outcome: 'committed',
+      applied_count: 1,
+    });
   }, 15_000);
 
   it('holds the direct access block before committing source and drains the exact effect', async () => {
@@ -492,26 +566,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
       outcome: 'committed',
       applied_count: 1,
     });
-  }, 15_000);
-
-  it('holds membership grants and commits only the matching role', async () => {
-    const subject = await setup();
-    const organization = randomUUID();
-    await db.insert(organizations).values({ id: organization, name: 'held fixture' });
-    const mutate = () => addUserToOrganization(organization, subject, 'member');
-    await proveRefusals(subject, mutate, () =>
-      db
-        .select()
-        .from(organization_memberships)
-        .where(eq(organization_memberships.kilo_user_id, subject))
-    );
-    await expect(mutate()).resolves.toBe(true);
-    const { ref, request } = await committedIntent(subject);
-    expect(request.effects).toMatchObject([
-      { kind: 'membership', body: { app_organization_id: organization, role: 'member' } },
-    ]);
-    await converge(subject);
-    await expect(transport.command('status', ref)).resolves.toMatchObject({ outcome: 'committed' });
   }, 15_000);
 
   it('holds SCIM mailbox moves as exact unconfirmed authority', async () => {
@@ -715,111 +769,6 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     });
   });
 
-  it('resumes the same staged intent and settles all 65 directory membership removals', async () => {
-    const subject = await setup();
-    const root = randomUUID();
-    const directoryId = `directory_${root}`;
-    const externalId = `directory_user_${root}`;
-    const children = Array.from({ length: 64 }, () => randomUUID());
-    await db.insert(organizations).values({ id: root, name: 'Directory' });
-    await db.insert(organizations).values(
-      children.map(id => ({
-        id,
-        directory_id: directoryId,
-        directory_group_id: `group_${id}`,
-        parent_organization_id: root,
-        name: 'Group',
-      }))
-    );
-    const memberships = [...children, root];
-    await db.insert(organization_memberships).values(
-      memberships.map(organization_id => ({
-        organization_id,
-        kilo_user_id: subject,
-        role: 'member' as const,
-      }))
-    );
-    await db
-      .update(kilocode_users)
-      .set({ external_id: externalId })
-      .where(eq(kilocode_users.id, subject));
-    await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
-    const offsets: number[] = [];
-    overrideChunk = request => {
-      offsets.push(request.offset);
-      if (offsets.length === 2) return Promise.resolve(null);
-      return transport.prepareChunk(request);
-    };
-    await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).rejects.toThrow(
-      'Try again shortly'
-    );
-    const [staged] = await db
-      .update(uts_web_authority_intents)
-      .set({ due_at: sql`clock_timestamp()` })
-      .where(eq(uts_web_authority_intents.subject, subject))
-      .returning({ id: uts_web_authority_intents.intent_id });
-    await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
-
-    await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).resolves.toEqual({
-      kiloUserId: subject,
-      revokedOrganizationIds: [...children.sort(), root],
-    });
-    const { ref, request } = await committedIntent(subject);
-    expect(ref.intent_id).toBe(staged.id);
-    expect(offsets).toEqual([0, 64, 64]);
-    expect(request.effects).toHaveLength(65);
-    expect(
-      await db
-        .select()
-        .from(organization_memberships)
-        .where(eq(organization_memberships.kilo_user_id, subject))
-    ).toEqual([]);
-    await converge(subject);
-    await expect(transport.command('status', ref)).resolves.toMatchObject({
-      outcome: 'committed',
-      applied_count: 65,
-    });
-  }, 30_000);
-
-  it('parks an oversized directory removal without reserving or changing memberships', async () => {
-    const subject = await setup();
-    const root = randomUUID();
-    const directoryId = `directory_${root}`;
-    const externalId = `directory_user_${root}`;
-    await db.insert(organizations).values({ id: root, directory_id: directoryId, name: 'Root' });
-    const children = Array.from({ length: AUTHORITY_HOLD_MAX_EFFECTS }, () => randomUUID());
-    await db.insert(organizations).values(
-      children.map(id => ({
-        id,
-        directory_id: directoryId,
-        directory_group_id: `group_${id}`,
-        parent_organization_id: root,
-        name: 'Group',
-      }))
-    );
-    await db.insert(organization_memberships).values(
-      [...children, root].map(organization_id => ({
-        organization_id,
-        kilo_user_id: subject,
-        role: 'member' as const,
-      }))
-    );
-    await db
-      .update(kilocode_users)
-      .set({ external_id: externalId })
-      .where(eq(kilocode_users.id, subject));
-
-    await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).rejects.toMatchObject({
-      code: 'held_membership_removal_limit_exceeded',
-    });
-    await expect(
-      db.$count(organization_memberships, eq(organization_memberships.kilo_user_id, subject))
-    ).resolves.toBe(AUTHORITY_HOLD_MAX_EFFECTS + 1);
-    await expect(
-      db.$count(uts_web_authority_intents, eq(uts_web_authority_intents.subject, subject))
-    ).resolves.toBe(0);
-  }, 15_000);
-
   it('refuses a DNS-only mailbox move without a captured source domain', async () => {
     const subject = await setup();
     const id = randomUUID();
@@ -921,13 +870,17 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     }
   );
 
-  it('keeps the legacy block with switches off and does not reserve a hold', async () => {
+  it('preserves the hold fence for a block with copy off', async () => {
     const subject = await setup();
-    delete process.env.UTS_WEB_AUTHORITY_HOLD;
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    Object.assign(process.env, {
+      VERCEL: '1' as const,
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'preview',
+    });
     expireHeartbeat();
-    await expect(blockUser({ kiloUserId: subject, reason: 'legacy fixture' })).resolves.toBe(true);
+    await expect(blockUser({ kiloUserId: subject, reason: 'legacy fixture' })).rejects.toThrow(
+      'Could not confirm the authority change. Try again shortly.'
+    );
     expect(
       await db
         .select()

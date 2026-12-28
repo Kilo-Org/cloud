@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the mounted screen regression covers bounded deduction history, error, and retry states */
 import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -5,7 +6,7 @@ import { act, type TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
-import { type CreditPurchaseEntry } from '@/lib/credits/credit-history';
+import { type CreditDeduction, type CreditPurchaseEntry } from '@/lib/credits/credit-history';
 
 import { PersonalCreditHistoryScreen } from './credit-history-screen';
 
@@ -34,6 +35,8 @@ const flashListMock = vi.hoisted(
       )
 );
 
+const useCreditDeductionHistoryMock = vi.hoisted(() => vi.fn());
+
 const state = vi.hoisted(() => ({
   purchases: {
     query: {
@@ -50,13 +53,20 @@ const state = vi.hoisted(() => ({
     hasMore: false,
     isRetentionLimited: false,
   },
-  blocks: {
-    data: undefined as unknown,
-    isError: false,
-    isPending: false,
-    isFetching: false,
-    error: null as unknown,
-    refetch: vi.fn(),
+  deductions: {
+    query: {
+      status: 'success' as string,
+      isError: false,
+      isFetchNextPageError: false,
+      isFetching: false,
+      isFetchingNextPage: false,
+      error: null as unknown,
+      refetch: vi.fn(),
+      fetchNextPage: vi.fn(),
+    },
+    deductions: [] as unknown[],
+    hasMore: false,
+    isRetentionLimited: false,
   },
   grants: {
     data: undefined as unknown,
@@ -100,7 +110,10 @@ vi.mock('@/components/credits/credit-history-rows', () => ({
 }));
 vi.mock('@/lib/hooks/use-personal-credits', () => ({
   useCreditPurchaseHistory: () => state.purchases,
-  usePersonalCreditBlocks: () => state.blocks,
+  useCreditDeductionHistory: (...args: unknown[]) => {
+    useCreditDeductionHistoryMock(...args);
+    return state.deductions;
+  },
   useCreditGrantHistory: () => state.grants,
 }));
 vi.mock('@/lib/trpc', () => ({
@@ -114,6 +127,21 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
+
+function deduction(overrides: Partial<CreditDeduction> = {}): CreditDeduction {
+  return {
+    id: 'deduction-1',
+    date: '2026-11-11T10:00:00.000Z',
+    description: 'Usage',
+    amount_mUsd: -1_000_000,
+    kind: 'deduction',
+    expiry: null,
+    reason: 'usage',
+    planName: null,
+    purchase: null,
+    ...overrides,
+  };
+}
 
 function purchase(overrides: Partial<CreditPurchaseEntry> = {}): CreditPurchaseEntry {
   return {
@@ -159,12 +187,18 @@ beforeEach(() => {
   state.purchases.entries = [];
   state.purchases.hasMore = false;
   state.purchases.isRetentionLimited = false;
-  state.blocks.data = undefined;
-  state.blocks.isError = false;
-  state.blocks.isPending = false;
-  state.blocks.isFetching = false;
-  state.blocks.error = null;
-  state.blocks.refetch.mockClear();
+  useCreditDeductionHistoryMock.mockClear();
+  state.deductions.query.status = 'success';
+  state.deductions.query.isError = false;
+  state.deductions.query.isFetchNextPageError = false;
+  state.deductions.query.isFetching = false;
+  state.deductions.query.isFetchingNextPage = false;
+  state.deductions.query.error = null;
+  state.deductions.query.refetch.mockClear();
+  state.deductions.query.fetchNextPage.mockClear();
+  state.deductions.deductions = [];
+  state.deductions.hasMore = false;
+  state.deductions.isRetentionLimited = false;
   state.grants.data = undefined;
   state.grants.isError = false;
   state.grants.isPending = false;
@@ -174,9 +208,32 @@ beforeEach(() => {
 });
 
 describe('PersonalCreditHistoryScreen', () => {
+  it('reads deductions from the bounded deduction-history query and pages them with Load more', async () => {
+    state.deductions.deductions = [deduction()];
+    state.deductions.hasMore = true;
+    const { renderer, unmount } = await renderWithProviders(
+      createElement(PersonalCreditHistoryScreen)
+    );
+
+    expect(useCreditDeductionHistoryMock).toHaveBeenCalledWith(true);
+    expect(nodesOfType(renderer, 'LedgerHistoryRow')).toHaveLength(1);
+    const loadMore = nodesOfType(renderer, 'Button').find(
+      node => node.props.accessibilityLabel === 'Load more'
+    );
+    if (!loadMore) {
+      throw new Error('the deduction Load more action did not render');
+    }
+    act(() => {
+      (loadMore.props.onPress as () => void)();
+    });
+    expect(state.deductions.query.fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(state.purchases.query.fetchNextPage).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('names the ledger that failed and keeps the loaded purchases under it', async () => {
     state.purchases.entries = [purchase()];
-    state.blocks.isError = true;
+    state.deductions.query.isError = true;
     const { renderer, unmount } = await renderWithProviders(
       createElement(PersonalCreditHistoryScreen)
     );
@@ -195,14 +252,14 @@ describe('PersonalCreditHistoryScreen', () => {
     act(() => {
       (retry.props.onPress as () => void)();
     });
-    expect(state.blocks.refetch).toHaveBeenCalledTimes(1);
+    expect(state.deductions.query.refetch).toHaveBeenCalledTimes(1);
     // Only the part that failed is re-read; the loaded purchases stay put.
     expect(state.purchases.query.refetch).not.toHaveBeenCalled();
     unmount();
   });
 
   it('keeps the whole-screen error when the ledger failed with no purchases at all', async () => {
-    state.blocks.isError = true;
+    state.deductions.query.isError = true;
     const { renderer, unmount } = await renderWithProviders(
       createElement(PersonalCreditHistoryScreen)
     );

@@ -112,6 +112,9 @@ const revocation: RevocationFeedSource = {
   async list() {
     return LIST_BYTES;
   },
+  async lists(listHashes) {
+    return listHashes.map(() => LIST_BYTES);
+  },
 };
 
 /** The fixture's UTS key set is always freshly read. */
@@ -125,7 +128,7 @@ const bootstrap: UtsBootstrapSource = async () => {
 function config(cold: 'bootstrap' | 'separate') {
   return {
     audience: 'session-ingest',
-    environment: 'staging',
+    environment: 'production',
     resourceMetadataUrl: 'https://session-ingest.runtime.test/.well-known/oauth-protected-resource',
     sts: {
       issuer: 'https://sts.runtime.test',

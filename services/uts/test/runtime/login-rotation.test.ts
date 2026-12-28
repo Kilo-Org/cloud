@@ -25,7 +25,7 @@ describe('the login rotation switch', () => {
   });
 
   it('refuses phase reads from a different environment', async () => {
-    const other = env.UTS_LOGIN_ROTATION_DO.getByName('staging:login-rotation');
+    const other = env.UTS_LOGIN_ROTATION_DO.getByName('production:login-rotation');
     await expect(Promise.resolve(other.phase())).rejects.toThrow('was not created by its name');
     await expect(getLoginRotationStub(env, config).phase()).resolves.toMatchObject({
       switchedAt: {},
@@ -83,7 +83,7 @@ describe('the login rotation switch', () => {
         getBundle: async () => ({
           status: 'ok',
           workload: 'uts-login-rotation',
-          environment: 'staging',
+          environment: 'development',
           etag: '"synthetic-rotation-bundle"',
           stale: false,
           fetchedAt: new Date().toISOString(),
@@ -98,7 +98,12 @@ describe('the login rotation switch', () => {
     };
     const settings = rotationSettings(on, readConfig(on));
     if (settings.status !== 'on') throw new Error('expected rotation settings');
-    const credentials = rotationCredentials(settings.credentials, createExecutionContext());
+    const credentials = rotationCredentials(
+      settings.credentials,
+      createExecutionContext(),
+      on,
+      'development'
+    );
     await expect(credentials.readLoginSeed('uts_app_b')).resolves.toEqual({
       status: 'present',
       value: 'second',
@@ -130,7 +135,7 @@ describe('the login rotation switch', () => {
       ...production,
       STS_ROTATION: { getBundle: () => Promise.reject(new Error('unused')) },
     };
-    // Staging and production pin no identity-store origin before the rotation phase.
+    // Production pins no identity-store origin before the rotation phase.
     expect(rotationSettings(bound, readConfig(bound))).toEqual({
       status: 'misconfigured',
       missing: ['ORIGIN_PINS'],

@@ -3,8 +3,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
+import { UTS_BROWSER_HANDOFF_PROOF_SECONDS } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { guidedWorkosProfile } from '@/lib/auth/guided-migration-workos';
+import { WEB_OAUTH_AND_WORKOS_PROVIDERS } from '@kilocode/web-shared/lib/auth/constants';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -19,6 +20,7 @@ import {
   consumeOpenAiConnectIntent,
   createBrowserBinding,
   createLegacyBrowserBinding,
+  deleteBrowserContinuation,
   readBrowserAuthority,
   readBrowserContinuation,
   readOpenAiConnectIntent,
@@ -29,88 +31,75 @@ import {
   storeBrowserContinuation,
   staleBrowserAuthorityCookies,
   type BrowserAuthority,
+  type BrowserAuthorityRead,
   type OpenAiConnectSessionProof,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserSessionPepperBinding,
+  cookieValues,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
+import {
+  getBrowserSessionState,
+  getUserFromSessionForCredentialIssuance,
+} from '@kilocode/web-shared/lib/user/server';
 import {
   OPENAI_IDENTITY_SCOPE,
   OPENAI_ISSUER,
   OPENAI_RESOURCE,
   OPENAI_TOKEN_SHARING_SCOPE,
+  openAiConnectIntentSchema,
+  openAiLinkFingerprintSchema,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { isLinkingWebSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
+import { isOpenAiChatGptByokReturnPath, openAiChatGptByokPath } from '@/lib/auth/openai/connect';
 import {
   guardNextAuthLogger,
   withScopedOpenAiNextAuthLogging,
 } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 import { authAuditRequestFromCurrentRequest, recordAuthEvent } from '@/lib/auth/auth-audit';
 import { runAfterResponse } from '@/lib/after-response';
-import {
-  assignBrowserSessionCohort,
-  browserSessionCohortKeys,
-  browserSessionCohortStage,
-} from '@/lib/auth/browser-session-cohort';
-import { guidedLegacyReturn } from '@/lib/auth/guided-migration-config';
-import { PENDING_LINK_COOKIE } from '@/lib/auth/pending-link';
 
 export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
 
 const OAUTH_LIFETIME_SECONDS = 600;
-const oauthProviders = z.enum([
-  'apple',
-  'google',
-  'anaconda',
-  'github',
-  'gitlab',
-  'linkedin',
-  'discord',
-  'claude',
-  'openai',
-  'workos',
-]);
+const PROOF_LIFETIME_SECONDS = UTS_BROWSER_HANDOFF_PROOF_SECONDS;
+const oauthProviders = z.enum(WEB_OAUTH_AND_WORKOS_PROVIDERS);
 const credentialProviders = z.enum(['email', 'fake-login']);
 const pendingCookie = 'kilo-web-sign-in-proof';
 const receiptPattern = /^[A-Za-z0-9_-]{43}$/;
 const attemptIdSchema = z.uuid();
 const openAiLinkKind = z.enum(['link', 'connect']);
-const fingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const openAiLinkSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('link'), fingerprint: fingerprintSchema }),
-  z.strictObject({
-    kind: z.literal('connect'),
-    fingerprint: fingerprintSchema,
-    intentId: z.uuid(),
-  }),
+  z.strictObject({ kind: z.literal('link'), fingerprint: openAiLinkFingerprintSchema }),
+  openAiConnectIntentSchema,
 ]);
-const oauthStartSchema = z.strictObject({
-  provider: oauthProviders,
-  id: attemptIdSchema,
-  returnPath: z.string().refine(value => safeReturnPath(value) !== null),
-  mode: z.enum(['issue', 'reauth']),
-  openAiLink: openAiLinkSchema.optional(),
-  /**
-   * The D136 stable assignment this browser carried when the attempt started. Absent when no
-   * cohort stage is on, so a deployment with the switch off stores exactly the facts it stored
-   * before.
-   */
-  cohortId: z.string().min(1).max(128).optional(),
-});
-/**
- * Providers whose fresh sign-in a cohort stage may start through UTS: only the hosted flows UTS
- * serves today. SSO, BYOK/linking and every other provider stay legacy.
- */
-const cohortProviders: Readonly<Record<string, true>> = {
-  google: true,
-  github: true,
-  gitlab: true,
-  linkedin: true,
-  discord: true,
-};
+const oauthStartSchema = z
+  .strictObject({
+    provider: oauthProviders,
+    id: attemptIdSchema,
+    returnPath: z.string().refine(value => safeReturnPath(value) !== null),
+    mode: z.enum(['issue', 'reauth', 'link']),
+    linkFingerprint: openAiLinkFingerprintSchema.optional(),
+    openAiLink: openAiLinkSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.openAiLink?.kind === 'connect' && !isOpenAiChatGptByokReturnPath(value.returnPath)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['returnPath'],
+        message: 'Invalid ChatGPT BYOK return path',
+      });
+    }
+  });
 type OAuthStart = z.infer<typeof oauthStartSchema>;
-type OAuthAttempt = Pick<OAuthStart, 'id' | 'provider' | 'openAiLink' | 'returnPath'>;
+type OAuthAttempt = Pick<
+  OAuthStart,
+  'id' | 'provider' | 'openAiLink' | 'returnPath' | 'linkFingerprint' | 'mode'
+>;
 
 const providerSchema = z.union([oauthProviders, credentialProviders]);
 export const legacyBrowserFactsSchema = z.strictObject({
@@ -122,15 +111,152 @@ export const legacyBrowserFactsSchema = z.strictObject({
     provider: providerSchema,
     provider_account_id: z.string(),
     display_name: z.string().nullable().optional(),
+    // Tolerant reader only: parked proofs never carry these ids on the main
+    // `legacy_sign_in` row (see parkLegacyBrowserVerification), so an older
+    // build's strict schema still parses every parked proof during rollback.
+    // A new build restores the verified ids from the sibling provenance
+    // receipt before settlement instead of trusting ids on this row.
+    organization_id: z.string().nullable().optional(),
+    connection_id: z.string().nullable().optional(),
   }),
   verifiedEmail: z.boolean(),
   githubMailboxProof: z.boolean().nullable(),
   utsImportHandoffId: z.unknown().optional(),
   returnPath: z.string(),
   scopedReauth: z.literal(true).optional(),
-  guidedWorkosProfile: guidedWorkosProfile.optional(),
 });
+
 export type LegacyBrowserFacts = z.infer<typeof legacyBrowserFactsSchema>;
+
+/**
+ * The verified WorkOS authority a parked proof restores at settlement. It
+ * lives on a sibling continuation row, never on the main `legacy_sign_in`
+ * row, so the main row keeps only merge-base keys and an older build can
+ * still parse it during rollback.
+ */
+export const workosProvenanceSchema = z.strictObject({
+  organizationId: z.string().min(1),
+  connectionId: z.string().min(1),
+});
+
+export type WorkosProvenance = z.infer<typeof workosProvenanceSchema>;
+
+/**
+ * Domain-separates the provenance receipt's proof from the main proof: the
+ * receipt is keyed by the main proof's stored hash, so only a caller holding
+ * the already-read main row can name it, and it can never collide with the
+ * main proof itself or with any other continuation kind.
+ */
+export function workosProvenanceProofHash(proofHash: string): string {
+  return createHash('sha256')
+    .update('kilo-web:workos-provenance:v1\0')
+    .update(proofHash)
+    .digest('hex');
+}
+
+/**
+ * Non-destructively reads the sibling provenance receipt for a parked WorkOS
+ * proof so retryable pre-claim steps (such as retiring a prior browser session)
+ * do not burn the receipt on a transient 503.
+ */
+export async function readWorkOsProvenanceReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<WorkosProvenance | null> {
+  const row = await readBrowserContinuation(workosProvenanceProofHash(proofHash), 'legacy_sign_in');
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = workosProvenanceSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Consumes the sibling provenance receipt for a parked WorkOS proof and
+ * returns the verified organization and connection ids it carried. The
+ * receipt is bound to the same browser authority generation as the main
+ * proof: a receipt from any other binding or generation refuses here.
+ * Returns null when the receipt is absent, already spent, mismatched, or
+ * carries anything other than the two verified ids.
+ */
+export async function consumeWorkOsProvenanceReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<WorkosProvenance | null> {
+  const row = await deleteBrowserContinuation(
+    workosProvenanceProofHash(proofHash),
+    bindingHash,
+    generation,
+    'legacy_sign_in'
+  );
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = workosProvenanceSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The recovery-generation binding a parked proof carries on a sibling
+ * continuation: the account pepper binding observed at park time, when the
+ * park already named an existing account. At settlement the binding is
+ * compared against a fresh primary read, so a pepper rotation between park
+ * and complete (a sign-out everywhere, a block, account recovery) refuses
+ * the parked proof instead of publishing a session under the old generation.
+ */
+export const recoveryBindingSchema = z.strictObject({
+  pepperBinding: z.string().min(1),
+});
+
+export type RecoveryBinding = z.infer<typeof recoveryBindingSchema>;
+
+/**
+ * Domain-separates the recovery-binding receipt's proof from the main proof,
+ * the same way the WorkOS provenance receipt is separated: keyed by the main
+ * proof's stored hash, so only a caller holding the already-read main row
+ * can name it.
+ */
+export function recoveryBindingProofHash(proofHash: string): string {
+  return createHash('sha256')
+    .update('kilo-web:recovery-binding:v1\0')
+    .update(proofHash)
+    .digest('hex');
+}
+
+/**
+ * Non-destructively reads the sibling recovery-binding receipt for a parked
+ * proof. Returns null when the receipt is absent, mismatched, or carries
+ * anything other than the pepper binding.
+ */
+export async function readRecoveryBindingReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<RecoveryBinding | null> {
+  const row = await readBrowserContinuation(recoveryBindingProofHash(proofHash), 'legacy_sign_in');
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = recoveryBindingSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Consumes the sibling recovery-binding receipt for a parked proof and
+ * returns the pepper binding captured at park time. Returns null when the
+ * receipt is absent, already spent, mismatched, or malformed.
+ */
+export async function consumeRecoveryBindingReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<RecoveryBinding | null> {
+  const row = await deleteBrowserContinuation(
+    recoveryBindingProofHash(proofHash),
+    bindingHash,
+    generation,
+    'legacy_sign_in'
+  );
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = recoveryBindingSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
 
 type AttemptContext = {
   request: NextRequest;
@@ -140,6 +266,7 @@ type AttemptContext = {
   provider: string;
   secure: boolean;
   mode: OAuthStart['mode'];
+  linkFingerprint?: string;
   openAiLink?: OAuthStart['openAiLink'];
   setProofCookie?: string;
 };
@@ -192,19 +319,44 @@ export function pendingLegacyBrowserProof(
 export async function parkLegacyBrowserVerification(
   facts: LegacyBrowserFacts,
   captchaGuid: string | null,
-  userId: string | null
+  userId: string | null,
+  options?: { pepperAtPark?: string | null }
 ): Promise<string | null> {
   const attempt = legacyBrowserAttempt();
   if (!attempt || attempt.openAiLink || facts.account.provider !== attempt.provider) return null;
   const original = attempt.original ?? attempt.savedStart;
   if (original === null) return null;
+  // A WorkOS proof parks only with both verified ids: settlement rechecks
+  // that exact organization and connection live, so an id-less WorkOS
+  // continuation must never be parked as if it were verified.
+  const workosProvenance =
+    facts.account.provider === 'workos'
+      ? facts.account.organization_id && facts.account.connection_id
+        ? {
+            organizationId: facts.account.organization_id,
+            connectionId: facts.account.connection_id,
+          }
+        : null
+      : undefined;
+  if (workosProvenance === null) return null;
   const proof = randomBytes(32).toString('base64url');
   const attemptId = crypto.randomUUID();
+  // The parked payload carries only the keys the merge-base strict schema
+  // accepts, so rollback to an older build still parses it. The verified
+  // WorkOS ids go to the sibling provenance receipt below, keyed by this
+  // proof's stored hash, never onto this row.
+  const {
+    organization_id: _organizationId,
+    connection_id: _connectionId,
+    ...parkedAccount
+  } = facts.account;
   const verifiedFacts = {
     ...facts,
+    account: parkedAccount,
     returnPath: attempt.returnPath ?? facts.returnPath,
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
   } satisfies LegacyBrowserFacts;
+  const lifetime = PROOF_LIFETIME_SECONDS;
   if (attempt.savedStart !== null) {
     if (
       !(await replaceOAuthStartWithVerification(
@@ -219,15 +371,63 @@ export async function parkLegacyBrowserVerification(
       return null;
     }
   } else {
-    await storeBrowserContinuation(proof, original, {
-      kind: 'legacy_sign_in',
-      facts: verifiedFacts,
-      captcha_guid: captchaGuid,
-      user_id: userId,
-    });
+    await storeBrowserContinuation(
+      proof,
+      original,
+      { kind: 'legacy_sign_in', facts: verifiedFacts, captcha_guid: captchaGuid, user_id: userId },
+      lifetime
+    );
+  }
+  if (workosProvenance !== undefined) {
+    // Keyed by the main proof's stored hash — the value completion reads
+    // back as the main row's `proof_hash` — so the receipt names exactly
+    // this parked proof and no other. A failure here parks nothing the
+    // caller can reach: no cookie is set, and the main row expires unused.
+    try {
+      await storeBrowserContinuation(
+        workosProvenanceProofHash(createHash('sha256').update(proof).digest('hex')),
+        original,
+        {
+          kind: 'legacy_sign_in',
+          facts: workosProvenance,
+          ...(userId ? { user_id: userId } : {}),
+        },
+        PROOF_LIFETIME_SECONDS
+      );
+    } catch {
+      return null;
+    }
+  }
+  if (userId !== null) {
+    // The park named an existing account: capture its current pepper binding
+    // on a sibling receipt, keyed like the WorkOS receipt, so settlement can
+    // refuse a proof whose generation was rotated while it was parked. A
+    // failure here parks nothing the caller can reach, like the receipt above.
+    try {
+      const pepper =
+        options?.pepperAtPark !== undefined
+          ? options.pepperAtPark
+          : await readWebSessionPepper(userId);
+      if (
+        !(await storeBrowserContinuation(
+          recoveryBindingProofHash(createHash('sha256').update(proof).digest('hex')),
+          original,
+          {
+            kind: 'legacy_sign_in',
+            facts: { pepperBinding: browserSessionPepperBinding(pepper) },
+            user_id: userId,
+          },
+          PROOF_LIFETIME_SECONDS
+        ))
+      ) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
   }
   const name = `${attempt.secure ? '__Host-' : ''}${pendingCookie}-${original.generation}-${attemptId}`;
-  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=120; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
+  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=${lifetime}; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
   return `${LEGACY_BROWSER_CONFIRM_PATH}?attempt=${attemptId}`;
 }
 
@@ -341,6 +541,21 @@ type RecoverySettlement = {
   };
 };
 
+/**
+ * A scoped reauth starts only from a generation that holds no session: an ended one, or a
+ * NextAuth one the server already answers as signed out (a rotated pepper, an expired or lost
+ * credential), which the caller ends before the provider start. A generation whose session still
+ * answers is never replaced, so a reauth cannot switch the browser's account silently.
+ */
+async function reauthAdmits(selected: BrowserAuthorityRead): Promise<boolean> {
+  if (selected.kind === 'ended') return true;
+  return (
+    (selected.kind === 'current' || selected.kind === 'recoverable') &&
+    selected.authority.family === 'nextauth' &&
+    (await getBrowserSessionState()).status === 'signed_out'
+  );
+}
+
 export async function withLegacyBrowserAttempt(
   request: NextRequest,
   path: string[],
@@ -393,7 +608,7 @@ async function runLegacyBrowserAttempt(
   const oauth = oauthProviders.safeParse(provider);
   const credentials = credentialProviders.safeParse(provider).success;
   const openai = provider === 'openai';
-  const setup = browserSessionSetup(undefined, undefined, mode === 'reauth' ? 'existing' : 'issue');
+  const setup = browserSessionSetup(undefined, undefined, mode === 'issue' ? 'issue' : 'existing');
   if (setup === null) return browserSessionResponse({ status: 503 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
@@ -404,14 +619,16 @@ async function runLegacyBrowserAttempt(
       json: { url: `${setup.appOrigin}/users/sign_in?error=SIGN-IN-UNFINISHED` },
     });
   try {
-    if ((mode === 'reauth' || openai) && request.headers.has('authorization')) return unavailable();
-    if (openai && (mode !== 'issue' || path.length !== 2)) return unavailable();
+    if ((mode !== 'issue' || openai) && request.headers.has('authorization')) return unavailable();
+    if (openai && (mode === 'reauth' || path.length !== 2)) return unavailable();
     if (mode === 'issue' && action === 'csrf' && isOrigin) {
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (selected.kind === 'unavailable') return unavailable();
       const response = await handle();
-      if (!response.ok || selected.kind !== 'unbound') return response;
+      if (!response.ok || (selected.kind !== 'unbound' && selected.kind !== 'stale')) {
+        return response;
+      }
       if (
         !request.headers.has('authorization') &&
         cookieValues(cookieHeader, setup.cookies.session).length === 0 &&
@@ -427,25 +644,29 @@ async function runLegacyBrowserAttempt(
           return withCookies(response, [binding]);
         }
       }
+      if (await isUtsBrowserStartRateLimited(request)) {
+        return Response.json({ error: 'Too many requests' }, { status: 429 });
+      }
       return withCookies(response, [await createBrowserBinding(secure)]);
     }
     if (action === 'signin' && oauth.success) {
       if (!isOrigin || (openai && request.method !== 'POST')) return unavailable();
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-      if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
+      if (mode === 'reauth' && !(await reauthAdmits(selected))) return unavailable();
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
+        selected.kind === 'stale' ||
         selected.kind === 'missing_credential'
       )
         return unavailable();
       const recovered =
-        selected.kind === 'recoverable'
+        selected.kind === 'recoverable' || (mode === 'reauth' && selected.kind === 'current')
           ? await recoverBrowserAuthority(selected, cookieHeader, secure)
-          : undefined;
-      if (recovered !== undefined) settlement.recovered = { setCookies: recovered.setCookies };
-      const authority = selected.kind === 'recoverable' ? recovered?.authority : selected.authority;
+          : null;
+      if (recovered) settlement.recovered = { setCookies: recovered.setCookies };
+      const authority = recovered === null ? selected.authority : recovered?.authority;
       if (authority === undefined || browserReservationIsLive(authority)) return unavailable();
       const body =
         request.method === 'POST'
@@ -458,6 +679,19 @@ async function runLegacyBrowserAttempt(
         body === null ? undefined : onlyString(body.getAll('callbackUrl')),
         setup.appOrigin
       );
+      const pendingLink = mode === 'link' ? await peekAccountLinkingSession() : undefined;
+      if (mode === 'link') {
+        if (pendingLink?.session.targetProvider !== provider) return unavailable();
+        if (!openai) {
+          const principal = await getUserFromSessionForCredentialIssuance();
+          if (
+            principal.user?.id !== pendingLink.session.existingUserId ||
+            !isLinkingWebSession(pendingLink.session, principal.webSessionId)
+          ) {
+            return unavailable();
+          }
+        }
+      }
       let openAiLink: OAuthStart['openAiLink'];
       let connectUserId: string | undefined;
       if (openai) {
@@ -465,10 +699,11 @@ async function runLegacyBrowserAttempt(
           return unavailable();
         // The NextAuth authorization query is never a trusted statement of intent.
         const requested = body.getAll('openAiIntent');
+        if (mode === 'link' && requested.length === 0) return unavailable();
         if (requested.length !== 0) {
           const kind = openAiLinkKind.safeParse(onlyString(requested));
           if (!kind.success) return unavailable();
-          const pending = await peekAccountLinkingSession();
+          const pending = pendingLink ?? (await peekAccountLinkingSession());
           if (
             pending?.session.targetProvider !== 'openai' ||
             pending.session.openAiIntent !== kind.data
@@ -495,48 +730,8 @@ async function runLegacyBrowserAttempt(
               return unavailable();
             openAiLink = { kind: 'connect', fingerprint, intentId: session.openAiIntentId };
             connectUserId = session.existingUserId;
-            returnPath = session.organizationId
-              ? `/organizations/${session.organizationId}/byok`
-              : '/byok';
+            returnPath = openAiChatGptByokPath(session.organizationId);
           }
-        }
-      }
-      // The cohort only establishes this browser's stable assignment on an ordinary sign-in; a
-      // provider-specific click keeps its own flow, because the generic UTS launch cannot honour
-      // the selected method yet. The signed assignment goes out now, so the next attempt (and an
-      // account-page setup call to action) reads the same bucket instead of drawing a new one.
-      let cohortId: OAuthStart['cohortId'];
-      let assignmentCookie: string | undefined;
-      if (mode === 'issue' && !openai) {
-        const stage = browserSessionCohortStage();
-        const returned = URL.parse(returnPath, setup.appOrigin)?.searchParams;
-        const signup = returned?.get('signup') === 'true';
-        // A device request and a pending link continue work the visitor already started, and an
-        // organization's SSO entry must keep its connection: all stay on the route that serves them.
-        const deviceConfirmation =
-          returned?.get('callbackPath')?.startsWith('/device-auth') === true;
-        const pendingLink = cookieValues(cookieHeader, PENDING_LINK_COOKIE).length > 0;
-        const keys = stage === 'off' ? null : await browserSessionCohortKeys();
-        if (
-          keys !== null &&
-          cohortProviders[oauth.data] === true &&
-          !signup &&
-          !deviceConfirmation &&
-          !pendingLink &&
-          guidedLegacyReturn(returnPath) === null
-        ) {
-          // Only the stable, server-signed browser bucket is established here; the route this
-          // browser's assignment selects is decided where a generic launch starts.
-          const assignment = assignBrowserSessionCohort({
-            stage,
-            secure,
-            cookieHeader,
-            keys,
-            staff: false,
-            holder: selected.kind === 'current' && authority.family === 'uts',
-          });
-          cohortId = assignment.id ?? undefined;
-          assignmentCookie = assignment.setCookie;
         }
       }
       const started: OAuthStart = {
@@ -544,12 +739,10 @@ async function runLegacyBrowserAttempt(
         provider: oauth.data,
         returnPath,
         mode,
+        ...(pendingLink && !openai ? { linkFingerprint: pendingLink.fingerprint } : {}),
         ...(openAiLink ? { openAiLink } : {}),
-        ...(cohortId === undefined ? {} : { cohortId }),
       };
-      const handled = await handle(started, secure);
-      const response =
-        assignmentCookie === undefined ? handled : withCookies(handled, [assignmentCookie]);
+      const response = await handle(started, secure);
       const openAiCookies = openai ? response.headers.getSetCookie() : undefined;
       if (openAiCookies?.some(value => nextAuthSessionCookieWrite(value) === 'issue'))
         return unavailable();
@@ -595,7 +788,7 @@ async function runLegacyBrowserAttempt(
     }
     if (action === 'callback' && provider === 'passkey') return unavailable();
     if (action !== 'callback' || (!oauth.success && !credentials)) {
-      return mode === 'reauth' || openai ? unavailable() : handle();
+      return mode !== 'issue' || openai ? unavailable() : handle();
     }
     let original: BrowserAuthority | null = null;
     let savedStart: AttemptContext['savedStart'] = null;
@@ -621,14 +814,25 @@ async function runLegacyBrowserAttempt(
       const row = await readBrowserContinuation(correlation, 'oauth_start');
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
-      if (!facts.success || facts.data.provider !== oauth.data || facts.data.mode !== mode)
-        return unavailable();
+      if (!facts.success) return unavailable();
+      if (facts.data.provider !== oauth.data) return unavailable();
+      const savedAppleReauth = oauth.data === 'apple' && facts.data.mode === 'reauth';
+      if (facts.data.mode !== mode && !(mode === 'link' && savedAppleReauth)) return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
+      if (
+        facts.data.mode === 'link' &&
+        (openai ? !facts.data.openAiLink : !facts.data.linkFingerprint)
+      ) {
+        return unavailable();
+      }
       oauthAttempt = facts.data;
       for (const kind of ['state', 'pkce', 'nonce', 'return']) {
         const name = oauthCookieName(oauthAttempt, secure, kind);
         const values = cookieValues(cookieHeader, name);
-        const required = kind === 'state' || (openai && (kind === 'pkce' || kind === 'nonce'));
+        const required =
+          kind === 'state' ||
+          ((openai || oauth.data === 'apple') && kind === 'pkce') ||
+          (openai && kind === 'nonce');
         if (values.length > 1 || (required && values.length !== 1)) return unavailable();
       }
       savedStart = { binding_hash: row.binding_hash, generation: row.generation, correlation };
@@ -644,17 +848,27 @@ async function runLegacyBrowserAttempt(
         original = selected.authority;
       }
     } else {
+      if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
+      const form = await request
+        .clone()
+        .formData()
+        .catch(() => null);
+      const callbackUrl = form === null ? undefined : onlyString(form.getAll('callbackUrl'));
+      if (callbackUrl !== undefined) {
+        returnPath = legacyBrowserReturnPath(callbackUrl, setup.appOrigin);
+      }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-      if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
+      if (mode === 'reauth' && !(await reauthAdmits(selected))) return unavailable();
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
+        selected.kind === 'stale' ||
         selected.kind === 'missing_credential'
       )
         return unavailable();
-      if (selected.kind === 'recoverable') {
+      if (selected.kind === 'recoverable' || (mode === 'reauth' && selected.kind === 'current')) {
         const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure);
         if (recovered === undefined) return unavailable();
         original = recovered.authority;
@@ -682,7 +896,8 @@ async function runLegacyBrowserAttempt(
       provider,
       returnPath,
       secure,
-      mode,
+      mode: oauthAttempt?.mode ?? mode,
+      linkFingerprint: oauthAttempt?.linkFingerprint,
       openAiLink: oauthAttempt?.openAiLink,
     };
     try {

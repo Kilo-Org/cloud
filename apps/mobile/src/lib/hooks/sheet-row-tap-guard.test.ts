@@ -35,12 +35,19 @@ describe('claimRowPress', () => {
     expect(claimRowPress(state, T0 + SHEET_ROW_TAP_GUARD_MS)).toBe(true);
   });
 
+  it('accepts a press after a backward clock step', () => {
+    const state = freshState();
+    markSheetClosed(state, T0);
+
+    expect(claimRowPress(state, T0 - 100)).toBe(true);
+  });
+
   it('re-arms the window when another sheet closes', () => {
     const state = freshState();
     markSheetClosed(state, T0);
     markSheetClosed(state, T0 + 1000);
 
-    expect(claimRowPress(state, T0 + SHEET_ROW_TAP_GUARD_MS)).toBe(false);
+    expect(claimRowPress(state, T0 + 1000 + 40)).toBe(false);
     expect(claimRowPress(state, T0 + 1000 + SHEET_ROW_TAP_GUARD_MS)).toBe(true);
     expect(state.closedAt).toBe(T0 + 1000);
   });

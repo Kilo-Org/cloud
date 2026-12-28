@@ -1,54 +1,98 @@
 import {
+  CI_BOT_ID_PREFIX,
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  isGatewayCiBotAccountId,
+  isGatewayCiBotWorkload,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ACCOUNT_AUDIENCE,
-  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_CREDENTIAL_SCOPES,
+  UtsAudienceSchema,
   UtsBotAccountSchema,
+  UtsBotTokenLifetimeSchema,
   UtsScopeSchema,
   type UtsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
+import { memoizePolicy } from '../policy-cache';
 import type { ScopeRegistry } from '../scopes/policy';
+import {
+  BUNDLED_DEVELOPMENT_POLICIES_SELECTOR,
+  BUNDLED_PRODUCTION_POLICIES_SELECTOR,
+  DEVELOPMENT_BOT_TOKEN_POLICIES,
+  PRODUCTION_BOT_TOKEN_POLICIES,
+} from './production-policies';
 
 /**
  * Bot-token policies (design 5.3, 6.5): which STS workload may mint tokens for which internal bot
- * account, in which organization, with which scopes and for how long. They live in the Worker var
- * `BOT_TOKEN_POLICIES`, a JSON array per environment in `wrangler.jsonc`, so a change is a
- * reviewed config change. An absent var or an empty array turns the mint off, and a var that
- * fails any rule below also keeps it off and logs the problems by rule, never by value. The
- * workloads the policies name are the mint's whole caller allow-list.
+ * account, in which organization, with which scopes and for how long. They are selected by the
+ * Worker var `BOT_TOKEN_POLICIES` in `wrangler.jsonc` — either an inline JSON array or the exact
+ * selector `"bundled:production"` (admitted only when `UTS_ENVIRONMENT === 'production'`) or
+ * `"bundled:development"` (admitted only when `UTS_ENVIRONMENT === 'development'`), which
+ * loads the reviewed list from `src/bot-token/production-policies.ts` to stay under Cloudflare's
+ * 5,120-byte text-binding cap. An absent var or an empty array turns the mint off, and a var that
+ * fails any rule below also keeps it off and logs the problems. Schema errors report the issue
+ * path and code, parse and selector errors use fixed messages, and policy-rule problems identify
+ * the failing rule and, for most policy rules, the workload and bot account identifiers (other
+ * field values are not logged). The workloads the policies name are the mint's whole caller
+ * allow-list.
  *
  * Load rules, each failing the whole var:
  * - at most one policy per workload and bot account;
  * - every scope is registered, accepts bot mint (or is an eligible grant scope), needs no
  *   session (a bot token has no `sid`), needs no step-up, is not privileged, changes no
- *   credential, belongs to no staff list and is not a UTS account API scope.
+ *   credential, belongs to no staff list and is not a UTS account API scope;
+ * - Gateway CI bot rules: a workload that is a CI workload, or any account claiming a reserved
+ *   `bot-ci-` id or a registered CI bot account, must be a CI workload with its exact registered
+ *   account in the fixed Kilo payer organization, at most one policy per CI workload, the single
+ *   `kilo-gateway:inference` scope, and a lifetime no greater than the workload's CI maximum.
  */
-
-/** An STS workload name, as STS policy files spell it. */
-const WorkloadSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 
 export const BotTokenPolicySchema = z.strictObject({
   /** The calling workload: the STS token's `client_id`, and the bot token's `client_id` and `req`. */
-  workload: WorkloadSchema,
+  workload: UtsAudienceSchema,
   /** The internal bot account every token of the policy names in `sub`. */
   account: UtsBotAccountSchema,
   /** The organization the bot acts in: the token's `org`, checked against its membership. */
   org: z.uuid(),
   scopes: z.array(UtsScopeSchema).min(1).max(8),
-  lifetimeSeconds: z.number().int().min(60).max(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS),
+  lifetimeSeconds: UtsBotTokenLifetimeSchema,
 });
 export type BotTokenPolicy = z.infer<typeof BotTokenPolicySchema>;
 
 const BotTokenPoliciesSchema = z.array(BotTokenPolicySchema).max(64);
 
-/** The problems of a whole policy list, each as a message that names no value. */
+/**
+ * The problems of a whole policy list. Each message identifies the failing rule; most policy
+ * rules prefix the workload and bot account identifiers, while the cross-policy uniqueness and
+ * Gateway CI bot rule messages do not.
+ */
 function botTokenPolicyProblems(
   policies: readonly BotTokenPolicy[],
   scopes: ScopeRegistry
 ): string[] {
   const problems: string[] = [];
+  const ciWorkloads = new Set<string>();
   for (const policy of policies) {
+    const isCiWorkload = isGatewayCiBotWorkload(policy.workload);
+    const claimsCiSubject =
+      isGatewayCiBotAccountId(policy.account) || policy.account.startsWith(`${CI_BOT_ID_PREFIX}-`);
+    if (isCiWorkload || claimsCiSubject) {
+      if (
+        !isCiWorkload ||
+        ciWorkloads.has(policy.workload) ||
+        policy.org.toLowerCase() !== KILO_CI_BOT_PAYER_ORGANIZATION_ID ||
+        policy.account !== gatewayCiBotAccountId(policy.workload) ||
+        policy.scopes.length !== 1 ||
+        policy.scopes[0] !== KILO_GATEWAY_INFERENCE_SCOPE ||
+        policy.lifetimeSeconds > gatewayCiBotMaxLifetimeSeconds(policy.workload)
+      ) {
+        problems.push('invalid Gateway CI bot policy');
+      }
+      ciWorkloads.add(policy.workload);
+    }
     const at = `policy ${policy.workload} ${policy.account}`;
     if (new Set(policy.scopes).size !== policy.scopes.length) {
       problems.push(`${at}: scopes contains a duplicate`);
@@ -86,18 +130,60 @@ export type BotTokenPolicies =
   | { status: 'misconfigured'; problems: string[] }
   | { status: 'on'; policies: readonly BotTokenPolicy[] };
 
-/** Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`. */
+const cachedBotTokenPolicies = memoizePolicy<ScopeRegistry, BotTokenPolicies>();
+
+const bundledBotTokenPolicies: Record<
+  string,
+  { environment: string; policies: readonly unknown[] }
+> = {
+  [BUNDLED_PRODUCTION_POLICIES_SELECTOR]: {
+    environment: 'production',
+    policies: PRODUCTION_BOT_TOKEN_POLICIES,
+  },
+  [BUNDLED_DEVELOPMENT_POLICIES_SELECTOR]: {
+    environment: 'development',
+    policies: DEVELOPMENT_BOT_TOKEN_POLICIES,
+  },
+};
+
+/**
+ * Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`, once per registry, raw var
+ * and environment (src/policy-cache.ts).
+ */
 export function botTokenPolicies(
-  env: Pick<Env, 'BOT_TOKEN_POLICIES'>,
+  env: Pick<Env, 'BOT_TOKEN_POLICIES'> & { UTS_ENVIRONMENT?: string },
+  scopes: ScopeRegistry
+): BotTokenPolicies {
+  const cacheKey = `${env.BOT_TOKEN_POLICIES ?? ''}\u0000${env.UTS_ENVIRONMENT ?? ''}`;
+  return cachedBotTokenPolicies(scopes, cacheKey, () => loadBotTokenPolicies(env, scopes));
+}
+
+function loadBotTokenPolicies(
+  env: Pick<Env, 'BOT_TOKEN_POLICIES'> & { UTS_ENVIRONMENT?: string },
   scopes: ScopeRegistry
 ): BotTokenPolicies {
   const raw = env.BOT_TOKEN_POLICIES;
-  if (raw === undefined || raw.trim() === '') return { status: 'off' };
+  const trimmed = raw?.trim() ?? '';
+  if (trimmed === '') return { status: 'off' };
   let json: unknown;
-  try {
-    json = JSON.parse(raw);
-  } catch {
-    return { status: 'misconfigured', problems: ['BOT_TOKEN_POLICIES is not JSON'] };
+  const bundled = Object.hasOwn(bundledBotTokenPolicies, trimmed)
+    ? bundledBotTokenPolicies[trimmed]
+    : undefined;
+  if (bundled) {
+    const { environment, policies } = bundled;
+    if (env.UTS_ENVIRONMENT !== environment) {
+      return {
+        status: 'misconfigured',
+        problems: [`${trimmed} BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=${environment}`],
+      };
+    }
+    json = policies;
+  } else {
+    try {
+      json = JSON.parse(trimmed);
+    } catch {
+      return { status: 'misconfigured', problems: ['BOT_TOKEN_POLICIES is not JSON'] };
+    }
   }
   const parsed = BotTokenPoliciesSchema.safeParse(json);
   if (!parsed.success) {

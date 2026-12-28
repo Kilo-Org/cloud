@@ -9,7 +9,6 @@ import {
 const NAMES: CodeReviewInfraSecretName[] = [
   'INTERNAL_API_SECRET',
   'CODE_REVIEW_CALLBACK_TOKEN_SECRET',
-  'CODE_REVIEW_WORKER_AUTH_TOKEN',
 ];
 const ETAG = '"0123456789abcdef"';
 
@@ -28,10 +27,7 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
   };
 }
 
-const OLD_ALIASES = {
-  CALLBACK_TOKEN_SECRET: 'old-alias-value',
-  BACKEND_AUTH_TOKEN: 'old-alias-value',
-};
+const OLD_ALIASES = { CALLBACK_TOKEN_SECRET: 'old-alias-value' };
 const fullBundle = {
   ...OLD_ALIASES,
   ...Object.fromEntries(NAMES.map(name => [name, 'bundle-value'])),
@@ -51,9 +47,9 @@ function storeSecret(value: string) {
 /** Every binding this deployment holds, all from one store value. */
 function legacyEnv(secret: { get(): Promise<string> }) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     INTERNAL_API_SECRET: secret,
     CALLBACK_TOKEN_SECRET: secret,
-    BACKEND_AUTH_TOKEN: secret,
   };
 }
 
@@ -117,18 +113,13 @@ describe('readCodeReviewInfraSecret', () => {
       STS: sts.binding,
     };
 
-    expect(await readCodeReviewInfraSecret(env, 'CODE_REVIEW_WORKER_AUTH_TOKEN')).toBe(
-      'bundle-value'
-    );
+    expect(await readCodeReviewInfraSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-value');
     expect(store.get).not.toHaveBeenCalled();
   });
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
     expect(
-      await readCodeReviewInfraSecret(
-        { BACKEND_AUTH_TOKEN: 'plain-value' },
-        'CODE_REVIEW_WORKER_AUTH_TOKEN'
-      )
+      await readCodeReviewInfraSecret({ INTERNAL_API_SECRET: 'plain-value' }, 'INTERNAL_API_SECRET')
     ).toBe('plain-value');
   });
 
@@ -147,14 +138,11 @@ describe('readCodeReviewInfraSecret', () => {
     const store = storeSecret('legacy-value');
     const env = { ...legacyEnv(store.secret), SECRETS_SOURCE: 'sts' };
 
-    await expect(readCodeReviewInfraSecret(env, 'CODE_REVIEW_WORKER_AUTH_TOKEN')).rejects.toThrow(
+    await expect(readCodeReviewInfraSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
       /STS service binding is missing/
     );
     await expect(
-      readCodeReviewInfraSecret(
-        { ...env, SECRETS_SOURCE: 'infisical' },
-        'CODE_REVIEW_WORKER_AUTH_TOKEN'
-      )
+      readCodeReviewInfraSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'INTERNAL_API_SECRET')
     ).rejects.toThrow(/SECRETS_SOURCE/);
     expect(store.get).not.toHaveBeenCalled();
   });
@@ -167,7 +155,11 @@ describe('readCodeReviewInfraSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding();
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+      SECRETS_SOURCE: 'sts',
+    };
 
     for (const name of NAMES) {
       expect(await readCodeReviewInfraSecret(env, name)).toBe('bundle-value');
@@ -177,17 +169,21 @@ describe('readCodeReviewInfraSecret', () => {
 
   it('returns an empty value as stored from either source', async () => {
     const store = storeSecret('');
-    const sts = stsBinding(okBundle({ ...fullBundle, CODE_REVIEW_WORKER_AUTH_TOKEN: '' }));
+    const sts = stsBinding(okBundle({ ...fullBundle, INTERNAL_API_SECRET: '' }));
 
-    // The middleware applies its own empty-value policy (it refuses an empty token); the reader
-    // must not substitute anything.
-    expect(
-      await readCodeReviewInfraSecret(legacyEnv(store.secret), 'CODE_REVIEW_WORKER_AUTH_TOKEN')
-    ).toBe('');
+    // The reader returns the stored value unchanged; every caller keeps its own empty-value
+    // policy.
+    expect(await readCodeReviewInfraSecret(legacyEnv(store.secret), 'INTERNAL_API_SECRET')).toBe(
+      ''
+    );
     expect(
       await readCodeReviewInfraSecret(
-        { STS: sts.binding, SECRETS_SOURCE: 'sts' },
-        'CODE_REVIEW_WORKER_AUTH_TOKEN'
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: sts.binding,
+          SECRETS_SOURCE: 'sts',
+        },
+        'INTERNAL_API_SECRET'
       )
     ).toBe('');
   });

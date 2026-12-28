@@ -1,6 +1,7 @@
 import { createDrizzleClient, type DrizzleClient, type pg } from '@kilocode/db/client';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   KNOWN_READ_REPLICA_COUNT,
@@ -50,10 +51,10 @@ const PROBE_TIMEOUT_MS = 5_000;
 /**
  * Snowflake replication is temporarily disabled. Keep collecting and logging
  * its slot state, but do not fail the health check until replication is enabled
- * again. Other logical replication slots remain monitored.
+ * again. Its Openflow connector uses a separate, unprefixed slot name.
  */
 export function isReplicationSlotMonitored(slotName: string): boolean {
-  return !slotName.startsWith('snowflake_');
+  return !slotName.startsWith('snowflake_') && slotName !== 'openflow_replication_slot';
 }
 
 /**
@@ -76,10 +77,12 @@ export const PROBE_POOL_CONFIG = {
 
 export type ReplicaHealthStatus = 'ok' | 'lagging' | 'not_in_recovery' | 'unreachable';
 
-export type ReplicaHealth = {
-  name: string;
-  status: ReplicaHealthStatus;
-  in_recovery: boolean | null;
+type ReplicaProbeRow = {
+  in_recovery: boolean;
+  replica_sampled_at: string;
+  // Decimal counters for rate calculations across cron runs, without parsing hex LSNs.
+  replay_position_bytes: string | null;
+  receive_position_bytes: string | null;
   replay_lsn: string | null;
   /**
    * How far the WAL *receiver* has got, versus `replay_lsn` (how far replay has
@@ -106,16 +109,14 @@ export type ReplicaHealth = {
   receive_replay_gap_bytes: string | null;
   last_xact_replay_timestamp: string | null;
   replay_delay_seconds: number | null;
-  error: string | null;
 };
 
-type ReplicaProbeRow = {
-  in_recovery: boolean;
-  replay_lsn: string | null;
-  receive_lsn: string | null;
-  receive_replay_gap_bytes: string | null;
-  last_xact_replay_timestamp: string | null;
-  replay_delay_seconds: number | null;
+export type ReplicaHealth = {
+  [K in keyof ReplicaProbeRow]: ReplicaProbeRow[K] | null;
+} & {
+  name: string;
+  status: ReplicaHealthStatus;
+  error: string | null;
 };
 
 /**
@@ -135,9 +136,10 @@ export type WalSender = {
   client_addr: string | null;
   state: string | null;
   sync_state: string | null;
-  sent_lag_bytes: string;
-  flush_lag_bytes: string;
-  replay_lag_bytes: string;
+  stats_visible: boolean;
+  sent_lag_bytes: string | null;
+  flush_lag_bytes: string | null;
+  replay_lag_bytes: string | null;
   write_lag_seconds: number | null;
   flush_lag_seconds: number | null;
   replay_lag_seconds: number | null;
@@ -174,12 +176,149 @@ function errorMessage(error: unknown): string {
 }
 
 /** Pure status derivation, split out so it can be unit-tested without a database. */
-export function classifyReplicaRow(row: ReplicaProbeRow): ReplicaHealthStatus {
+export function classifyReplicaRow(
+  row: Pick<ReplicaProbeRow, 'in_recovery' | 'replay_delay_seconds'>
+): ReplicaHealthStatus {
   if (!row.in_recovery) return 'not_in_recovery';
   if (row.replay_delay_seconds !== null && row.replay_delay_seconds > REPLICA_LAG_ALERT_SECONDS) {
     return 'lagging';
   }
   return 'ok';
+}
+
+type PrimaryWalSample = {
+  sampled_at: string;
+  flush_position_bytes: string;
+  server_version_num: number;
+};
+
+/** Optional cron telemetry. A failed sample must not suppress replica probes or change health. */
+async function readPrimarySample<T extends Record<string, unknown>>(
+  phase: 'before' | 'after' | 'counters',
+  query: SQL
+) {
+  try {
+    const { rows } = await db.execute<T>(query);
+    return rows[0] ?? null;
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        type: 'db_replication_primary_sample_failed',
+        phase,
+        sqlstate: getPostgresErrorCode(error),
+      })
+    );
+    return null;
+  }
+}
+
+export function samplePrimaryWal(phase: 'before' | 'after'): Promise<PrimaryWalSample | null> {
+  return readPrimarySample<PrimaryWalSample>(
+    phase,
+    sql`
+      SELECT statement_timestamp()::text AS sampled_at,
+        current_setting('server_version_num')::integer AS server_version_num,
+        pg_wal_lsn_diff(pg_current_wal_flush_lsn(), '0/0')::text AS flush_position_bytes
+    `
+  );
+}
+
+type PrimaryWalCounters = {
+  sampled_at: string;
+  wal_records: string;
+  wal_fpi: string;
+  wal_bytes: string;
+  wal_stats_reset: string | null;
+  checkpoints_timed: string;
+  checkpoints_requested: string;
+  checkpoint_buffers_written: string;
+  checkpoint_stats_reset: string | null;
+};
+
+/**
+ * Read cumulative statistics once per cron run. Compare adjacent samples only within the
+ * same reset epoch for each view. wal_fpi counts images, not their compressed byte size.
+ * Keep this query separate so unavailable stats never invalidate the primary LSN samples.
+ */
+export function samplePrimaryWalCounters(
+  serverVersion: number
+): Promise<PrimaryWalCounters | null> {
+  // PostgreSQL 17 moved checkpoint counters out of pg_stat_bgwriter. Select the relation
+  // before parsing the SQL: a CASE expression still resolves both views on older servers.
+  const checkpoints =
+    serverVersion >= 170000
+      ? sql`SELECT num_timed, num_requested, buffers_written, stats_reset
+            FROM pg_catalog.pg_stat_checkpointer`
+      : sql`SELECT checkpoints_timed AS num_timed, checkpoints_req AS num_requested,
+              buffers_checkpoint AS buffers_written, stats_reset
+            FROM pg_catalog.pg_stat_bgwriter`;
+  return readPrimarySample<PrimaryWalCounters>(
+    'counters',
+    sql`
+      SELECT statement_timestamp()::text AS sampled_at,
+        w.wal_records::text, w.wal_fpi::text, w.wal_bytes::text,
+        w.stats_reset::text AS wal_stats_reset,
+        c.num_timed::text AS checkpoints_timed,
+        c.num_requested::text AS checkpoints_requested,
+        c.buffers_written::text AS checkpoint_buffers_written,
+        c.stats_reset::text AS checkpoint_stats_reset
+      FROM pg_catalog.pg_stat_wal w CROSS JOIN (${checkpoints}) c
+    `
+  );
+}
+
+/**
+ * The primary keeps writing while the probes run. Subtract each replica position from both
+ * ends of the sampling window to bound its backlog, rather than counting new writes as lag.
+ * Only compare positions on a monotonic timeline. Keep the native signed receive/replay gap
+ * separate: archive replay can advance beyond the last streaming receive position.
+ */
+export function replicaWalMetrics(
+  replica: ReplicaHealth,
+  before: PrimaryWalSample | null,
+  after: PrimaryWalSample | null
+) {
+  function bounds(position: string | null) {
+    if (!replica.in_recovery || !before || !after || position === null) return null;
+    const start = BigInt(before.flush_position_bytes);
+    const end = BigInt(after.flush_position_bytes);
+    const observed = BigInt(position);
+    if (end < start || observed > end) return null;
+    return {
+      min: (start > observed ? start - observed : BigInt(0)).toString(),
+      max: (end - observed).toString(),
+    };
+  }
+
+  const transport = bounds(replica.receive_position_bytes);
+  const total = bounds(replica.replay_position_bytes);
+  return {
+    primary_sampled_at_before: before?.sampled_at ?? null,
+    primary_sampled_at_after: after?.sampled_at ?? null,
+    primary_flush_bytes_before: before?.flush_position_bytes ?? null,
+    primary_flush_bytes_after: after?.flush_position_bytes ?? null,
+    transport_lag_bytes_min: transport?.min ?? null,
+    transport_lag_bytes_max: transport?.max ?? null,
+    total_lag_bytes_min: total?.min ?? null,
+    total_lag_bytes_max: total?.max ?? null,
+  };
+}
+
+function unreachableReplica(name: string, error: string): ReplicaHealth {
+  return {
+    name,
+    status: 'unreachable',
+    in_recovery: null,
+    replica_sampled_at: null,
+    replay_position_bytes: null,
+    receive_position_bytes: null,
+    replay_lsn: null,
+    receive_lsn: null,
+    receive_replay_gap_bytes: null,
+    last_xact_replay_timestamp: null,
+    replay_delay_seconds: null,
+    error,
+  };
 }
 
 /**
@@ -200,11 +339,8 @@ export async function probeReplica(target: ReplicaTarget): Promise<ReplicaHealth
       poolConfig: PROBE_POOL_CONFIG,
     });
 
-    // A pg.Pool emits 'error' when an idle/checked-out client's connection drops
-    // unexpectedly (likely here, since we probe replicas that may already be in a
-    // bad state). Without a listener Node treats it as unhandled and crashes the
-    // process, so attach a no-op like the long-lived pools in lib/drizzle.ts do.
-    client.pool.on('error', () => {});
+    // createDrizzleClient attaches the idle-client error listener; without it a probe
+    // connection dropping would be an unhandled exception for the whole process.
 
     // Every one of these LSN functions is volatile and reads live shared memory,
     // so each call site is evaluated independently: calling them once per output
@@ -217,6 +353,9 @@ export async function probeReplica(target: ReplicaTarget): Promise<ReplicaHealth
     const { rows } = await client.db.execute<ReplicaProbeRow>(sql`
       SELECT
         snapshot.in_recovery,
+        statement_timestamp()::text AS replica_sampled_at,
+        pg_wal_lsn_diff(snapshot.replay_lsn, '0/0')::text AS replay_position_bytes,
+        pg_wal_lsn_diff(snapshot.receive_lsn, '0/0')::text AS receive_position_bytes,
         snapshot.replay_lsn::text AS replay_lsn,
         snapshot.receive_lsn::text AS receive_lsn,
         pg_wal_lsn_diff(snapshot.receive_lsn, snapshot.replay_lsn)::text
@@ -234,43 +373,10 @@ export async function probeReplica(target: ReplicaTarget): Promise<ReplicaHealth
     `);
 
     const row = rows[0];
-    if (!row) {
-      return {
-        name: target.name,
-        status: 'unreachable',
-        in_recovery: null,
-        replay_lsn: null,
-        receive_lsn: null,
-        receive_replay_gap_bytes: null,
-        last_xact_replay_timestamp: null,
-        replay_delay_seconds: null,
-        error: 'probe returned no rows',
-      };
-    }
-
-    return {
-      name: target.name,
-      status: classifyReplicaRow(row),
-      in_recovery: row.in_recovery,
-      replay_lsn: row.replay_lsn,
-      receive_lsn: row.receive_lsn,
-      receive_replay_gap_bytes: row.receive_replay_gap_bytes,
-      last_xact_replay_timestamp: row.last_xact_replay_timestamp,
-      replay_delay_seconds: row.replay_delay_seconds,
-      error: null,
-    };
+    if (!row) return unreachableReplica(target.name, 'probe returned no rows');
+    return { ...row, name: target.name, status: classifyReplicaRow(row), error: null };
   } catch (error) {
-    return {
-      name: target.name,
-      status: 'unreachable',
-      in_recovery: null,
-      replay_lsn: null,
-      receive_lsn: null,
-      receive_replay_gap_bytes: null,
-      last_xact_replay_timestamp: null,
-      replay_delay_seconds: null,
-      error: errorMessage(error),
-    };
+    return unreachableReplica(target.name, errorMessage(error));
   } finally {
     await client?.pool.end().catch(() => {});
   }
@@ -283,9 +389,11 @@ async function getWalSenders(): Promise<WalSender[]> {
       client_addr::text AS client_addr,
       state,
       sync_state,
-      COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), sent_lsn), 0)::text AS sent_lag_bytes,
-      COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), flush_lsn), 0)::text AS flush_lag_bytes,
-      COALESCE(pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn), 0)::text AS replay_lag_bytes,
+      -- Restricted roles can see a sender row but not its state or LSNs. Null is not zero lag.
+      state IS NOT NULL AS stats_visible,
+      pg_wal_lsn_diff(pg_current_wal_lsn(), sent_lsn)::text AS sent_lag_bytes,
+      pg_wal_lsn_diff(pg_current_wal_lsn(), flush_lsn)::text AS flush_lag_bytes,
+      pg_wal_lsn_diff(pg_current_wal_lsn(), replay_lsn)::text AS replay_lag_bytes,
       EXTRACT(EPOCH FROM write_lag)::double precision AS write_lag_seconds,
       EXTRACT(EPOCH FROM flush_lag)::double precision AS flush_lag_seconds,
       EXTRACT(EPOCH FROM replay_lag)::double precision AS replay_lag_seconds
@@ -369,17 +477,7 @@ export async function collectReplicationHealth(options?: {
     // report and blank the walsender and slot data below.
     Promise.all(
       targets.map(target =>
-        probe(target).catch((error): ReplicaHealth => ({
-          name: target.name,
-          status: 'unreachable',
-          in_recovery: null,
-          replay_lsn: null,
-          receive_lsn: null,
-          receive_replay_gap_bytes: null,
-          last_xact_replay_timestamp: null,
-          replay_delay_seconds: null,
-          error: errorMessage(error),
-        }))
+        probe(target).catch(error => unreachableReplica(target.name, errorMessage(error)))
       )
     ),
     getWalSenders().catch(error => {

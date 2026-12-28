@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import type * as SessionEvents from './session-events';
+import type * as ClosedTurnsModule from './ingest/closed-turns';
+import type * as SessionAccessModule from './services/session-access';
+import { autoTurnClose, manualTurnClose } from './test-fixtures/session-close';
 
 // Mock cloudflare:workers before any imports that might pull in DO code
 vi.mock('cloudflare:workers', () => ({
@@ -21,6 +24,27 @@ vi.mock('cloudflare:workers', () => ({
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
+}));
+
+vi.mock('./ingest/closed-turns', async importOriginal => ({
+  ...(await importOriginal<typeof ClosedTurnsModule>()),
+  recordClosedTurns: vi.fn(async () => 0),
+}));
+
+const sessionAccess = vi.hoisted(() => ({ resolve: vi.fn() }));
+vi.mock('./services/session-access', async importOriginal => {
+  const actual = await importOriginal<typeof SessionAccessModule>();
+  sessionAccess.resolve.mockImplementation(actual.resolveAccessibleKiloSession);
+  return { ...actual, resolveAccessibleKiloSession: sessionAccess.resolve };
+});
+
+const completion = vi.hoisted(() => ({
+  mark: vi.fn(async () => {}),
+  wasProcessed: vi.fn(async () => false),
+}));
+vi.mock('./ingest/staged-upload-completion', () => ({
+  markStagedUploadProcessed: completion.mark,
+  wasStagedUploadProcessed: completion.wasProcessed,
 }));
 
 vi.mock('./dos/SessionIngestDO', () => ({
@@ -52,21 +76,30 @@ vi.mock('./util/ingest-limits', () => ({
 }));
 
 import { getWorkerDb } from '@kilocode/db/client';
+import { recordClosedTurns, closedTurnFromItem, ClosedTurnWriteError } from './ingest/closed-turns';
+import { SessionItemSchema } from './types/session-sync';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { notifyUserSessionEvent } from './session-events';
 import { QUEUE_RETRY_DELAY_SECONDS, createItemExtractor, queue } from './queue-consumer';
 import { computeSessionMetadataUpdates } from './ingest/metadata';
+import { encodeIngestQueueMessage } from './ingest/queue-message';
 import { INGEST_CHUNK_MAX_BYTES } from './util/ingest-limits';
 
 const encoder = new TextEncoder();
 
-function mockIngestWithR2(ingest: ReturnType<typeof vi.fn>) {
+function mockIngestWithR2(
+  ingest: ReturnType<typeof vi.fn>,
+  publishPersonalDiff?: ReturnType<typeof vi.fn>
+) {
   vi.mocked(getSessionIngestDO).mockImplementation(
     env =>
       ({
         ingest,
+        publishPersonalDiff,
+        abandonPendingPersonalDiff: async () => {},
+        releaseReplayableDiffObjects: async () => {},
         stageR2Object: async (
           params: { key: string },
           body: ReadableStream<Uint8Array> | Uint8Array
@@ -82,6 +115,346 @@ function feedAll(extractor: ReturnType<typeof createItemExtractor>, json: string
   extractor.tokenizer.write(encoder.encode(json));
   extractor.tokenizer.end();
 }
+
+describe('closed turns in the queue', () => {
+  it.each([false, true])(
+    'preserves producer attribution and retries failed writes: %s',
+    async fail => {
+      const closedTurn = closedTurnFromItem(SessionItemSchema.parse(autoTurnClose), 456);
+      const ingest = vi.fn(async (_items: unknown[]) => ({
+        accepted: true,
+        changes: [],
+        attentionSignals: [],
+      }));
+      mockIngestWithR2(ingest);
+      const query = {
+        from: vi.fn(() => query),
+        where: vi.fn(() => query),
+        limit: vi.fn(async () => [{ session_id: 'ses_turn' }]),
+      };
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => query) } as never);
+      vi.mocked(recordClosedTurns).mockClear();
+      if (fail)
+        vi.mocked(recordClosedTurns).mockRejectedValueOnce(new ClosedTurnWriteError('57P01'));
+      const body = JSON.stringify({ data: [autoTurnClose] });
+      const deleteObject = vi.fn(async () => {});
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: vi.fn(async () => new Response(body)),
+          put: vi.fn(async () => {}),
+          delete: deleteObject,
+        },
+      } as never;
+      const ack = vi.fn();
+      const retry = vi.fn();
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'ingest/usr_turn/ses_turn/turn',
+                kiloUserId: 'usr_turn',
+                sessionId: 'ses_turn',
+                ingestVersion: 1,
+                ingestedAt: 456,
+              },
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+      expect(ingest.mock.calls[0]?.[0]).toEqual([autoTurnClose]);
+      expect(recordClosedTurns).toHaveBeenCalledWith(
+        'postgres://unused',
+        'usr_turn',
+        'ses_turn',
+        [closedTurn],
+        undefined
+      );
+      if (fail) {
+        expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+        expect(ack).not.toHaveBeenCalled();
+        expect(deleteObject).not.toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
+      } else {
+        expect(ack).toHaveBeenCalledOnce();
+        expect(retry).not.toHaveBeenCalled();
+        expect(deleteObject).toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
+      }
+    }
+  );
+});
+
+describe('closed turns from a malformed staged payload', () => {
+  const auto = closedTurnFromItem(SessionItemSchema.parse(autoTurnClose), 456);
+  const manual = closedTurnFromItem(SessionItemSchema.parse(manualTurnClose), 456);
+  // The second close shares the first one's item row, so the first chunk commits to the DO
+  // before the parser reaches the broken tail. The second close is never sent.
+  const malformedBody = `{"data":[${JSON.stringify(autoTurnClose)},${JSON.stringify(manualTurnClose)},broken`;
+
+  async function runMalformed(options: {
+    body?: string;
+    expectedOrganizationId?: string | null;
+    writeError?: Error;
+    inserted?: number;
+    refuseAfter?: { chunks: number; reason: 'deleted' | 'scope_changed' };
+  }) {
+    const ingest = vi.fn(async (_items: unknown[]) =>
+      options.refuseAfter && ingest.mock.calls.length > options.refuseAfter.chunks
+        ? { accepted: false, reason: options.refuseAfter.reason, changes: [] }
+        : { accepted: true, changes: [], attentionSignals: [] }
+    );
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      ingest,
+      ingestScoped: ingest,
+      abandonPendingPersonalDiff: async () => {},
+      releaseReplayableDiffObjects: async () => {},
+      stageR2Object: async () => true,
+    } as never);
+    const query = {
+      from: vi.fn(() => query),
+      where: vi.fn(() => query),
+      limit: vi.fn(async () => [{ session_id: 'ses_turn' }]),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => query) } as never);
+    if (options.expectedOrganizationId !== undefined) {
+      sessionAccess.resolve.mockResolvedValueOnce({ kiloSessionId: 'ses_turn' } as never);
+    }
+    vi.mocked(recordClosedTurns).mockReset();
+    vi.mocked(recordClosedTurns).mockImplementation(async () => {
+      if (options.writeError) throw options.writeError;
+      return options.inserted ?? 1;
+    });
+    const deleteObject = vi.fn(async () => {});
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response(options.body ?? malformedBody)),
+        put: vi.fn(async () => {}),
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await queue(
+      {
+        messages: [
+          {
+            body: encodeIngestQueueMessage({
+              r2Key: 'ingest/usr_turn/ses_turn/turn',
+              kiloUserId: 'usr_turn',
+              sessionId: 'ses_turn',
+              ingestVersion: 1,
+              ingestedAt: 456,
+              ...(options.expectedOrganizationId !== undefined && {
+                expectedOrganizationId: options.expectedOrganizationId,
+              }),
+            }),
+            ack,
+            retry,
+            attempts: 1,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+    const logged = errors.mock.calls;
+    errors.mockRestore();
+    return { ingest, ack, retry, deleteObject, logged };
+  }
+
+  it('writes the closes of committed chunks before acking the malformed payload', async () => {
+    const { ingest, ack, retry, deleteObject, logged } = await runMalformed({});
+    expect(logged).toContainEqual([
+      'Staged ingest object is not parseable JSON',
+      expect.objectContaining({ r2Key: 'ingest/usr_turn/ses_turn/turn' }),
+    ]);
+    expect(logged).not.toContainEqual([
+      'Queue message processing failed, will retry',
+      expect.anything(),
+    ]);
+
+    expect(ingest).toHaveBeenCalledTimes(1);
+    expect(ingest.mock.calls[0]?.[0]).toEqual([autoTurnClose]);
+    expect(recordClosedTurns).toHaveBeenCalledOnce();
+    expect(recordClosedTurns).toHaveBeenCalledWith(
+      'postgres://unused',
+      'usr_turn',
+      'ses_turn',
+      [auto],
+      undefined
+    );
+    expect(recordClosedTurns).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.arrayContaining([manual]),
+      expect.anything()
+    );
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
+  });
+
+  it.each([null, '55555555-5555-4555-8555-555555555555'])(
+    'passes the scoped organization fence %s to the write',
+    async expectedOrganizationId => {
+      const { ack } = await runMalformed({ expectedOrganizationId });
+
+      expect(recordClosedTurns).toHaveBeenCalledWith(
+        'postgres://unused',
+        'usr_turn',
+        'ses_turn',
+        [auto],
+        expectedOrganizationId
+      );
+      expect(ack).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('acks when the fence rejects the write, as for a complete payload', async () => {
+    const { ack, retry } = await runMalformed({ expectedOrganizationId: null, inserted: 0 });
+
+    expect(recordClosedTurns).toHaveBeenCalledOnce();
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('keeps the staged payload for a retry when the closed-turn write fails', async () => {
+    const { ack, retry, deleteObject } = await runMalformed({
+      writeError: new ClosedTurnWriteError('57P01'),
+    });
+
+    expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+    expect(ack).not.toHaveBeenCalled();
+    expect(deleteObject).not.toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
+  });
+
+  it('reports the same committed closes again when the retry replays the payload', async () => {
+    await runMalformed({ writeError: new ClosedTurnWriteError('57P01') });
+    const firstWrite = vi.mocked(recordClosedTurns).mock.calls[0]?.[3];
+    const { ack } = await runMalformed({});
+
+    expect(vi.mocked(recordClosedTurns).mock.calls[0]?.[3]).toEqual(firstWrite);
+    expect(ack).toHaveBeenCalledOnce();
+  });
+
+  it('does not write closes when nothing reached the DO', async () => {
+    const { ingest, ack } = await runMalformed({ body: '{"data":[broken' });
+
+    expect(ingest).not.toHaveBeenCalled();
+    expect(recordClosedTurns).toHaveBeenCalledWith(
+      'postgres://unused',
+      'usr_turn',
+      'ses_turn',
+      [],
+      undefined
+    );
+    expect(ack).toHaveBeenCalledOnce();
+  });
+
+  describe('a later chunk refused by the DO', () => {
+    const organizationId = '55555555-5555-4555-8555-555555555555';
+    const body = JSON.stringify({ data: [autoTurnClose, manualTurnClose] });
+
+    it.each([null, organizationId])(
+      'writes the committed chunks closes once when the scope changed: %s',
+      async expectedOrganizationId => {
+        const { ingest, ack, retry, deleteObject } = await runMalformed({
+          body,
+          expectedOrganizationId,
+          refuseAfter: { chunks: 1, reason: 'scope_changed' },
+        });
+
+        expect(ingest).toHaveBeenCalledTimes(2);
+        expect(recordClosedTurns).toHaveBeenCalledOnce();
+        expect(recordClosedTurns).toHaveBeenCalledWith(
+          'postgres://unused',
+          'usr_turn',
+          'ses_turn',
+          [auto],
+          expectedOrganizationId
+        );
+        expect(ack).toHaveBeenCalledOnce();
+        expect(retry).not.toHaveBeenCalled();
+        expect(deleteObject).toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
+      }
+    );
+
+    it('keeps the staged payload for a retry when that write fails', async () => {
+      const { ack, retry, deleteObject } = await runMalformed({
+        body,
+        expectedOrganizationId: organizationId,
+        refuseAfter: { chunks: 1, reason: 'scope_changed' },
+        writeError: new ClosedTurnWriteError('57P01'),
+      });
+
+      expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+      expect(ack).not.toHaveBeenCalled();
+      expect(deleteObject).not.toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
+    });
+
+    it('acks when the write finds the scope revoked', async () => {
+      const { ack, retry, deleteObject } = await runMalformed({
+        body,
+        expectedOrganizationId: organizationId,
+        refuseAfter: { chunks: 1, reason: 'scope_changed' },
+        inserted: 0,
+      });
+
+      expect(recordClosedTurns).toHaveBeenCalledOnce();
+      expect(ack).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      expect(deleteObject).toHaveBeenCalledWith('ingest/usr_turn/ses_turn/turn');
+    });
+
+    it('reports the same committed closes again when the retry replays the payload', async () => {
+      const refused = {
+        body,
+        expectedOrganizationId: organizationId,
+        refuseAfter: { chunks: 1, reason: 'scope_changed' as const },
+      };
+      await runMalformed({ ...refused, writeError: new ClosedTurnWriteError('57P01') });
+      const firstWrite = vi.mocked(recordClosedTurns).mock.calls[0]?.[3];
+      const { ack } = await runMalformed(refused);
+
+      expect(firstWrite).toEqual([auto]);
+      expect(vi.mocked(recordClosedTurns).mock.calls[0]?.[3]).toEqual(firstWrite);
+      expect(ack).toHaveBeenCalledOnce();
+    });
+
+    it.each([undefined, organizationId])(
+      'writes no closes for a deleted session: %s',
+      async expectedOrganizationId => {
+        const { ingest, ack } = await runMalformed({
+          body,
+          ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+          refuseAfter: { chunks: 1, reason: 'deleted' },
+        });
+
+        expect(ingest).toHaveBeenCalledTimes(2);
+        expect(recordClosedTurns).not.toHaveBeenCalled();
+        expect(ack).toHaveBeenCalledOnce();
+      }
+    );
+  });
+
+  it('collects the first close per turn as the chunks commit', async () => {
+    const replayed = { ...autoTurnClose, data: { ...autoTurnClose.data, reason: 'interrupted' } };
+    const { ingest } = await runMalformed({
+      body: JSON.stringify({ data: [autoTurnClose, replayed] }),
+    });
+
+    expect(ingest).toHaveBeenCalledTimes(2);
+    expect(recordClosedTurns).toHaveBeenCalledOnce();
+    expect(vi.mocked(recordClosedTurns).mock.calls[0]?.[3]).toEqual([auto]);
+  });
+});
 
 describe('createItemExtractor', () => {
   it('parses items from valid { data: [...] } payload', () => {
@@ -205,7 +578,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'ingest/retry-missing',
+              r2Key: 'ingest/usr_retry/ses_retry/retry-missing',
               kiloUserId: 'usr_retry',
               sessionId: 'ses_retry',
               ingestVersion: 1,
@@ -223,6 +596,205 @@ describe('queue', () => {
     expect(ack).not.toHaveBeenCalled();
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
   });
+
+  it('settles an abandoned pending diff proof only on the last delivery', async () => {
+    const limit = vi.fn(async () => [{ session_id: 'ses_settle' }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+    const ingest = vi.fn(async () => {
+      throw new Error('SessionIngestDO unavailable');
+    });
+    const abandonPendingPersonalDiff = vi.fn(async () => {});
+    vi.mocked(getSessionIngestDO).mockReturnValue({ ingest, abandonPendingPersonalDiff } as never);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(
+          async () => new Response('{"data":[{"type":"session_status","data":{"status":"idle"}}]}')
+        ),
+      },
+    } as never;
+    const deliver = (attempts: number) =>
+      queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'ingest/usr_settle/ses_settle/settle',
+                kiloUserId: 'usr_settle',
+                sessionId: 'ses_settle',
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              attempts,
+              ack: vi.fn(),
+              retry: vi.fn(),
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+    await deliver(2);
+    expect(abandonPendingPersonalDiff).not.toHaveBeenCalled();
+    await deliver(11);
+    expect(abandonPendingPersonalDiff).toHaveBeenCalledExactlyOnceWith(
+      'ingest/usr_settle/ses_settle/settle'
+    );
+  });
+
+  it('retries derived object cleanup after the source was deleted', async () => {
+    const row = { session_id: 'ses_cleanup' };
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }),
+    } as never);
+    const stageR2Object = vi.fn(async () => true);
+    const releaseReplayableDiffObjects = vi.fn(async () => {});
+    releaseReplayableDiffObjects.mockRejectedValueOnce(new Error('delete failed'));
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      stageR2Object,
+      releaseReplayableDiffObjects,
+      abandonPendingPersonalDiff: async () => {},
+      ingest: async () => ({ changes: [] }),
+    } as never);
+    let source = true;
+    let terminal = false;
+    completion.mark.mockImplementationOnce(async () => {
+      terminal = true;
+    });
+    completion.wasProcessed.mockImplementationOnce(async () => terminal);
+    const wire = JSON.stringify({
+      data: [{ type: 'session_diff', data: [{ file: 'a.ts', patch: 'x'.repeat(150) }] }],
+    });
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: async () => (source ? new Response(wire) : null),
+        delete: async () => {
+          expect(terminal).toBe(true);
+          source = false;
+        },
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const deliver = (attempts: number) =>
+      queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'ingest/usr_cleanup/ses_cleanup/cleanup',
+                kiloUserId: 'usr_cleanup',
+                sessionId: row.session_id,
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              attempts,
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as never
+      );
+    await deliver(1);
+    expect(source).toBe(false);
+    expect(retry).toHaveBeenCalledOnce();
+    expect(ack).not.toHaveBeenCalled();
+    await deliver(2);
+    expect(ack).toHaveBeenCalledOnce();
+    expect(stageR2Object).toHaveBeenCalledOnce();
+    expect(releaseReplayableDiffObjects.mock.calls).toEqual([
+      ['ingest/usr_cleanup/ses_cleanup/cleanup'],
+      ['ingest/usr_cleanup/ses_cleanup/cleanup'],
+    ]);
+  });
+
+  it.each(['personal', 'offloaded', 'late-org', 'truncated', 'extractor-skip'] as const)(
+    'proves only a complete personal envelope (%s)',
+    async variant => {
+      const receipt = { receipt: 'stored-write', version: 'stored-version' };
+      const ingest = vi.fn(async (...args: unknown[]) => ({
+        changes: [],
+        ...(args[6] !== undefined && { personalDiff: receipt }),
+      }));
+      const publishPersonalDiff = vi.fn(async () => {});
+      mockIngestWithR2(ingest, publishPersonalDiff);
+      const limit = vi.fn(async () => [{ session_id: 'ses_queued_diff' }]);
+      const where = vi.fn(() => ({ limit }));
+      const from = vi.fn(() => ({ where }));
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+      const diff = {
+        type: 'session_diff',
+        orgId: null,
+        data: variant === 'offloaded' ? [{ file: 'edit.ts', patch: 'x'.repeat(150) }] : [],
+      };
+      const data = [
+        { type: 'kilo_meta', data: { platform: 'cli' } },
+        diff,
+        ...(variant === 'late-org'
+          ? [
+              {
+                type: 'kilo_meta',
+                data: { platform: 'cli', orgId: '46b3b63c-a1e4-451d-992b-46835320ce55' },
+              },
+            ]
+          : []),
+        ...(variant === 'extractor-skip' ? [3] : []),
+      ];
+      const wire = JSON.stringify({ data });
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: async () => new Response(variant === 'truncated' ? wire.slice(0, -1) : wire),
+          put: vi.fn(async () => undefined),
+          delete: vi.fn(async () => undefined),
+        },
+      } as never;
+      const ack = vi.fn();
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'ingest/usr_queued_diff/ses_queued_diff/diff',
+                kiloUserId: 'usr_queued_diff',
+                sessionId: 'ses_queued_diff',
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              ack,
+              retry: vi.fn(),
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+      expect(ack).toHaveBeenCalledOnce();
+      if (variant !== 'late-org' && variant !== 'extractor-skip') {
+        expect(ingest.mock.calls[0]?.[6]).toEqual({
+          uploadKey: 'ingest/usr_queued_diff/ses_queued_diff/diff',
+        });
+      }
+      const items = ingest.mock.calls.flatMap(([batch]) => (Array.isArray(batch) ? batch : []));
+      expect(items).toContainEqual(variant === 'offloaded' ? { ...diff, data: [] } : diff);
+      if (variant === 'personal' || variant === 'offloaded') {
+        expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(
+          receipt.receipt,
+          receipt.version
+        );
+      } else if (variant === 'truncated' || variant === 'extractor-skip') {
+        expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(receipt.receipt, null);
+      } else {
+        expect(publishPersonalDiff).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   it.each([
     {
@@ -278,7 +850,7 @@ describe('queue', () => {
           messages: [
             {
               body: {
-                r2Key: 'staging/items',
+                r2Key: 'ingest/usr_compacted/ses_compacted/items',
                 kiloUserId: 'usr_compacted',
                 sessionId: 'ses_compacted',
                 ingestVersion: 1,
@@ -302,9 +874,10 @@ describe('queue', () => {
         'ses_compacted',
         1,
         456,
-        { [identity]: expectedR2Key }
+        { [identity]: expectedR2Key },
+        undefined
       );
-      expect(deleteObject).toHaveBeenCalledWith('staging/items');
+      expect(deleteObject).toHaveBeenCalledWith('ingest/usr_compacted/ses_compacted/items');
       expect(ack).toHaveBeenCalledTimes(1);
       expect(retry).not.toHaveBeenCalled();
     }
@@ -339,7 +912,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/meta',
+              r2Key: 'ingest/usr_meta/ses_meta/meta',
               kiloUserId: 'usr_meta',
               sessionId: 'ses_meta',
               ingestVersion: 1,
@@ -371,9 +944,10 @@ describe('queue', () => {
       'ses_meta',
       1,
       456,
-      { kilo_meta: expectedR2Key }
+      { kilo_meta: expectedR2Key },
+      undefined
     );
-    expect(deleteObject).toHaveBeenCalledWith('staging/meta');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_meta/ses_meta/meta');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -385,7 +959,7 @@ describe('queue', () => {
     const where = vi.fn(() => ({ limit }));
     const from = vi.fn(() => ({ where }));
     vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
-    const data = { status: 'x'.repeat(100), previousStatus: 'busy' };
+    const data = { status: 'x'.repeat(64), previousStatus: 'y'.repeat(64) };
     const body = JSON.stringify({ data: [{ type: 'session_status', data }] });
     const put = vi.fn(async (_key: string, _body: ReadableStream<Uint8Array>) => undefined);
     const deleteObject = vi.fn(async () => undefined);
@@ -405,7 +979,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/status',
+              r2Key: 'ingest/usr_status/ses_status/status',
               kiloUserId: 'usr_status',
               sessionId: 'ses_status',
               ingestVersion: 1,
@@ -435,9 +1009,10 @@ describe('queue', () => {
       'ses_status',
       1,
       456,
-      { session_status: expectedR2Key }
+      { session_status: expectedR2Key },
+      undefined
     );
-    expect(deleteObject).toHaveBeenCalledWith('staging/status');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_status/ses_status/status');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -473,7 +1048,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/duplicate',
+              r2Key: 'ingest/usr_duplicate/ses_duplicate/duplicate',
               kiloUserId: 'usr_duplicate',
               sessionId: 'ses_duplicate',
               ingestVersion: 1,
@@ -499,7 +1074,8 @@ describe('queue', () => {
       'ses_duplicate',
       1,
       1,
-      { 'message/msg_same': expectedR2Key }
+      { 'message/msg_same': expectedR2Key },
+      undefined
     );
     expect(ingest).toHaveBeenNthCalledWith(
       2,
@@ -508,9 +1084,10 @@ describe('queue', () => {
       'ses_duplicate',
       1,
       1,
+      undefined,
       undefined
     );
-    expect(deleteObject).toHaveBeenCalledWith('staging/duplicate');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_duplicate/ses_duplicate/duplicate');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -546,7 +1123,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/batch',
+              r2Key: 'ingest/usr_batch/ses_batch/batch',
               kiloUserId: 'usr_batch',
               sessionId: 'ses_batch',
               ingestVersion: 1,
@@ -562,8 +1139,16 @@ describe('queue', () => {
     );
 
     expect(ingest).toHaveBeenCalledTimes(1);
-    expect(ingest).toHaveBeenCalledWith(items, 'usr_batch', 'ses_batch', 1, 789, undefined);
-    expect(deleteObject).toHaveBeenCalledWith('staging/batch');
+    expect(ingest).toHaveBeenCalledWith(
+      items,
+      'usr_batch',
+      'ses_batch',
+      1,
+      789,
+      undefined,
+      undefined
+    );
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_batch/ses_batch/batch');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -604,7 +1189,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/tombstoned',
+              r2Key: 'ingest/usr_tombstoned/ses_tombstoned/tombstoned',
               kiloUserId: 'usr_tombstoned',
               sessionId: 'ses_tombstoned',
               ingestVersion: 1,
@@ -620,7 +1205,7 @@ describe('queue', () => {
     );
 
     expect(transaction).not.toHaveBeenCalled();
-    expect(deleteObject).toHaveBeenCalledWith('staging/tombstoned');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_tombstoned/ses_tombstoned/tombstoned');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -657,7 +1242,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/tombstoned-tail',
+              r2Key: 'ingest/usr_tombstoned_tail/ses_tombstoned_tail/tombstoned-tail',
               kiloUserId: 'usr_tombstoned_tail',
               sessionId: 'ses_tombstoned_tail',
               ingestVersion: 1,
@@ -673,7 +1258,9 @@ describe('queue', () => {
     );
 
     expect(ingest).toHaveBeenCalledTimes(1);
-    expect(deleteObject).toHaveBeenCalledWith('staging/tombstoned-tail');
+    expect(deleteObject).toHaveBeenCalledWith(
+      'ingest/usr_tombstoned_tail/ses_tombstoned_tail/tombstoned-tail'
+    );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -706,7 +1293,8 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/tombstoned-duplicate',
+              r2Key:
+                'ingest/usr_tombstoned_duplicate/ses_tombstoned_duplicate/tombstoned-duplicate',
               kiloUserId: 'usr_tombstoned_duplicate',
               sessionId: 'ses_tombstoned_duplicate',
               ingestVersion: 1,
@@ -722,7 +1310,9 @@ describe('queue', () => {
     );
 
     expect(ingest).toHaveBeenCalledTimes(1);
-    expect(deleteObject).toHaveBeenCalledWith('staging/tombstoned-duplicate');
+    expect(deleteObject).toHaveBeenCalledWith(
+      'ingest/usr_tombstoned_duplicate/ses_tombstoned_duplicate/tombstoned-duplicate'
+    );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -766,7 +1356,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/split',
+              r2Key: 'ingest/usr_split/ses_split/split',
               kiloUserId: 'usr_split',
               sessionId: 'ses_split',
               ingestVersion: 1,
@@ -789,6 +1379,7 @@ describe('queue', () => {
       'ses_split',
       1,
       1,
+      undefined,
       undefined
     );
     expect(ingest).toHaveBeenNthCalledWith(
@@ -798,10 +1389,11 @@ describe('queue', () => {
       'ses_split',
       1,
       1,
+      undefined,
       undefined
     );
     expect(transaction).toHaveBeenCalledTimes(1);
-    expect(deleteObject).toHaveBeenCalledWith('staging/split');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_split/ses_split/split');
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
   });
@@ -834,7 +1426,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/overload',
+              r2Key: 'ingest/usr_overload/ses_overload/overload',
               kiloUserId: 'usr_overload',
               sessionId: 'ses_overload',
               ingestVersion: 1,
@@ -893,7 +1485,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/cancel',
+              r2Key: 'ingest/usr_cancel/ses_cancel/cancel',
               kiloUserId: 'usr_cancel',
               sessionId: 'ses_cancel',
               ingestVersion: 1,
@@ -944,7 +1536,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/malformed',
+              r2Key: 'ingest/usr_malformed/ses_malformed/malformed',
               kiloUserId: 'usr_malformed',
               sessionId: 'ses_malformed',
               ingestVersion: 1,
@@ -964,10 +1556,91 @@ describe('queue', () => {
     expect(transaction).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
-    expect(deleteObject).toHaveBeenCalledWith('staging/malformed');
+    expect(deleteObject).toHaveBeenCalledWith('ingest/usr_malformed/ses_malformed/malformed');
     expect(error).toHaveBeenCalledWith(
-      'Staged ingest object is not parseable JSON; object removed and message acknowledged',
-      expect.objectContaining({ r2Key: 'staging/malformed' })
+      'Staged ingest object is not parseable JSON',
+      expect.objectContaining({ r2Key: 'ingest/usr_malformed/ses_malformed/malformed' })
+    );
+    error.mockRestore();
+  });
+
+  it('stops reading a malformed multi-chunk payload after the first tokenizer error', async () => {
+    const ingest = vi.fn(async () => ({ changes: [] }));
+    mockIngestWithR2(ingest);
+
+    const limit = vi.fn(async () => [{ session_id: 'ses_malformed_chunks' }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    const select = vi.fn(() => ({ from }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select } as never);
+
+    const chunks = [
+      encoder.encode(
+        '{"data":[{"type":"message","data":{"id":"msg_1"}},{"type":"message","data":{"id":"'
+      ),
+      encoder.encode('\u0000'),
+      ...Array.from({ length: 8 }, (_, i) => encoder.encode(`,"chunk_${i}"`)),
+    ];
+    let readIndex = 0;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = chunks[readIndex++];
+        if (chunk === undefined) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel,
+    });
+    const deleteObject = vi.fn(async () => undefined);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => ({ body })),
+        put: vi.fn(async () => undefined),
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await queue(
+      {
+        messages: [
+          {
+            body: {
+              r2Key: 'ingest/usr_malformed_chunks/ses_malformed_chunks/malformed-chunks',
+              kiloUserId: 'usr_malformed_chunks',
+              sessionId: 'ses_malformed_chunks',
+              ingestVersion: 1,
+              ingestedAt: 1,
+            },
+            attempts: 1,
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+
+    const tokenizerErrors = error.mock.calls.filter(
+      ([message]) => message === 'Tokenizer error in queue consumer'
+    );
+    expect(tokenizerErrors).toHaveLength(1);
+    expect(error).toHaveBeenCalledWith(
+      'Staged ingest object is not parseable JSON',
+      expect.objectContaining({
+        r2Key: 'ingest/usr_malformed_chunks/ses_malformed_chunks/malformed-chunks',
+      })
+    );
+    expect(readIndex).toBeLessThan(chunks.length);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(deleteObject).toHaveBeenCalledWith(
+      'ingest/usr_malformed_chunks/ses_malformed_chunks/malformed-chunks'
     );
     error.mockRestore();
   });
@@ -1016,7 +1689,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/partial',
+              r2Key: 'ingest/usr_partial/ses_partial/partial',
               kiloUserId: 'usr_partial',
               sessionId: 'ses_partial',
               ingestVersion: 1,
@@ -1075,7 +1748,7 @@ describe('queue', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/last_attempt',
+              r2Key: 'ingest/usr_last_attempt/ses_last_attempt/last_attempt',
               kiloUserId: 'usr_last_attempt',
               sessionId: 'ses_last_attempt',
               ingestVersion: 1,
@@ -1083,7 +1756,7 @@ describe('queue', () => {
             },
             // Past the consumer's configured retry cap: the delivery that
             // dead-letters the message.
-            attempts: 4,
+            attempts: 11,
             ack,
             retry,
           },
@@ -1098,6 +1771,201 @@ describe('queue', () => {
     expect(ack).not.toHaveBeenCalled();
     error.mockRestore();
   });
+
+  it.each([
+    {
+      label: 'another user key',
+      r2Key: 'ingest/usr_victim/ses_attacker/req_1',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'another session key',
+      r2Key: 'ingest/usr_attacker/ses_victim/req_1',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'items prefix instead of ingest prefix',
+      r2Key: 'items/usr_attacker/ses_attacker/message/msg_1/1',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'nested path segment',
+      r2Key: 'ingest/usr_attacker/ses_attacker/nested/req_1',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'dot-dot traversal segment',
+      r2Key: 'ingest/usr_attacker/ses_attacker/..',
+      kiloUserId: 'usr_attacker',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'dot-dot traversal inside slash user id',
+      r2Key: 'ingest/oauth/../usr_victim/ses_attacker/req_1',
+      kiloUserId: 'oauth/../usr_victim',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'leading slash in user id',
+      r2Key: 'ingest//oauth/google:1/ses_attacker/req_1',
+      kiloUserId: '/oauth/google:1',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'trailing slash in user id',
+      r2Key: 'ingest/oauth/google:1//ses_attacker/req_1',
+      kiloUserId: 'oauth/google:1/',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'double slash in user id',
+      r2Key: 'ingest/oauth//google:1/ses_attacker/req_1',
+      kiloUserId: 'oauth//google:1',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'backslash in user id',
+      r2Key: 'ingest/oauth\\google:1/ses_attacker/req_1',
+      kiloUserId: 'oauth\\google:1',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'control char in request id',
+      r2Key: 'ingest/oauth/google:1/ses_attacker/req\u0001',
+      kiloUserId: 'oauth/google:1',
+      sessionId: 'ses_attacker',
+    },
+    {
+      label: 'oauth user key pointing to another session',
+      r2Key: 'ingest/oauth/google:100000000000000000003/other-session/req_1',
+      kiloUserId: 'oauth/google:100000000000000000003',
+      sessionId: 'ses_oauth',
+    },
+  ])('rejects a queue message whose r2Key does not bind to its identity ($label)', async sample => {
+    const getObject = vi.fn();
+    const deleteObject = vi.fn();
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: { get: getObject, delete: deleteObject },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: sample.r2Key,
+                kiloUserId: sample.kiloUserId,
+                sessionId: sample.sessionId,
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              ack,
+              retry,
+            },
+            {
+              body: encodeIngestQueueMessage({
+                r2Key: sample.r2Key,
+                kiloUserId: sample.kiloUserId,
+                sessionId: sample.sessionId,
+                ingestVersion: 1,
+                ingestedAt: 1,
+                expectedOrganizationId: null,
+              }),
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(ack).toHaveBeenCalledTimes(2);
+    expect(retry).not.toHaveBeenCalled();
+    expect(getObject).not.toHaveBeenCalled();
+    expect(deleteObject).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'legacy envelope', expectedOrganizationId: undefined },
+    { label: 'scoped envelope', expectedOrganizationId: null },
+  ])(
+    'accepts slash-containing OAuth user IDs in staged ingest keys ($label)',
+    async ({ expectedOrganizationId }) => {
+      const kiloUserId = 'oauth/google:100000000000000000003';
+      const sessionId = 'ses_oauth_slash_user';
+      const r2Key = `ingest/${kiloUserId}/${sessionId}/req_oauth_1`;
+      const ingest = vi.fn(async () => ({ accepted: true, changes: [] }));
+      mockIngestWithR2(ingest);
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        ingest,
+        ingestScoped: ingest,
+        stageR2Object: async () => true,
+        abandonPendingPersonalDiff: async () => {},
+        releaseReplayableDiffObjects: async () => {},
+      } as never);
+      const limit = vi.fn(async () => [{ session_id: sessionId }]);
+      const where = vi.fn(() => ({ limit }));
+      const from = vi.fn(() => ({ where }));
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+      if (expectedOrganizationId !== undefined) {
+        sessionAccess.resolve.mockResolvedValueOnce({ kiloSessionId: sessionId } as never);
+      }
+
+      const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_oauth' } }] });
+      const getObject = vi.fn(async () => new Response(body));
+      const deleteObject = vi.fn(async () => undefined);
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: getObject,
+          put: vi.fn(async () => undefined),
+          delete: deleteObject,
+        },
+      } as never;
+      const ack = vi.fn();
+      const retry = vi.fn();
+
+      await queue(
+        {
+          messages: [
+            {
+              body: encodeIngestQueueMessage({
+                r2Key,
+                kiloUserId,
+                sessionId,
+                ingestVersion: 1,
+                ingestedAt: 123,
+                ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+              }),
+              ack,
+              retry,
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+      expect(getObject).toHaveBeenCalledExactlyOnceWith(r2Key);
+      expect(ingest).toHaveBeenCalledTimes(1);
+      expect(deleteObject).toHaveBeenCalledExactlyOnceWith(r2Key);
+      expect(ack).toHaveBeenCalledTimes(1);
+      expect(retry).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('computeSessionMetadataUpdates', () => {
@@ -1195,7 +2063,7 @@ describe('queue session_pr_link', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/prlink',
+              r2Key: 'ingest/usr_prlink/ses_prlink/prlink',
               kiloUserId: 'usr_prlink',
               sessionId: 'ses_prlink',
               ingestVersion: 1,
@@ -1227,9 +2095,17 @@ describe('queue session_pr_link', () => {
 
     await executePrLinkQueue(setup);
 
-    expect(setup.ingest).toHaveBeenCalledWith([item], 'usr_prlink', 'ses_prlink', 1, 1, undefined);
+    expect(setup.ingest).toHaveBeenCalledWith(
+      [item],
+      'usr_prlink',
+      'ses_prlink',
+      1,
+      1,
+      undefined,
+      undefined
+    );
     expect(setup.transaction).toHaveBeenCalledTimes(1);
-    expect(setup.deleteObject).toHaveBeenCalledWith('staging/prlink');
+    expect(setup.deleteObject).toHaveBeenCalledWith('ingest/usr_prlink/ses_prlink/prlink');
     expect(setup.ack).toHaveBeenCalledTimes(1);
     expect(setup.retry).not.toHaveBeenCalled();
   });
@@ -1250,9 +2126,17 @@ describe('queue session_pr_link', () => {
 
     await executePrLinkQueue(setup);
 
-    expect(setup.ingest).toHaveBeenCalledWith([item], 'usr_prlink', 'ses_prlink', 1, 1, undefined);
+    expect(setup.ingest).toHaveBeenCalledWith(
+      [item],
+      'usr_prlink',
+      'ses_prlink',
+      1,
+      1,
+      undefined,
+      undefined
+    );
     expect(setup.transaction).toHaveBeenCalledTimes(1);
-    expect(setup.deleteObject).toHaveBeenCalledWith('staging/prlink');
+    expect(setup.deleteObject).toHaveBeenCalledWith('ingest/usr_prlink/ses_prlink/prlink');
     expect(setup.ack).toHaveBeenCalledTimes(1);
     expect(setup.retry).not.toHaveBeenCalled();
   });
@@ -1282,9 +2166,11 @@ describe('queue organization changes', () => {
       [
         {
           status: null,
+          statusUpdatedAt: null,
           parentSessionId: null,
           cloudAgentSessionId: null,
           cloudAgentSessionScopeId: null,
+          organizationId: null,
         },
       ],
       [{ id: 'mem_1' }],
@@ -1293,6 +2179,7 @@ describe('queue organization changes', () => {
     const selectResult = vi.fn(async () => selectResults.shift() ?? []);
     const select = {
       from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
       // hasOrganizationAccess joins memberships → organizations (deleted_at IS NULL).
       innerJoin: vi.fn(() => select),
       where: vi.fn(() => select),
@@ -1303,6 +2190,7 @@ describe('queue organization changes', () => {
     const update = {
       set: vi.fn(() => update),
       where: vi.fn(() => update),
+      returning: vi.fn(async () => [persistedSession]),
       then: vi.fn((resolve: (value: undefined) => unknown) => resolve(undefined)),
     };
     const dbRef: Record<string, unknown> = {};
@@ -1316,6 +2204,7 @@ describe('queue organization changes', () => {
     vi.mocked(getWorkerDb).mockReturnValue(db);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest: vi.fn(async () => ({ changes: [{ name: 'orgId', value: organizationId }] })),
+      abandonPendingPersonalDiff: async () => {},
     } as never);
     const remove = vi.fn(async () => undefined);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({ remove } as never);
@@ -1349,7 +2238,7 @@ describe('queue organization changes', () => {
         messages: [
           {
             body: {
-              r2Key: 'ingest/org-change',
+              r2Key: `ingest/usr_test/${sessionId}/org-change`,
               kiloUserId: 'usr_test',
               sessionId,
               ingestVersion: 1,
@@ -1367,6 +2256,86 @@ describe('queue organization changes', () => {
     expect(ack).toHaveBeenCalledTimes(1);
     expect(getSessionAccessCacheDO).toHaveBeenCalledWith(env, { kiloUserId: 'usr_test' });
     expect(remove).toHaveBeenCalledWith(sessionId);
+  });
+
+  it('drops a legacy queued upload for an organization session when effective access is revoked', async () => {
+    const sessionId = 'ses_legacy_revoked_1';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const sessionRow = {
+      session_id: sessionId,
+      parent_session_id: null,
+      created_on_platform: null,
+      organization_id: organizationId,
+    };
+    const createQuery = (result: unknown[]) => {
+      const membershipQuery = {
+        from: vi.fn(),
+        leftJoin: vi.fn(),
+        where: vi.fn(),
+        limit: vi.fn(async () => [{ directRole: null, inheritedRole: null }]),
+      };
+      membershipQuery.from.mockReturnValue(membershipQuery);
+      membershipQuery.leftJoin.mockReturnValue(membershipQuery);
+      membershipQuery.where.mockReturnValue(membershipQuery);
+      const query = {
+        from: vi.fn(),
+        leftJoin: vi.fn(() => membershipQuery),
+        innerJoin: vi.fn(),
+        where: vi.fn(),
+        limit: vi.fn(async () => result),
+      };
+      query.from.mockReturnValue(query);
+      query.innerJoin.mockReturnValue(query);
+      query.where.mockReturnValue(query);
+      return query;
+    };
+    const db = { select: vi.fn(() => createQuery([sessionRow])) };
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const ingest = vi.fn(async () => ({ accepted: true, changes: [] }));
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      ingest,
+      ingestScoped: ingest,
+      abandonPendingPersonalDiff: async () => {},
+      releaseReplayableDiffObjects: async () => {},
+    } as never);
+    const deleteObject = vi.fn(async () => undefined);
+    const body = JSON.stringify({ data: [{ type: 'message', data: { id: 'msg_legacy' } }] });
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response(body)),
+        put: vi.fn(async () => undefined),
+        delete: deleteObject,
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await queue(
+      {
+        messages: [
+          {
+            body: encodeIngestQueueMessage({
+              r2Key: `ingest/usr_test/${sessionId}/legacy`,
+              kiloUserId: 'usr_test',
+              sessionId,
+              ingestVersion: 1,
+              ingestedAt: 1,
+            }),
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      env,
+      { waitUntil: vi.fn() } as unknown as ExecutionContext
+    );
+
+    expect(ingest).not.toHaveBeenCalled();
+    expect(recordClosedTurns).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+    expect(deleteObject).toHaveBeenCalledWith(`ingest/usr_test/${sessionId}/legacy`);
   });
 });
 
@@ -1391,9 +2360,11 @@ describe('queue status notifications', () => {
       [
         {
           status: 'busy',
+          statusUpdatedAt: '2026-05-05T00:00:00.000Z',
           parentSessionId: null,
           cloudAgentSessionId: null,
           cloudAgentSessionScopeId: null,
+          organizationId: null,
         },
       ],
       [persistedSession],
@@ -1401,6 +2372,7 @@ describe('queue status notifications', () => {
     const selectResult = vi.fn(async () => selectResults.shift() ?? []);
     const select = {
       from: vi.fn(() => select),
+      leftJoin: vi.fn(() => select),
       where: vi.fn(() => select),
       limit: vi.fn(() => select),
       for: vi.fn(() => select),
@@ -1409,6 +2381,7 @@ describe('queue status notifications', () => {
     const update = {
       set: vi.fn(() => update),
       where: vi.fn(() => update),
+      returning: vi.fn(async () => [persistedSession]),
       then: vi.fn((resolve: (value: undefined) => unknown) => resolve(undefined)),
     };
     const dbRef: Record<string, unknown> = {};
@@ -1421,6 +2394,7 @@ describe('queue status notifications', () => {
     vi.mocked(getWorkerDb).mockReturnValue(db);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest: vi.fn(async () => ({ changes: [{ name: 'status', value: 'idle' }] })),
+      abandonPendingPersonalDiff: async () => {},
     } as never);
 
     const body = new ReadableStream<Uint8Array>({
@@ -1446,7 +2420,7 @@ describe('queue status notifications', () => {
       messages: [
         {
           body: {
-            r2Key: 'ingest/status-change',
+            r2Key: `ingest/usr_test/${persistedSession.session_id}/status-change`,
             kiloUserId: 'usr_test',
             sessionId: persistedSession.session_id,
             ingestVersion: 1,
@@ -1534,7 +2508,7 @@ describe('remote session attention notifications', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/attention',
+              r2Key: 'ingest/usr_remote/ses_remote/attention',
               kiloUserId: 'usr_remote',
               sessionId: 'ses_remote',
               ingestVersion: 1,
@@ -1699,6 +2673,7 @@ describe('agent_notification attention signals', () => {
     vi.mocked(getSessionIngestDO).mockReturnValue({
       ingest,
       markAgentNotificationDispatched,
+      abandonPendingPersonalDiff: async () => {},
     } as never);
 
     const limit = vi.fn(async () => [{ session_id: 'ses_agent', ...params.sessionRow }]);
@@ -1750,7 +2725,7 @@ describe('agent_notification attention signals', () => {
         messages: [
           {
             body: {
-              r2Key: 'staging/agent-notification',
+              r2Key: 'ingest/usr_agent/ses_agent/agent-notification',
               kiloUserId: 'usr_agent',
               sessionId: 'ses_agent',
               ingestVersion: 1,
@@ -1809,6 +2784,7 @@ describe('agent_notification attention signals', () => {
       'ses_agent',
       1,
       1,
+      undefined,
       undefined
     );
     expect(sendAgentSessionNotification).toHaveBeenCalledTimes(1);

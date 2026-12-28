@@ -120,6 +120,179 @@ When adding user or account PII to shared PostgreSQL, update `softDeleteUser` in
 `apps/web/src/lib/user/index.ts` to delete or anonymize it and add corresponding
 coverage in `apps/web/src/lib/user/index.test.ts`.
 
+## Write amplification
+
+Store shared defaults once and persist exceptions. A one-field JSONB edit can
+rewrite the entire TOAST value. Estimate rows, bytes and WAL for bulk writes.
+Account for autovacuum freeze passes on large append-heavy partitions. Pace
+cleanup across runs: small transactions back to back can still overwhelm
+cross-region replicas.
+
+## Partitioned tables
+
+Autovacuum analyzes partitions but never a partitioned parent, so joins and
+grouping on the parent are planned with default estimates. The weekly
+`analyze-partitioned-tables` cron (`apps/web/src/lib/analyze-partitioned-tables.ts`)
+analyzes every partitioned table in `public`, including new ones; a large new
+table must still fit its time budget, because ANALYZE on a parent also
+re-analyzes every partition unless `ANALYZE ONLY` (PostgreSQL 18+) is used.
+
+As an exception to "Schema and migrations", a generated migration may get a
+hand-written `PARTITION BY` clause and a `DO` block that creates the partitions,
+as `0437_enkrypt_usage_v2.sql` does, when a test in `schema.test.ts` asserts the
+resulting partitioning.
+
+`CREATE INDEX` on a partitioned parent blocks writes to every partition and cannot
+run concurrently. Build the index on each partition with `CREATE INDEX
+CONCURRENTLY` first, so the parent statement only attaches it. As another
+exception, wrap that generated statement, unchanged, in a retry-safe transaction
+as in step 5 above, and fail under the lock if a partition with rows lacks a
+valid matching index.
+
+## Microdollar usage: dual writes
+
+`microdollar_usage` and `microdollar_usage_metadata` remain the source of truth
+for all queries, rollups, exports and redelivery checks. `microdollar_usage_v2`
+is an incomplete shadow ledger: one row per inference, partitioned by UTC
+`created_at` month. Do not use v2 as a read fallback.
+
+### Rollout
+
+Current phase: dual writes and historical backfill. Later phases are separate PRs:
+
+1. **Verify.** Compare row counts, cost and token sums, and ids with the legacy
+   tables for every month. No reader moves before its data matches.
+2. **Switch readers** one at a time, including rollups and consumers outside this
+   repository. Legacy writes continue, so each reader can switch back.
+3. **Stop legacy writes** once nothing reads the legacy tables. This is hard to
+   undo. First make v2 the redelivery check, and make the debit and every other
+   side effect depend on the v2 insert: today only the legacy `id` conflict,
+   which aborts the statement, stops a redelivery from debiting twice. The v2 key
+   `(id, created_at)` also accepts an id reused with a new `created_at`, so no
+   writer may do that.
+
+Update this section when the phase changes.
+
+### Writes
+
+- Mirror every insert, update, delete and reset of either legacy table in the
+  same statement or transaction, including demo and seed code. Match the core
+  `(id, created_at)` exactly; metadata can be absent. Use
+  `@kilocode/db/microdollar-usage-v2`. The gateway consumes the legacy inserts'
+  `RETURNING` rows in its existing billing statement. Never debit twice.
+- Every new usage id must be a UUIDv7 from `@kilocode/worker-utils/usage-id`,
+  set explicitly rather than by the legacy column's v4 default. Use
+  `createUsageId()`, or `deterministicUuidV7()` when the id must be derived, with
+  the row's `created_at` as its milliseconds. Never derive an id without that
+  timestamp, for example from a content hash alone.
+- An id must never recur with another `created_at`: v2's key is
+  `(id, created_at)`, so it would accept and bill the second row. Resend a record
+  with both values unchanged. The UUID version alone does not guarantee this.
+- Reflect legacy schema changes in v2, its writer and the schema parity test in
+  the same change. Reuse metadata lookup ids. Use bounded `usage_model`,
+  `usage_provider`, `usage_project`, `usage_machine` and `usage_session` keys for
+  repeating strings. Resolve distinct keys before inserting misses, in that
+  writer's lock order. Never advance serials on every request.
+- Write only `organization_numeric_id` for v2 organization attribution. Legacy
+  usage keeps the UUID.
+- `user_numeric_id` is null for anonymous usage. If the user is missing,
+  soft-deleted or being deleted, or a supplied organization is missing or deleted,
+  clear both account fields on the new v2 row. A matching `org-bot-key:<orgId>`
+  represents a live organization without a personal account: retain only the
+  organization. Personal usage keeps the live user and has a null
+  `organization_numeric_id`. Like the legacy ledger, existing v2 rows are billing
+  records retained on soft deletion.
+
+### Adding columns or indexes
+
+Every request pays for each v2 byte, and new legacy columns must be mirrored, so
+these rules apply to columns on all three tables.
+
+- Add a column only for a named query that needs the value per request across
+  long history. Otherwise use R2 ([retention differs per bucket](../web-shared/AGENTS.md#r2-request-logs-and-provider-metadata)),
+  a rollup, or a sparse side table for data few rows have. Do not store what a
+  join or an existing column provides.
+- State the reader, expected fill rate, and measured bytes per row
+  (`pg_column_size`) and per month in the PR.
+- Keep v2 columns nullable when absent and use the smallest adequate numeric
+  type. Add no foreign keys, raw text, JSON, arrays, request bodies or
+  diagnostics. `client_request_id` is the existing text exception.
+  `cache_discount` is retired; routing candidates and their count belong in R2.
+- Add an index only for a named query that existing indexes cannot serve.
+- `schema.test.ts` allowlists v2 types and indexes. Extending a list needs the
+  same justification.
+- Keep per-leaf vacuum settings in sync between migration and
+  `apps/web/src/lib/usage-partitions.ts`.
+
+### Temporary v2 backfill
+
+- A cron copies usage from March 1, 2025 up to, but not including, December 23,
+  2026 UTC. The code is `apps/web/src/lib/microdollar-usage-backfill.ts`.
+- Do not weaken or bypass its replication, vacuum and ingest safety stops.
+- Only an operator changes `paused` or the pace. Never ramp automatically.
+- For operation, monitoring, replay and removal, see
+  [the backfill runbook](../../docs/usage-v2-backfill-operations.md).
+
+## Usage rollups
+
+`usage_hourly` and `usage_daily` (completion markers `usage_hourly_hours` and
+`usage_daily_days`) roll up `microdollar_usage` and
+`microdollar_usage_metadata`. The `usage-hourly-rollup` cron builds them with
+`apps/web/src/lib/usage-hourly-rollup.ts` and `usage-daily-rollup.ts`. Every
+usage report scans them, so a wider row or another grouping key slows all
+readers.
+
+Add only numeric measures (counts and sums of tokens, cost or time) that:
+
+- Are computable from the source tables. Only missing hours and hours marked for
+  late-arrival repair are built, so existing hours keep the column default until `rebuildUsageHourlyHour`
+  rebuilds them; readers must not rely on the measure before that.
+- Sum from hours to days: store an average as a sum and a count, like
+  `latency_ms_sum` and `latency_count`. Distinct counts and percentiles need a
+  separate rollup.
+- Go into both tables and both builders' measure lists. `usage_daily` keeps
+  `usage_hourly`'s dimensions and measures; rebuilt hours rebuild their days.
+
+Put new grouping dimensions, arrays, JSON, free text, session or request IDs,
+and data only some rows have in a separate rollup. Key it only by the
+dimensions its readers filter on, write it in the `usage_hourly` hour
+transaction or give it its own completion marker, rebuild whole hours, limit it
+to the source rows that need it, and handle erasure there (`softDeleteUser`) if
+it stores user-linked identifiers. `auto_routing_usage_hourly` is the exception:
+like `usage_hourly`, it is derived billing data and keeps erased users' ids.
+
+Proposals beyond this must include measured row and byte growth and the latency
+of existing reads.
+
+## Enkrypt usage ledger
+
+`enkrypt_usage_v2` has one row per Enkrypt guardrail call, in monthly
+partitions. It bills guardrail charges and feeds the organization request logs,
+and its bytes are paid on every call, in the table and every index. A new
+column:
+
+- Stores repeating text, such as models, projects, sessions, providers,
+  decisions, detectors or error categories, as a lookup id. Reuse
+  `usage_model`, `usage_project`, `usage_session` or `enkrypt_usage_decision`,
+  `_guardrail` and `_detector`, and bound values first, as the writer does for
+  model ids.
+- Uses `organization_numeric_id` and `user_numeric_id`, and the smallest type:
+  `smallint` for closed sets, `integer` for lookups, `bigint` only for ids that
+  grow with traffic.
+- Is null when unknown or absent, never a sentinel such as `0`, an empty array
+  or a nil UUID.
+- Holds nothing available elsewhere. Inference details are one join away
+  through `microdollar_usage_id`; per-scan diagnostics belong in the guardrail
+  report, archived in R2 by `lib/r2/kilo-routing-decision.ts`.
+- Holds no user content (scanned text, prompts, responses, Enkrypt
+  explanations), no JSON, and no arrays except short lists of lookup ids.
+
+Added columns go at the end of the physical row, so check row size with
+`pg_column_size`. Add no foreign keys and no index without a reader. Resolve new
+lookups in the existing lookup statements of both `recordEnkryptUsageLocally`
+and `recordEnkryptUsageBatchLocally`. A proposal for a new column states its
+measured bytes per row.
+
 ## User IDs
 
 A user ID is NOT always a UUID. It is an arbitrary string that may be a UUID or

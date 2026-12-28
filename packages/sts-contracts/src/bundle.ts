@@ -1,18 +1,38 @@
 import { z } from 'zod';
+import { WorkloadNameSchema } from './service-names';
 
-export const STS_ENVIRONMENTS = ['staging', 'production'] as const;
+export { WorkloadNameSchema };
+export type { WorkloadName } from './service-names';
+
+export const STS_ENVIRONMENTS = ['development', 'production'] as const;
 export const StsEnvironmentSchema = z.enum(STS_ENVIRONMENTS);
 export type StsEnvironment = z.infer<typeof StsEnvironmentSchema>;
 
-/** A workload name equals the Worker name or the policy file name. */
-export const WorkloadNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
-export type WorkloadName = z.infer<typeof WorkloadNameSchema>;
+export const WORKER_ENV_ERROR_MESSAGE = 'WORKER_ENV must be either "production" or "development"';
+
+/**
+ * Classifies a Worker's deployment selector. Only the two exact values name an environment; any
+ * other value, an absent one included, fails closed as `undefined`.
+ */
+export function parseWorkerEnvironment(value: string | undefined): StsEnvironment | undefined {
+  return value === 'production' || value === 'development' ? value : undefined;
+}
+
+/** Classifies a Worker's deployment selector, refusing anything but production or development. */
+export function requireWorkerEnvironment(value: string | undefined): StsEnvironment {
+  const environment = parseWorkerEnvironment(value);
+  if (environment === undefined) throw new Error(WORKER_ENV_ERROR_MESSAGE);
+  return environment;
+}
 
 /** Canonical secret names: `<SERVICE>_<PURPOSE>`, no environment suffix. */
 export const SecretNameSchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);
 export type SecretName = z.infer<typeof SecretNameSchema>;
 
 export const BundleEtagSchema = z.string().regex(/^"[A-Za-z0-9_-]{16,96}"$/);
+
+/** Positive whole seconds a caller should wait before retrying a retryable STS refusal. */
+export const RetryAfterSchema = z.number().int().positive().max(3600);
 
 /** The client serves a bundle from memory for this long before it must revalidate. */
 export const BUNDLE_CACHE_SECONDS = 300;
@@ -30,8 +50,38 @@ export const STS_BUNDLE_HTTP_PATH = '/v1/bundle';
 export const STS_STALE_HEADER = 'x-sts-stale';
 export const STS_FETCHED_AT_HEADER = 'x-sts-fetched-at';
 
+/** Upper bounds a bundle answer may carry, so a peer cannot force unbounded client memory. */
+export const BUNDLE_MAX_SECRETS = 1024;
+export const BUNDLE_MAX_SECRET_VALUE_BYTES = 256 * 1024;
+export const BUNDLE_MAX_MISSING = 1024;
+
+function utf8ByteLengthWithin(value: string, maxBytes: number): boolean {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+    if (bytes > maxBytes) return false;
+  }
+  return true;
+}
+
 export const BundleSecretSchema = z.strictObject({
-  value: z.string(),
+  value: z
+    .string()
+    .max(BUNDLE_MAX_SECRET_VALUE_BYTES)
+    .refine(value => utf8ByteLengthWithin(value, BUNDLE_MAX_SECRET_VALUE_BYTES)),
   version: z.number().int().nonnegative(),
 });
 export type BundleSecret = z.infer<typeof BundleSecretSchema>;
@@ -49,9 +99,11 @@ const OkBundleSchema = z.strictObject({
   /** True when the manager was unreachable at the last refresh and STS serves its last-known copy. */
   stale: z.boolean(),
   fetchedAt: z.iso.datetime(),
-  secrets: z.record(SecretNameSchema, BundleSecretSchema),
+  secrets: z
+    .record(SecretNameSchema, BundleSecretSchema)
+    .refine(secrets => Object.keys(secrets).length <= BUNDLE_MAX_SECRETS),
   /** Names the policy grants that the manager does not hold. */
-  missing: z.array(SecretNameSchema),
+  missing: z.array(SecretNameSchema).max(BUNDLE_MAX_MISSING),
 });
 
 const NotModifiedBundleSchema = z.strictObject({
@@ -62,11 +114,15 @@ const NotModifiedBundleSchema = z.strictObject({
 });
 
 /** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
-export const BUNDLE_DENIED_REASONS = [
+export const CALLER_DENIED_REASONS = [
   'identity_rejected',
   'unknown_workload',
   'environment_mismatch',
 ] as const;
+export type CallerDeniedReason = (typeof CALLER_DENIED_REASONS)[number];
+
+/** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
+export const BUNDLE_DENIED_REASONS = CALLER_DENIED_REASONS;
 
 /** Retryable: the caller should retry after `retryAfterSeconds` and keep serving its last good copy. */
 export const BUNDLE_UNAVAILABLE_REASONS = [
@@ -83,7 +139,7 @@ const DeniedBundleSchema = z.strictObject({
 const UnavailableBundleSchema = z.strictObject({
   status: z.literal('unavailable'),
   reason: z.enum(BUNDLE_UNAVAILABLE_REASONS),
-  retryAfterSeconds: z.number().int().positive().max(3600),
+  retryAfterSeconds: RetryAfterSchema,
 });
 
 export const BundleResultSchema = z.discriminatedUnion('status', [

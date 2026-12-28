@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawn } from 'node:child_process';
 import { logToFile, withTimeoutAndAbort } from './utils.js';
 
@@ -43,18 +43,56 @@ type TarStream = {
   kill: () => void;
 };
 
+export function validateTarArchiveEntry(entry: TarArchiveEntry): TarArchiveEntry {
+  const { directory, name } = entry;
+  if (typeof directory !== 'string' || directory.length === 0 || directory.includes('\0')) {
+    throw new Error('Invalid tar archive directory');
+  }
+  if (
+    typeof name !== 'string' ||
+    name.length === 0 ||
+    name.includes('\0') ||
+    name.includes('\\') ||
+    name.startsWith('-') ||
+    name.startsWith('/')
+  ) {
+    throw new Error(`Invalid tar archive entry name: ${name}`);
+  }
+  for (const segment of name.split('/')) {
+    if (segment.length === 0 || segment === '.' || segment === '..') {
+      throw new Error(`Invalid tar archive entry name: ${name}`);
+    }
+  }
+  const resolvedDirectory = resolve(directory);
+  const resolvedTarget = resolve(resolvedDirectory, name);
+  const rel = relative(resolvedDirectory, resolvedTarget);
+  if (
+    rel.length === 0 ||
+    rel === '.' ||
+    rel === '..' ||
+    rel.startsWith(`..${sep}`) ||
+    isAbsolute(rel)
+  ) {
+    throw new Error(`Tar archive entry escapes directory: ${name}`);
+  }
+  return { directory: resolvedDirectory, name };
+}
+
 export function createTarStream(paths: Array<string | TarArchiveEntry>): TarStream | undefined {
   const existing = paths
     .map(path =>
-      typeof path === 'string' ? { directory: dirname(path), name: basename(path) } : path
+      validateTarArchiveEntry(
+        typeof path === 'string' ? { directory: dirname(path), name: basename(path) } : path
+      )
     )
     .filter(entry => existsSync(join(entry.directory, entry.name)));
-  if (existing.length === 0) return undefined;
+  const firstEntry = existing[0];
+  if (!firstEntry) return undefined;
 
-  const tarArgs = ['czf', '-'];
-  for (const entry of existing) {
-    tarArgs.push('-C', entry.directory, entry.name);
-  }
+  const firstDirectory = firstEntry.directory;
+  const tarArgs = existing.every(entry => entry.directory === firstDirectory)
+    ? ['czf', '-', '-C', firstDirectory, '--', ...existing.map(entry => entry.name)]
+    : ['czf', '-', ...existing.flatMap(entry => ['-C', entry.directory, entry.name])];
   const proc = spawn('tar', tarArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
   const { stdout, stderr: stderrStream } = proc;
   if (!stdout || !stderrStream) return undefined;

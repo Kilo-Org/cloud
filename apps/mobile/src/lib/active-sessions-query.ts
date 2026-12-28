@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { refreshActiveSessionsNow } from '@/lib/active-sessions-live-sync';
+import { refreshActiveSessionsWithFallback } from '@/lib/active-sessions-live-sync';
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { useAuth } from '@/lib/auth/auth-context';
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -26,10 +26,10 @@ import { useTRPC } from '@/lib/trpc';
 export function useActiveSessions(options?: UseAgentSessionsOptions) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { token, isLoading, isSigningOut, authEpoch } = useAuth();
+  const { hasSession, isLoading, isSigningOut, authEpoch } = useAuth();
   const { isLoaded } = useOrganization();
   const canRead =
-    Boolean(token) &&
+    hasSession &&
     !isLoading &&
     !isSigningOut &&
     isLoaded &&
@@ -49,7 +49,6 @@ export function useActiveSessions(options?: UseAgentSessionsOptions) {
     // every successful fetch, which is what re-rendered every live row on a
     // timer.
     refetchInterval: false,
-    staleTime: 5000,
     enabled: canRead,
   });
   const queryFn = queryOptions.queryFn;
@@ -79,16 +78,13 @@ export function useActiveSessions(options?: UseAgentSessionsOptions) {
       return false;
     }
     const refresh = captureActiveSessionsQueryRefresh(queryClient, queryKey);
-    const handled = await refreshActiveSessionsNow(queryKey);
-    if (!isCurrentScope() || !refresh.isCurrent()) {
-      return false;
-    }
-    if (handled === false || (!handled.accepted && !handled.canceled)) {
-      await active.refetch();
-    }
-    return (
-      isCurrentScope() && (handled === false || handled.accepted) && refresh.hasAcceptedResult()
-    );
+    const accepted = await refreshActiveSessionsWithFallback(queryKey, {
+      isCurrent: () => isCurrentScope() && refresh.isCurrent(),
+      fallback: async () => {
+        await active.refetch();
+      },
+    });
+    return accepted && isCurrentScope() && refresh.hasAcceptedResult();
   };
   return { ...active, queryKey, canRead, refetch };
 }

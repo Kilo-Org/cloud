@@ -4,6 +4,7 @@ import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import CreditActivityRoute from '@/app/(app)/(tabs)/(3_profile)/organization/credit-activity';
+import GuardrailsRoute from '@/app/(app)/(tabs)/(3_profile)/organization/guardrails';
 import InviteMemberRoute from '@/app/(app)/(tabs)/(3_profile)/organization/invite-member';
 import InvoicesRoute from '@/app/(app)/(tabs)/(3_profile)/organization/invoices';
 import MembersRoute from '@/app/(app)/(tabs)/(3_profile)/organization/members';
@@ -63,7 +64,7 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ authEpoch: 0, token: 'token' }),
+  useAuth: () => ({ hasSession: true, authEpoch: 0, token: 'token' }),
 }));
 vi.mock('@/lib/auth/logout-cleanup', () => ({
   unregisterActivityTokensAndTombstone: vi.fn(),
@@ -91,6 +92,9 @@ vi.mock('@/components/organization/invite-member-sheet', () => ({
 }));
 vi.mock('@/components/organization/credit-activity-screen', () => ({
   OrganizationCreditActivityScreen: 'OrganizationCreditActivityScreen',
+}));
+vi.mock('@/components/organization/guardrails-screen', () => ({
+  OrganizationGuardrailsScreen: 'OrganizationGuardrailsScreen',
 }));
 
 function AccountSwitchProbe() {
@@ -234,6 +238,27 @@ describe('an organization screen after an account switch', () => {
 
     expect(router.dismissTo).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
     expect(screensOnScreen(ui, 'OrganizationCreditActivityScreen')).toBe(0);
+  });
+
+  it('leaves a guardrails route opened under the previous organization', async () => {
+    stack.routes = [{ name: 'index' }, { name: 'guardrails' }];
+    const ui = await mountRoute(GuardrailsRoute, 'OrganizationGuardrailsScreen');
+
+    await switchAccountTo(ORG_B);
+
+    expect(router.dismissTo).toHaveBeenCalledWith(ORGANIZATION_HUB_PATH);
+    expect(screensOnScreen(ui, 'OrganizationGuardrailsScreen')).toBe(0);
+  });
+
+  it('keeps a guardrails route when the organization did not change', async () => {
+    stack.routes = [{ name: 'index' }, { name: 'guardrails' }];
+    const ui = await mountRoute(GuardrailsRoute, 'OrganizationGuardrailsScreen');
+
+    await switchAccountTo(ORG_A);
+
+    expect(router.dismissTo).not.toHaveBeenCalled();
+    expect(router.back).not.toHaveBeenCalled();
+    expect(screensOnScreen(ui, 'OrganizationGuardrailsScreen')).toBe(1);
   });
 
   it('reads the stored account before deciding, so a cold start never dismisses', async () => {

@@ -2,7 +2,9 @@
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { addUtsAttestation } from './uts-attestation';
+import { emailStartAttestationChallengeInput } from '@kilocode/uts-contracts';
+
+import { addUtsAttestation, buildEmailStartAttestation } from './uts-attestation';
 
 const native = vi.hoisted(() => ({
   platform: { OS: 'ios' },
@@ -91,5 +93,24 @@ describe('mobile UTS native attestation adapter', () => {
       attestation_type: 'play_integrity',
       attestation: 'integrity-token',
     });
+  });
+
+  it('attests the email start over its own domain-separated challenge', async () => {
+    const raw = 'B'.repeat(43);
+    const emailChallenge = createHash('sha256')
+      .update(emailStartAttestationChallengeInput(raw))
+      .digest('hex');
+    expect(await buildEmailStartAttestation(raw)).toEqual({
+      kind: 'other',
+      attestation: { type: 'app_attest_key', proof: 'attestation', key_id: 'new-apple-key' },
+    });
+    expect(native.attestKey).toHaveBeenCalledExactlyOnceWith('new-apple-key', emailChallenge);
+    expect(emailChallenge).not.toBe(challenge);
+  });
+
+  it('answers no device proof in the unattested loopback build', async () => {
+    vi.stubEnv('EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED', 'true');
+    expect(await buildEmailStartAttestation('B'.repeat(43))).toBeNull();
+    expect(native.attestKey).not.toHaveBeenCalled();
   });
 });

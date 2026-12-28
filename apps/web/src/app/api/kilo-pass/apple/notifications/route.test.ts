@@ -48,6 +48,14 @@ describe('POST /api/kilo-pass/apple/notifications', () => {
     expect(captureException).not.toHaveBeenCalled();
   });
 
+  it('refuses an oversized payload before verifying it', async () => {
+    const response = await POST(request({ signedPayload: 'x'.repeat(64 * 1024) }));
+
+    expect(response.status).toBe(413);
+    expect(mockProcess).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
   it('processes signed App Store notification payloads', async () => {
     const response = await POST(request({ signedPayload: 'payload' }));
 

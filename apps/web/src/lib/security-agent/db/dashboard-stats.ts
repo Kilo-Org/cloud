@@ -3,18 +3,25 @@ import { security_findings } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { SecurityReviewOwner } from '../core/types';
-
-type Severity = 'critical' | 'high' | 'medium' | 'low';
+import type { Owner } from '@/lib/owner';
+import { toOwner } from './owner';
+import {
+  SecurityFindingStatus,
+  SecuritySeverity,
+  isSecurityFindingDbStatus,
+  isSecuritySeverity,
+} from '@kilocode/app-shared/security-agent';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils/security-severity-sql';
 
 export type DashboardStats = {
   sla: {
     overall: { total: number; withinSla: number; overdue: number };
-    bySeverity: Record<Severity, { total: number; withinSla: number; overdue: number }>;
+    bySeverity: Record<SecuritySeverity, { total: number; withinSla: number; overdue: number }>;
     dueSoon: { total: number; exploitable: number };
     untrackedCount: number;
   };
-  severity: Record<Severity, number>;
-  status: { open: number; fixed: number; ignored: number };
+  severity: Record<SecuritySeverity, number>;
+  status: Record<SecurityFindingStatus, number>;
   analysis: {
     total: number;
     analyzed: number;
@@ -29,7 +36,7 @@ export type DashboardStats = {
   };
   mttr: {
     bySeverity: Record<
-      Severity,
+      SecuritySeverity,
       {
         avgDays: number | null;
         medianDays: number | null;
@@ -75,18 +82,6 @@ export type DashboardStats = {
   }>;
   repositoryCount: number;
 };
-
-type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
-
-function toOwner(owner: SecurityReviewOwner): Owner {
-  if ('organizationId' in owner && owner.organizationId) {
-    return { type: 'org', id: owner.organizationId };
-  }
-  if ('userId' in owner && owner.userId) {
-    return { type: 'user', id: owner.userId };
-  }
-  throw new Error('Invalid owner: must have either organizationId or userId');
-}
 
 function buildWhereClause(owner: Owner, repoFullName?: string) {
   const ownerCondition =
@@ -170,6 +165,8 @@ type DashboardLists = {
   };
 };
 
+type DashboardData = DashboardAggregates & DashboardLists;
+
 type GetDashboardStatsParams = {
   owner: SecurityReviewOwner;
   repoFullName?: string;
@@ -182,16 +179,12 @@ type GetDashboardStatsParams = {
   };
 };
 
-function isSeverity(s: string): s is Severity {
-  return s === 'critical' || s === 'high' || s === 'medium' || s === 'low';
-}
-
-function emptySeverityRecord<T>(defaultValue: () => T): Record<Severity, T> {
+function emptySeverityRecord<T>(defaultValue: () => T): Record<SecuritySeverity, T> {
   return {
-    critical: defaultValue(),
-    high: defaultValue(),
-    medium: defaultValue(),
-    low: defaultValue(),
+    [SecuritySeverity.CRITICAL]: defaultValue(),
+    [SecuritySeverity.HIGH]: defaultValue(),
+    [SecuritySeverity.MEDIUM]: defaultValue(),
+    [SecuritySeverity.LOW]: defaultValue(),
   };
 }
 
@@ -206,6 +199,11 @@ function toUtcIso(value: string): string {
   return new Date(value).toISOString();
 }
 
+// Bound the MTTR scan to recent fixed findings so the dashboard never sorts an
+// owner's entire fixed-finding history on every request.
+const MTTR_WINDOW_DAYS = 90;
+const MTTR_MAX_SAMPLE_ROWS = 1000;
+
 export async function getDashboardStats(params: GetDashboardStatsParams): Promise<DashboardStats> {
   try {
     const { owner, repoFullName, slaEnabled, slaConfig } = params;
@@ -216,7 +214,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
     // from the table.
     const repositorySecondaryScore = slaEnabled
       ? sql`COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL AND sla_due_at <= now())`
-      : sql`COUNT(*) FILTER (WHERE status = 'open' AND analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true')`;
+      : sql`COUNT(*) FILTER (WHERE status = 'open' AND analysis_status = 'completed' AND is_exploitable = 'true')`;
     const priorityDeadlineOrder = slaEnabled
       ? sql`CASE
           WHEN sla_due_at IS NOT NULL AND sla_due_at <= now() THEN 0
@@ -227,15 +225,26 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       ? sql`sla_due_at ASC NULLS LAST`
       : sql`first_detected_at ASC`;
 
-    // Dashboard aggregates run as two sequential set-based reads, each on a
-    // single pooled connection.
-    const aggregatesResult = await readDb.execute<{ data: DashboardAggregates }>(sql`
+    // Dashboard aggregates and lists run as one set-based read on a single
+    // pooled connection with a shared open-findings base CTE.
+    const statsResult = await readDb.execute<{ data: DashboardData }>(sql`
         WITH base AS (
           SELECT
+            ${security_findings.id} AS id,
             ${security_findings.severity} AS severity,
+            ${security_findings.title} AS title,
+            ${security_findings.repo_full_name} AS repo_full_name,
+            ${security_findings.package_name} AS package_name,
+            ${security_findings.status} AS status,
             ${security_findings.analysis_status} AS analysis_status,
-            ${security_findings.analysis} AS analysis,
-            ${security_findings.sla_due_at} AS sla_due_at
+            (${security_findings.analysis}->'sandboxAnalysis'->>'isExploitable') AS is_exploitable,
+            (${security_findings.analysis}->'triage'->>'suggestedAction') AS triage_suggested_action,
+            COALESCE(
+              ${security_findings.analysis}->'sandboxAnalysis'->>'suggestedAction',
+              ${security_findings.analysis}->'triage'->>'suggestedAction'
+            ) AS suggested_action,
+            ${security_findings.sla_due_at} AS sla_due_at,
+            ${security_findings.first_detected_at} AS first_detected_at
           FROM ${security_findings}
           WHERE ${security_findings.status} = 'open' AND ${whereClause}
         ),
@@ -247,14 +256,14 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
             COUNT(*) FILTER (WHERE sla_due_at IS NOT NULL AND sla_due_at > now()) AS within_sla,
             COUNT(*) FILTER (WHERE sla_due_at IS NOT NULL AND sla_due_at <= now()) AS overdue,
             COUNT(*) FILTER (WHERE sla_due_at > now() AND sla_due_at <= now() + interval '7 days') AS due_soon,
-            COUNT(*) FILTER (WHERE sla_due_at > now() AND sla_due_at <= now() + interval '7 days' AND analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true') AS due_soon_exploitable,
+            COUNT(*) FILTER (WHERE sla_due_at > now() AND sla_due_at <= now() + interval '7 days' AND analysis_status = 'completed' AND is_exploitable = 'true') AS due_soon_exploitable,
             COUNT(*) FILTER (WHERE sla_due_at IS NULL) AS untracked,
             COUNT(*) FILTER (WHERE analysis_status = 'completed') AS analyzed,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true') AS exploitable,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'false') AS not_exploitable,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND ((analysis->'sandboxAnalysis'->>'isExploitable') IS NULL OR (analysis->'sandboxAnalysis'->>'isExploitable') = 'unknown') AND (analysis->'triage'->>'suggestedAction') = 'analyze_codebase') AS triage_complete,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND (analysis->'triage'->>'suggestedAction') = 'dismiss' AND ((analysis->'sandboxAnalysis'->>'isExploitable') IS NULL OR (analysis->'sandboxAnalysis'->>'isExploitable') = 'unknown')) AS safe_to_dismiss,
-            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND COALESCE(analysis->'sandboxAnalysis'->>'suggestedAction', analysis->'triage'->>'suggestedAction') = 'manual_review' AND ((analysis->'sandboxAnalysis'->>'isExploitable') IS NULL OR (analysis->'sandboxAnalysis'->>'isExploitable') = 'unknown')) AS needs_review,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND is_exploitable = 'true') AS exploitable,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND is_exploitable = 'false') AS not_exploitable,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND (is_exploitable IS NULL OR is_exploitable = 'unknown') AND triage_suggested_action = 'analyze_codebase') AS triage_complete,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND triage_suggested_action = 'dismiss' AND (is_exploitable IS NULL OR is_exploitable = 'unknown')) AS safe_to_dismiss,
+            COUNT(*) FILTER (WHERE analysis_status = 'completed' AND suggested_action = 'manual_review' AND (is_exploitable IS NULL OR is_exploitable = 'unknown')) AS needs_review,
             COUNT(*) FILTER (WHERE analysis_status IN ('pending', 'running')) AS analyzing,
             COUNT(*) FILTER (WHERE analysis_status IS NULL) AS not_analyzed,
             COUNT(*) FILTER (WHERE analysis_status = 'failed') AS failed
@@ -274,7 +283,86 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
           WHERE ${security_findings.status} = 'fixed'
             AND ${security_findings.fixed_at} IS NOT NULL
             AND ${security_findings.first_detected_at} IS NOT NULL
+            AND ${security_findings.fixed_at} >= now() - (${MTTR_WINDOW_DAYS} * interval '1 day')
             AND ${whereClause}
+          ORDER BY ${security_findings.fixed_at} DESC
+          LIMIT ${MTTR_MAX_SAMPLE_ROWS}
+        ),
+        overdue AS (
+          SELECT
+            id,
+            severity,
+            title,
+            repo_full_name,
+            package_name,
+            sla_due_at,
+            EXTRACT(EPOCH FROM (now() - sla_due_at)) / 86400 AS days_overdue
+          FROM base
+          WHERE sla_due_at IS NOT NULL AND sla_due_at <= now()
+          ORDER BY sla_due_at ASC
+          LIMIT 10
+        ),
+        priority AS (
+          SELECT
+            id,
+            severity,
+            title,
+            repo_full_name,
+            analysis_status,
+            is_exploitable,
+            suggested_action,
+            sla_due_at,
+            CASE
+              WHEN sla_due_at IS NOT NULL AND sla_due_at <= now()
+              THEN EXTRACT(EPOCH FROM (now() - sla_due_at)) / 86400
+              ELSE NULL
+            END AS days_overdue
+          FROM base
+          ORDER BY
+            ${getSecuritySeverityRankSql(sql`severity`, { fallbackRank: 4 })},
+            ${priorityDeadlineOrder},
+            CASE
+              WHEN analysis_status IS NULL OR analysis_status = 'failed' THEN 0
+              WHEN analysis_status IN ('pending', 'running') THEN 1
+              WHEN is_exploitable = 'true' THEN 2
+              WHEN suggested_action IN ('analyze_codebase', 'manual_review') THEN 3
+              ELSE 4
+            END,
+            ${priorityDeadlineDateOrder},
+            first_detected_at ASC,
+            id ASC
+          LIMIT 1
+        ),
+        repo_health AS (
+          SELECT
+            repo_full_name,
+            COUNT(*) FILTER (WHERE status = 'open') AS open,
+            COUNT(*) FILTER (WHERE severity = 'critical' AND status = 'open') AS critical,
+            COUNT(*) FILTER (WHERE severity = 'high' AND status = 'open') AS high,
+            COUNT(*) FILTER (WHERE severity = 'medium' AND status = 'open') AS medium,
+            COUNT(*) FILTER (WHERE severity = 'low' AND status = 'open') AS low,
+            COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL AND sla_due_at <= now()) AS overdue,
+            COUNT(*) FILTER (WHERE status = 'open' AND analysis_status = 'completed' AND is_exploitable = 'true') AS exploitable,
+            COUNT(*) FILTER (
+              WHERE status = 'open'
+                AND (
+                  analysis_status IS NULL
+                  OR analysis_status = 'failed'
+                  OR (analysis_status = 'completed' AND is_exploitable = 'true')
+                  OR (analysis_status = 'completed' AND suggested_action IN ('analyze_codebase', 'manual_review'))
+                )
+            ) AS needs_action,
+            ${repositorySecondaryScore} AS secondary,
+            CASE
+              WHEN COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL) = 0 THEN NULL
+              ELSE ROUND(
+                COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL AND sla_due_at > now()) * 100.0 /
+                COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL), 1
+              )
+            END AS sla_compliance_percent
+          FROM base
+          GROUP BY repo_full_name
+          HAVING COUNT(*) FILTER (WHERE status = 'open') > 0
         )
         SELECT jsonb_build_object(
           'sla', COALESCE(
@@ -328,122 +416,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
                FROM mttr_base
                GROUP BY severity
              ) mttr_agg),
-            '[]'::jsonb)
-        ) AS data
-      `);
-
-    const listsResult = await readDb.execute<{ data: DashboardLists }>(sql`
-        WITH base AS (
-          SELECT
-            ${security_findings.id} AS id,
-            ${security_findings.severity} AS severity,
-            ${security_findings.title} AS title,
-            ${security_findings.repo_full_name} AS repo_full_name,
-            ${security_findings.package_name} AS package_name,
-            ${security_findings.analysis_status} AS analysis_status,
-            ${security_findings.analysis} AS analysis,
-            ${security_findings.sla_due_at} AS sla_due_at,
-            ${security_findings.first_detected_at} AS first_detected_at
-          FROM ${security_findings}
-          WHERE ${security_findings.status} = 'open' AND ${whereClause}
-        ),
-        overdue AS (
-          SELECT
-            id,
-            severity,
-            title,
-            repo_full_name,
-            package_name,
-            sla_due_at,
-            EXTRACT(EPOCH FROM (now() - sla_due_at)) / 86400 AS days_overdue
-          FROM base
-          WHERE sla_due_at IS NOT NULL AND sla_due_at <= now()
-          ORDER BY sla_due_at ASC
-          LIMIT 10
-        ),
-        priority AS (
-          SELECT
-            id,
-            severity,
-            title,
-            repo_full_name,
-            analysis_status,
-            analysis->'sandboxAnalysis'->>'isExploitable' AS is_exploitable,
-            COALESCE(
-              analysis->'sandboxAnalysis'->>'suggestedAction',
-              analysis->'triage'->>'suggestedAction'
-            ) AS suggested_action,
-            sla_due_at,
-            CASE
-              WHEN sla_due_at IS NOT NULL AND sla_due_at <= now()
-              THEN EXTRACT(EPOCH FROM (now() - sla_due_at)) / 86400
-              ELSE NULL
-            END AS days_overdue
-          FROM base
-          ORDER BY
-            CASE severity
-              WHEN 'critical' THEN 0
-              WHEN 'high' THEN 1
-              WHEN 'medium' THEN 2
-              WHEN 'low' THEN 3
-              ELSE 4
-            END,
-            ${priorityDeadlineOrder},
-            CASE
-              WHEN analysis_status IS NULL OR analysis_status = 'failed' THEN 0
-              WHEN analysis_status IN ('pending', 'running') THEN 1
-              WHEN (analysis->'sandboxAnalysis'->>'isExploitable') = 'true' THEN 2
-              WHEN COALESCE(analysis->'sandboxAnalysis'->>'suggestedAction', analysis->'triage'->>'suggestedAction') IN ('analyze_codebase', 'manual_review') THEN 3
-              ELSE 4
-            END,
-            ${priorityDeadlineDateOrder},
-            first_detected_at ASC,
-            id ASC
-          LIMIT 1
-        ),
-        repo_base AS (
-          SELECT
-            ${security_findings.repo_full_name} AS repo_full_name,
-            ${security_findings.severity} AS severity,
-            ${security_findings.status} AS status,
-            ${security_findings.analysis_status} AS analysis_status,
-            ${security_findings.analysis} AS analysis,
-            ${security_findings.sla_due_at} AS sla_due_at
-          FROM ${security_findings}
-          WHERE ${security_findings.status} = 'open' AND ${whereClause}
-        ),
-        repo_health AS (
-          SELECT
-            repo_full_name,
-            COUNT(*) FILTER (WHERE status = 'open') AS open,
-            COUNT(*) FILTER (WHERE severity = 'critical' AND status = 'open') AS critical,
-            COUNT(*) FILTER (WHERE severity = 'high' AND status = 'open') AS high,
-            COUNT(*) FILTER (WHERE severity = 'medium' AND status = 'open') AS medium,
-            COUNT(*) FILTER (WHERE severity = 'low' AND status = 'open') AS low,
-            COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL AND sla_due_at <= now()) AS overdue,
-            COUNT(*) FILTER (WHERE status = 'open' AND analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true') AS exploitable,
-            COUNT(*) FILTER (
-              WHERE status = 'open'
-                AND (
-                  analysis_status IS NULL
-                  OR analysis_status = 'failed'
-                  OR (analysis_status = 'completed' AND (analysis->'sandboxAnalysis'->>'isExploitable') = 'true')
-                  OR (analysis_status = 'completed' AND COALESCE(analysis->'sandboxAnalysis'->>'suggestedAction', analysis->'triage'->>'suggestedAction') IN ('analyze_codebase', 'manual_review'))
-                )
-            ) AS needs_action,
-            ${repositorySecondaryScore} AS secondary,
-            CASE
-              WHEN COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL) = 0 THEN NULL
-              ELSE ROUND(
-                COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL AND sla_due_at > now()) * 100.0 /
-                COUNT(*) FILTER (WHERE status = 'open' AND sla_due_at IS NOT NULL), 1
-              )
-            END AS sla_compliance_percent
-          FROM repo_base
-          GROUP BY repo_full_name
-          HAVING COUNT(*) FILTER (WHERE status = 'open') > 0
-        )
-        SELECT jsonb_build_object(
+            '[]'::jsonb),
           'overdue', COALESCE(
             (SELECT jsonb_agg(to_jsonb(row_data))
              FROM (SELECT * FROM overdue ORDER BY sla_due_at ASC) row_data),
@@ -465,9 +438,8 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
         ) AS data
       `);
 
-    const aggregates = aggregatesResult.rows[0]?.data;
-    const lists = listsResult.rows[0]?.data;
-    if (!aggregates || !lists) {
+    const stats = statsResult.rows[0]?.data;
+    if (!stats) {
       throw new Error('Dashboard stats queries returned no data row');
     }
 
@@ -479,9 +451,9 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
     let dueSoonExploitableCount = 0;
     let untrackedCount = 0;
 
-    for (const row of aggregates.sla) {
+    for (const row of stats.sla) {
       const sev = row.severity;
-      if (isSeverity(sev)) {
+      if (isSecuritySeverity(sev)) {
         slaBySeverity[sev] = {
           total: row.total,
           withinSla: row.within_sla,
@@ -497,21 +469,25 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
     }
 
     const severityCounts = emptySeverityRecord(() => 0);
-    for (const row of aggregates.severity) {
-      if (isSeverity(row.severity)) {
+    for (const row of stats.severity) {
+      if (isSecuritySeverity(row.severity)) {
         severityCounts[row.severity] = row.count;
       }
     }
 
-    const statusCounts = { open: 0, fixed: 0, ignored: 0 };
-    for (const row of aggregates.status) {
+    const statusCounts: Record<SecurityFindingStatus, number> = {
+      [SecurityFindingStatus.OPEN]: 0,
+      [SecurityFindingStatus.FIXED]: 0,
+      [SecurityFindingStatus.IGNORED]: 0,
+    };
+    for (const row of stats.status) {
       const s = row.status;
-      if (s === 'open' || s === 'fixed' || s === 'ignored') {
+      if (isSecurityFindingDbStatus(s)) {
         statusCounts[s] = row.count;
       }
     }
 
-    const analysisRow = aggregates.analysis;
+    const analysisRow = stats.analysis;
     const analysis = analysisRow
       ? {
           total: analysisRow.total,
@@ -538,24 +514,44 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
           failed: 0,
         };
 
-    const slaDaysMap: Record<Severity, number> = {
-      critical: slaConfig.slaCriticalDays,
-      high: slaConfig.slaHighDays,
-      medium: slaConfig.slaMediumDays,
-      low: slaConfig.slaLowDays,
+    const slaDaysMap: Record<SecuritySeverity, number> = {
+      [SecuritySeverity.CRITICAL]: slaConfig.slaCriticalDays,
+      [SecuritySeverity.HIGH]: slaConfig.slaHighDays,
+      [SecuritySeverity.MEDIUM]: slaConfig.slaMediumDays,
+      [SecuritySeverity.LOW]: slaConfig.slaLowDays,
     };
 
     const mttrBySeverity: Record<
-      Severity,
+      SecuritySeverity,
       { avgDays: number | null; medianDays: number | null; count: number; slaDays: number }
     > = {
-      critical: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.critical },
-      high: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.high },
-      medium: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.medium },
-      low: { avgDays: null, medianDays: null, count: 0, slaDays: slaDaysMap.low },
+      [SecuritySeverity.CRITICAL]: {
+        avgDays: null,
+        medianDays: null,
+        count: 0,
+        slaDays: slaDaysMap[SecuritySeverity.CRITICAL],
+      },
+      [SecuritySeverity.HIGH]: {
+        avgDays: null,
+        medianDays: null,
+        count: 0,
+        slaDays: slaDaysMap[SecuritySeverity.HIGH],
+      },
+      [SecuritySeverity.MEDIUM]: {
+        avgDays: null,
+        medianDays: null,
+        count: 0,
+        slaDays: slaDaysMap[SecuritySeverity.MEDIUM],
+      },
+      [SecuritySeverity.LOW]: {
+        avgDays: null,
+        medianDays: null,
+        count: 0,
+        slaDays: slaDaysMap[SecuritySeverity.LOW],
+      },
     };
-    for (const row of aggregates.mttr) {
-      if (isSeverity(row.severity)) {
+    for (const row of stats.mttr) {
+      if (isSecuritySeverity(row.severity)) {
         mttrBySeverity[row.severity] = {
           avgDays: row.avg_days !== null ? Math.round(row.avg_days * 10) / 10 : null,
           medianDays: row.median_days !== null ? Math.round(row.median_days * 10) / 10 : null,
@@ -565,7 +561,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       }
     }
 
-    const overdue = lists.overdue.map(row => ({
+    const overdue = stats.overdue.map(row => ({
       id: row.id,
       severity: row.severity,
       title: row.title,
@@ -575,7 +571,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       daysOverdue: Math.max(0, Math.floor(row.days_overdue)),
     }));
 
-    const priorityRow = lists.priority[0];
+    const priorityRow = stats.priority[0];
     const priorityFinding = priorityRow
       ? {
           id: priorityRow.id,
@@ -593,7 +589,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
         }
       : null;
 
-    const repoHealth = lists.repo_health.rows.map(row => ({
+    const repoHealth = stats.repo_health.rows.map(row => ({
       repoFullName: row.repo_full_name,
       open: row.open,
       critical: row.critical,
@@ -606,7 +602,7 @@ export async function getDashboardStats(params: GetDashboardStatsParams): Promis
       slaCompliancePercent: row.sla_compliance_percent == null ? 100 : row.sla_compliance_percent,
       slaComplianceMeasured: row.sla_compliance_percent != null,
     }));
-    const repositoryCount = lists.repo_health.repository_count;
+    const repositoryCount = stats.repo_health.repository_count;
 
     return {
       sla: {

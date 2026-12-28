@@ -10,6 +10,10 @@
 /** Acronym the product keeps in English in every locale. */
 export const BYOK_MODEL_LABEL = 'BYOK';
 
+/** English labels for the model disclosure badges in every locale. */
+export const FREE_MODEL_DATA_LABEL = 'Data collected';
+export const FREE_MODEL_FREE_LABEL = 'Free';
+
 export type ModelDataDisclosure = {
   id: string;
   isFree?: boolean;
@@ -27,4 +31,26 @@ export function mayTrainOnYourPrompts(model: ModelDataDisclosure | undefined) {
 
 export function hasUserByokAvailable(model: ModelDataDisclosure | undefined) {
   return model?.hasUserByokAvailable === true;
+}
+
+export type ModelDataDisclosureBadges = {
+  /** Free badge visibility: BYOK replaces Free when the user can serve the model. */
+  free: boolean;
+  byok: boolean;
+  collectsData: boolean;
+};
+
+/**
+ * The single combined disclosure rule shared by every client's model picker.
+ * BYOK replaces the Free badge; prompt-data collection stays independent.
+ */
+export function modelDataDisclosureBadges(
+  model: ModelDataDisclosure | undefined
+): ModelDataDisclosureBadges {
+  const byok = hasUserByokAvailable(model);
+  return {
+    byok,
+    free: isFreeModelOption(model) && !byok,
+    collectsData: mayTrainOnYourPrompts(model),
+  };
 }

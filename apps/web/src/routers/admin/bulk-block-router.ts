@@ -16,37 +16,49 @@ const BulkBlockRowSchema = z.object({
   blocked_by_kilo_user_id: z.string().min(1).nullable(),
 });
 
-export const adminBulkBlockRouter = createTRPCRouter({
-  recentBlocks: adminProcedure.query(async () => {
-    const blockedByUser = alias(kilocode_users, 'blocked_by_user');
-    const blockedDate = sql<string>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at}))`;
+export function buildRecentBlocksQuery(database: typeof db = db) {
+  const blockedByUser = alias(kilocode_users, 'blocked_by_user');
+  const blockedDate = sql<string>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at}))`;
 
-    const rows = await db
+  const recentGroups = database.$with('recent_groups').as(
+    database
       .select({
         blocked_reason: kilocode_users.blocked_reason,
         date: blockedDate.as('date'),
         blocked_by_kilo_user_id: kilocode_users.blocked_by_kilo_user_id,
-        blocked_by_email: blockedByUser.google_user_email,
         blocked_count: count().as('blocked_count'),
       })
       .from(kilocode_users)
-      .leftJoin(blockedByUser, eq(kilocode_users.blocked_by_kilo_user_id, blockedByUser.id))
       .where(isNotNull(kilocode_users.blocked_reason))
-      .groupBy(
-        kilocode_users.blocked_reason,
-        blockedDate,
-        kilocode_users.blocked_by_kilo_user_id,
-        blockedByUser.google_user_email
-      )
+      .groupBy(kilocode_users.blocked_reason, blockedDate, kilocode_users.blocked_by_kilo_user_id)
       .orderBy(desc(blockedDate))
-      .limit(200);
+      .limit(200)
+  );
+
+  return database
+    .with(recentGroups)
+    .select({
+      blocked_reason: recentGroups.blocked_reason,
+      date: recentGroups.date,
+      blocked_by_kilo_user_id: recentGroups.blocked_by_kilo_user_id,
+      blocked_by_email: blockedByUser.google_user_email,
+      blocked_count: recentGroups.blocked_count,
+    })
+    .from(recentGroups)
+    .leftJoin(blockedByUser, eq(recentGroups.blocked_by_kilo_user_id, blockedByUser.id))
+    .orderBy(desc(sql`"recent_groups"."date"`));
+}
+
+export const adminBulkBlockRouter = createTRPCRouter({
+  recentBlocks: adminProcedure.query(async () => {
+    const rows = await buildRecentBlocksQuery(db);
 
     return rows.map(r => ({
       blocked_reason: r.blocked_reason ?? '',
       date: r.date,
       blocked_by_kilo_user_id: r.blocked_by_kilo_user_id,
       blocked_by_email: r.blocked_by_email,
-      blocked_count: r.blocked_count,
+      blocked_count: Number(r.blocked_count),
     }));
   }),
 

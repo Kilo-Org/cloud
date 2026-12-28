@@ -34,37 +34,44 @@ describe('runClaimedDeletionTask', () => {
   it('times out a handler that never settles and persists handler_timeout', async () => {
     const { stepId, claimToken } = await claimRunningStep();
     let contextSignal: AbortSignal | undefined;
-    getDeletionHandlerMock.mockReturnValue((async ({ context }) => {
-      contextSignal = context.signal;
-      return new Promise(() => undefined);
-    }) as DeletionHandler);
-
     const started = Date.now();
-    const result = await runClaimedDeletionTask({
-      stepId,
-      claimToken,
-      // Keep the budget comfortably above the claim/request lookup overhead so
-      // the handler always starts before the deadline fires.
-      deadlineAt: started + 500,
-    });
+    let now = started;
+    const deadlineAt = started + 5_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      getDeletionHandlerMock.mockReturnValue((async ({ context }) => {
+        contextSignal = context.signal;
+        // The handler has started, so move the clock to the deadline instead
+        // of racing slow DB lookups before the handler is invoked.
+        now = deadlineAt;
+        return new Promise(() => undefined);
+      }) as DeletionHandler);
 
-    expect(Date.now() - started).toBeLessThan(2_000);
-    expect(result.kind).toBe('applied');
-    if (result.kind === 'applied') {
-      expect(result.effectiveOutcome).toEqual({
-        kind: 'retry',
-        errorCode: 'handler_timeout',
-        httpStatusClass: 'error',
+      const result = await runClaimedDeletionTask({
+        stepId,
+        claimToken,
+        deadlineAt,
       });
+
+      expect(result.kind).toBe('applied');
+      if (result.kind === 'applied') {
+        expect(result.effectiveOutcome).toEqual({
+          kind: 'retry',
+          errorCode: 'handler_timeout',
+          httpStatusClass: 'error',
+        });
+      }
+      expect(contextSignal?.aborted).toBe(true);
+      const [step] = await db
+        .select()
+        .from(user_deletion_steps)
+        .where(eq(user_deletion_steps.id, stepId));
+      expect(step?.status).toBe(UserDeletionStepStatus.RetryWait);
+      expect(step?.last_error_code).toBe('handler_timeout');
+      expect(step?.claim_token).toBeNull();
+    } finally {
+      nowSpy.mockRestore();
     }
-    expect(contextSignal?.aborted).toBe(true);
-    const [step] = await db
-      .select()
-      .from(user_deletion_steps)
-      .where(eq(user_deletion_steps.id, stepId));
-    expect(step?.status).toBe(UserDeletionStepStatus.RetryWait);
-    expect(step?.last_error_code).toBe('handler_timeout');
-    expect(step?.claim_token).toBeNull();
   });
 
   it('captures the original thrown handler error and persists handler_throw', async () => {
@@ -130,40 +137,51 @@ describe('runClaimedDeletionTask', () => {
   it('observes a late rejection after timeout without a second state transition', async () => {
     const { stepId, claimToken, requestId } = await claimRunningStep();
     const late = new Error('late handler rejection');
+    const started = Date.now();
+    let now = started;
+    const deadlineAt = started + 5_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const lateCaptured = Promise.withResolvers<void>();
+    captureExceptionMock.mockImplementationOnce(() => {
+      lateCaptured.resolve();
+      return 'event-id';
+    });
     getDeletionHandlerMock.mockReturnValue(
       (({ context }) =>
         new Promise((_resolve, reject) => {
-          // Reject a fixed delay after the deadline so the timeout always wins
-          // regardless of how long the claim/request lookups took.
-          const msUntilDeadline = Math.max(0, context.deadlineAt - Date.now());
-          setTimeout(() => reject(late), msUntilDeadline + 200);
+          // Move the clock to the deadline after the handler starts so the
+          // timeout settles first, then reject after it to observe the late
+          // rejection without a wall-clock race.
+          now = context.deadlineAt;
+          setTimeout(() => reject(late), 50);
         })) as DeletionHandler
     );
-
-    // Keep the budget comfortably above the claim/request lookup overhead so
-    // the handler always starts before the deadline fires.
-    const result = await runClaimedDeletionTask({
-      stepId,
-      claimToken,
-      deadlineAt: Date.now() + 500,
-    });
-
-    expect(result.kind).toBe('applied');
-    await new Promise(resolve => setTimeout(resolve, 500));
-    expect(captureExceptionMock).toHaveBeenCalledWith(late, {
-      tags: { source: 'user-deletion-handler' },
-      extra: {
-        requestId,
+    try {
+      const result = await runClaimedDeletionTask({
         stepId,
-        stepKey: UserDeletionStepKey.Customerio,
-        lateRejection: true,
-      },
-    });
-    const [step] = await db
-      .select()
-      .from(user_deletion_steps)
-      .where(eq(user_deletion_steps.id, stepId));
-    expect(step?.last_error_code).toBe('handler_timeout');
+        claimToken,
+        deadlineAt,
+      });
+
+      expect(result.kind).toBe('applied');
+      await lateCaptured.promise;
+      expect(captureExceptionMock).toHaveBeenCalledWith(late, {
+        tags: { source: 'user-deletion-handler' },
+        extra: {
+          requestId,
+          stepId,
+          stepKey: UserDeletionStepKey.Customerio,
+          lateRejection: true,
+        },
+      });
+      const [step] = await db
+        .select()
+        .from(user_deletion_steps)
+        .where(eq(user_deletion_steps.id, stepId));
+      expect(step?.last_error_code).toBe('handler_timeout');
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it('does not invoke the handler when the budget is already exhausted', async () => {

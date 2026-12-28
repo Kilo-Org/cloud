@@ -1,27 +1,61 @@
 import { TRPCError } from '@trpc/server';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import type * as StsTokens from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
-  submitApplyAutoRemediation,
-  submitManualRemediationStart,
-  submitRemediationCancellation,
-} from './manual-remediation-client';
+  APPLY_AUTO_REMEDIATION_ROUTE_PATH,
+  APPLY_AUTO_REMEDIATION_SCHEMA_VERSION,
+  MANUAL_REMEDIATION_START_ROUTE_PATH,
+  MANUAL_REMEDIATION_START_SCHEMA_VERSION,
+  REMEDIATION_CANCEL_ROUTE_PATH,
+  REMEDIATION_CANCEL_SCHEMA_VERSION,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import type * as Client from './manual-remediation-client';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
+  // Loopback: outside confirmed production the always-STS sender mints only for a loopback
+  // Worker (and refuses a remote origin instead of sending the shared secret).
+  SECURITY_AUTO_ANALYSIS_WORKER_URL: 'http://localhost:8794',
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsCallerToken: jest.fn(),
+  stsTokenFailure: () => ({ errorName: 'FixtureMintFailure' }),
 }));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
 
-const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+let submitApplyAutoRemediation: typeof Client.submitApplyAutoRemediation;
+let submitManualRemediationStart: typeof Client.submitManualRemediationStart;
+let submitRemediationCancellation: typeof Client.submitRemediationCancellation;
 
-beforeEach(() => {
-  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+const deploymentEnv = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const savedDeploymentEnv = Object.fromEntries(deploymentEnv.map(name => [name, process.env[name]]));
+
+beforeAll(async () => {
+  // `resolveServiceSenderAuth` reads the runtime once, when the module loads; only the local
+  // development pair (no Vercel deployment) selects the loopback STS issuer.
+  for (const name of deploymentEnv) delete process.env[name];
+  ({ submitApplyAutoRemediation, submitManualRemediationStart, submitRemediationCancellation } =
+    await import('./manual-remediation-client'));
 });
 
-afterEach(() => {
-  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
-  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+afterAll(() => {
+  for (const name of deploymentEnv) {
+    const value = savedDeploymentEnv[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+function mockMint() {
+  return jest.mocked(
+    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens').stsCallerToken
+  );
+}
+
+beforeEach(() => {
+  mockMint().mockReset().mockResolvedValue('test-sts-token');
 });
 
 describe('submitManualRemediationStart', () => {
@@ -123,6 +157,108 @@ describe('submitManualRemediationStart', () => {
     expect(captured).toBeInstanceOf(TRPCError);
     expect((captured as TRPCError).code).toBe('BAD_GATEWAY');
     expect((captured as TRPCError).message).not.toContain('<');
+  });
+});
+
+describe('remediation Worker routes and wire schemas', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('pins the shared routes and schema versions to the worker wire contract', () => {
+    expect({
+      start: [MANUAL_REMEDIATION_START_ROUTE_PATH, MANUAL_REMEDIATION_START_SCHEMA_VERSION],
+      cancel: [REMEDIATION_CANCEL_ROUTE_PATH, REMEDIATION_CANCEL_SCHEMA_VERSION],
+      apply: [APPLY_AUTO_REMEDIATION_ROUTE_PATH, APPLY_AUTO_REMEDIATION_SCHEMA_VERSION],
+    }).toEqual({
+      start: ['/internal/remediation/start', 1],
+      cancel: ['/internal/remediation/cancel', 1],
+      apply: ['/internal/apply-auto-remediation', 1],
+    });
+  });
+
+  it('posts the start command to the canonical route and schema version', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 202,
+      json: () =>
+        Promise.resolve({
+          success: true,
+          accepted: true,
+          admitted: true,
+          remediationId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          attemptId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+          attemptNumber: 1,
+        }),
+    });
+
+    await submitManualRemediationStart({
+      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      owner: { userId: 'user-123' },
+      actorUserId: 'user-123',
+    });
+
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(new URL(url).pathname).toBe('/internal/remediation/start');
+    expect(JSON.parse(String(init.body))).toEqual({
+      schemaVersion: 1,
+      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      owner: { userId: 'user-123' },
+      actorUserId: 'user-123',
+    });
+  });
+
+  it('posts cancellation and apply commands to their canonical routes and parses success', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: () => Promise.resolve({ success: true, status: 'cancelled' }),
+    });
+    await expect(
+      submitRemediationCancellation({
+        attemptId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        owner: { userId: 'user-123' },
+        actorUserId: 'user-123',
+      })
+    ).resolves.toEqual({ success: true, status: 'cancelled' });
+
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 202,
+      json: () =>
+        Promise.resolve({
+          success: true,
+          accepted: true,
+          commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        }),
+    });
+    await expect(
+      submitApplyAutoRemediation({
+        commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        owner: { userId: 'user-123' },
+        actorUserId: 'user-123',
+      })
+    ).resolves.toEqual({ queued: true, commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff' });
+
+    const calls = mockFetch.mock.calls as Array<[string, RequestInit]>;
+    expect(calls.map(([url]) => new URL(url).pathname)).toEqual([
+      '/internal/remediation/cancel',
+      '/internal/apply-auto-remediation',
+    ]);
+    expect(calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
+      {
+        schemaVersion: 1,
+        attemptId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        owner: { userId: 'user-123' },
+        actorUserId: 'user-123',
+      },
+      {
+        schemaVersion: 1,
+        commandId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        owner: { userId: 'user-123' },
+        actorUserId: 'user-123',
+      },
+    ]);
   });
 });
 
@@ -323,12 +459,12 @@ describe('remediation Worker call sites env configuration', () => {
     expect(cancelCaptured.message).toBe('Security service is not configured');
   });
 
-  it('throws a stable PRECONDITION_FAILED TRPCError when INTERNAL_API_SECRET is empty (not a raw Error)', async () => {
+  it('throws a stable PRECONDITION_FAILED TRPCError when the STS mint fails (not a raw Error)', async () => {
     jest.resetModules();
-    process.env.INTERNAL_API_SECRET = '';
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
+      SECURITY_AUTO_ANALYSIS_WORKER_URL: 'http://localhost:8794',
     }));
+    mockMint().mockRejectedValue(new Error('mint denied'));
     const mod = await import('./manual-remediation-client');
     const captured = await capturedConfigError(() =>
       mod.submitManualRemediationStart({
@@ -339,7 +475,8 @@ describe('remediation Worker call sites env configuration', () => {
     );
     expect(captured.name).toBe('TRPCError');
     expect(captured.code).toBe('PRECONDITION_FAILED');
-    expect(captured.message).toBe('Security service is not configured');
+    expect(captured.message).toBe('Security service is unavailable');
+    expect(captured.message).not.toContain('mint denied');
 
     const applyCaptured = await capturedConfigError(() =>
       mod.submitApplyAutoRemediation({
@@ -350,7 +487,7 @@ describe('remediation Worker call sites env configuration', () => {
     );
     expect(applyCaptured.name).toBe('TRPCError');
     expect(applyCaptured.code).toBe('PRECONDITION_FAILED');
-    expect(applyCaptured.message).toBe('Security service is not configured');
+    expect(applyCaptured.message).toBe('Security service is unavailable');
 
     const cancelCaptured = await capturedConfigError(() =>
       mod.submitRemediationCancellation({
@@ -361,6 +498,6 @@ describe('remediation Worker call sites env configuration', () => {
     );
     expect(cancelCaptured.name).toBe('TRPCError');
     expect(cancelCaptured.code).toBe('PRECONDITION_FAILED');
-    expect(cancelCaptured.message).toBe('Security service is not configured');
+    expect(cancelCaptured.message).toBe('Security service is unavailable');
   });
 });

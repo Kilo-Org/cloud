@@ -12,7 +12,7 @@ import { i18n } from '@/i18n';
 import { type PermissionState } from '@/lib/code-reviewer-status';
 import { type ProposalDraft, type ReviewMemoryProposal } from '@/lib/review-memory-proposals';
 import { act, type ReactTestInstance } from '@/test/renderer';
-import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const h = vi.hoisted(() => {
   const permission: PermissionState = { status: 'ready', canEdit: true, canManage: true };
@@ -107,6 +107,7 @@ vi.mock('@/components/ui/icons', () => ({
   Brain: 'Brain',
   ChevronLeft: 'ChevronLeft',
   ChevronRight: 'ChevronRight',
+  Sparkles: 'Sparkles',
 }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('@/components/empty-state', () => ({
@@ -671,6 +672,61 @@ describe('review memory proposal interaction', () => {
     expect(
       hosts(ui.renderer.root, 'Pressable').filter(node => node.props.accessibilityRole === 'button')
     ).toHaveLength(1);
+    ui.unmount();
+  });
+
+  it('starts loading proposals concurrently with the dashboard summary', async () => {
+    const summaryGate = Promise.withResolvers<{
+      enabled: boolean;
+      repositories: [];
+      openProposalCount: number;
+    }>();
+    h.summary.mockImplementation(() => summaryGate.promise);
+    const ui = await renderWithProviders(createElement(ReviewMemoryScreen, { scope: 'personal' }));
+    // The proposals page must not wait for the summary to settle: both
+    // requests start on the first cold mount.
+    await waitFor(() => h.list.mock.calls.length === 1);
+    expect(h.summary).toHaveBeenCalledOnce();
+    await act(async () => {
+      summaryGate.resolve({ enabled: true, repositories: [], openProposalCount: 1 });
+      await summaryGate.promise;
+    });
+    await waitFor(() =>
+      hosts(ui.renderer.root, 'Pressable').some(node => node.props.accessibilityRole === 'button')
+    );
+    expect(collectText(ui.renderer.toJSON())).toContain(proposal().title);
+    ui.unmount();
+  });
+
+  it('does not list proposals when the cached summary is disabled', async () => {
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(['memory', 'summary'], {
+      enabled: false,
+      repositories: [],
+      openProposalCount: 0,
+    });
+    const ui = await renderWithProviders(createElement(ReviewMemoryScreen, { scope: 'personal' }), {
+      queryClient,
+    });
+    await waitFor(() =>
+      hosts(ui.renderer.root, 'EmptyState').some(
+        node => node.props.title === i18n.t('codeReviewer.reviewMemory.off')
+      )
+    );
+    expect(h.list).not.toHaveBeenCalled();
+    ui.unmount();
+  });
+
+  it('shows the disabled state instead of a proposals error when summary is disabled', async () => {
+    h.summary.mockResolvedValue({ enabled: false, repositories: [], openProposalCount: 0 });
+    h.list.mockRejectedValue(new Error('List unavailable'));
+    const ui = await renderWithProviders(createElement(ReviewMemoryScreen, { scope: 'personal' }));
+    await waitFor(() =>
+      hosts(ui.renderer.root, 'EmptyState').some(
+        node => node.props.title === i18n.t('codeReviewer.reviewMemory.off')
+      )
+    );
+    expect(hosts(ui.renderer.root, 'QueryError')).toHaveLength(0);
     ui.unmount();
   });
 

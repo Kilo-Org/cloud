@@ -1,19 +1,74 @@
 import React from 'react';
+import type { ComponentProps } from 'react';
+import type Markdown from 'react-markdown';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-jest.mock('react-markdown', () =>
-  process.getBuiltinModule('module').createRequire(__filename)('react-markdown')
-);
+const mockMarkdownRenders = jest.fn();
+
+jest.mock('react-markdown', () => {
+  const requireFromHere = process.getBuiltinModule('module').createRequire(__filename);
+  const ReactModule = requireFromHere('react') as typeof React;
+  const actualModule = requireFromHere('react-markdown') as { default?: typeof Markdown };
+  const ActualMarkdown = (actualModule.default ?? actualModule) as typeof Markdown;
+  const MockMarkdown = (props: ComponentProps<typeof Markdown>) => {
+    mockMarkdownRenders(props.children);
+    return ReactModule.createElement(ActualMarkdown, props);
+  };
+  MockMarkdown.displayName = 'MockReactMarkdown';
+  return { __esModule: true, default: MockMarkdown };
+});
 jest.mock('remark-gfm', () =>
   process.getBuiltinModule('module').createRequire(__filename)('remark-gfm')
 );
 
-import type { FilePart } from './types';
-import { TextPartRenderer, FilePartRenderer } from './part-content';
+import type { FilePart, ReasoningPart, ToolPart } from './types';
+import {
+  TextPartRenderer,
+  FilePartRenderer,
+  ToolPartRenderer,
+  ReasoningPartRenderer,
+} from './part-content';
 import { PreviewLinksContext } from './use-preview';
 import type { NativeSessionState } from '@kilocode/cloud-agent-sdk';
 import { readNativeConversation } from '@kilocode/cloud-agent-sdk/native-conversation-source';
 import { kilo2AssetKey } from '@kilocode/cloud-agent-sdk/kilo2-source-messages';
+
+const mockToolDetailRenders = jest.fn();
+const mockGenericToolRenders = jest.fn();
+const mockToolMarkdownRenders = jest.fn();
+
+jest.mock('./ToolPartDetail', () => ({
+  ToolPartDetailBoundary: ({
+    part,
+    children,
+  }: {
+    part: ToolPart;
+    children: (part: ToolPart) => React.ReactNode;
+  }) => {
+    mockToolDetailRenders(part);
+    return children(part);
+  },
+}));
+
+jest.mock('./GenericToolCard', () => ({
+  GenericToolCard: () => {
+    mockGenericToolRenders();
+    return React.createElement('div', null, 'generic tool');
+  },
+}));
+
+jest.mock('./ToolOutput', () => ({
+  ToolCodeBlock: ({ content }: { content: string }) => React.createElement('pre', null, content),
+  ToolMarkdown: ({ content }: { content: string }) => {
+    mockToolMarkdownRenders(content);
+    return React.createElement('div', null, content);
+  },
+}));
+
+jest.mock('./ToolCardShell', () => ({
+  ToolCardShell: ({ title, children }: { title: string; children?: React.ReactNode }) =>
+    React.createElement('div', null, React.createElement('span', null, title), children),
+}));
 
 Object.assign(globalThis, { React });
 
@@ -279,5 +334,298 @@ describe('TextPartRenderer sandbox links with a preview', () => {
     const markup = renderWithPreviewLinks('[docs](https://example.com:5173/guide)');
     expect(markup).toContain('href="https://example.com:5173/guide"');
     expect(markup).not.toContain('preview.example.test');
+  });
+});
+
+type LinkedomModule = {
+  parseHTML: (
+    html: string,
+    options?: { location?: URL }
+  ) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      MouseEvent: typeof MouseEvent;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function installDom() {
+  const requireFromHere = process.getBuiltinModule('module').createRequire(__filename);
+  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>',
+    { location: new URL('https://example.test/') }
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('PartRenderer test root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+function toolPart(overrides: Partial<ToolPart> = {}): ToolPart {
+  return {
+    id: 'tool-1',
+    sessionID: 'ses-1',
+    messageID: 'msg-1',
+    type: 'tool',
+    callID: 'call-1',
+    tool: 'custom_tool',
+    state: {
+      status: 'completed',
+      input: {},
+      output: '',
+      title: '',
+      metadata: {},
+      time: { start: 0, end: 1 },
+    },
+    ...overrides,
+  } as ToolPart;
+}
+
+function reasoningPart(overrides: Partial<ReasoningPart> = {}): ReasoningPart {
+  return {
+    id: 'reasoning-1',
+    sessionID: 'ses-1',
+    messageID: 'msg-1',
+    type: 'reasoning',
+    text: '# Plan\nInspecting the workspace',
+    time: { start: 0 },
+    ...overrides,
+  } as ReasoningPart;
+}
+
+async function advanceTimers(ms: number) {
+  const { act } = await import('react');
+  await act(async () => {
+    jest.advanceTimersByTime(ms);
+  });
+}
+
+async function withMountedRoot(
+  render: (rerender: (element: React.ReactElement) => Promise<void>) => Promise<void>
+) {
+  const dom = installDom();
+  const { createRoot } = await import('react-dom/client');
+  const { act } = await import('react');
+  const root = createRoot(dom.container);
+  const rerender = async (element: React.ReactElement) => {
+    await act(async () => {
+      root.render(element);
+    });
+  };
+  try {
+    await render(rerender);
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    dom.cleanup();
+  }
+}
+
+function withPreviewContext(part: ToolPart | ReasoningPart, open = jest.fn()) {
+  return React.createElement(
+    PreviewLinksContext.Provider,
+    { value: { urlTemplate: 'https://p{port}-abc.preview.example.test', open } },
+    part.type === 'tool'
+      ? React.createElement(ToolPartRenderer, { part })
+      : React.createElement(ReasoningPartRenderer, { part, isStreaming: true })
+  );
+}
+
+describe('ToolPartRenderer memoization', () => {
+  beforeEach(() => {
+    mockToolDetailRenders.mockClear();
+    mockGenericToolRenders.mockClear();
+  });
+
+  it('skips unchanged tool parts when the streaming context updates', async () => {
+    await withMountedRoot(async rerender => {
+      const part = toolPart();
+      await rerender(withPreviewContext(part));
+      expect(mockGenericToolRenders).toHaveBeenCalledTimes(1);
+
+      await rerender(withPreviewContext(part));
+      expect(mockGenericToolRenders).toHaveBeenCalledTimes(1);
+
+      await rerender(withPreviewContext(toolPart()));
+      expect(mockGenericToolRenders).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+describe('ReasoningPartRenderer memoization', () => {
+  beforeEach(() => {
+    mockToolMarkdownRenders.mockClear();
+  });
+
+  it('skips unchanged reasoning parts when the streaming context updates', async () => {
+    await withMountedRoot(async rerender => {
+      const part = reasoningPart();
+      await rerender(withPreviewContext(part));
+      expect(mockToolMarkdownRenders).toHaveBeenCalledTimes(1);
+
+      await rerender(withPreviewContext(part));
+      expect(mockToolMarkdownRenders).toHaveBeenCalledTimes(1);
+
+      await rerender(withPreviewContext(reasoningPart()));
+      expect(mockToolMarkdownRenders).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('re-renders reasoning parts when isStreaming changes', async () => {
+    await withMountedRoot(async rerender => {
+      const part = reasoningPart();
+      const render = (isStreaming: boolean) =>
+        React.createElement(
+          PreviewLinksContext.Provider,
+          { value: { urlTemplate: 'https://p{port}-abc.preview.example.test', open: jest.fn() } },
+          React.createElement(ReasoningPartRenderer, { part, isStreaming })
+        );
+
+      await rerender(render(true));
+      expect(mockToolMarkdownRenders).toHaveBeenCalledTimes(1);
+
+      await rerender(render(false));
+      expect(mockToolMarkdownRenders).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+describe('TextPartRenderer streaming coalescing', () => {
+  beforeEach(() => {
+    mockMarkdownRenders.mockClear();
+    jest.useFakeTimers();
+    jest.setSystemTime(1_000_000);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('bounds markdown parses across rapid streaming chunks', async () => {
+    await withMountedRoot(async rerender => {
+      const renderStreaming = (text: string) =>
+        rerender(React.createElement(TextPartRenderer, { text, isStreaming: true }));
+
+      let text = 'initial';
+      await renderStreaming(text);
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+
+      for (let index = 0; index < 50; index++) {
+        text += `\nchunk ${index}`;
+        await renderStreaming(text);
+      }
+
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+      await advanceTimers(500);
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(2);
+      expect(mockMarkdownRenders).toHaveBeenLastCalledWith(text);
+    });
+  });
+
+  it('flushes on a bounded cadence during continuous streaming', async () => {
+    await withMountedRoot(async rerender => {
+      const renderStreaming = (text: string) =>
+        rerender(React.createElement(TextPartRenderer, { text, isStreaming: true }));
+
+      let text = 'line 0';
+      await renderStreaming(text);
+
+      for (let index = 1; index <= 40; index++) {
+        text += `\nline ${index}`;
+        await renderStreaming(text);
+        await advanceTimers(10);
+      }
+      await advanceTimers(100);
+
+      const parseCount = mockMarkdownRenders.mock.calls.length;
+      expect(parseCount).toBeGreaterThan(1);
+      expect(parseCount).toBeLessThanOrEqual(12);
+      expect(mockMarkdownRenders).toHaveBeenLastCalledWith(text);
+    });
+  });
+
+  it('flushes final text synchronously when streaming completes', async () => {
+    await withMountedRoot(async rerender => {
+      await rerender(React.createElement(TextPartRenderer, { text: 'start', isStreaming: true }));
+      await rerender(React.createElement(TextPartRenderer, { text: 'partial', isStreaming: true }));
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+
+      await rerender(
+        React.createElement(TextPartRenderer, { text: 'final complete', isStreaming: false })
+      );
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(2);
+      expect(mockMarkdownRenders).toHaveBeenLastCalledWith('final complete');
+
+      await advanceTimers(500);
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('cancels a pending timer when text matches the rendered snapshot', async () => {
+    await withMountedRoot(async rerender => {
+      const renderStreaming = (text: string) =>
+        rerender(React.createElement(TextPartRenderer, { text, isStreaming: true }));
+
+      await renderStreaming('rendered');
+      await renderStreaming('pending');
+      await renderStreaming('rendered');
+      await advanceTimers(500);
+
+      expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+      expect(mockMarkdownRenders).toHaveBeenLastCalledWith('rendered');
+    });
+  });
+
+  it('cancels a pending timer on unmount', async () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    const scheduledTimers: ReturnType<typeof setTimeout>[] = [];
+    const setTimeoutSpy = jest
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation((callback, delay, ...args) => {
+        const timer = originalSetTimeout(callback, delay, ...args);
+        if (delay === 64) scheduledTimers.push(timer);
+        return timer;
+      });
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+
+    try {
+      await withMountedRoot(async rerender => {
+        await rerender(React.createElement(TextPartRenderer, { text: 'first', isStreaming: true }));
+        await rerender(
+          React.createElement(TextPartRenderer, { text: 'second', isStreaming: true })
+        );
+      });
+
+      expect(scheduledTimers).toHaveLength(1);
+      expect(clearTimeoutSpy).toHaveBeenCalledWith(scheduledTimers[0]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+
+    await advanceTimers(500);
+    expect(mockMarkdownRenders).toHaveBeenCalledTimes(1);
+    expect(mockMarkdownRenders).toHaveBeenLastCalledWith('first');
   });
 });

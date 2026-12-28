@@ -1,9 +1,19 @@
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+
 const mockGenerateToken = jest.fn();
 const mockOctokitConstructor = jest.fn();
 const mockPullsGet = jest.fn();
 const mockListForRef = jest.fn();
 const mockGetCombinedStatusForRef = jest.fn();
 const mockGraphQlRequest = jest.fn();
+const mockGitHubEgressForInstallation = jest.fn(
+  async (_installationId?: string): Promise<GitHubEgressFetch | null> => null
+);
+
+jest.mock('./egress', () => ({
+  gitHubEgressFetchForInstallation: (installationId: string) =>
+    mockGitHubEgressForInstallation(installationId),
+}));
 
 jest.mock('./adapter', () => {
   class MockGitHubRateLimitError extends Error {
@@ -232,6 +242,7 @@ beforeEach(() => {
     token: 'installation-token',
     expires_at: null,
   });
+  mockGitHubEgressForInstallation.mockReset().mockResolvedValue(null);
   mockOctokitConstructor.mockReset();
   mockPullsGet.mockReset();
   mockListForRef.mockReset().mockResolvedValue(checkRunPage([]));
@@ -257,6 +268,21 @@ describe('fetchPullRequestObservations', () => {
     expect(mockOctokitConstructor).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { signal: expect.any(AbortSignal) },
+      log: expect.any(Object),
+    });
+  });
+
+  it('sends the reads through the installation egress client when it is enrolled', async () => {
+    const egress: GitHubEgressFetch = async () => Response.json({});
+    mockGitHubEgressForInstallation.mockResolvedValue(egress);
+
+    await fetchPullRequestObservations(input);
+
+    expect(mockGitHubEgressForInstallation).toHaveBeenCalledWith('123');
+    expect(mockOctokitConstructor).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      request: { signal: expect.any(AbortSignal), fetch: egress },
+      log: expect.any(Object),
     });
   });
 
@@ -900,6 +926,7 @@ describe('fetchPullRequestObservations', () => {
     expect(mockOctokitConstructor).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { signal: controller.signal },
+      log: expect.any(Object),
     });
   });
 

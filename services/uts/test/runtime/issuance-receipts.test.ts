@@ -75,6 +75,7 @@ it.each([
       expect(append('initial', initialId, 1, epoch)).toBe(sameEpoch ? 'settled' : 'pending');
       expect(append('initial', initialId, 1, epoch)).toBe(sameEpoch ? 'settled' : 'pending');
       expect(outbox.read().map(receipt => receipt.data.attributes.retry)).toEqual(labels);
+      expect(outbox.hasCountedRefresh(key)).toBe(sameEpoch);
     });
   }
 );

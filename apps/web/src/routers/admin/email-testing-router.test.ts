@@ -20,6 +20,16 @@ describe('admin email-testing fixtures', () => {
     expect(html).toContain('reply to this email or contact hi@kilo.ai.');
   });
 
+  it('advertises the 30-minute magic-link expiry in the magicLink preview', () => {
+    const html = renderTemplate('magicLink', {
+      ...fixtureTemplateVars('magicLink'),
+      year: '2026',
+    });
+
+    expect(html).toMatch(/link\s+will expire in\s+30 minutes/);
+    expect(html).not.toContain('24 hours');
+  });
+
   it.each(Object.keys(subjects) as TemplateName[])('renders the %s preview', template => {
     const html = renderTemplate(template, {
       ...fixtureTemplateVars(template),

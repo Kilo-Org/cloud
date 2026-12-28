@@ -54,4 +54,64 @@ describe('the answers kept for a view', () => {
     expect(mcpCallResultOf('call_huge')).toBeUndefined();
     expect(mcpCallResultOf('call_kept')).toBeDefined();
   });
+
+  it('keeps an answer whose serialized length is exactly the bound and drops one character more', () => {
+    const exactId = 'call_exact';
+    const exactBase = JSON.stringify(answered(exactId, '')).length;
+    const exact = answered(exactId, 'x'.repeat(1_000_000 - exactBase));
+    expect(JSON.stringify(exact).length).toBe(1_000_000);
+
+    const overId = 'call_over_';
+    const overBase = JSON.stringify(answered(overId, '')).length;
+    const over = answered(overId, 'x'.repeat(1_000_001 - overBase));
+    expect(JSON.stringify(over).length).toBe(1_000_001);
+
+    rememberCallResult(exact);
+    rememberCallResult(over);
+
+    expect(mcpCallResultOf(exactId)).toBe(exact);
+    expect(mcpCallResultOf(overId)).toBeUndefined();
+  });
+
+  it('drops an answer that fits raw but exceeds the bound once escaped', () => {
+    const raw = '"'.repeat(600_000);
+    expect(raw.length).toBeLessThan(1_000_000);
+
+    rememberCallResult(answered('call_escaped', raw));
+
+    expect(mcpCallResultOf('call_escaped')).toBeUndefined();
+  });
+
+  it('keeps an answer with many omitted properties that fits', () => {
+    const structuredContent: Record<string, unknown> = { text: 'small' };
+    for (let index = 0; index < 20_000; index += 1) {
+      structuredContent[`${'u'.repeat(80)}_${String(index)}`] = undefined;
+    }
+    const answer = { ...answered('call_omitted', 'small'), structuredContent };
+
+    rememberCallResult(answer);
+
+    expect(mcpCallResultOf('call_omitted')).toBe(answer);
+  });
+
+  it('stops reading an answer once its lower bound is over the cap', () => {
+    let readLater = false;
+    const later: { type: 'text'; text: string } = { type: 'text', text: '' };
+    Object.defineProperty(later, 'text', {
+      enumerable: true,
+      get() {
+        readLater = true;
+        return 'small';
+      },
+    });
+    const answer = {
+      ...answered('call_early', 'x'.repeat(1_200_000)),
+      content: [{ type: 'text' as const, text: 'x'.repeat(1_200_000) }, later],
+    };
+
+    rememberCallResult(answer);
+
+    expect(mcpCallResultOf('call_early')).toBeUndefined();
+    expect(readLater).toBe(false);
+  });
 });

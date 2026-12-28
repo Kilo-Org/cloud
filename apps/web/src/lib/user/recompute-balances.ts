@@ -11,6 +11,7 @@ import {
   microdollar_usage,
   exa_usage_log,
   compute_usage_charge,
+  type CreditTransaction,
   type User,
 } from '@kilocode/db/schema';
 import { eq, and, isNull, gt, asc } from 'drizzle-orm';
@@ -62,6 +63,214 @@ export type UserBalanceUpdates = {
   updatesForOriginalBaseline: { id: string; baseline: number; db: number | null }[];
   updatesForExpirationBaseline: { id: string; baseline: number; db: number | null }[];
 };
+
+export type UsageRecord = { cost: number; created_at: string };
+
+export type BalanceOwner = {
+  id: string;
+  microdollars_used: number;
+  total_microdollars_acquired: number;
+};
+
+type CreditTransactionSnapshot = Pick<
+  CreditTransaction,
+  | 'id'
+  | 'created_at'
+  | 'expiry_date'
+  | 'amount_microdollars'
+  | 'original_baseline_microdollars_used'
+  | 'expiration_baseline_microdollars_used'
+  | 'original_transaction_id'
+  | 'consumed_microdollars'
+  | 'retired_microdollars'
+  | 'credit_source'
+  | 'source_transaction_id'
+  | 'paid_credit_policy'
+  | 'credit_category'
+  | 'description'
+  | 'is_free'
+>;
+
+export type BalanceRepair = {
+  accounting_error_mUsd: number;
+  new_microdollars_used: number;
+  new_total_microdollars_acquired: number;
+  updatesForOriginalBaseline: { id: string; baseline: number; db: number | null }[];
+  updatesForExpirationBaseline: { id: string; baseline: number; db: number | null }[];
+};
+
+/**
+ * Shared balance-repair core used by both user and organization recomputation.
+ * Reconstructs usage baselines, expiration baselines, and the balance-preserving
+ * total_acquired correction from the owner's usage and credit-transaction ledgers.
+ */
+export function computeBalanceRepair(args: {
+  owner: BalanceOwner;
+  usageRecords: UsageRecord[];
+  creditTransactions: CreditTransactionSnapshot[];
+  expirationActor: string;
+  includeInAcquiredTotal?: (txn: CreditTransactionSnapshot) => boolean;
+}): BalanceRepair {
+  const { owner, usageRecords, creditTransactions, expirationActor, includeInAcquiredTotal } = args;
+  const hasNormalizedLots = creditTransactions.some(
+    transaction =>
+      transaction.paid_credit_policy !== 'settlement' &&
+      transaction.credit_category !== 'accounting_adjustment' &&
+      (transaction.consumed_microdollars > 0 || transaction.retired_microdollars > 0)
+  );
+  // Lots written by source-aware grants or linked to a source lot carry exposure baselines.
+  // Only untracked legacy lots are rebuilt from usage history.
+  const trackedLotIds = new Set(
+    creditTransactions
+      .filter(t => t.credit_source !== null || t.source_transaction_id !== null)
+      .map(t => t.id)
+  );
+
+  // Compute total usage AND original baselines in a single pass.
+  // usageRecords contains LLM, Exa, Enkrypt guardrail (org), and metered-compute charges,
+  // merge-sorted by created_at, so baselines are computed at the correct points in time.
+  const computedOriginalBaselines = new Map<string, number>();
+  let usageIdx = 0;
+  let cumulativeUsage = 0;
+  for (const txn of creditTransactions) {
+    while (usageIdx < usageRecords.length && usageRecords[usageIdx].created_at < txn.created_at) {
+      cumulativeUsage += usageRecords[usageIdx].cost;
+      usageIdx++;
+    }
+    computedOriginalBaselines.set(
+      txn.id,
+      trackedLotIds.has(txn.id) || hasNormalizedLots
+        ? (txn.original_baseline_microdollars_used ?? cumulativeUsage)
+        : cumulativeUsage
+    );
+  }
+  while (usageIdx < usageRecords.length) {
+    cumulativeUsage += usageRecords[usageIdx].cost;
+    usageIdx++;
+  }
+
+  // Use computeExpiration to determine correct expiration baselines.
+  // Start with original baselines, then merge in shifts from computeExpiration.
+  const expiringTransactions = creditTransactions
+    .filter(t => t.expiry_date != null)
+    .map(t => ({
+      ...t,
+      expiration_baseline_microdollars_used: trackedLotIds.has(t.id)
+        ? (t.expiration_baseline_microdollars_used ?? 0) + cumulativeUsage - owner.microdollars_used
+        : (computedOriginalBaselines.get(t.id) ?? 0),
+    }));
+
+  // Use the latest expiration event time (max created_at of records with original_transaction_id)
+  // This ensures we only replay expirations that have already been processed
+  const lastExpirationTime = creditTransactions
+    .filter(t => t.original_transaction_id != null)
+    .map(t => new Date(t.created_at))
+    .reduce((max, d) => (d > max ? d : max), new Date(0));
+
+  const computedExpirationBaselines = hasNormalizedLots
+    ? new Map<string, number>()
+    : new Map([
+        ...computedOriginalBaselines,
+        ...computeExpiration(
+          expiringTransactions,
+          { id: owner.id, microdollars_used: cumulativeUsage },
+          lastExpirationTime,
+          expirationActor
+        ).newBaselines,
+      ]);
+
+  const updatesForOriginalBaseline = creditTransactions
+    .map(t => ({
+      id: t.id,
+      baseline: computedOriginalBaselines.get(t.id) ?? 0,
+      db: t.original_baseline_microdollars_used,
+    }))
+    .filter(t => t.baseline !== t.db);
+
+  const updatesForExpirationBaseline = creditTransactions
+    .filter(t => t.amount_microdollars > 0)
+    .map(t => ({
+      id: t.id,
+      baseline:
+        hasNormalizedLots || trackedLotIds.has(t.id) || t.expiry_date === null
+          ? (t.expiration_baseline_microdollars_used ?? 0) +
+            cumulativeUsage -
+            owner.microdollars_used
+          : (computedExpirationBaselines.get(t.id) ?? 0),
+      db: t.expiration_baseline_microdollars_used,
+    }))
+    .filter(t => t.baseline !== (t.db ?? 0));
+
+  const new_microdollars_used = cumulativeUsage;
+  let credit_transactions_sum = 0;
+  for (const txn of creditTransactions) {
+    if (!includeInAcquiredTotal || includeInAcquiredTotal(txn)) {
+      credit_transactions_sum += txn.amount_microdollars;
+    }
+  }
+  // Preserve the current balance (Total - Used) and correct usage from the ledger.
+  const current_balance = owner.total_microdollars_acquired - owner.microdollars_used;
+  const new_total_microdollars_acquired = current_balance + new_microdollars_used;
+  const accounting_error_mUsd = new_total_microdollars_acquired - credit_transactions_sum;
+
+  return {
+    accounting_error_mUsd,
+    new_microdollars_used,
+    new_total_microdollars_acquired,
+    updatesForOriginalBaseline,
+    updatesForExpirationBaseline,
+  };
+}
+
+type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Shared transactional persistence for balance repairs, with optimistic concurrency. */
+export async function applyBalanceRepair(args: {
+  repair: BalanceRepair;
+  updateOwner: (tx: DbTransaction) => Promise<{ rowCount: number | null }>;
+  accountingAdjustmentOwner: { kilo_user_id: string; organization_id?: string };
+}): Promise<boolean> {
+  const { repair, updateOwner, accountingAdjustmentOwner } = args;
+  return await db.transaction(async tx => {
+    const updateResult = await updateOwner(tx);
+    if (updateResult.rowCount === 0) return false;
+
+    if (repair.accounting_error_mUsd !== 0) {
+      await tx.insert(credit_transactions).values({
+        ...accountingAdjustmentOwner,
+        amount_microdollars: repair.accounting_error_mUsd,
+        is_free: true,
+        credit_category: 'accounting_adjustment',
+        retired_microdollars: Math.max(0, repair.accounting_error_mUsd),
+        description: 'Correction to match cached balance during recomputation',
+        original_baseline_microdollars_used: repair.new_microdollars_used,
+      });
+    }
+
+    await bulkUpdate({
+      tx,
+      table: credit_transactions,
+      idColumn: credit_transactions.id,
+      valueColumn: credit_transactions.original_baseline_microdollars_used,
+      updates: repair.updatesForOriginalBaseline.map(({ id, baseline }) => ({
+        id,
+        value: baseline,
+      })),
+    });
+    await bulkUpdate({
+      tx,
+      table: credit_transactions,
+      idColumn: credit_transactions.id,
+      valueColumn: credit_transactions.expiration_baseline_microdollars_used,
+      updates: repair.updatesForExpirationBaseline.map(({ id, baseline }) => ({
+        id,
+        value: baseline,
+      })),
+    });
+
+    return true;
+  });
+}
 
 async function fetchUserBalanceData(userId: string) {
   const user = await db.query.kilocode_users.findFirst({
@@ -154,182 +363,50 @@ export function computeUserBalanceUpdates(
   data: NonNullable<Awaited<ReturnType<typeof fetchUserBalanceData>>>
 ) {
   const { user, usageRecords, creditTransactions } = data;
-  const hasNormalizedLots = creditTransactions.some(
-    transaction =>
-      transaction.paid_credit_policy !== 'settlement' &&
-      transaction.credit_category !== 'accounting_adjustment' &&
-      (transaction.consumed_microdollars > 0 || transaction.retired_microdollars > 0)
-  );
-  // Lots written by source-aware grants or linked to a source lot carry exposure baselines.
-  // Only untracked legacy lots are rebuilt from usage history.
-  const trackedLotIds = new Set(
-    creditTransactions
-      .filter(t => t.credit_source !== null || t.source_transaction_id !== null)
-      .map(t => t.id)
-  );
-
-  // Compute total usage AND original baselines in a single pass.
-  // usageRecords contains LLM, Exa, and metered-compute charges, merge-sorted
-  // by created_at, so baselines are computed at the correct points in time.
-  const computedOriginalBaselines = new Map<string, number>();
-  let usageIdx = 0;
-  let cumulativeUsage = 0;
-  for (const txn of creditTransactions) {
-    // Advance through usage records that occurred before this transaction
-    while (usageIdx < usageRecords.length && usageRecords[usageIdx].created_at < txn.created_at) {
-      cumulativeUsage += usageRecords[usageIdx].cost;
-      usageIdx++;
-    }
-    computedOriginalBaselines.set(
-      txn.id,
-      trackedLotIds.has(txn.id) || hasNormalizedLots
-        ? (txn.original_baseline_microdollars_used ?? cumulativeUsage)
-        : cumulativeUsage
-    );
-  }
-  // finally also accumulate over usage after the last transaction
-  while (usageIdx < usageRecords.length) {
-    cumulativeUsage += usageRecords[usageIdx].cost;
-    usageIdx++;
-  }
-
-  // Use computeExpiration to determine correct expiration baselines.
-  // Start with original baselines, then merge in shifts from computeExpiration.
-  const expiringTransactions = creditTransactions
-    .filter(t => t.expiry_date != null)
-    .map(t => ({
-      ...t,
-      expiration_baseline_microdollars_used: trackedLotIds.has(t.id)
-        ? (t.expiration_baseline_microdollars_used ?? 0) + cumulativeUsage - user.microdollars_used
-        : (computedOriginalBaselines.get(t.id) ?? 0),
-    }));
-
-  // Use the latest expiration event time (max created_at of records with original_transaction_id)
-  // This ensures we only replay expirations that have already been processed
-  const lastExpirationTime = creditTransactions
-    .filter(t => t.original_transaction_id != null)
-    .map(t => new Date(t.created_at))
-    .reduce((max, d) => (d > max ? d : max), new Date(0));
-
-  const computedExpirationBaselines = hasNormalizedLots
-    ? new Map<string, number>()
-    : new Map([
-        ...computedOriginalBaselines,
-        ...computeExpiration(
-          expiringTransactions,
-          { id: user.id, microdollars_used: cumulativeUsage },
-          lastExpirationTime,
-          user.id
-        ).newBaselines,
-      ]);
-
-  const updatesForOriginalBaseline = creditTransactions
-    .map(t => ({
-      id: t.id,
-      baseline: computedOriginalBaselines.get(t.id) ?? 0,
-      db: t.original_baseline_microdollars_used,
-    }))
-    .filter(t => t.baseline !== t.db);
-
-  const updatesForExpirationBaseline = creditTransactions
-    .filter(t => t.amount_microdollars > 0)
-    .map(t => ({
-      id: t.id,
-      baseline:
-        hasNormalizedLots || trackedLotIds.has(t.id) || t.expiry_date === null
-          ? (t.expiration_baseline_microdollars_used ?? 0) +
-            cumulativeUsage -
-            user.microdollars_used
-          : (computedExpirationBaselines.get(t.id) ?? 0),
-      db: t.expiration_baseline_microdollars_used,
-    }))
-    .filter(t => t.baseline !== (t.db ?? 0));
-
-  const new_microdollars_used = cumulativeUsage;
-  const credit_transactions_sum = creditTransactions.reduce(
-    (acc, txn) => acc + txn.amount_microdollars,
-    0
-  );
-  const current_balance = user.total_microdollars_acquired - user.microdollars_used;
-  // We want to preserve the user's current balance (Total - Used) as the target, so:
-  const new_total_microdollars_acquired = current_balance + new_microdollars_used;
-  const accounting_error_mUsd = new_total_microdollars_acquired - credit_transactions_sum;
-
-  const user_update = {
-    microdollars_used: new_microdollars_used,
-    total_microdollars_acquired: new_total_microdollars_acquired,
-  };
+  const repair = computeBalanceRepair({
+    owner: user,
+    usageRecords,
+    creditTransactions,
+    expirationActor: user.id,
+  });
 
   return {
     user,
-    user_update,
-    accounting_error_mUsd,
-    updatesForOriginalBaseline,
-    updatesForExpirationBaseline,
+    user_update: {
+      microdollars_used: repair.new_microdollars_used,
+      total_microdollars_acquired: repair.new_total_microdollars_acquired,
+    },
+    accounting_error_mUsd: repair.accounting_error_mUsd,
+    updatesForOriginalBaseline: repair.updatesForOriginalBaseline,
+    updatesForExpirationBaseline: repair.updatesForExpirationBaseline,
   };
 }
 
 async function applyUserBalanceUpdates(updates: UserBalanceUpdates): Promise<boolean> {
-  const {
-    user,
-    user_update,
-    accounting_error_mUsd,
-    updatesForOriginalBaseline,
-    updatesForExpirationBaseline,
-  } = updates;
-
-  return await db.transaction(async tx => {
-    // Update user record with optimistic concurrency check
-    const updateResult = await tx
-      .update(kilocode_users)
-      .set(user_update)
-      .where(
-        and(
-          eq(kilocode_users.id, user.id),
-          eq(kilocode_users.updated_at, user.updated_at),
-          eq(kilocode_users.microdollars_used, user.microdollars_used),
-          eq(kilocode_users.total_microdollars_acquired, user.total_microdollars_acquired)
-        )
-      );
-
-    if (updateResult.rowCount === 0) {
-      return false; // User was modified, abort
-    }
-
-    // Insert accounting error transaction if needed
-    if (accounting_error_mUsd !== 0) {
-      await tx.insert(credit_transactions).values({
-        kilo_user_id: user.id,
-        amount_microdollars: accounting_error_mUsd,
-        is_free: true,
-        credit_category: 'accounting_adjustment',
-        retired_microdollars: Math.max(0, accounting_error_mUsd),
-        description: 'Correction to match cached balance during recomputation',
-        original_baseline_microdollars_used: user_update.microdollars_used,
-      });
-    }
-
-    // Update baselines (computed earlier in single pass)
-    await bulkUpdate({
-      tx,
-      table: credit_transactions,
-      idColumn: credit_transactions.id,
-      valueColumn: credit_transactions.original_baseline_microdollars_used,
-      updates: updatesForOriginalBaseline.map(({ id, baseline }) => ({ id, value: baseline })),
-    });
-    await bulkUpdate({
-      tx,
-      table: credit_transactions,
-      idColumn: credit_transactions.id,
-      valueColumn: credit_transactions.expiration_baseline_microdollars_used,
-      updates: updatesForExpirationBaseline.map(({ id, baseline }) => ({ id, value: baseline })),
-    });
-
-    return true;
+  const { user, user_update } = updates;
+  return await applyBalanceRepair({
+    repair: {
+      accounting_error_mUsd: updates.accounting_error_mUsd,
+      new_microdollars_used: user_update.microdollars_used,
+      new_total_microdollars_acquired: user_update.total_microdollars_acquired,
+      updatesForOriginalBaseline: updates.updatesForOriginalBaseline,
+      updatesForExpirationBaseline: updates.updatesForExpirationBaseline,
+    },
+    updateOwner: tx =>
+      tx
+        .update(kilocode_users)
+        .set(user_update)
+        .where(
+          and(
+            eq(kilocode_users.id, user.id),
+            eq(kilocode_users.updated_at, user.updated_at),
+            eq(kilocode_users.microdollars_used, user.microdollars_used),
+            eq(kilocode_users.total_microdollars_acquired, user.total_microdollars_acquired)
+          )
+        ),
+    accountingAdjustmentOwner: { kilo_user_id: user.id },
   });
 }
-
-type UsageRecord = { cost: number; created_at: string };
 
 /** Merge usage ledgers into a single chronology for balance-baseline reconstruction. */
 export function mergeSortedByCreatedAt(...records: UsageRecord[][]): UsageRecord[] {

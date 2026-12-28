@@ -27,6 +27,8 @@ import {
 import {
   CODE_CHUNK_MOUNT_BATCH,
   CODE_FIRST_PAINT_CHUNKS,
+  createFencePrefixFingerprint,
+  matchesFencePrefixFingerprint,
   nextChunkMountCount,
 } from './code-block-model';
 import { useMonoScrollSheet } from './mono-scroll-block';
@@ -206,16 +208,17 @@ function CodeBlockImpl({
     () => prepareMonoScrollContent(code, maxLength),
     [code, maxLength]
   );
-  // How much of the fence is mounted right now, remembered with the text it was
-  // mounted for. The first paint mounts CODE_FIRST_PAINT_CHUNKS chunks — 128
-  // lines, about a screen at this leading — so the sheet shows its header and
-  // the front of the code in the frame that opens it; the rest follows in
+  // How much of the fence is mounted right now, remembered with a bounded
+  // fingerprint of the text it was mounted for. The first paint mounts
+  // `CODE_FIRST_PAINT_CHUNKS` chunks — 128 lines, about a screen at this
+  // leading — so the sheet shows its header and the front of the code in the
+  // frame that opens it; the rest follows in
   // bounded batches so no single commit carries the whole fence's spans (see
   // `code-block-model.ts`).
-  const [mountProgress, setMountProgress] = useState({
-    text: displayText,
+  const [mountProgress, setMountProgress] = useState(() => ({
+    fingerprint: createFencePrefixFingerprint(displayText),
     chunks: CODE_FIRST_PAINT_CHUNKS,
-  });
+  }));
   // A streamed fence only appends to the text it already had, so its mounts
   // carry over and the batches continue; a replaced fence (a different part, an
   // edited message) restarts from the bounded first paint. The reset is applied
@@ -225,9 +228,12 @@ function CodeBlockImpl({
   // resume its count, mounting more than one batch in a single commit. Setting
   // the state during render re-renders this component alone before its children
   // render, so the reset frame itself stays bounded.
-  const sameFence = displayText.startsWith(mountProgress.text);
+  const sameFence = matchesFencePrefixFingerprint(displayText, mountProgress.fingerprint);
   if (!sameFence) {
-    setMountProgress({ text: displayText, chunks: CODE_FIRST_PAINT_CHUNKS });
+    setMountProgress({
+      fingerprint: createFencePrefixFingerprint(displayText),
+      chunks: CODE_FIRST_PAINT_CHUNKS,
+    });
   }
   const mountedChunkCount = sameFence ? mountProgress.chunks : CODE_FIRST_PAINT_CHUNKS;
   // Highlight only the lines the mounted front needs. The lazy chunker walks
@@ -264,7 +270,7 @@ function CodeBlockImpl({
     }
     const timer = setTimeout(() => {
       setMountProgress({
-        text: displayText,
+        fingerprint: createFencePrefixFingerprint(displayText),
         chunks: nextChunkMountCount(mountedChunkCount, mountedChunkCount + CODE_CHUNK_MOUNT_BATCH),
       });
     }, 0);

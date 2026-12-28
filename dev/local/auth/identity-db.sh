@@ -8,10 +8,17 @@ bash scripts/local-db.sh up >/dev/null
 docker exec --interactive "$UTS_PG_CONTAINER" \
   psql --quiet --set ON_ERROR_STOP=1 --username postgres --dbname uts <<'SQL'
 ALTER ROLE uts_app_a PASSWORD 'uts-local-app';
+ALTER ROLE uts_import PASSWORD 'uts-local-import';
 ALTER ROLE uts_pat_a PASSWORD 'uts-local-pat';
 ALTER ROLE uts_reader_a PASSWORD 'uts-local-reader';
 INSERT INTO uts.accounts (id, primary_email)
 VALUES ('dev:uts-local', 'local-developer@example.test') ON CONFLICT (id) DO NOTHING;
+
+-- The local benchmark Worker mints its catalog tokens for this bot. Seed the account; its
+-- organization membership lives in Web, which UTS reads live, so nothing is mirrored here.
+INSERT INTO uts.accounts (id, primary_email)
+VALUES ('bot-internal-benchmark', 'benchmark-internal-bot@kilocode.internal')
+ON CONFLICT (id) DO NOTHING;
 
 CREATE SCHEMA IF NOT EXISTS kilo_dev_fixture;
 REVOKE ALL ON SCHEMA kilo_dev_fixture FROM PUBLIC;

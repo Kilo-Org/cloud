@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import { trpcServer } from '@hono/trpc-server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import type * as KiloTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
@@ -8,8 +10,12 @@ import {
   type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
 import type * as ValidateKiloTokenModule from '../validate-kilo-token.js';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
+import { router } from '../router/auth.js';
+import { getSandboxSelectionOptions } from '../router/handlers/sandbox-selection.js';
+import { createTrpcContext } from '../trpc-context.js';
 
 vi.mock('../validate-kilo-token.js', async () => {
   const actual = await vi.importActual<typeof ValidateKiloTokenModule>('../validate-kilo-token.js');
@@ -24,6 +30,12 @@ vi.mock('@kilocode/worker-utils/kilo-token-auth', async importActual => {
   return { ...actual, findKiloUserPepper: vi.fn() };
 });
 
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
+
 vi.mock('../logger.js', () => {
   const logger = {
     setTags: vi.fn(),
@@ -31,8 +43,10 @@ vi.mock('../logger.js', () => {
     warn: vi.fn(),
     error: vi.fn(),
     withFields: vi.fn(),
+    withTags: vi.fn(),
   };
   logger.withFields.mockReturnValue(logger);
+  logger.withTags.mockReturnValue(logger);
   return {
     logger,
     withLogTags: async (_tags: unknown, fn: () => Promise<unknown>) => fn(),
@@ -47,6 +61,12 @@ vi.mock('../logger.js', () => {
   };
 });
 
+const { membership, offers } = vi.hoisted(() => ({ membership: vi.fn(), offers: vi.fn() }));
+vi.mock('../db/pg.js', () => ({ getPgDb: () => ({}) }));
+vi.mock('../router/handlers/organization-membership.js', () => ({
+  assertOrganizationMembership: membership,
+}));
+vi.mock('../sandbox-selection.js', () => ({ getSandboxSelectionCapabilities: offers }));
 const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 
@@ -67,6 +87,7 @@ describe('UTS allocation-offers admission', () => {
     vi.clearAllMocks();
     vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   });
 
   async function request(
@@ -97,10 +118,8 @@ describe('UTS allocation-offers admission', () => {
     const env = {
       NEXTAUTH_SECRET: secret,
       HYPERDRIVE: { connectionString: 'postgres://fixture' },
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
-      UTS_ALLOCATION_OFFERS_READ_ACCEPT: 'true',
       ...overrides,
     } as Env;
     const response = await app.request(
@@ -117,7 +136,7 @@ describe('UTS allocation-offers admission', () => {
     return { response, secret };
   }
 
-  it('admits only the exact opted-in GET with one tenant-scoped token', async () => {
+  it('admits only the exact GET with one tenant-scoped token', async () => {
     const token = await mint();
     const { response, secret } = await request(token);
     expect(response.status).toBe(200);
@@ -130,11 +149,98 @@ describe('UTS allocation-offers admission', () => {
     expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
   });
 
+  describe('forwarded mobile offers over HTTP', () => {
+    const read = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+    const write = KILO_API_UTS_SCOPES.codeReviewsWrite;
+    const input = { kilocodeOrganizationId: organizationId, capability: 'review' };
+    const data = { enabled: true, options: [] };
+
+    async function query(
+      scope: string | null,
+      target: object,
+      org: string | null = organizationId
+    ) {
+      const server = new Hono<HonoContext>();
+      server.use('/trpc/*', authMiddleware);
+      server.use(
+        '/trpc/*',
+        trpcServer({
+          router: router({ getSandboxSelectionOptions }),
+          endpoint: '/trpc',
+          createContext: createTrpcContext,
+        })
+      );
+      const url = new URL('https://worker.test/trpc/getSandboxSelectionOptions');
+      url.searchParams.set('input', JSON.stringify(target));
+      const headers = new Headers();
+      if (scope !== null) {
+        const bearer = await mint({
+          aud: 'kilo-api',
+          client_id: 'kilo-mobile',
+          scope,
+          org: org ?? undefined,
+        });
+        headers.set('authorization', `Bearer ${bearer}`);
+      }
+      return server.request(
+        url,
+        { headers },
+        {
+          ENVIRONMENT: 'development',
+          HYPERDRIVE: { connectionString: 'postgres://fixture' },
+          UTS_FEED: (await fixture).feed,
+        }
+      );
+    }
+
+    it('rechecks live SSO before admitting a mobile organization grant', async () => {
+      admitsInteractiveOrganizationCredential.mockResolvedValueOnce(false);
+      expect((await query(read, input)).status).toBe(403);
+      expect(membership).not.toHaveBeenCalled();
+      expect(offers).not.toHaveBeenCalled();
+    });
+
+    it.each([read, write])('returns live review offers under %s', async scope => {
+      offers.mockResolvedValueOnce(data);
+      const response = await query(scope, input);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ result: { data } });
+      expect(membership).toHaveBeenCalledWith(expect.anything(), claims.sub, organizationId);
+      expect(offers).toHaveBeenCalledWith(
+        expect.anything(),
+        { userId: claims.sub, orgId: organizationId },
+        expect.objectContaining({ capability: 'review' })
+      );
+      expect(validateKiloToken).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['anonymous', null, input, organizationId, 401],
+      ['wrong scope', KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, input, organizationId, 403],
+      ['personal grant', read, input, null, 403],
+      ['missing tenant', read, {}, organizationId, 403],
+      ['foreign tenant', read, input, '22222222-2222-4222-8222-222222222222', 403],
+      [
+        'general settings with review grant',
+        write,
+        { kilocodeOrganizationId: organizationId, repositoryType: 'github' },
+        organizationId,
+        403,
+      ],
+    ] as const)(
+      'refuses %s before looking up offers',
+      async (_label, scope, target, org, status) => {
+        expect((await query(scope, target, org)).status).toBe(status);
+        expect(membership).not.toHaveBeenCalled();
+        expect(offers).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   it('accepts an organization message-result grant only on its own exact GET', async () => {
     const path = '/trpc/getMessageResult';
     const token = await mint({ scope: 'cloud-agent-next:org-message-result.read' });
-    const overrides = { UTS_ORG_MESSAGE_RESULT_READ_ACCEPT: 'true' };
-    const allowed = await request(token, { path, overrides });
+    const allowed = await request(token, { path });
     expect(allowed.response.status).toBe(200);
     expect(await allowed.response.json()).toEqual({
       scoped: claims.sub,
@@ -142,14 +248,13 @@ describe('UTS allocation-offers admission', () => {
       userId: claims.sub,
     });
     for (const [bearer, target, status] of [
-      [token, { path }, 401],
-      [token, { path, method: 'POST', overrides }, 401],
-      [token, { path: `${path},getSession?batch=1`, overrides }, 401],
-      [token, { path: '/trpc/getSession', overrides }, 403],
-      [await mint(), { path, overrides }, 403],
+      [token, { path, method: 'POST' }, 401],
+      [token, { path: `${path},getSession?batch=1` }, 401],
+      [token, { path: '/trpc/getSession' }, 403],
+      [await mint(), { path }, 403],
       [
         await mint({ scope: 'cloud-agent-next:org-message-result.read', org: undefined }),
-        { path, overrides },
+        { path },
         403,
       ],
     ] as const) {
@@ -185,7 +290,6 @@ describe('UTS allocation-offers admission', () => {
     });
     const token = await mint();
     for (const options of [
-      { overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined } },
       { method: 'POST' },
       { path: '/trpc/getSandboxSelectionOptions/' },
       { path: '/trpc/getSandboxSelectionOptions,getSession?batch=1' },
@@ -207,24 +311,12 @@ describe('UTS allocation-offers admission', () => {
       userId: 'legacy',
       token: 'legacy',
     });
-    const legacy = await request('legacy-fixture', {
-      overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined },
-    });
+    const legacy = await request('legacy-fixture');
     expect(legacy.response.status).toBe(200);
     expect(await legacy.response.json()).toEqual({ userId: 'legacy' });
 
-    const utsToken = await mint();
-    vi.mocked(validateKiloToken).mockResolvedValueOnce({
-      success: false,
-      error: 'Invalid or expired token',
-    });
-    const signed = await request(utsToken, {
-      overrides: { UTS_ALLOCATION_OFFERS_READ_ACCEPT: undefined },
-    });
-    expect(signed.response.status).toBe(401);
-    expect(findKiloUserPepper).not.toHaveBeenCalled();
-
     // The real legacy verifier refuses the signed UTS bearer on its own signature check.
+    const utsToken = await mint();
     const actual = await vi.importActual<typeof ValidateKiloTokenModule>(
       '../validate-kilo-token.js'
     );
@@ -248,28 +340,20 @@ describe('UTS allocation-offers admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('advertises the offers scope only while the opt-in is on', async () => {
+  it('advertises the offers scope', async () => {
     const app = new Hono<HonoContext>();
     app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
     const base = {
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
       ENVIRONMENT: 'development',
       UTS_FEED: (await fixture).feed,
     } as Env;
     const advertised = await app.request(
       'https://worker.test/.well-known/oauth-protected-resource',
       {},
-      { ...base, UTS_ALLOCATION_OFFERS_READ_ACCEPT: 'true' } as Env
+      base
     );
     expect(await advertised.json()).toMatchObject({
       scopes_supported: expect.arrayContaining([claims.scope]),
     });
-    const off = await app.request(
-      'https://worker.test/.well-known/oauth-protected-resource',
-      {},
-      base
-    );
-    const body = (await off.json()) as { scopes_supported: string[] };
-    expect(body.scopes_supported).not.toContain(claims.scope);
   });
 });

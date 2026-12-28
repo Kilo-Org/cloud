@@ -2,7 +2,7 @@
 // @swc/jest emits the static imports first, so the mock only reaches a module
 // that is imported after the stub is registered (see `renderChatGptUsageLink`).
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
-  getOpenAiChatGptConnection: jest.fn(),
+  hasLiveOpenAiChatGptConnectionFromPrimary: jest.fn(),
 }));
 
 import { describe, expect, it, jest } from '@jest/globals';
@@ -15,7 +15,7 @@ const USAGE_LINK_SUMMARY = 'View and manage your ChatGPT usage';
  * the markup, or an empty string when the component renders nothing.
  */
 async function renderChatGptUsageLink(
-  hasConnection: boolean,
+  live: boolean,
   readFailure?: 'kms' | 'database'
 ): Promise<string> {
   jest.resetModules();
@@ -26,7 +26,7 @@ async function renderChatGptUsageLink(
     import('@kilocode/web-shared/lib/ai-gateway/byok/kms-credential'),
   ]);
 
-  const readConnection = jest.mocked(store.getOpenAiChatGptConnection);
+  const readConnection = jest.mocked(store.hasLiveOpenAiChatGptConnectionFromPrimary);
   if (readFailure) {
     // Built from the module registry the component was loaded from, so `instanceof` holds.
     readConnection.mockRejectedValue(
@@ -35,9 +35,7 @@ async function renderChatGptUsageLink(
         : new Error('connection timeout')
     );
   } else {
-    readConnection.mockResolvedValue(
-      hasConnection ? ({ status: 'connected' } as Awaited<ReturnType<typeof readConnection>>) : null
-    );
+    readConnection.mockResolvedValue(live);
   }
 
   const element = await link.ChatGptUsageLink({ kiloUserId: 'user-1' });
@@ -54,6 +52,10 @@ describe('ChatGptUsageLink', () => {
   });
 
   it('renders nothing when the account is not connected', async () => {
+    expect(await renderChatGptUsageLink(false)).toBe('');
+  });
+
+  it('renders nothing when the connection is turned off', async () => {
     expect(await renderChatGptUsageLink(false)).toBe('');
   });
 

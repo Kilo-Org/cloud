@@ -12,7 +12,7 @@
   "observability": { "enabled": true, "traces": { "enabled": false } },
   "logpush": true,
   "vars": {
-    "MODELS_HEALTH_CHECK_ENABLED": "false",
+    "MODELS_HEALTH_CHECK_ENABLED": "true",
     "WEB_APP_ORIGIN": "https://app.kilo.ai",
   },
   "services": [
@@ -23,5 +23,8 @@
       "props": { "caller": "models-health-check" },
     },
   ],
-  "triggers": { "crons": ["*/30 * * * *"] },
+  // One probe a minute: the route's own windows are 15 minutes wide, so a faster probe shortens
+  // detection lag. The STS token client and the monitored model list both cache, so each run
+  // reuses them between mints and model-list reads.
+  "triggers": { "crons": ["* * * * *"] },
 }

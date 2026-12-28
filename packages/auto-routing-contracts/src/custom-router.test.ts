@@ -7,6 +7,10 @@ import {
   ClientEvalPlanResponseSchema,
   ClientEvalResultResponseSchema,
   CustomRouterBenchmarkContextSchema,
+  CustomRouterStatusBatchRequestSchema,
+  CustomRouterStatusBatchResponseSchema,
+  CustomRouterStatusRequestSchema,
+  CustomRouterStatusResponseSchema,
   InternalClientEvalResultRequestSchema,
   CreateCustomRouterRequestSchema,
   CustomRouterDecideRequestSchema,
@@ -16,6 +20,7 @@ import {
   CustomRouterErrorCodeSchema,
   CustomRouterErrorResponseSchema,
   CustomRouterPoolPinsRequestSchema,
+  CustomRouterPoolPinsSkippedReasonSchema,
   CustomRouterServingPinSchema,
   CustomRouterSummarySchema,
   GatewayCustomRouterEntrySchema,
@@ -23,23 +28,28 @@ import {
   MAX_CLIENT_INPUT_MODALITIES,
   MAX_CLIENT_INPUT_MODALITY_LENGTH,
   MAX_CLIENT_PRICE_PER_MTOK_USD,
+  MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE,
   MAX_CLIENT_VARIANTS,
   MAX_CLIENT_VARIANT_LENGTH,
   MAX_CUSTOM_ROUTER_ENTRY_KEY_LENGTH,
   MAX_CUSTOM_ROUTER_MODEL_ID_LENGTH,
   MAX_CUSTOM_ROUTER_PROVIDER_ID_LENGTH,
+  MAX_DECIDE_METADATA_LENGTH,
   MeasuredAsModelIdSchema,
   RegisterClientEntryRequestSchema,
   UpdateCustomRouterRequestSchema,
   customRouterAvailabilityWithRequest,
   customRouterCandidateModel,
   customRouterClientEntriesPath,
+  customRouterBenchmarkContext,
   customRouterEntryDispatch,
   customRouterEntryKey,
+  isCustomRouterPoolPinsSkippedReasonAdoption,
   customRouterModelId,
   customRouterPath,
   parseCustomRouterCandidateModel,
   parseCustomRouterModelId,
+  requiresClientEval,
   signAutoDecision,
   toCustomRouterEntryRef,
   verifyAutoDecision,
@@ -438,6 +448,24 @@ describe('public decide API', () => {
     ).toBe(false);
   });
 
+  it('bounds decide metadata fields at the gateway header limit', () => {
+    const request = {
+      model: 'kilo-auto/custom/org/my-router',
+      messages: [{ role: 'user', content: 'hi' }],
+      sessionId: null,
+      clientEntries: [],
+    };
+    const atLimit = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH);
+    for (const field of ['sessionId', 'machineId', 'clientRequestId', 'mode'] as const) {
+      expect(
+        CustomRouterDecideRequestSchema.safeParse({ ...request, [field]: atLimit }).success
+      ).toBe(true);
+      expect(
+        CustomRouterDecideRequestSchema.safeParse({ ...request, [field]: `${atLimit}x` }).success
+      ).toBe(false);
+    }
+  });
+
   it('rejects a response whose model does not name its entry', () => {
     const response = {
       decision: {
@@ -685,6 +713,92 @@ describe('internal custom router context', () => {
     ]);
   });
 
+  it('embeds an optional paused benchmark summary in status and router responses', () => {
+    const paused = {
+      reason: 'insufficient funds',
+      pausedModels: ['anthropic/claude-sonnet-4'],
+    };
+    const routerId = '00000000-0000-4000-8000-000000000001';
+    expect(CustomRouterStatusRequestSchema.safeParse({ ...context, routerId }).success).toBe(true);
+    expect(CustomRouterStatusRequestSchema.safeParse(context).success).toBe(true);
+    expect(
+      CustomRouterStatusBatchRequestSchema.safeParse({ requests: [{ ...context, routerId }] })
+        .success
+    ).toBe(true);
+    expect(
+      CustomRouterStatusRequestSchema.safeParse({ ...context, routerId: 'nope' }).success
+    ).toBe(false);
+    const statusResponse = { entries: [], pausedBenchmark: paused };
+    expect(CustomRouterStatusResponseSchema.safeParse(statusResponse).success).toBe(true);
+    expect(CustomRouterStatusResponseSchema.safeParse({ entries: [] }).success).toBe(true);
+    expect(
+      CustomRouterStatusResponseSchema.safeParse({ ...statusResponse, pausedBenchmark: null })
+        .success
+    ).toBe(true);
+    const summary = {
+      id: routerId,
+      scope: 'user',
+      slug: 'my-router',
+      name: 'My Router',
+      modelId: 'kilo-auto/custom/user/my-router',
+      baseRouter: 'efficient',
+      mode: 'cost_per_accuracy',
+      defaultEntryKey: 'gateway:anthropic/claude-sonnet-4',
+      canEdit: true,
+      entries: [
+        {
+          key: 'gateway:anthropic/claude-sonnet-4',
+          entry: gatewayEntry,
+          needsClientEval: false,
+          variants: [],
+        },
+      ],
+      pausedBenchmark: paused,
+    };
+    expect(CustomRouterSummarySchema.safeParse(summary).success).toBe(true);
+    expect(CustomRouterSummarySchema.safeParse({ ...summary, pausedBenchmark: null }).success).toBe(
+      true
+    );
+    expect(
+      CustomRouterSummarySchema.safeParse({ ...summary, pausedBenchmark: { reason: null } }).success
+    ).toBe(false);
+  });
+
+  it('bounds and positionally shapes batch status requests and results', () => {
+    expect(CustomRouterStatusBatchRequestSchema.safeParse({ requests: [context] }).success).toBe(
+      true
+    );
+    expect(CustomRouterStatusBatchRequestSchema.safeParse({ requests: [] }).success).toBe(false);
+    expect(
+      CustomRouterStatusBatchRequestSchema.safeParse({
+        requests: Array.from({ length: MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE + 1 }, () => context),
+      }).success
+    ).toBe(false);
+    const response = CustomRouterStatusBatchResponseSchema.safeParse({
+      results: [
+        {
+          ok: true,
+          entries: [
+            {
+              key: clientKey,
+              variants: [
+                {
+                  variant: null,
+                  status: 'missing',
+                  failureReason: null,
+                  linked: false,
+                  availability: 'unbenchmarked',
+                },
+              ],
+            },
+          ],
+        },
+        { ok: false, error: 'benchmark config not set for the frontier router' },
+      ],
+    });
+    expect(response.success).toBe(true);
+  });
+
   it('accepts uploads only for entries the owner CLI measures', () => {
     const upload = {
       ...context,
@@ -711,6 +825,79 @@ describe('internal custom router context', () => {
       entry: gatewayEntry,
     });
     expect(platformMeasured.error?.issues.map(issue => issue.path)).toEqual([['entry']]);
+  });
+});
+
+describe('custom router benchmark context', () => {
+  const directByokEntry: CustomRouterEntry = {
+    kind: 'gateway',
+    model: 'synthetic/hf:zai-org/GLM-5.1',
+  };
+  const privateProviderEntry: CustomRouterEntry = {
+    kind: 'gateway',
+    model: 'private-a1b2c3d4e5/acme/coder',
+  };
+
+  it('selects only client entries and gateway entries the platform key cannot serve', () => {
+    expect(requiresClientEval(gatewayEntry)).toBe(false);
+    expect(requiresClientEval(directByokEntry)).toBe(true);
+    expect(requiresClientEval(privateProviderEntry)).toBe(true);
+    expect(requiresClientEval(clientEntry)).toBe(true);
+  });
+
+  it('builds a validated context whose client eval keys match the predicate', () => {
+    const router = {
+      ownerType: 'org' as const,
+      ownerId: 'org-1',
+      baseRouter: 'frontier' as const,
+      entries: [gatewayEntry, directByokEntry, privateProviderEntry, clientEntry],
+    };
+    expect(customRouterBenchmarkContext(router)).toEqual({
+      ownerType: 'org',
+      ownerId: 'org-1',
+      baseRouter: 'frontier',
+      entries: router.entries,
+      clientEvalEntryKeys: [directByokEntry, privateProviderEntry, clientEntry].map(
+        customRouterEntryKey
+      ),
+    });
+  });
+
+  it('derives client eval keys from the trimmed entries', () => {
+    const paddedGateway = {
+      kind: 'gateway' as const,
+      model: ' synthetic/hf:zai-org/GLM-5.1 ',
+    };
+    const paddedClient = {
+      ...clientEntry,
+      provider: ' ollama ',
+      model: ' qwen3:32b ',
+    };
+    const context = customRouterBenchmarkContext({
+      ownerType: 'org',
+      ownerId: 'org-1',
+      baseRouter: 'frontier',
+      entries: [paddedGateway, paddedClient],
+    });
+    expect(context.entries).toEqual([
+      { kind: 'gateway', model: 'synthetic/hf:zai-org/GLM-5.1' },
+      { ...clientEntry, provider: 'ollama', model: 'qwen3:32b' },
+    ]);
+    expect(context.clientEvalEntryKeys).toEqual([
+      'gateway:synthetic/hf:zai-org/GLM-5.1',
+      'client:ollama/qwen3:32b',
+    ]);
+  });
+
+  it('rejects a context that fails schema validation instead of returning it unvalidated', () => {
+    expect(() =>
+      customRouterBenchmarkContext({
+        ownerType: 'org',
+        ownerId: 'org-1',
+        baseRouter: 'frontier',
+        entries: [gatewayEntry, gatewayEntry],
+      })
+    ).toThrow();
   });
 });
 
@@ -850,5 +1037,25 @@ describe('custom router serving pins', () => {
         aliases: [{ model: ALIAS, target: PINNED }],
       }).success
     ).toBe(true);
+  });
+
+  it('classifies every skipped pin reason as adoption or refusal in the shared contract', () => {
+    const expected: Record<
+      (typeof CustomRouterPoolPinsSkippedReasonSchema.options)[number],
+      boolean
+    > = {
+      pool_changed: false,
+      entry_missing: false,
+      not_a_gateway_entry: false,
+      link_applies: false,
+      unchanged: true,
+      superseded: true,
+    };
+    expect(Object.keys(expected).sort()).toEqual(
+      [...CustomRouterPoolPinsSkippedReasonSchema.options].sort()
+    );
+    for (const reason of CustomRouterPoolPinsSkippedReasonSchema.options) {
+      expect(isCustomRouterPoolPinsSkippedReasonAdoption(reason)).toBe(expected[reason]);
+    }
   });
 });

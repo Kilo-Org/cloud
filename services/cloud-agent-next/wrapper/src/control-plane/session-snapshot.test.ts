@@ -4,6 +4,8 @@ import { readSessionSnapshot } from './session-snapshot.js';
 import { kiloActivityReads } from './kilo-message-activity.js';
 import type { ActivitySnapshotMessage } from './harness-activity.js';
 
+type SnapshotClient = Parameters<typeof readSessionSnapshot>[0]['client'];
+
 function fixture() {
   const readDirectories: string[] = [];
   const messageReads: string[] = [];
@@ -198,5 +200,111 @@ describe('session activity snapshots', () => {
     expect(error).toMatchObject({
       message: 'Activity snapshot received mismatched execution directory',
     });
+  });
+
+  it('reads missing session details and recent activity concurrently across sessions', async () => {
+    const ids = ['s0', 's1', 's2', 's3', 's4', 's5'];
+    let detailReadsActive = 0;
+    let detailReadsMax = 0;
+    let recentReadsActive = 0;
+    let recentReadsMax = 0;
+    const client = {
+      listSessionMetadata: async () => [],
+      getSessionStatuses: async () =>
+        Object.fromEntries(ids.map(id => [id, { type: 'busy' as const }])),
+      getQuestions: async () => [],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getSessionDetails: async (id: string, directory: string) => {
+        detailReadsActive += 1;
+        detailReadsMax = Math.max(detailReadsMax, detailReadsActive);
+        await Promise.resolve();
+        detailReadsActive -= 1;
+        return { id, directory };
+      },
+      getRecentActivity: async () => {
+        recentReadsActive += 1;
+        recentReadsMax = Math.max(recentReadsMax, recentReadsActive);
+        await Promise.resolve();
+        recentReadsActive -= 1;
+        return [];
+      },
+      getMessageActivity: async () => {
+        throw new Error('unexpected message hydration');
+      },
+    } as unknown as SnapshotClient;
+    const snapshot = await readSessionSnapshot({
+      client,
+      directory: '/work',
+      observedDirectories: [],
+      knownSessions: [],
+      signal: AbortSignal.timeout(1000),
+    });
+    expect(snapshot.map(session => session.id).sort()).toEqual(ids);
+    expect(detailReadsMax).toBe(ids.length);
+    expect(recentReadsMax).toBe(ids.length);
+  });
+
+  it('hydrates all required messages concurrently while keeping message order deterministic', async () => {
+    const knownMessageIds = ['k0', 'k1', 'k2', 'k3', 'k4'];
+    let readsActive = 0;
+    let readsMax = 0;
+    const delays = new Map([
+      ['k0', 3],
+      ['k1', 2],
+      ['k2', 1],
+      ['k3', 1],
+      ['k4', 1],
+      ['recent-1', 1],
+    ]);
+    const client = {
+      listSessionMetadata: async () => [{ id: 'child', directory: '/work' }],
+      getSessionStatuses: async () => ({ child: { type: 'busy' as const } }),
+      getQuestions: async () => [],
+      getPermissions: async () => [],
+      getSuggestions: async () => [],
+      getSessionDetails: async (id: string, directory: string) => ({ id, directory }),
+      getRecentActivity: async () => [
+        {
+          sessionId: 'child',
+          id: 'recent-1',
+          role: 'assistant' as const,
+          time: { created: 1 },
+          parts: [],
+        },
+        {
+          sessionId: 'child',
+          id: 'recent-2',
+          role: 'assistant' as const,
+          time: { created: 2, completed: 3 },
+          parts: [],
+        },
+      ],
+      getMessageActivity: async (_id: string, _directory: string, messageId: string) => {
+        readsActive += 1;
+        readsMax = Math.max(readsMax, readsActive);
+        const ticks = delays.get(messageId) ?? 1;
+        for (let tick = 0; tick < ticks; tick++) await Promise.resolve();
+        readsActive -= 1;
+        return {
+          sessionId: 'child',
+          id: messageId,
+          role: 'assistant' as const,
+          time: { created: 1, completed: 2 },
+          parts: [],
+        };
+      },
+    } as unknown as SnapshotClient;
+    const snapshot = await readSessionSnapshot({
+      client,
+      directory: '/work',
+      observedDirectories: [],
+      knownSessions: [{ id: 'child', directory: '/work', messageIds: knownMessageIds }],
+      signal: AbortSignal.timeout(1000),
+    });
+    expect(readsMax).toBe(knownMessageIds.length + 1);
+    expect(
+      snapshot.find(session => session.id === 'child')?.messages.map(message => message.id)
+    ).toEqual(['recent-1', 'recent-2', ...knownMessageIds]);
   });
 });

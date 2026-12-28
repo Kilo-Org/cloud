@@ -1,4 +1,13 @@
-import { KILO_GATEWAY_INFERENCE_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  BENCHMARK_BOT,
+  BENCHMARK_BOT_SCOPES,
+  GATEWAY_CI_BOTS,
+  gatewayCiBotAccountId,
+  gatewayCiBotMaxLifetimeSeconds,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   BotTokenPolicySchema,
@@ -21,6 +30,19 @@ const load = (value: unknown) =>
     { BOT_TOKEN_POLICIES: typeof value === 'string' ? value : JSON.stringify(value) },
     utsScopeEntry
   );
+
+const OTHER_ORG = '1944703b-ea86-4f97-849a-64364a7f21e7';
+
+const ciPolicy = (
+  workload: string,
+  lifetimeSeconds = gatewayCiBotMaxLifetimeSeconds(workload)
+) => ({
+  workload,
+  account: gatewayCiBotAccountId(workload),
+  org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+  lifetimeSeconds,
+});
 
 describe('bot-token policies', () => {
   it('stay off without the var, with an empty var and with an empty list', () => {
@@ -89,12 +111,7 @@ describe('bot-token policies', () => {
       status: 'misconfigured',
       problems: [`${at}: a scope is not registered`],
     });
-    for (const scope of [
-      'kilo-api:sessions.write',
-      'kilo-api:mcp.read',
-      'uts:pats.manage',
-      'uts:probe.read',
-    ]) {
+    for (const scope of ['kilo-api:sessions.write', 'kilo-api:mcp.read', 'uts:pats.manage']) {
       expect(load([{ ...policy, scopes: [scope] }])).toEqual({
         status: 'misconfigured',
         problems: [`${at}: a scope is session-bound, privileged, staff-only or a UTS scope`],
@@ -110,5 +127,145 @@ describe('bot-token policies', () => {
     expect(botTokenLifetimeSeconds(parsed, gateway)).toBe(3600);
     expect(botTokenLifetimeSeconds(parsed, organizations)).toBe(600);
     expect(botTokenLifetimeSeconds({ ...parsed, lifetimeSeconds: 300 }, organizations)).toBe(300);
+  });
+
+  it('cap bench workloads at one hour and every other CI workload at 600', () => {
+    const workloads = Object.keys(GATEWAY_CI_BOTS);
+    for (const workload of workloads) {
+      const max = gatewayCiBotMaxLifetimeSeconds(workload);
+      expect(max).toBe(workload.startsWith('ci-kilo-bench-') ? 3600 : 600);
+      expect(load([ciPolicy(workload, max)])).toMatchObject({ status: 'on' });
+      expect(load([ciPolicy(workload, max + 1)]).status).toBe('misconfigured');
+    }
+    expect(load(workloads.map(workload => ciPolicy(workload)))).toMatchObject({
+      status: 'on',
+    });
+  });
+
+  it('pin every CI policy to its exact registered account and the fixed Kilo payer', () => {
+    const good = ciPolicy('ci-kilocode-docs-sync');
+    for (const broken of [
+      { ...good, org: OTHER_ORG },
+      { ...good, account: gatewayCiBotAccountId('ci-kilo-bench-eval') },
+      { ...good, account: `bot-ci-${KILO_CI_BOT_PAYER_ORGANIZATION_ID}` },
+      { ...good, account: 'bot-internal-bouncer-watch' },
+      { ...good, scopes: [KILO_GATEWAY_INFERENCE_SCOPE, 'kilo-api:organizations.read'] },
+    ]) {
+      expect(load([broken]).status).toBe('misconfigured');
+    }
+    expect(load([good, ciPolicy('ci-kilocode-docs-sync', 300)]).status).toBe('misconfigured');
+  });
+
+  it('refuse any other workload claiming a reserved CI subject', () => {
+    for (const account of [
+      gatewayCiBotAccountId('ci-kilo-bench-eval'),
+      `bot-ci-${KILO_CI_BOT_PAYER_ORGANIZATION_ID}`,
+    ]) {
+      expect(
+        load([
+          {
+            workload: 'some-other-worker',
+            account,
+            org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+            scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+            lifetimeSeconds: 600,
+          },
+        ]).status
+      ).toBe('misconfigured');
+    }
+    expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
+  });
+
+  it('memoizes the last (raw, environment, scopes) without leaking across registries', () => {
+    const raw = JSON.stringify([policy]);
+    const first = botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry);
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toBe(first);
+    // A different environment under the bundled selector is a different entry, never the
+    // cached production answer.
+    const bundled = botTokenPolicies(
+      { BOT_TOKEN_POLICIES: 'bundled:production', UTS_ENVIRONMENT: 'production' },
+      utsScopeEntry
+    );
+    expect(bundled.status).toBe('on');
+    expect(
+      botTokenPolicies(
+        { BOT_TOKEN_POLICIES: 'bundled:production', UTS_ENVIRONMENT: 'staging' },
+        utsScopeEntry
+      )
+    ).not.toBe(bundled);
+    // A fixture registry that registers nothing must not inherit the cached `on`.
+    const emptyRegistry = () => null;
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, emptyRegistry).status).toBe(
+      'misconfigured'
+    );
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toEqual(first);
+  });
+
+  it('treat inherited Object.prototype keys as inline JSON, not bundled selectors', () => {
+    for (const raw of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(load(raw)).toEqual({
+        status: 'misconfigured',
+        problems: ['BOT_TOKEN_POLICIES is not JSON'],
+      });
+      expect(
+        botTokenPolicies({ BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'production' }, utsScopeEntry)
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['BOT_TOKEN_POLICIES is not JSON'],
+      });
+    }
+  });
+
+  it('admit bundled:production only when UTS_ENVIRONMENT is production', () => {
+    for (const raw of ['bundled:production', '  bundled:production\n']) {
+      const prod = botTokenPolicies(
+        { BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'production' },
+        utsScopeEntry
+      );
+      expect(prod.status).toBe('on');
+    }
+    for (const envName of [undefined, 'staging', 'development', 'test']) {
+      expect(
+        botTokenPolicies(
+          {
+            BOT_TOKEN_POLICIES: 'bundled:production',
+            ...(envName === undefined ? {} : { UTS_ENVIRONMENT: envName }),
+          },
+          utsScopeEntry
+        )
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['bundled:production BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=production'],
+      });
+    }
+  });
+
+  it('admit bundled:development only when UTS_ENVIRONMENT is development', () => {
+    const benchmarkPolicy = {
+      workload: BENCHMARK_BOT.workload,
+      account: BENCHMARK_BOT.userId,
+      org: BENCHMARK_BOT.organizationId,
+      scopes: Object.values(BENCHMARK_BOT_SCOPES),
+      lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
+    };
+    for (const raw of ['bundled:development', '  bundled:development\n']) {
+      expect(
+        botTokenPolicies({ BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'development' }, utsScopeEntry)
+      ).toEqual({ status: 'on', policies: [benchmarkPolicy] });
+    }
+    for (const envName of [undefined, 'production', 'staging', 'test']) {
+      expect(
+        botTokenPolicies(
+          {
+            BOT_TOKEN_POLICIES: 'bundled:development',
+            ...(envName === undefined ? {} : { UTS_ENVIRONMENT: envName }),
+          },
+          utsScopeEntry
+        )
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['bundled:development BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=development'],
+      });
+    }
   });
 });

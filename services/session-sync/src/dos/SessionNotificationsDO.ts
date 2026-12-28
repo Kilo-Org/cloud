@@ -2,21 +2,23 @@ import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 
 import type { Env } from '../env';
+import { LIVE_LIMITS, reconnectHint, send, socketProtocol, socketTicket } from '../live/protocol';
+import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
-  LIVE_LIMITS,
-  reconnectHint,
   sameTicket,
-  send,
-  socketProtocol,
-  socketTicket,
-} from '../live/protocol';
-import { ticketSchema, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
-import { sessionNotificationSchema } from '../notifications/protocol';
+  ticketSchema,
+  verifyLiveTicket,
+  verifyTicket,
+  type LiveTicket,
+} from '../live/ticket';
+import { NOTIFICATION_SOCKET_CONTRACT, sessionNotificationSchema } from '../notifications/protocol';
 import { userIDSchema } from '../protocol';
 
 const attachmentSchema = z.object({
   ticket: ticketSchema.refine(
-    ticket => ticket.aud === 'session-notifications' && ticket.role === 'viewer'
+    ticket =>
+      ticket.aud === NOTIFICATION_SOCKET_CONTRACT.audience &&
+      ticket.role === NOTIFICATION_SOCKET_CONTRACT.role
   ),
   rateAt: z.number(),
   rateCount: z.number().int(),
@@ -35,15 +37,53 @@ function name(userID: string): string {
 }
 
 export class SessionNotificationsDO extends DurableObject<Env> {
+  private attachments = new Map<WebSocket, Attachment>();
+  private alarmAt: number | null = null;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    void ctx.blockConcurrencyWhile(async () => {
+      for (const ws of ctx.getWebSockets()) {
+        let value: unknown;
+        try {
+          value = ws.deserializeAttachment();
+        } catch {
+          value = undefined;
+        }
+        const saved = attachmentSchema.safeParse(value);
+        if (saved.success && !saved.data.closed) {
+          this.attachments.set(ws, saved.data);
+        } else {
+          closeSocketQuietly(
+            ws,
+            saved.success ? 1000 : 1008,
+            saved.success ? 'Connection already closed' : 'Invalid connection metadata'
+          );
+        }
+      }
+      this.alarmAt = await ctx.storage.getAlarm();
+    });
+  }
+
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Expected WebSocket upgrade', { status: 426 });
     }
     const token = socketTicket(request);
     const ticket = token
-      ? await verifyTicket(token, this.env, 'session-notifications', this.ctx, 'upgrade')
+      ? await verifyTicket(
+          token,
+          this.env,
+          NOTIFICATION_SOCKET_CONTRACT.audience,
+          this.ctx,
+          'upgrade'
+        )
       : undefined;
-    if (!ticket || ticket.role !== 'viewer' || !this.matches(ticket.userID)) {
+    if (
+      !ticket ||
+      ticket.role !== NOTIFICATION_SOCKET_CONTRACT.role ||
+      !this.matches(ticket.userID)
+    ) {
       return new Response('Invalid notification ticket', { status: 401 });
     }
     const connections = this.connections();
@@ -61,7 +101,7 @@ export class SessionNotificationsDO extends DurableObject<Env> {
     });
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
-    pair[1].serializeAttachment(state);
+    this.saveAttachment(pair[1], state);
     this.control(pair[1], 'hello', this.lifetime(ticket));
     await this.schedule();
     const protocol = socketProtocol(request);
@@ -107,7 +147,7 @@ export class SessionNotificationsDO extends DurableObject<Env> {
       state.rateCount = 0;
     }
     state.rateCount++;
-    ws.serializeAttachment(state);
+    this.saveAttachment(ws, state);
     if (state.rateCount > LIVE_LIMITS.rates.viewer) {
       this.close(ws, state, 1008, 'Rate limit exceeded');
       await this.schedule();
@@ -124,24 +164,35 @@ export class SessionNotificationsDO extends DurableObject<Env> {
       this.control(ws, 'error', { code: 'invalid_request' });
       return;
     }
-    if (frame.data.type === 'ping') this.control(ws, 'pong', {});
-    else {
-      const expected = state.ticket;
-      const ticket = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
-      const current = this.attachment(ws);
-      if (!current || current.closed || current.ticket.exp > expected.exp) return;
-      if (
-        !ticket ||
-        !sameTicket(current.ticket, ticket) ||
-        current.ticket.exp * 1000 <= Date.now() ||
-        ticket.exp * 1000 <= Date.now()
-      ) {
-        this.close(ws, current, 1008, 'Invalid reauthorization');
+    if (frame.data.type === 'ping') {
+      this.control(ws, 'pong', {});
+      return;
+    }
+    const expected = state.ticket;
+    const verified = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
+    const current = this.attachment(ws);
+    if (!current || current.closed || current.ticket !== expected) return;
+    const checkedAt = Date.now();
+    if (current.ticket.exp * 1000 <= checkedAt) {
+      this.close(ws, current, 4001, 'Ticket expired');
+    } else if (!verified.ok) {
+      if (verified.retryable) {
+        this.control(ws, 'error', {
+          code: 'auth_unavailable',
+          message: 'Authentication is temporarily unavailable',
+        });
       } else {
-        const renewed = attachmentSchema.parse({ ...current, ticket });
-        ws.serializeAttachment(renewed);
-        this.control(ws, 'reauthorized', this.lifetime(ticket));
+        this.close(ws, current, 1008, 'Invalid reauthorization');
       }
+    } else if (
+      !sameTicket(current.ticket, verified.ticket) ||
+      verified.ticket.exp * 1000 <= checkedAt
+    ) {
+      this.close(ws, current, 1008, 'Invalid reauthorization');
+    } else {
+      const renewed = attachmentSchema.parse({ ...current, ticket: verified.ticket });
+      this.saveAttachment(ws, renewed);
+      this.control(ws, 'reauthorized', this.lifetime(verified.ticket));
     }
     await this.schedule();
   }
@@ -159,6 +210,7 @@ export class SessionNotificationsDO extends DurableObject<Env> {
   }
 
   override async alarm(): Promise<void> {
+    this.alarmAt = null;
     await this.schedule();
   }
 
@@ -167,20 +219,12 @@ export class SessionNotificationsDO extends DurableObject<Env> {
   }
 
   private attachment(ws: WebSocket): Attachment | undefined {
-    let value: unknown;
-    try {
-      value = ws.deserializeAttachment();
-    } catch {
-      value = undefined;
-    }
-    const result = attachmentSchema.safeParse(value);
-    if (result.success) return result.data;
-    try {
-      ws.close(1008, 'Invalid connection metadata');
-    } catch {
-      // The peer can close before this handler runs.
-    }
-    return undefined;
+    return this.attachments.get(ws);
+  }
+
+  private saveAttachment(ws: WebSocket, state: Attachment): void {
+    ws.serializeAttachment(state);
+    this.attachments.set(ws, state);
   }
 
   private connections(): Array<[WebSocket, Attachment]> {
@@ -196,12 +240,16 @@ export class SessionNotificationsDO extends DurableObject<Env> {
 
   private close(ws: WebSocket, state: Attachment, code: number, reason: string): void {
     if (state.closed) return;
-    ws.serializeAttachment({ ...state, closed: true });
+    state.closed = true;
+    this.attachments.delete(ws);
+    // Both calls can throw once the peer has closed: the marker is best effort, and a socket that
+    // is already going away is left as it is so one dead socket never fails its siblings' close.
     try {
-      ws.close(code, reason);
+      ws.serializeAttachment(state);
     } catch {
       // The peer can close before this handler runs.
     }
+    closeSocketQuietly(ws, code, reason);
   }
 
   private control(ws: WebSocket, type: string, body: unknown): void {
@@ -220,12 +268,20 @@ export class SessionNotificationsDO extends DurableObject<Env> {
   }
 
   private async schedule(): Promise<void> {
-    const connections = this.connections();
-    if (connections.length === 0) await this.ctx.storage.deleteAlarm();
-    else
-      await this.ctx.storage.setAlarm(
-        Math.min(...connections.map(([, state]) => state.ticket.exp * 1000))
-      );
+    let due: number | null = null;
+    for (const [, state] of this.connections()) {
+      const expiration = state.ticket.exp * 1000;
+      if (due === null || expiration < due) due = expiration;
+    }
+    if (due === null) {
+      if (this.alarmAt !== null) {
+        this.alarmAt = null;
+        await this.ctx.storage.deleteAlarm();
+      }
+    } else if (this.alarmAt !== due) {
+      this.alarmAt = due;
+      await this.ctx.storage.setAlarm(due);
+    }
   }
 }
 

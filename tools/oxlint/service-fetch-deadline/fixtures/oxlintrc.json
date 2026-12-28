@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "service-fetch-deadline", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "service-fetch-deadline/require-abort-deadline": "error"
+  }
+}

@@ -1,21 +1,30 @@
 /* eslint-disable max-lines -- one cohesive layout suite for one stringified widget function */
+import {
+  collect,
+  element,
+  mockComponent,
+  mockModifier,
+  type Rendered,
+  texts,
+} from './swift-ui-test-utils';
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
-import { SESSION_CARD_QUIET_AFTER_MS } from '@kilocode/notifications/schemas';
+import {
+  SESSION_CARD_QUIET_AFTER_MS,
+  SESSION_LIVE_ACTIVITY_NAME,
+} from '@kilocode/notifications/schemas';
 
-import { sessionLiveActivityLayout } from './session-live-activity';
+import { glanceableLayoutCopy } from './layout-copy';
+import { refreshSessionLiveActivityCopy, sessionLiveActivityLayout } from './session-live-activity';
 
-function mockComponent(kind: string) {
-  return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });
-}
-
-function mockModifier(name: string) {
-  return (args?: unknown) => ({ $type: name, args });
-}
-
-vi.mock('expo-widgets', () => ({ createLiveActivity: () => ({}), widgetsDirectory: '' }));
+const createLiveActivityMock = vi.hoisted(() => vi.fn(() => ({})));
+vi.mock('expo-widgets', () => ({
+  createLiveActivity: createLiveActivityMock,
+  widgetsDirectory: '',
+}));
 vi.mock('@expo/ui/swift-ui', () => ({
   Button: mockComponent('Button'),
   Circle: mockComponent('Circle'),
@@ -49,41 +58,13 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({
   resizable: mockModifier('resizable'),
   shapes: { capsule: () => ({}) },
 }));
-vi.mock('@/i18n', () => ({ i18n: { on: vi.fn(), t: (key: string) => key } }));
+vi.mock('@/i18n', () => ({ i18n: { language: 'en', on: vi.fn(), t: (key: string) => key } }));
 
-type Rendered = { kind: string; props: Record<string, unknown> };
 type State = Parameters<typeof sessionLiveActivityLayout>[0];
-
-function element(node: unknown): Rendered | null {
-  if (node === null || typeof node !== 'object' || !('type' in node) || !('props' in node)) {
-    return null;
-  }
-  const { type, props } = node;
-  // eslint-disable-next-line anti-slop/no-runtime-typeof -- walks the untyped JSX element tree
-  if (typeof type !== 'function' || !('kind' in type) || typeof type.kind !== 'string') {
-    return null;
-  }
-  return { kind: type.kind, props: props as Record<string, unknown> };
-}
-
-function collect(node: unknown): Rendered[] {
-  const root = element(node);
-  if (root === null) {
-    return Array.isArray(node) ? node.flatMap(item => collect(item)) : [];
-  }
-  const raw = root.props.children;
-  const kids = Array.isArray(raw) ? raw.flat(Infinity) : [raw];
-  return [root, ...kids.flatMap(child => collect(child))];
-}
 
 /** Every element under a collected element. */
 const descendants = (item: Rendered | undefined) =>
   item === undefined ? [] : collect(item.props.children);
-
-const texts = (node: unknown) =>
-  collect(node)
-    .filter(item => item.kind === 'Text' && typeof item.props.children === 'string')
-    .map(item => item.props.children as string);
 
 const ENVIRONMENT: LiveActivityEnvironment = { colorScheme: 'light' };
 const NOW = Date.parse('2026-10-12T10:00:00.000Z');
@@ -97,7 +78,7 @@ function render(state: State, environment: LiveActivityEnvironment = ENVIRONMENT
  * placeholder stays a literal and the layout parses the empty fallback; this
  * hands the layout `copy` for that one parse instead.
  */
-function renderWithCopy(copy: Record<string, string>) {
+function renderWithCopy(copy: Record<string, string | number>) {
   return (state: State) => {
     const parse = JSON.parse.bind(JSON);
     const spy = vi
@@ -132,6 +113,15 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('session card layout: registration', () => {
+  it('registers the widget factory under the shared activity name', () => {
+    expect(SESSION_LIVE_ACTIVITY_NAME).toBe('SessionLiveActivity');
+    createLiveActivityMock.mockClear();
+    refreshSessionLiveActivityCopy();
+    expect(createLiveActivityMock).toHaveBeenCalledWith('SessionLiveActivity', expect.anything());
+  });
 });
 
 describe('session card layout: states', () => {
@@ -178,6 +168,85 @@ describe('session card layout: states', () => {
       render({ ...BASE, currentStep: { verb: 'reading', target: 'auth.ts' } }).banner
     );
     expect(shown).toContain('Reading auth.ts');
+  });
+
+  it('uses the baked quiet window instead of a local copy', () => {
+    const state: State = {
+      ...BASE,
+      lastActivityAt: new Date(NOW - 2 * 60_000).toISOString(),
+      currentStep: { verb: 'reading', target: 'auth.ts' },
+    };
+    // Within the default window, the working card still shows its step.
+    expect(texts(render(state).banner)).toContain('Reading auth.ts');
+    // A shorter baked window makes the same activity quiet.
+    const shown = texts(renderWithCopy({ quietAfterMs: 60_000 })(state).banner);
+    expect(shown.filter(value => value === 'No activity for')).toHaveLength(1);
+    expect(shown).not.toContain('Reading auth.ts');
+  });
+
+  it('parses PostgreSQL and date-only timestamps and omits invalid date-only values', () => {
+    const today = new Date(NOW);
+    const month = String(today.getMonth() + 1).padStart(2, '0');
+    const day = String(today.getDate()).padStart(2, '0');
+    const localDateOnly = `${today.getFullYear()}-${month}-${day}`;
+    const hasTimeText = (state: State, environment = ENVIRONMENT) =>
+      collect(render(state, environment).banner).some(
+        item => item.kind === 'Text' && item.props.dateStyle === 'time'
+      );
+    const postgres = render(
+      {
+        ...BASE,
+        statusKind: 'idle',
+        statusSince: '2026-10-12 10:00:00.000+00',
+        updatedAt: '2026-10-12 10:00:00.000+00',
+      },
+      { colorScheme: 'light', isStale: true }
+    ).banner;
+    expect(texts(postgres)).toContain('Last known ·');
+    expect(
+      collect(postgres).some(item => item.kind === 'Text' && item.props.dateStyle === 'time')
+    ).toBe(true);
+    expect(
+      hasTimeText({
+        ...BASE,
+        statusKind: 'scheduled',
+        scheduledAt: '2026-10-12 11:00:00.000+00',
+      })
+    ).toBe(true);
+    expect(hasTimeText({ ...BASE, statusKind: 'idle', statusSince: localDateOnly })).toBe(true);
+    const invalid = texts(
+      render({ ...BASE, statusKind: 'scheduled', scheduledAt: '2026-02-30' }).banner
+    );
+    const missing = texts(
+      render({ ...BASE, statusKind: 'scheduled', scheduledAt: undefined }).banner
+    );
+    expect(invalid).toEqual(missing);
+  });
+
+  it('treats malformed non-string timestamps as unusable instead of throwing', () => {
+    const malformed = texts(
+      render({
+        ...BASE,
+        statusKind: 'scheduled',
+        statusSince: 1_750_000_000_000 as unknown as string,
+        updatedAt: 1_750_000_000_000 as unknown as string,
+        lastActivityAt: 1_750_000_000_000 as unknown as string,
+        startedAt: 1_750_000_000_000 as unknown as string,
+        scheduledAt: { bad: true } as unknown as string,
+      }).banner
+    );
+    const missing = texts(
+      render({
+        ...BASE,
+        statusKind: 'scheduled',
+        statusSince: undefined,
+        updatedAt: undefined,
+        lastActivityAt: undefined,
+        startedAt: undefined,
+        scheduledAt: undefined,
+      }).banner
+    );
+    expect(malformed).toEqual(missing);
   });
 
   it('names the state time of a scheduled and a finished card once', () => {
@@ -272,6 +341,19 @@ describe('session card layout: states', () => {
     expect(shown).not.toContain('Open');
     // The plan bar stays off this state: the command owns the room.
     expect(shown).not.toContain('7');
+  });
+
+  it('builds the Open link from the baked session prefix', () => {
+    const { banner } = renderWithCopy({
+      ...glanceableLayoutCopy(),
+      sessionUrlPrefix: 'kiloapp:///test-prefix',
+    })({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: false,
+    });
+    const open = collect(banner).find(item => item.kind === 'Link');
+    expect(open?.props.destination).toBe('kiloapp:///test-prefix/ses_1');
   });
 
   it('answers a question with the step count and Open', () => {
@@ -759,5 +841,19 @@ describe('session card layout: surfaces', () => {
     const buttons = collect(banner).filter(item => item.kind === 'Button');
     expect(buttons.map(button => button.props.target)).toEqual(['approve']);
     expect(collect(banner).some(item => item.kind === 'Link')).toBe(true);
+  });
+
+  it('routes every Approve button through the baked approve target', () => {
+    const approveTarget = 'approve-from-copy';
+    const layout = renderWithCopy({ approveTarget })({
+      ...BASE,
+      statusKind: 'needsInput',
+      awaitingPermission: true,
+      approvalKey: 'a'.repeat(64),
+    });
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+      const buttons = collect(surface).filter(item => item.kind === 'Button');
+      expect(buttons.map(button => button.props.target)).toEqual([approveTarget]);
+    }
   });
 });

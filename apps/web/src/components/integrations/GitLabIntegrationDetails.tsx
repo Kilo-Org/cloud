@@ -30,6 +30,7 @@ import {
 import { useConfirm } from '@/components/ui/confirm';
 import { resolveConnectionErrorMessage } from '@/components/integrations/connection-error-message';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
+import { DEFAULT_GITLAB_INSTANCE_URL } from '@kilocode/worker-utils/gitlab-url';
 
 const gitlabConnectionErrorMessages: Record<string, string> = {
   missing_code: 'Authorization code missing from GitLab',
@@ -91,7 +92,7 @@ export function GitLabIntegrationDetails({
   shell = false,
 }: GitLabIntegrationDetailsProps) {
   // Shared state between OAuth and PAT
-  const [instanceUrl, setInstanceUrl] = useState('https://gitlab.com');
+  const [instanceUrl, setInstanceUrl] = useState(DEFAULT_GITLAB_INSTANCE_URL);
   const [showSelfHosted, setShowSelfHosted] = useState(false);
   const [instanceValidation, setInstanceValidation] = useState<InstanceValidationState>({
     status: 'idle',
@@ -115,9 +116,17 @@ export function GitLabIntegrationDetails({
   const validationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const patValidationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const gitLabOAuthCallbackPath = getPlatformOAuthCallbackPath(PLATFORM.GITLAB);
+  const [oauthCallbackOrigin, setOauthCallbackOrigin] = useState('');
+
+  useEffect(() => {
+    setOauthCallbackOrigin(window.location.origin);
+  }, []);
 
   const isSelfHostedInput = Boolean(
-    showSelfHosted && instanceUrl && instanceUrl !== 'https://gitlab.com' && instanceUrl !== ''
+    showSelfHosted &&
+    instanceUrl &&
+    instanceUrl !== DEFAULT_GITLAB_INSTANCE_URL &&
+    instanceUrl !== ''
   );
 
   const input = organizationId ? { organizationId } : undefined;
@@ -321,7 +330,7 @@ export function GitLabIntegrationDetails({
     if (organizationId) {
       params.set('organizationId', organizationId);
     }
-    if (instanceUrl && instanceUrl !== 'https://gitlab.com') {
+    if (instanceUrl && instanceUrl !== DEFAULT_GITLAB_INSTANCE_URL) {
       params.set('instanceUrl', instanceUrl);
     }
 
@@ -431,9 +440,10 @@ export function GitLabIntegrationDetails({
 
   const isConnected = installationData?.installed;
   const installation = installationData?.installation;
-  const gitlabInstanceUrl = installation?.instanceUrl || 'https://gitlab.com';
-  const isSelfHosted = gitlabInstanceUrl !== 'https://gitlab.com';
-  const authType = (installation as { authType?: 'oauth' | 'pat' } | null)?.authType ?? 'oauth';
+  const gitlabInstanceUrl = installation?.instanceUrl || DEFAULT_GITLAB_INSTANCE_URL;
+  const isSelfHosted = gitlabInstanceUrl !== DEFAULT_GITLAB_INSTANCE_URL;
+  const authType = installation?.authType ?? 'oauth';
+  const repositoryCount = installation?.repositoryCount ?? installation?.repositories?.length ?? 0;
 
   return (
     <div className="space-y-6">
@@ -504,29 +514,23 @@ export function GitLabIntegrationDetails({
                   <span className="text-sm font-medium">Repository Access:</span>
                   <Badge variant="outline">All accessible projects</Badge>
                 </div>
-                {installation.repositories &&
-                  Array.isArray(installation.repositories) &&
-                  installation.repositories.length > 0 && (
-                    <div className="space-y-2">
-                      <span className="text-sm font-medium">
-                        Projects ({installation.repositories.length}):
-                      </span>
-                      <div className="flex flex-wrap gap-2">
-                        {installation.repositories
-                          .slice(0, 10)
-                          .map((repo: { id: number; full_name: string }) => (
-                            <Badge key={repo.id} variant="secondary">
-                              {repo.full_name}
-                            </Badge>
-                          ))}
-                        {installation.repositories.length > 10 && (
-                          <Badge variant="outline">
-                            +{installation.repositories.length - 10} more
+                {repositoryCount > 0 && (
+                  <div className="space-y-2">
+                    <span className="text-sm font-medium">Projects ({repositoryCount}):</span>
+                    <div className="flex flex-wrap gap-2">
+                      {(installation.repositories ?? [])
+                        .slice(0, 10)
+                        .map((repo: { id: number; full_name: string }) => (
+                          <Badge key={repo.id} variant="secondary">
+                            {repo.full_name}
                           </Badge>
-                        )}
-                      </div>
+                        ))}
+                      {repositoryCount > 10 && (
+                        <Badge variant="outline">+{repositoryCount - 10} more</Badge>
+                      )}
                     </div>
-                  )}
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-medium">Connected:</span>
                   <span className="text-sm">
@@ -629,7 +633,7 @@ export function GitLabIntegrationDetails({
                       onClick={() => {
                         setShowSelfHosted(!showSelfHosted);
                         if (showSelfHosted) {
-                          setInstanceUrl('https://gitlab.com');
+                          setInstanceUrl(DEFAULT_GITLAB_INSTANCE_URL);
                           setInstanceValidation({ status: 'idle' });
                         }
                       }}
@@ -749,8 +753,8 @@ export function GitLabIntegrationDetails({
                                     <li>
                                       Redirect URI:{' '}
                                       <code className="bg-muted rounded px-1">
-                                        {typeof window !== 'undefined'
-                                          ? `${window.location.origin}${gitLabOAuthCallbackPath}`
+                                        {oauthCallbackOrigin
+                                          ? `${oauthCallbackOrigin}${gitLabOAuthCallbackPath}`
                                           : `https://app.kilo.ai${gitLabOAuthCallbackPath}`}
                                       </code>
                                     </li>

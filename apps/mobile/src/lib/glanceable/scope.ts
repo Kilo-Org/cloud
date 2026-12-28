@@ -1,8 +1,11 @@
 import {
   type GatedReadStore,
   readGatedValueForUpdate,
+  WIDGET_STORE_CLASS_MARKER,
   widgetSecureStore,
 } from '@/lib/auth/secure-store-gated';
+import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
+import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 /**
@@ -53,8 +56,8 @@ export function _setScopeStoreForTests(next: GatedReadStore | null): void {
  * A missing hint only matches a personal scope; it cannot revive an org scope.
  */
 export async function getSelectedOrganizationId(): Promise<string | null> {
-  const organizationId = await readHint(ORGANIZATION_STORAGE_KEY);
-  return organizationId;
+  const stored = await readHint(ORGANIZATION_STORAGE_KEY);
+  return organizationIdFromStoredSelection(stored);
 }
 
 /**
@@ -88,6 +91,17 @@ export type SignedInScope =
   | { readonly status: 'unavailable' };
 
 /**
+ * What a session-card restore knows about the stored account: the scope it
+ * read, a keychain that answered with no account, or a keychain that could not
+ * answer at all. Only the first keeps a card, and only the last leaves the
+ * cards as they are.
+ */
+export type SessionRestoreScope =
+  | { kind: 'account'; ctx: { userId: string; organizationId: string | null } }
+  | { kind: 'signedOut' }
+  | { kind: 'unreadable' };
+
+/**
  * Read both identity hints and report which of the three outcomes they are.
  *
  * The user id decides signed-in from signed-out: a `null` it cannot vouch for —
@@ -97,17 +111,96 @@ export type SignedInScope =
  * an item still on the old class answers `null` on a locked device, which would
  * otherwise derive a personal scope for an organization account.
  */
-export async function readSignedInScope(keychain: ScopeKeychain): Promise<SignedInScope> {
-  const userId = await readGatedValueForUpdate(() => keychain, ACTIVE_USER_ID_KEY);
+export async function readSignedInScope(
+  keychain: ScopeKeychain = readStore()
+): Promise<SignedInScope> {
+  // Both hint reads verify a `null` through the class marker. Share one lookup
+  // within this call so two absent hints do not read the same marker twice.
+  let classMarkerRead: Promise<string | null> | null = null;
+  const perCallKeychain: GatedReadStore = {
+    getItemAsync(key, options) {
+      const read = () =>
+        options === undefined ? keychain.getItemAsync(key) : keychain.getItemAsync(key, options);
+      if (key !== WIDGET_STORE_CLASS_MARKER.key) {
+        return read();
+      }
+      classMarkerRead ??= Promise.resolve(read());
+      return classMarkerRead;
+    },
+  };
+  const [userId, organizationId] = await Promise.all([
+    readGatedValueForUpdate(() => perCallKeychain, ACTIVE_USER_ID_KEY),
+    readGatedValueForUpdate(() => perCallKeychain, ORGANIZATION_STORAGE_KEY),
+  ]);
   if (userId.status === 'unreadable') {
     return { status: 'unavailable' };
   }
   if (userId.value === null) {
     return { status: 'absent' };
   }
-  const organizationId = await readGatedValueForUpdate(() => keychain, ORGANIZATION_STORAGE_KEY);
   if (organizationId.status === 'unreadable') {
     return { status: 'unavailable' };
   }
-  return { status: 'known', userId: userId.value, organizationId: organizationId.value };
+  return {
+    status: 'known',
+    userId: userId.value,
+    organizationId: organizationIdFromStoredSelection(organizationId.value),
+  };
+}
+
+/**
+ * Classify a stored signed-in scope for session-card restore using the stored
+ * grant and protected-data state. An absent hint is only a sign-out when the
+ * grant is gone; a readable hint is a sign-out when the grant is gone, and a
+ * locked device may hold it as an account even when the grant cannot be read.
+ */
+export function classifySessionRestoreScope(
+  scope: SignedInScope,
+  grant: boolean | undefined
+): SessionRestoreScope {
+  if (scope.status === 'unavailable') {
+    return { kind: 'unreadable' };
+  }
+  if (scope.status === 'absent') {
+    return grant === false ? { kind: 'signedOut' } : { kind: 'unreadable' };
+  }
+  if (grant === false) {
+    return { kind: 'signedOut' };
+  }
+  if (grant === undefined && isProtectedDataAvailable()) {
+    return { kind: 'unreadable' };
+  }
+  return {
+    kind: 'account',
+    ctx: { userId: scope.userId, organizationId: scope.organizationId },
+  };
+}
+
+function readStoreForRestore(): ScopeKeychain | undefined {
+  try {
+    return readStore();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Read the stored identity hints and grant concurrently, then classify them for
+ * session-card restore. Both iOS and Android restores use this single path.
+ */
+export async function readStoredSessionRestoreScope(): Promise<SessionRestoreScope> {
+  const keychain = readStoreForRestore();
+  if (keychain === undefined) {
+    return { kind: 'unreadable' };
+  }
+  try {
+    const [scope, grant] = await Promise.all([
+      readSignedInScope(keychain),
+      // Lazy: the grant store loads `expo-secure-store`, which widget suites must not import.
+      import('@/lib/auth/uts-session').then(({ hasStoredMobileGrant }) => hasStoredMobileGrant()),
+    ]);
+    return classifySessionRestoreScope(scope, grant);
+  } catch {
+    return { kind: 'unreadable' };
+  }
 }

@@ -8,6 +8,7 @@ import { parseSessionMetadata, type SessionMetadata } from '../persistence/sessi
 import type { Env } from '../types.js';
 import {
   requireCurrentWorkspaceAccess,
+  resolveWorkspacePreviewSandbox,
   resolveWorkspacePreviewTarget,
 } from './workspace-target.js';
 
@@ -182,6 +183,34 @@ describe('requireCurrentWorkspaceAccess', () => {
     await expect(requireCurrentWorkspaceAccess(test.request)).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
     });
+  });
+});
+
+describe('resolveWorkspacePreviewSandbox', () => {
+  it('resolves sandbox coordinates without issuing a SandboxControl RPC', async () => {
+    const test = fixture();
+
+    await expect(resolveWorkspacePreviewSandbox(test.request)).resolves.toEqual({
+      status: 'ok',
+      sandboxId: SANDBOX_ID,
+      scope: { ownerId: OWNER, organizationId: null, scopeId: WORKSPACE_ID },
+    });
+    expect(test.getByName).not.toHaveBeenCalled();
+    expect(test.previewTarget).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no root session', { workspace: workspaceSummary({ sessions: [] }) }, 'not_running'],
+    ['missing metadata', { metadata: null }, 'not_ready'],
+    ['missing sandbox id', { metadata: sessionMetadata({ sandboxId: null }) }, 'not_running'],
+    ['ineligible session', { metadata: sessionMetadata({ platform: 'api' }) }, 'ineligible'],
+  ] as const)('returns %s without a SandboxControl RPC', async (_name, input, expected) => {
+    const test = fixture(input);
+    await expect(resolveWorkspacePreviewSandbox(test.request)).resolves.toEqual({
+      status: expected,
+    });
+    expect(test.getByName).not.toHaveBeenCalled();
+    expect(test.previewTarget).not.toHaveBeenCalled();
   });
 });
 

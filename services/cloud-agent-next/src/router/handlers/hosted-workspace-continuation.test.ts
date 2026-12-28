@@ -3,6 +3,13 @@ import { describe, expect, it } from 'vitest';
 
 import { appRouter } from '../../router.js';
 import {
+  CREATION_IN_PROGRESS_MESSAGE,
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  PERMANENT_WORKSPACE_SESSION_CONFLICTS,
+  SESSION_CREATE_INTENT_CONFLICT_MESSAGE,
+  isPermanentWorkspaceSessionConflict,
+} from '../../session/session-conflict.js';
+import {
   ContinueHostedWorkspaceInput,
   ContinueHostedWorkspaceOutput,
   continuationError,
@@ -210,6 +217,9 @@ describe('continuation helpers', () => {
       (continuationError('creation_in_progress', true).cause as unknown as { retryable: boolean })
         .retryable
     ).toBe(true);
+    for (const prototypeKey of ['constructor', 'toString', 'valueOf', '__proto__']) {
+      expect(continuationError(prototypeKey, false).code).toBe('BAD_REQUEST');
+    }
   });
 
   it('validates the output shape with the required fields', () => {
@@ -237,5 +247,31 @@ describe('continuation helpers', () => {
       replayed: false,
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe('workspace session conflict contract', () => {
+  it('pins the stable external messages and permanent-conflict classification', () => {
+    expect(OPERATION_KEY_REUSE_MISMATCH_MESSAGE).toBe('operation_key_reuse_mismatch');
+    expect(SESSION_CREATE_INTENT_CONFLICT_MESSAGE).toBe('session_create_intent_conflict');
+    expect(CREATION_IN_PROGRESS_MESSAGE).toBe('creation_in_progress');
+    expect([...PERMANENT_WORKSPACE_SESSION_CONFLICTS].sort()).toEqual([
+      'Callback workspace session mismatch',
+      'operation_key_reuse_mismatch',
+      'session_create_intent_conflict',
+    ]);
+    expect(
+      isPermanentWorkspaceSessionConflict(
+        new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE })
+      )
+    ).toBe(true);
+    expect(
+      isPermanentWorkspaceSessionConflict(
+        new TRPCError({ code: 'CONFLICT', message: CREATION_IN_PROGRESS_MESSAGE })
+      )
+    ).toBe(false);
+    expect(
+      isPermanentWorkspaceSessionConflict(new Error(OPERATION_KEY_REUSE_MISMATCH_MESSAGE))
+    ).toBe(false);
   });
 });

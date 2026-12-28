@@ -15,7 +15,8 @@ import {
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
+import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const KMS_REQUEST_TIMEOUT_MS = 5000;
 /** One attempt plus two retries for a transient failure. */
@@ -39,15 +40,14 @@ const CreatedDataKeySchema = z.object({
 
 const RetrievedDataKeySchema = z.object({ data_key: z.string().min(1) });
 
+/** Confirmed Vercel production uses STS; staging, previews, and local development use the shared token. */
 async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
-  const auth = getEnvVariable('BYOK_KMS_SENDER_AUTH');
-  if (auth === 'sts') {
-    if (process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production') {
-      throw new Error('BYOK_KMS_SENDER_AUTH=sts requires Vercel production');
-    }
+  // Vercel sets both labels to `production` only on the production target's production
+  // deployment; a staging, preview or local runtime never has both.
+  if (isConfirmedVercelProduction(process.env)) {
     const target = URL.canParse(url) ? new URL(url) : null;
     if (
       target?.protocol !== 'https:' ||
@@ -59,9 +59,8 @@ async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
     ) {
       throw new Error('BYOK KMS URL must match BYOK_KMS_EXPECTED_ORIGIN for STS auth');
     }
-    return { url: `${target.origin}${target.pathname.replace(/\/+$/, '')}`, auth };
+    return { url: `${target.origin}${target.pathname.replace(/\/+$/, '')}`, auth: 'sts' };
   }
-  if (auth && auth !== 'legacy') throw new Error('BYOK_KMS_SENDER_AUTH must be legacy or sts');
 
   const token = await readServerSecret('BYOK_KMS_SERVICE_TOKEN').catch(() => '');
   if (!token)
@@ -105,17 +104,12 @@ async function attemptKmsRequest(
   if (config.auth === 'legacy') {
     token = config.token;
   } else {
-    const timeout = Promise.withResolvers<never>();
-    const onAbort = () => timeout.reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
     try {
-      token = await Promise.race([
-        stsServiceToken(
-          'production',
-          route === '/data-key' ? STS_BYOK_KMS_CREATE : STS_BYOK_KMS_DECRYPT
-        ),
-        timeout.promise,
-      ]);
+      token = await stsServiceTokenWithin(
+        'production',
+        route === '/data-key' ? STS_BYOK_KMS_CREATE : STS_BYOK_KMS_DECRYPT,
+        { signal }
+      );
     } catch (error) {
       const tokenError = error instanceof ServiceTokenError ? error : undefined;
       const retryAfterSeconds = tokenError?.retryAfterSeconds;
@@ -125,8 +119,6 @@ async function attemptKmsRequest(
         retryable: tokenError ? tokenError.reason === 'unavailable' : isTransientKmsError(error),
         retryAfterMs: retryAfterSeconds === undefined ? undefined : retryAfterSeconds * 1000,
       };
-    } finally {
-      signal.removeEventListener('abort', onAbort);
     }
   }
   try {
@@ -134,7 +126,7 @@ async function attemptKmsRequest(
       ...init,
       cache: 'no-store',
       headers: { ...init.headers, authorization: `Bearer ${token}` },
-      ...(config.auth === 'sts' ? { redirect: 'manual' } : {}),
+      redirect: config.auth === 'sts' ? 'manual' : 'error',
       signal,
     });
     return { kind: 'response', response };

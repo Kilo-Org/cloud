@@ -3,6 +3,7 @@ import { type Href } from 'expo-router';
 
 import { type ProfileOwnerChoice } from '@/components/profiles/profile-owner-model';
 import { openedFromQuery, type ProfileExternalOpener } from '@/lib/profile-route-stack';
+import { encodeRouteSegment } from '@/lib/route-params';
 
 type ProfileOrganization = { organizationId: string };
 
@@ -143,7 +144,7 @@ export function getProfileAgentScope(
 }
 
 export function getCodeReviewerProfilePath(scope: string): Href {
-  return `/(app)/code-reviewer/${scope}` as Href;
+  return `/(app)/code-reviewer/${encodeRouteSegment(scope)}` as Href;
 }
 
 /**

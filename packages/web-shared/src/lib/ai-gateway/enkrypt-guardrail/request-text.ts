@@ -5,7 +5,11 @@ import {
   type ReasoningDetailUnion,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
+  GeminiContent,
+  GeminiPart,
+  GeminiTool,
   GatewayRequest,
   GatewayResponsesRequest,
   MessageWithReasoning,
@@ -17,9 +21,10 @@ type Text = string | null | undefined;
 /**
  * Model-visible text with a header naming who wrote it and what it is, such as `user`,
  * `tool result`, or `assistant tool call: read_file`. Null `texts` marks content that is never
- * scanned, such as an image, so the scan still shows that it was there.
+ * scanned, such as an image, so the scan still shows that it was there. `clientName` is a tool name
+ * the client chose, which the model reads even when the tool has no other text.
  */
-type Piece = { header: string; texts: Text[] | null };
+type Piece = { header: string; texts: Text[] | null; clientName?: string };
 
 /** Takes an array, not rest parameters: a tool result can have more lines than a call takes. */
 function piece(header: string, texts: Text[]): Piece {
@@ -99,11 +104,18 @@ function jsonTexts(value: JsonValue | undefined): Text[] {
 }
 
 function toolCall(role: string, name: Text, input: Text): Piece {
-  return piece(name ? `${role} tool call: ${name}` : `${role} tool call`, [input]);
+  if (!name) return piece(`${role} tool call`, [input]);
+  return { ...piece(`${role} tool call: ${name}`, [input]), clientName: name };
+}
+
+/** A call of a tool the API defines, so its name alone is not client text. */
+function builtInToolCall(name: string, input: Text): Piece {
+  return piece(`assistant tool call: ${name}`, [input]);
 }
 
 function toolDefinition(name: Text, texts: Text[]): Piece {
-  return piece(name ? `tool definition: ${name}` : 'tool definition', texts);
+  if (!name) return piece('tool definition', texts);
+  return { ...piece(`tool definition: ${name}`, texts), clientName: name };
 }
 
 /** The pieces of one `RequestToolDefinition`. */
@@ -186,18 +198,38 @@ function chatToolCallPiece(call: OpenAI.Chat.ChatCompletionMessageToolCall): Pie
 
 type ChatMessage = OpenAI.Chat.ChatCompletionMessageParam & MessageWithReasoning;
 
+function chatMessageName(role: string, message: ChatMessage): Item[] {
+  const name = 'name' in message ? message.name : undefined;
+  if (typeof name !== 'string' || name.trim() === '') return [];
+  return [[piece(`${role} name`, [name])]];
+}
+
 function chatMessageItems(message: ChatMessage): Item[] {
   switch (message.role) {
     case 'tool':
-      return [chatContentPieces('tool result', message.content)];
+      return [
+        ...chatMessageName('tool result', message),
+        chatContentPieces('tool result', message.content),
+      ];
     case 'function':
-      return [[piece(`function result: ${message.name}`, [message.content])]];
+      return [
+        [
+          {
+            ...piece(`function result: ${message.name}`, [message.content]),
+            clientName: message.name,
+          },
+        ],
+      ];
     case 'system':
     case 'developer':
     case 'user':
-      return [chatContentPieces(message.role, message.content)];
+      return [
+        ...chatMessageName(message.role, message),
+        chatContentPieces(message.role, message.content),
+      ];
     case 'assistant':
       return [
+        ...chatMessageName('assistant', message),
         [chatReasoning(message)],
         chatContentPieces('assistant', message.content),
         [piece('assistant refusal', [message.refusal])],
@@ -467,12 +499,15 @@ function anthropicMessageItems(message: Anthropic.Beta.BetaMessageParam): Item[]
 
 function anthropicToolDefinitionPieces(tool: Anthropic.Beta.BetaToolUnion): ToolPieces {
   const name = 'name' in tool ? tool.name : undefined;
+  const texts = [
+    'description' in tool ? tool.description : undefined,
+    'input_schema' in tool ? jsonText(tool.input_schema) : undefined,
+    'input_examples' in tool ? jsonText(tool.input_examples) : undefined,
+  ];
+  // Every type but `custom` is a tool Anthropic defines under a fixed name.
+  const isBuiltIn = 'type' in tool && tool.type != null && tool.type !== 'custom';
   return toolPieces(name, [
-    toolDefinition(name, [
-      'description' in tool ? tool.description : undefined,
-      'input_schema' in tool ? jsonText(tool.input_schema) : undefined,
-      'input_examples' in tool ? jsonText(tool.input_examples) : undefined,
-    ]),
+    isBuiltIn ? piece(`tool definition: ${name}`, texts) : toolDefinition(name, texts),
   ]);
 }
 
@@ -554,7 +589,7 @@ function responsesToolDefinitionPieces(tool: ResponsesTool): Piece[] {
         ...tool.tools.flatMap(responsesToolDefinitionPieces),
       ];
     case 'tool_search':
-      return [toolDefinition(name, [tool.description, jsonText(tool.parameters)])];
+      return [piece(`tool definition: ${name}`, [tool.description, jsonText(tool.parameters)])];
     case 'mcp':
       return [toolDefinition(name, [tool.server_description])];
     case 'file_search':
@@ -651,10 +686,10 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
         piece('MCP tool result', [item.output, item.error]),
       ];
     case 'tool_search_call':
-      return [toolCall('assistant', 'tool_search', jsonText(item.arguments))];
+      return [builtInToolCall('tool_search', jsonText(item.arguments))];
     case 'file_search_call':
       return [
-        toolCall('assistant', 'file_search', item.queries.join('\n')),
+        builtInToolCall('file_search', item.queries.join('\n')),
         piece(
           'file search result',
           (item.results ?? []).map(result => result.text)
@@ -663,8 +698,7 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
     case 'web_search_call':
       return item.action.type === 'search'
         ? [
-            toolCall(
-              'assistant',
+            builtInToolCall(
               'web_search',
               [item.action.query, ...(item.action.queries ?? [])].join('\n')
             ),
@@ -679,7 +713,7 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
       ];
     case 'code_interpreter_call':
       return [
-        toolCall('assistant', 'code_interpreter', item.code),
+        builtInToolCall('code_interpreter', item.code),
         piece(
           'code interpreter result',
           (item.outputs ?? []).map(output => (output.type === 'logs' ? output.logs : undefined))
@@ -689,13 +723,12 @@ function responsesItemPieces(item: OpenAI.Responses.ResponseInputItem): Piece[] 
         ),
       ];
     case 'local_shell_call':
-      return [toolCall('assistant', 'local_shell', item.action.command.join(' '))];
+      return [builtInToolCall('local_shell', item.action.command.join(' '))];
     case 'shell_call':
-      return [toolCall('assistant', 'shell', item.action.commands.join('\n'))];
+      return [builtInToolCall('shell', item.action.commands.join('\n'))];
     case 'apply_patch_call':
       return [
-        toolCall(
-          'assistant',
+        builtInToolCall(
           'apply_patch',
           'diff' in item.operation
             ? `${item.operation.path}\n${item.operation.diff}`
@@ -770,6 +803,106 @@ function responsesParts(body: GatewayResponsesRequest): ScanPieces {
   };
 }
 
+/** The media kind an inline or referenced Gemini file is, for the header of its omitted piece. */
+function geminiFileKind(mimeType: unknown): string {
+  return typeof mimeType === 'string' && mimeType.startsWith('image/') ? 'image' : 'file';
+}
+
+function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
+  if (typeof part.text === 'string') {
+    return [piece(part.thought === true ? `${role} reasoning` : role, [part.text])];
+  }
+  if (part.functionCall) {
+    return [toolCall(role, part.functionCall.name, jsonText(part.functionCall.args))];
+  }
+  if (part.functionResponse) {
+    const name = part.functionResponse.name;
+    const header = name ? `tool result: ${name}` : 'tool result';
+    return [
+      piece(header, [jsonText(part.functionResponse.response)]),
+      ...(part.functionResponse.parts ?? []).flatMap(resultPart =>
+        geminiPartPieces(header, resultPart)
+      ),
+    ];
+  }
+  if (part.inlineData) return [omitted(`${role} ${geminiFileKind(part.inlineData.mimeType)}`)];
+  if (part.fileData) return [omitted(`${role} ${geminiFileKind(part.fileData.mimeType)}`)];
+  const { executableCode, codeExecutionResult } = part;
+  if (typeof executableCode === 'object' && executableCode !== null && 'code' in executableCode) {
+    return [piece(`${role} code`, [jsonText(executableCode.code)])];
+  }
+  if (
+    typeof codeExecutionResult === 'object' &&
+    codeExecutionResult !== null &&
+    'output' in codeExecutionResult
+  ) {
+    return [piece('code execution result', [jsonText(codeExecutionResult.output)])];
+  }
+  // A part newer than these types is scanned by the text-carrying fields of each of its values.
+  return Object.entries(part).flatMap(([key, value]) =>
+    key === 'thoughtSignature' ? [] : [piece(`${role} ${key}`, jsonTexts(value as JsonValue))]
+  );
+}
+
+/** Gemini names the assistant role `model`. */
+function geminiRole(content: GeminiContent): string {
+  return content.role === 'model' ? 'assistant' : (content.role ?? 'user');
+}
+
+/** Each part is an item of its own, except that consecutive text parts are one item. */
+function geminiPartItems(role: string, parts: GeminiPart[] | undefined): Item[] {
+  const items: Item[] = [];
+  let previous: GeminiPart | undefined;
+  for (const part of parts ?? []) {
+    const pieces = geminiPartPieces(role, part);
+    const item = items.at(-1);
+    if (item && typeof part.text === 'string' && typeof previous?.text === 'string') {
+      item.push(...pieces);
+    } else {
+      items.push(pieces);
+    }
+    previous = part;
+  }
+  return items;
+}
+
+function geminiContentItems(content: GeminiContent): Item[] {
+  return geminiPartItems(geminiRole(content), content.parts);
+}
+
+function geminiToolDefinitionItems(tool: GeminiTool): ToolPieces[] {
+  if (tool.functionDeclarations) {
+    return tool.functionDeclarations.map(declaration =>
+      toolPieces(declaration.name, [
+        toolDefinition(declaration.name, [
+          declaration.description,
+          jsonText(declaration.parametersJsonSchema),
+          jsonText(declaration.parameters),
+          jsonText(declaration.responseJsonSchema),
+          jsonText(declaration.response),
+        ]),
+      ])
+    );
+  }
+  // A built-in tool, such as `googleSearch`, carries no model-visible text.
+  return [];
+}
+
+function generateContentParts(body: GatewayGenerateContentRequest): ScanPieces {
+  const config = body.generationConfig;
+  return {
+    tools: [
+      ...(body.tools ?? []).flatMap(geminiToolDefinitionItems),
+      responseFormatPieces([
+        jsonText(config?.responseJsonSchema),
+        jsonText(config?.responseSchema),
+      ]),
+    ],
+    system: geminiPartItems('system', body.systemInstruction?.parts),
+    conversation: (body.contents ?? []).flatMap(geminiContentItems),
+  };
+}
+
 /**
  * The pieces of one model-visible item: a message's text, one tool call, one tool result, or one
  * Responses input item. Each item becomes at least one segment of its own.
@@ -787,6 +920,8 @@ function scanPieces(request: GatewayRequest): ScanPieces {
       return messagesParts(request.body);
     case 'responses':
       return responsesParts(request.body);
+    case 'generate_content':
+      return generateContentParts(request.body);
   }
 }
 
@@ -796,12 +931,39 @@ export function joinSegments(segments: string[]): string {
   return segments.join(SEGMENT_SEPARATOR);
 }
 
-export function segmentHeaderLine(header: string): string {
-  return `[${header}]`;
+const OMITTED_SEGMENT_SUFFIX = ' omitted';
+const SEGMENT_HEADER_FRAME = '[]';
+const SEGMENT_BODY_SEPARATOR = '\n';
+
+export function segmentHeaderLine(header: string, suffix = ''): string {
+  return `[${header}${suffix}]`;
+}
+
+/** The length of a segment header line without allocating its text. */
+export function segmentHeaderLength(header: string, suffix = ''): number {
+  return header.length + suffix.length + SEGMENT_HEADER_FRAME.length;
+}
+
+/** The length of a segment header line and the newline before its body. */
+export function renderedSegmentHeaderLength(header: string, suffix = ''): number {
+  return segmentHeaderLength(header, suffix) + SEGMENT_BODY_SEPARATOR.length;
+}
+
+export function renderSegmentBody(headerLine: string, body: string): string {
+  return `${headerLine}${SEGMENT_BODY_SEPARATOR}${body}`;
 }
 
 export function renderSegment({ header, body }: RequestSegment): string {
-  return body === null ? `[${header} omitted]` : `${segmentHeaderLine(header)}\n${body}`;
+  return body === null
+    ? segmentHeaderLine(header, OMITTED_SEGMENT_SUFFIX)
+    : renderSegmentBody(segmentHeaderLine(header), body);
+}
+
+/** The length of `renderSegment(segment)` without allocating its text. */
+export function renderedSegmentLength({ header, body }: RequestSegment): number {
+  return body === null
+    ? segmentHeaderLength(header, OMITTED_SEGMENT_SUFFIX)
+    : renderedSegmentHeaderLength(header) + body.length;
 }
 
 /**
@@ -811,14 +973,20 @@ export function renderSegment({ header, body }: RequestSegment): string {
  */
 function itemSegments(pieces: Item): RequestSegment[] {
   const groups: { header: string; texts: string[] | null }[] = [];
-  for (const { header, texts } of pieces) {
+  for (const { header, texts, clientName } of pieces) {
     const trimmed =
       texts &&
       texts.flatMap(text => {
         const each = text?.trim();
         return each ? [each] : [];
       });
-    if (trimmed?.length === 0) continue;
+    if (trimmed?.length === 0) {
+      // The request is unchecked client JSON, so a name can be any type; no provider accepts a
+      // tool whose name is not a string.
+      const name = typeof clientName === 'string' ? clientName.trim() : '';
+      if (name === '') continue;
+      trimmed.push(name);
+    }
     const previous = groups.at(-1);
     if (previous?.texts && trimmed && previous.header === header) {
       for (const text of trimmed) previous.texts.push(text);

@@ -64,7 +64,7 @@ function placeholders(f: Frame, x: number) {
     ],
     design: DESIGN,
     edges: cardEdges(f),
-  }).nodes;
+  }).draw();
 }
 
 function empty(f: Frame) {
@@ -98,7 +98,7 @@ function empty(f: Frame) {
     design: DESIGN,
     edges: cardEdges(f),
     tailShrink: 2,
-  }).nodes;
+  }).draw();
 }
 
 /** The right column: waiting/scheduled rows, else the other counts, else the latest title. */
@@ -165,6 +165,7 @@ export function medium(f: Frame): ReactNode[] {
   if (rows.length === 0 && f.copy.secondaryCounts.length > 0) {
     bottom = 130.4;
   }
+  const edges = cardEdges(f);
   const band = (count: number) =>
     stack({
       blocks: [
@@ -188,9 +189,9 @@ export function medium(f: Frame): ReactNode[] {
         },
       ],
       design: DESIGN,
-      edges: cardEdges(f),
+      edges,
       tailShrink: 4,
     });
   const count = fitRows(Math.min(3, rows.length), band);
-  return [...brand(f), ...pillActions(f, canCreate(f)), ...band(count).nodes, footer(f, true)];
+  return [...brand(f), ...pillActions(f, canCreate(f)), ...band(count).draw(), footer(f, true)];
 }

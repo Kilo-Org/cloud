@@ -1,9 +1,17 @@
-import { SecureProxyRequestBodySchema } from '@kilocode/ai-gateway-secure-proxy-contracts';
+import {
+  SecureProxyRequestBodySchema,
+  parseTraceContext,
+  type TraceContext,
+} from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { ServiceTokenError } from '@kilocode/service-token-client';
 import { STS_SECURE_PROXY_FORWARD } from '@kilocode/sts-contracts';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  StsTokenTimeoutError,
+  stsServiceToken,
+  stsServiceTokenWithin,
+} from '@kilocode/web-shared/lib/sts-service-tokens';
 import { buildDirectProvider } from './build-direct-provider';
 import { clearUpstreamConnectionCache } from './upstream-connection';
 import { SECURE_PROXY_COLD_TOKEN_WAIT_MS } from './secure-proxy-sts';
@@ -32,10 +40,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
-  stsServiceToken: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
+  const actual = jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens');
+  return { ...actual, stsServiceToken: jest.fn(), stsServiceTokenWithin: jest.fn() };
+});
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -51,8 +59,36 @@ const mockConfig: { expectedOrigin: string | undefined } = {
   expectedOrigin: undefined,
 };
 const mintedToken = jest.mocked(stsServiceToken);
+const mintedWithin = jest.mocked(stsServiceTokenWithin);
 const PROXY_ORIGIN = 'https://secure-proxy.example.com';
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
+
+/** The shared bounded read over the mocked mint: a real timer the fake clock advances. */
+async function withinMock(
+  environment: string,
+  request: { audience: string; scope: string },
+  options: { timeoutMs?: number; signal?: AbortSignal } = {}
+): Promise<string> {
+  const env = environment === 'development' ? 'development' : 'production';
+  const mint = mintedToken(env, request);
+  if (options.timeoutMs === undefined && options.signal === undefined) return mint;
+  // A mint that loses the race keeps running in production; never let it reject unhandled.
+  void mint.catch(() => undefined);
+  const ended = Promise.withResolvers<never>();
+  const timer =
+    options.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => ended.reject(new StsTokenTimeoutError()), options.timeoutMs);
+  const onAbort = () => ended.reject(new StsTokenTimeoutError());
+  if (options.signal?.aborted === true) onAbort();
+  else options.signal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    return await Promise.race([mint, ended.promise]);
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}
 
 const originalFetch = global.fetch;
 const originalNodeEnv = process.env.NODE_ENV;
@@ -89,7 +125,8 @@ async function sendUpstream(
   user_hash_as_mt_user_id = false,
   prompt_cache_key = 'task-cache-key',
   signal?: AbortSignal,
-  respond: () => Response = () => new Response('{}')
+  respond: () => Response = () => new Response('{}'),
+  traceContext?: TraceContext
 ) {
   const fetchMock = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => respond());
   global.fetch = fetchMock;
@@ -113,13 +150,13 @@ async function sendUpstream(
   });
 
   const result = await upstreamRequest({
-    chatApi: 'chat_completions',
     search: '?trace=1',
     method: 'POST',
-    body,
+    request: { kind: 'chat_completions', body },
     extraHeaders,
     provider,
     signal,
+    ...(traceContext ? { traceContext } : {}),
     reasoningEffort: null,
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
@@ -129,12 +166,16 @@ async function sendUpstream(
 async function sendThroughSecureProxy(
   disable_url_suffix: boolean,
   user_hash_as_mt_user_id = false,
-  prompt_cache_key = 'task-cache-key'
+  prompt_cache_key = 'task-cache-key',
+  traceContext?: TraceContext
 ) {
   const { result, fetchMock, sent } = await sendUpstream(
     disable_url_suffix,
     user_hash_as_mt_user_id,
-    prompt_cache_key
+    prompt_cache_key,
+    undefined,
+    () => new Response('{}'),
+    traceContext
   );
   expect(result.type).toBe('success');
   expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -154,6 +195,7 @@ describe('upstreamRequest through the secure proxy', () => {
     Object.assign(process.env, PRODUCTION);
     process.env.KILO_STS_WORKLOAD = 'ai-gateway';
     mintedToken.mockResolvedValue('sts-token');
+    mintedWithin.mockReset().mockImplementation(withinMock);
   });
 
   afterEach(() => {
@@ -177,7 +219,7 @@ describe('upstreamRequest through the secure proxy', () => {
     expect(body).toEqual({
       ...sent,
       kilo_secure_proxy: {
-        url: 'https://llm.example.com/v1/chat/completions?trace=1',
+        url: 'https://llm.example.com/v1/chat/completions',
         headers: {
           authorization: 'Bearer upstream-key',
           'content-type': 'application/json',
@@ -190,11 +232,47 @@ describe('upstreamRequest through the secure proxy', () => {
     expect(sent).not.toHaveProperty('kilo_secure_proxy');
   });
 
+  it('propagates validated trace context on the proxy hop and in the relayed upstream headers', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'congo=t61rcWkgMzE';
+    const traceContext = parseTraceContext(new Headers({ traceparent, tracestate }));
+
+    const { headers, body } = await sendThroughSecureProxy(
+      false,
+      false,
+      'task-cache-key',
+      traceContext
+    );
+
+    expect(headers.get('traceparent')).toBe(traceparent);
+    expect(headers.get('tracestate')).toBe(tracestate);
+    expect(body.kilo_secure_proxy.headers.traceparent).toBe(traceparent);
+    expect(body.kilo_secure_proxy.headers.tracestate).toBe(tracestate);
+  });
+
+  it('adds no trace headers when the incoming trace context is absent or malformed', async () => {
+    const traceContext = parseTraceContext(
+      new Headers({ traceparent: '00-00000000000000000000000000000000-00f067aa0ba902b7-01' })
+    );
+
+    const { headers, body } = await sendThroughSecureProxy(
+      false,
+      false,
+      'task-cache-key',
+      traceContext
+    );
+
+    expect(headers.get('traceparent')).toBeNull();
+    expect(headers.get('tracestate')).toBeNull();
+    expect(body.kilo_secure_proxy.headers.traceparent).toBeUndefined();
+    expect(body.kilo_secure_proxy.headers.tracestate).toBeUndefined();
+  });
+
   it('applies disable_url_suffix to the upstream URL and never changes the proxy URL', async () => {
     const { url, body } = await sendThroughSecureProxy(true);
 
     expect(url).toBe('https://secure-proxy.example.com/api/proxy');
-    expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1?trace=1');
+    expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1');
   });
 
   it('sends the prefixed Mt-User-Id only to the upstream when enabled', async () => {
@@ -254,8 +332,13 @@ describe('secure proxy STS admission', () => {
       authorization: 'Bearer sts-token',
     });
     expect(JSON.stringify(init)).not.toContain('proxy-secret');
-    expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1/chat/completions?trace=1');
+    expect(body.kilo_secure_proxy.url).toBe('https://llm.example.com/v1/chat/completions');
     expect(sent).not.toHaveProperty('kilo_secure_proxy');
+    expect(mintedWithin).toHaveBeenCalledWith(
+      'production',
+      STS_SECURE_PROXY_FORWARD,
+      expect.objectContaining({ timeoutMs: SECURE_PROXY_COLD_TOKEN_WAIT_MS })
+    );
     expect(mintedToken).toHaveBeenCalledWith('production', STS_SECURE_PROXY_FORWARD);
   });
 
@@ -303,6 +386,11 @@ describe('secure proxy STS admission', () => {
     const body = await result.response.json();
     expect(body.error_type).toBe('temporarily_unavailable');
     expect(body.error).toMatch(/retry/i);
+    expect(mintedWithin).toHaveBeenCalledWith(
+      'production',
+      STS_SECURE_PROXY_FORWARD,
+      expect.objectContaining({ timeoutMs: SECURE_PROXY_COLD_TOKEN_WAIT_MS })
+    );
   });
 
   it('answers a client disconnect during the cold wait with 499 and no fetch', async () => {

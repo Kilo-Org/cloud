@@ -17,7 +17,7 @@ const hiddenStyle = { opacity: 0 } satisfies ViewStyle;
  * So the rows are mounted, measured and not shown (`opacity: 0` also keeps them
  * out of the design gate's frame readings, which drop hidden subtrees), and the
  * loading skeleton covers the same area. `settled` arrives from
- * `useSessionListOpenSettle` once the measurements stop changing.
+ * `useSessionListOpenSettleState` once the measurements stop changing.
  */
 export function SessionTranscriptOpenGate({
   settled,

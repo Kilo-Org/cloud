@@ -1,19 +1,20 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { fetchModelsForProvider } from '@/lib/providers/openrouter/fetch-provider-models';
 import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
-import type {
-  OpenRouterModel,
-  OpenRouterProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import {
+  providerModelsWithLatestAliases,
+  REGULAR_PROVIDER_MODEL_SLUG,
+} from '@/tests/fixtures/openrouter-provider-models-with-aliases';
+import type { OpenRouterProvider, StoredCatalogModel } from '@kilocode/db/schema-types';
 
 const provider: OpenRouterProvider = {
   name: 'OpenAI',
   displayName: 'OpenAI',
   slug: 'openai',
-  dataPolicy: { training: false, retainsPrompts: true, canPublish: false },
+  dataPolicy: { noTraining: true, zdr: false, canPublish: false },
 };
 
-function model(variant: string | null | undefined): OpenRouterModel {
+function model(variant: string | null | undefined): StoredCatalogModel {
   return {
     slug: 'openai/gpt-5.6-sol',
     name: 'OpenAI: GPT-5.6 Sol',
@@ -37,7 +38,15 @@ function model(variant: string | null | undefined): OpenRouterModel {
   };
 }
 
-function mockModels(models: OpenRouterModel[]) {
+/** `model` after parsing, with OpenRouter's risks turned into guarantees. */
+function parsed(card: StoredCatalogModel) {
+  return {
+    ...card,
+    endpoint: { ...card.endpoint, data_policy: { noTraining: true, zdr: false } },
+  };
+}
+
+function mockModels(models: StoredCatalogModel[]) {
   return jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: { models } }));
 }
 
@@ -55,7 +64,7 @@ describe('fetchModelsForProvider', () => {
 
       const models = await fetchModelsForProvider(provider);
 
-      expect(models).toEqual([standard]);
+      expect(models).toEqual([parsed(standard)]);
       expect(getModelDisplayPricing(models[0]?.endpoint?.pricing)).toEqual({
         prompt: '0.000004000000',
         completion: '0.000020000000',
@@ -69,11 +78,32 @@ describe('fetchModelsForProvider', () => {
     expect(await fetchModelsForProvider(provider)).toEqual([]);
   });
 
+  it('keeps only models with at least one output the gateway can serve', async () => {
+    const card = (...outputs: string[]) => ({
+      ...model('standard'),
+      slug: `vendor/${outputs.join('-')}`,
+      output_modalities: outputs,
+    });
+    const supported = [
+      { ...card('text'), input_modalities: ['video'] },
+      card('image'),
+      card('video', 'text'),
+      card('image', 'text'),
+      card('audio', 'text'),
+      card('embeddings'),
+      card('transcription'),
+      card('decisions'),
+    ];
+    mockModels([...supported, card('video'), card('speech'), card('rerank')]);
+
+    expect(await fetchModelsForProvider(provider)).toEqual(supported.map(parsed));
+  });
+
   it.each([undefined, null, 'free', 'extended'])('preserves variant %s', async variant => {
     const entry = model(variant);
     mockModels([entry]);
 
-    expect(await fetchModelsForProvider(provider)).toEqual([entry]);
+    expect(await fetchModelsForProvider(provider)).toEqual([parsed(entry)]);
   });
 
   it('preserves models without endpoints', async () => {
@@ -113,6 +143,16 @@ describe('fetchModelsForProvider', () => {
     await expect(fetchModelsForProvider(provider)).rejects.toThrow(
       'Fetching https://openrouter.ai/api/frontend/v1/models/find?providers=OpenAI&fmt=cards failed: 503 Service Unavailable'
     );
+  });
+
+  it('parses a provider list with null-updated_at latest aliases and drops them', async () => {
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json(providerModelsWithLatestAliases));
+
+    const models = await fetchModelsForProvider(provider);
+
+    expect(models.map(entry => entry.slug)).toEqual([REGULAR_PROVIDER_MODEL_SLUG]);
   });
 
   it('rejects malformed model data', async () => {

@@ -3,19 +3,14 @@ import { Effect, Layer } from 'effect';
 import { expect, it } from 'vitest';
 import { SessionStore, StoreError, type SessionStoreService } from '../../core/storage.js';
 import { expoDriver, type ExpoDatabase } from './expo.js';
+import type { SqlDriver } from './driver.js';
 import { layerSqliteStore } from './sqlite.js';
 import { probeTable, standIn } from './expo-fixture.js';
-import { textOf } from '../../core/turn.js';
-
-/** The double in `expo-fixture.ts` keeps the two rules expo-sqlite keeps. */
+import { textOf, type TurnPart } from '../../core/turn.js';
 
 const session = { id: 'ses_1', system: 'sys', model: 'claude-opus-5', effort: 'high' } as const;
 
-/**
- * Runs against the store and closes its layer afterwards, so a test can check
- * what a release left behind. `Layer.build` is what gives the release a scope;
- * the layer's finalizer is what finalizes the statements the driver kept.
- */
+/** Runs against the store and releases its layer, so tests can inspect what was left behind. */
 const use = <A, E>(
   database: ExpoDatabase,
   run: (store: SessionStoreService) => Effect.Effect<A, E>
@@ -28,6 +23,58 @@ const use = <A, E>(
     )
   );
 
+const fillPools = async (driver: SqlDriver, sql: (i: number) => string): Promise<void> => {
+  await Promise.all(Array.from({ length: 64 }, (_, i) => driver(sql(i), [], 'all')));
+};
+const checkLruEviction = async (
+  driver: SqlDriver,
+  sql: (i: number) => string,
+  prepared: (holding: string) => number
+): Promise<void> => {
+  const cached = prepared('-- [0]');
+  await driver(sql(0), [], 'all');
+  await driver(sql(64), [], 'all');
+  await driver(sql(0), [], 'all');
+  expect(prepared('-- [0]')).toBe(cached);
+  const before = prepared('-- [1]');
+  await driver(sql(1), [], 'all');
+  expect(prepared('-- [1]')).toBeGreaterThan(before);
+};
+const closeAndDrain = async (driver: SqlDriver, open: () => number): Promise<void> => {
+  await driver.close?.();
+  expect(open()).toBe(0);
+};
+const checkInflightEviction = async (
+  driver: SqlDriver,
+  parked: { readonly reached: Promise<void>; readonly release: () => void },
+  inflight: Promise<{ readonly rows: unknown[] }>
+): Promise<void> => {
+  await parked.reached;
+  await fillPools(driver, i => `SELECT a FROM probe -- [${i}]`);
+  parked.release();
+  const result = await inflight;
+  expect(result.rows).toEqual([[1]]);
+};
+const trackingDatabase = (database: ExpoDatabase, finalized: string[]): ExpoDatabase => {
+  let refused = false;
+  return {
+    prepareAsync: async sql => {
+      const statement = await database.prepareAsync(sql);
+      return {
+        executeAsync: params => statement.executeAsync(params),
+        executeForRawResultAsync: params => statement.executeForRawResultAsync(params),
+        finalizeAsync: async () => {
+          finalized.push(sql);
+          await statement.finalizeAsync();
+          if (!refused && sql.includes('-- [target]')) {
+            refused = true;
+            throw new Error('finalize failed');
+          }
+        },
+      };
+    },
+  };
+};
 const oneTurn = (id: string, body: string, prompted: number) => ({
   sessionId: id,
   turns: [
@@ -40,6 +87,30 @@ const oneTurn = (id: string, body: string, prompted: number) => ({
   ],
   prompted,
 });
+const turnOf = (id: string, parts: readonly TurnPart[]) => ({
+  id,
+  sessionId: session.id,
+  role: 'user' as const,
+  parts,
+});
+const textPart = (id: string, body: string): TurnPart => ({ id, kind: 'text', body });
+const variedPartSets: readonly (readonly TurnPart[])[] = [
+  [
+    { id: 'prt_4', kind: 'reasoning', body: 'plain' },
+    { id: 'prt_5', kind: 'reasoning', body: 'signed', signature: 'sig' },
+    { id: 'prt_6', kind: 'image', body: 'ZW5j', media: 'image/png' },
+  ],
+  [
+    { id: 'prt_7', kind: 'toolCall', body: '{}', callId: 'call_1', name: 'tool' },
+    { id: 'prt_8', kind: 'toolResult', body: 'ok', callId: 'call_1', failed: false },
+    { id: 'prt_9', kind: 'summary', body: 'sum' },
+  ],
+  [
+    { id: 'prt_10', kind: 'redacted', body: 'enc' },
+    { id: 'prt_11', kind: 'toolResult', body: 'bad', callId: 'call_2', failed: true },
+    { id: 'prt_12', kind: 'text', body: 'tail' },
+  ],
+];
 
 it('carries a session and its turns through the Expo shape', async () => {
   const { database } = standIn();
@@ -55,6 +126,73 @@ it('carries a session and its turns through the Expo shape', async () => {
 
   expect(read.options).toMatchObject({ _tag: 'Some', value: { ...session, prompted: 41 } });
   expect(read.turns.map(textOf)).toEqual(['hello', 'hi']);
+});
+
+it('reuses prepared writes across part kinds and exchange sizes', async () => {
+  const { database, prepared } = standIn();
+
+  const counts = await use(database, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({
+        sessionId: session.id,
+        turns: [turnOf('trn_1', [textPart('prt_1', 'one')])],
+        prompted: 0,
+      });
+      yield* store.append({
+        sessionId: session.id,
+        turns: [
+          turnOf('trn_2', [textPart('prt_2', 'two')]),
+          turnOf('trn_3', [textPart('prt_3', 'three')]),
+        ],
+        prompted: 0,
+      });
+      const turnsBefore = prepared('insert into "turns"');
+      const partsBefore = prepared('insert into "parts"');
+      for (const [index, parts] of variedPartSets.entries()) {
+        const turns = parts.map((part, at) => turnOf(`trn_${String(index)}_${String(at)}`, [part]));
+        yield* store.append({ sessionId: session.id, turns, prompted: index + 1 });
+      }
+      return {
+        turnsBefore,
+        partsBefore,
+        turnsAfter: prepared('insert into "turns"'),
+        partsAfter: prepared('insert into "parts"'),
+      };
+    })
+  );
+
+  expect(counts.turnsBefore).toBeGreaterThan(0);
+  expect(counts.partsBefore).toBeGreaterThan(0);
+  expect(counts.turnsAfter).toBe(counts.turnsBefore);
+  expect(counts.partsAfter).toBe(counts.partsBefore);
+});
+
+it('writes power-of-two batches capped at 32 rows and reuses their statements', async () => {
+  const { database, prepared } = standIn();
+  const sizes = [1, 2, 3, 32, 64, 40, 16, 48];
+  const counts: number[] = [];
+
+  await use(database, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      for (const size of sizes) {
+        const parts = Array.from({ length: size }, (_, index) =>
+          textPart(`prt_${String(size)}_${String(index)}`, `body ${String(size)} ${String(index)}`)
+        );
+        yield* store.append({
+          sessionId: session.id,
+          turns: [turnOf(`trn_${String(size)}`, parts)],
+          prompted: size,
+        });
+        counts.push(prepared('insert into "parts"'));
+      }
+    })
+  );
+
+  /* Each power-of-two shape through 32 is prepared once, and larger exchanges
+     reuse those shapes instead of preparing a new one of their own. */
+  expect(counts).toEqual([1, 2, 2, 3, 3, 4, 5, 5]);
 });
 
 it('prepares each SQL text once and runs it again for the next load', async () => {
@@ -87,9 +225,7 @@ it('runs two reads of one SQL text at once without either losing its rows', asyn
       yield* store.create({ ...session, id: 'ses_2' });
       yield* store.append(oneTurn('ses_1', 'first', 0));
       yield* store.append(oneTurn('ses_2', 'second', 0));
-      /* One load first, so the pool holds a statement for each scan and the
-         two concurrent reads have to decide between sharing it and preparing
-         another. Sharing one cursor is what the double refuses. */
+      /* One load warms the pool so the concurrent reads cannot share one cursor. */
       yield* store.load('ses_1');
       const warmed = prepared('from "turns"');
       const [one, two] = yield* Effect.all([store.load('ses_1'), store.load('ses_2')], {
@@ -109,9 +245,7 @@ it('keeps a write out of a read that is between its run and its rows', async () 
   const { database, parkReads, wroteDuringRead } = standIn({ probe: true });
   const driver = expoDriver(database);
 
-  /* The read is held exactly where the adapter yields: its statement has run
-     and its rows are not taken yet, which is the window a write would land in
-     without the connection gate. */
+  /* Hold the read where the adapter yields, between its run and its rows. */
   const parked = parkReads();
   const read = driver('SELECT a FROM probe', [], 'all');
   await parked.reached;
@@ -119,7 +253,6 @@ it('keeps a write out of a read that is between its run and its rows', async () 
   await delay(0);
   parked.release();
   const [rows] = await Promise.all([read, write]);
-
   expect({ rows: rows.rows, wrote: wroteDuringRead() }).toEqual({ rows: [[1]], wrote: false });
 });
 
@@ -130,14 +263,53 @@ it('keeps at most four idle statements for one SQL text', async () => {
   const opened = open();
   const reads = prepared('SELECT a FROM probe');
 
-  /* Six reads of one text in flight at once find no idle statement, so each of
-     them prepares one; the two that come back past the cap are finalized. */
+  /* Six concurrent reads each prepare; the two past the cap are finalized. */
   await Promise.all(Array.from({ length: 6 }, () => driver('SELECT a FROM probe', [], 'all')));
 
   expect(prepared('SELECT a FROM probe') - reads).toBe(6);
   expect(open() - opened).toBe(4);
   await driver.close?.();
   expect(open()).toBe(0);
+});
+
+it('bounds the pools to sixty-four SQL texts and evicts the least recently used', async () => {
+  const { database, open, prepared } = standIn({ probe: true });
+  const driver = expoDriver(database);
+  const sql = (i: number) => `SELECT a FROM probe -- [${i}]`;
+
+  await fillPools(driver, sql);
+  expect(open()).toBe(64);
+  await checkLruEviction(driver, sql, prepared);
+  expect(open()).toBe(64);
+  await closeAndDrain(driver, open);
+});
+
+it('finalizes an in-flight statement when its pool is evicted', async () => {
+  const { database, open, parkReads } = standIn({ probe: true });
+  const driver = expoDriver(database);
+  const parked = parkReads();
+  const inflight = driver('SELECT a FROM probe -- [inflight]', [], 'all');
+
+  await checkInflightEviction(driver, parked, inflight);
+  expect(open()).toBe(64);
+  await closeAndDrain(driver, open);
+});
+
+it('finalizes the rest of an evicted pool when one statement refuses to finalize', async () => {
+  const { database, open } = standIn({ probe: true });
+  const finalized: string[] = [];
+  const driver = expoDriver(trackingDatabase(database, finalized));
+  const target = 'SELECT a FROM probe -- [target]';
+
+  await Promise.all(Array.from({ length: 4 }, () => driver(target, [], 'all')));
+  await Promise.all(
+    Array.from({ length: 63 }, (_, i) => driver(`SELECT a FROM probe -- [${i}]`, [], 'all'))
+  );
+  await driver('SELECT a FROM probe -- [after]', [], 'all');
+
+  expect(finalized.filter(sql => sql.includes('-- [target]'))).toHaveLength(4);
+  expect(open()).toBe(64);
+  await closeAndDrain(driver, open);
 });
 
 it('drops a statement that threw, and prepares another for the next call', async () => {
@@ -157,8 +329,7 @@ it('drops a statement that threw, and prepares another for the next call', async
   expect(failed.first).toBeInstanceOf(StoreError);
   expect(failed.first).toMatchObject({ operation: 'append' });
   expect(failed.second).toMatchObject({ operation: 'append' });
-  /* Each failure finalized its statement rather than pooling one whose cursor
-     state is unknown, so the retry prepared its own. */
+  /* A failure finalizes its statement, so the retry prepares its own. */
   expect(failed.after).toBe(2);
   expect(failed.reread.map(textOf)).toEqual(['kept']);
   expect(open()).toBe(0);
@@ -170,8 +341,7 @@ it('finalizes what a call prepares after the store was released', async () => {
   await driver('CREATE TABLE probe (a integer)', [], 'run');
   await driver.close?.();
 
-  /* The store is gone, so nothing this call prepares may be kept: it runs, and
-     the handle goes with it. */
+  /* The store is gone, so nothing this call prepares may be kept. */
   await driver('INSERT INTO probe VALUES (1)', [], 'run');
   const read = await driver('SELECT a FROM probe', [], 'all');
 
@@ -185,8 +355,7 @@ it('finalizes what it prepared for a build that failed', async () => {
   const refusing: ExpoDatabase = {
     prepareAsync: (source: string) => {
       prepared += 1;
-      /* The migration set is a series of statements; the one after this fails
-         the way a database that cannot migrate does. */
+      /* The migration set fails partway, as a database that cannot migrate does. */
       return prepared > 3
         ? Promise.reject(new Error('the database refused the statement'))
         : database.prepareAsync(source);
@@ -197,6 +366,21 @@ it('finalizes what it prepared for a build that failed', async () => {
 
   expect(prepared).toBeGreaterThan(3);
   expect(open()).toBe(0);
+});
+
+it('serializes concurrent stores that share one database handle', async () => {
+  const { database } = standIn();
+  const runStore = (id: string) =>
+    use(database, store =>
+      Effect.gen(function* () {
+        yield* store.create({ ...session, id });
+        yield* store.append(oneTurn(id, `said by ${id}`, 0));
+        return yield* store.load(id);
+      })
+    );
+
+  const loaded = await Promise.all([runStore('ses_1'), runStore('ses_2')]);
+  expect(loaded.map(turns => turns.map(textOf))).toEqual([['said by ses_1'], ['said by ses_2']]);
 });
 
 it('answers no session for an id it never stored', async () => {

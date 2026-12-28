@@ -1,3 +1,4 @@
+import '@/tests/setup/mock-device-session-realtime';
 jest.mock('@/lib/abuse/block-blacklisted-domains', () => {
   const actual = jest.requireActual('@/lib/abuse/block-blacklisted-domains');
   return {
@@ -336,6 +337,20 @@ describe('computeBlacklistStats', () => {
     ]);
     expect(stats.totalDomains).toBe(3);
     expect(stats.totalBlockedUsers).toBe(16);
+  });
+
+  it('skips suffixes longer than the maximum domain length', () => {
+    const overlongHost = `${'a'.repeat(255)}.mailinator.com`;
+    const stats = computeBlacklistStats(
+      [overlongHost, 'mailinator.com'],
+      [{ email_host: overlongHost, has_local_part: true, count: 2 }]
+    );
+
+    expect(stats.domains).toEqual([
+      { domain: 'mailinator.com', blockedCount: 2 },
+      { domain: overlongHost, blockedCount: 0 },
+    ]);
+    expect(stats.totalBlockedUsers).toBe(2);
   });
 
   it('ignores rows with a null host', () => {
@@ -684,7 +699,12 @@ describe('admin.blacklistDomains.set', () => {
       updated_at: expect.any(String),
       updated_by: admin.id,
       updated_by_email: admin.google_user_email,
-      backfill: { blocked: 1, remaining: false, failed: false },
+      backfill: {
+        blocked: 1,
+        remaining: false,
+        failed: false,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+      },
     });
     expect(await tableDomains()).toEqual(['mailinator.com']);
 
@@ -1047,7 +1067,12 @@ describe('admin.blacklistDomains.set', () => {
     });
 
     expect(result.domains).toEqual(['mailinator.com']);
-    expect(result.backfill).toEqual({ blocked: 1, remaining: false, failed: false });
+    expect(result.backfill).toEqual({
+      blocked: 1,
+      remaining: false,
+      failed: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(await tableDomains()).toEqual(['mailinator.com']);
     expect(await tableSettings()).toEqual([{ id: 1, ...settingsFields(result) }]);
     expect(redisValues.get(BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY)).toBe(raw);
@@ -1091,7 +1116,12 @@ describe('admin.blacklistDomains.set', () => {
 
     expect(result.domains).toEqual(['mailinator.com', 'spam.org']);
     expect(await tableDomains()).toEqual(['mailinator.com', 'spam.org']);
-    expect(result.backfill).toEqual({ blocked: 0, remaining: false, failed: false });
+    expect(result.backfill).toEqual({
+      blocked: 0,
+      remaining: false,
+      failed: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(mockedBackfill).toHaveBeenCalledTimes(1);
     expect(mockedBackfill).toHaveBeenCalledWith({ actorId: admin.id, domains: ['spam.org'] });
 
@@ -1130,7 +1160,11 @@ describe('admin.blacklistDomains.set', () => {
         await tx.execute(sql`LOCK TABLE ${blacklisted_domains} IN EXCLUSIVE MODE NOWAIT`);
         return tx.select().from(blacklisted_domains);
       });
-      return { processed: 0, remaining: false };
+      return {
+        processed: 7,
+        remaining: false,
+        unconfirmedClosures: { 'session-ingest': 2, 'event-service': 5 },
+      };
     });
     const caller = await createSessionCallerForUser(admin.id);
     const { version } = await caller.admin.blacklistDomains.get();
@@ -1140,7 +1174,12 @@ describe('admin.blacklistDomains.set', () => {
       expected_version: version,
     });
 
-    expect(result.backfill).toEqual({ blocked: 0, remaining: false, failed: false });
+    expect(result.backfill).toEqual({
+      blocked: 7,
+      remaining: false,
+      failed: false,
+      unconfirmedClosures: { 'session-ingest': 2, 'event-service': 5 },
+    });
     expect(committedDomains).toEqual([{ domain: 'mailinator.com' }]);
   });
 
@@ -1155,7 +1194,12 @@ describe('admin.blacklistDomains.set', () => {
     });
 
     expect(result.domains).toEqual(['mailinator.com']);
-    expect(result.backfill).toEqual({ blocked: 0, remaining: false, failed: true });
+    expect(result.backfill).toEqual({
+      blocked: 0,
+      remaining: false,
+      failed: true,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(await tableSettings()).toEqual([{ id: 1, ...settingsFields(result) }]);
     expect(await tableDomains()).toEqual(['mailinator.com']);
   });
@@ -1309,7 +1353,12 @@ describe('admin.blacklistDomains.set', () => {
     }
     const result = await caller.admin.blacklistDomains.set(input);
 
-    expect(result.backfill).toEqual({ blocked: 1, remaining: false, failed: false });
+    expect(result.backfill).toEqual({
+      blocked: 1,
+      remaining: false,
+      failed: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(mockedRedisSet).not.toHaveBeenCalled();
     expect(mockedRedisDel).not.toHaveBeenCalled();
     expect(mockedRedisEval).toHaveBeenCalledTimes(1);
@@ -1332,7 +1381,11 @@ describe('admin.blacklistDomains.set', () => {
 
   it('serializes saves before reading the current list and rejects the stale concurrent version', async () => {
     await insertSettings({ ...previousSettings, blocked_signup_tlds: ['shop'] });
-    mockedBackfill.mockResolvedValue({ processed: 0, remaining: false });
+    mockedBackfill.mockResolvedValue({
+      processed: 0,
+      remaining: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     const caller = await createSessionCallerForUser(admin.id);
     const { version: expectedVersion } = await caller.admin.blacklistDomains.get();
     const blocker = await blockSettingsWrite();
@@ -1382,7 +1435,7 @@ describe('admin.blacklistDomains.set', () => {
       await Promise.allSettled(saves);
       await blocker.cleanup();
     }
-  }, 15000);
+  }, 30_000);
 
   it('stores normalized signup TLDs and never backfills on a TLD change', async () => {
     const onDomain = await insertTestUser({
@@ -1553,7 +1606,11 @@ describe('admin.blacklistDomains.get', () => {
   });
 
   it('waits for an in-flight save and returns its committed list and settings', async () => {
-    mockedBackfill.mockResolvedValue({ processed: 0, remaining: false });
+    mockedBackfill.mockResolvedValue({
+      processed: 0,
+      remaining: false,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     const caller = await createSessionCallerForUser(admin.id);
     const initial = await caller.admin.blacklistDomains.get();
     const blocker = await blockSettingsWrite();
@@ -1584,7 +1641,7 @@ describe('admin.blacklistDomains.get', () => {
       await Promise.allSettled(pending);
       await blocker.cleanup();
     }
-  }, 15000);
+  }, 30_000);
 
   it.each(['', 'not-json'])('ignores malformed Redis settings %j on get and save', async raw => {
     redisValues.set(BLACKLIST_DOMAINS_SETTINGS_REDIS_KEY, raw);

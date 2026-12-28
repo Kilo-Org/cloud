@@ -1,7 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
-import * as z from 'zod';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
 import {
@@ -20,8 +19,18 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  ORGANIZATION_MEMBER_INVITED_EVENT,
+  type AnalyticsEventMap,
+} from '@kilocode/app-shared/analytics';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { hasInviteSeatCapacity } from '@kilocode/app-shared/organizations';
+import {
+  hasInviteSeatCapacity,
+  invitableOrganizationRoles,
+  inviteConsumesSeat,
+  ORGANIZATION_ROLE_LABELS,
+  ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { Loader2, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -34,23 +43,14 @@ import {
   useOrganizationWithMembers,
 } from '@/app/api/organizations/hooks';
 import { usePostHog } from 'posthog-js/react';
+import { InviteEmailSchema } from '@/lib/organizations/invite-email';
 
-// The procedure's own address rule: syntax plus the 254-character maximum a
-// mail system delivers. Kept beside the field so an over-length address is
-// reported before the round trip, not as a server rejection toast.
-const emailSchema = z
-  .email({ message: 'Please enter a valid email address' })
-  .max(254, 'Email address must be 254 characters or fewer');
-
-/**
- * The field's own sentence for an address it cannot send: the rule above writes
- * each one, so a well-formed but over-length address names its length instead of
- * being called invalid. `null` means the field may send.
- */
+/** Returns the field's error sentence for an address it cannot send, or null when it may send. */
 export function inviteEmailErrorMessage(value: string): string | null {
-  const result = emailSchema.safeParse(value.trim());
+  const result = InviteEmailSchema.safeParse(value.trim());
   if (result.success) return null;
-  return result.error.issues[0]?.message ?? 'Please enter a valid email address';
+  const issue = result.error.issues[0];
+  return issue?.code === 'too_big' ? issue.message : 'Please enter a valid email address';
 }
 
 /**
@@ -59,30 +59,6 @@ export function inviteEmailErrorMessage(value: string): string | null {
  * "sent".
  */
 export const INVITE_SUCCESS_MESSAGE = 'Invite created';
-
-const ROLE_LABELS = {
-  owner: 'Owner',
-  admin: 'Admin',
-  member: 'Member',
-  billing_manager: 'Billing Manager',
-} as const;
-
-// Business rules for inviting members:
-// - Owners and Kilo admins can invite anyone
-// - Admins can invite anyone except an owner
-// - Billing managers can invite members only
-// - Members cannot invite anyone
-const getAvailableInviteRoles = (
-  currentUserRole: OrganizationRole,
-  isKiloAdmin: boolean
-): OrganizationRole[] => {
-  if (isKiloAdmin || currentUserRole === 'owner')
-    return ['owner', 'admin', 'member', 'billing_manager'];
-  if (currentUserRole === 'admin') return ['admin', 'member', 'billing_manager'];
-  if (currentUserRole === 'billing_manager') return ['member'];
-
-  return [];
-};
 
 type InviteMemberDialogProps = {
   open: boolean;
@@ -97,9 +73,9 @@ type InviteMemberDialogProps = {
  * restore it — the catalog schema allows `role` only and the deny-list
  * forbids the email.
  */
-export function organizationMemberInvitedCaptureProperties(role: OrganizationRole): {
-  role: OrganizationRole;
-} {
+export function organizationMemberInvitedCaptureProperties(
+  role: OrganizationRole
+): AnalyticsEventMap[typeof ORGANIZATION_MEMBER_INVITED_EVENT] {
   return { role };
 }
 
@@ -112,6 +88,18 @@ export function InviteMemberDialog({
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<OrganizationRole>('member');
   const [isEmailFocused, setIsEmailFocused] = useState(false);
+  /** The invite link, shown once: the member list stops carrying it after Phase 2. */
+  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
+  // Every open is one attempt. A success that arrives after the dialog closed
+  // (or reopened) must not write its link into the next occurrence.
+  const openAttemptRef = useRef(0);
+  const openRef = useRef(open);
+  useEffect(() => {
+    if (open === openRef.current) return;
+    openRef.current = open;
+    openAttemptRef.current += 1;
+    if (open) setCreatedInviteUrl(null);
+  }, [open]);
   const posthog = usePostHog();
 
   const currentUserRole = useUserOrganizationRole();
@@ -120,7 +108,7 @@ export function InviteMemberDialog({
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
 
   const availableRoles = useMemo(() => {
-    return getAvailableInviteRoles(currentUserRole, isKiloAdmin);
+    return invitableOrganizationRoles(currentUserRole, { isKiloAdmin });
   }, [currentUserRole, isKiloAdmin]);
   const canInviteMembers = availableRoles.length > 0;
 
@@ -146,7 +134,7 @@ export function InviteMemberDialog({
     usedSeats,
     totalSeats,
   });
-  const isSeatConsumingRole = role !== 'billing_manager';
+  const isSeatConsumingRole = inviteConsumesSeat(role);
   const hasSeatsAvailable = seatCapacityAvailable || !isSeatConsumingRole;
 
   const handleInviteMember = () => {
@@ -165,6 +153,8 @@ export function InviteMemberDialog({
       return;
     }
 
+    // The attempt that owns this request; a later open starts a new one.
+    const attempt = openAttemptRef.current;
     inviteMemberMutation.mutate(
       {
         organizationId,
@@ -172,15 +162,18 @@ export function InviteMemberDialog({
         role,
       },
       {
-        onSuccess: () => {
-          toast.success(INVITE_SUCCESS_MESSAGE);
+        onSuccess: result => {
+          // The invite exists, so the list must refresh even when the dialog
+          // that started it is gone.
           onMemberInvited();
-          onOpenChange(false);
+          if (attempt !== openAttemptRef.current) return;
+          toast.success(INVITE_SUCCESS_MESSAGE);
+          setCreatedInviteUrl(result.acceptInviteUrl);
           handleReset();
           // Compatibility: keep capture properties to `role` only. The old form
           // also sent the organization id and the email; do not restore it.
           posthog?.capture(
-            'organization_member_invited',
+            ORGANIZATION_MEMBER_INVITED_EVENT,
             organizationMemberInvitedCaptureProperties(role)
           );
         },
@@ -201,7 +194,9 @@ export function InviteMemberDialog({
   };
 
   const handleClose = () => {
+    openAttemptRef.current += 1;
     onOpenChange(false);
+    setCreatedInviteUrl(null);
     handleReset();
   };
 
@@ -217,6 +212,29 @@ export function InviteMemberDialog({
                 : 'Send an invitation to join this team. They will receive an email with instructions to join.'}
             </DialogDescription>
           </DialogHeader>
+
+          {createdInviteUrl !== null && (
+            <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+              <p className="text-sm">
+                Invitation created. Share this link if the email does not arrive:
+              </p>
+              <div className="flex items-center gap-2">
+                <Input readOnly value={createdInviteUrl} aria-label="Invitation link" />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(createdInviteUrl).then(
+                      () => toast.success('Invite link copied'),
+                      () => toast.error('Failed to copy invite link')
+                    );
+                  }}
+                >
+                  Copy link
+                </Button>
+              </div>
+            </div>
+          )}
 
           <div className="grid py-2">
             <div className="flex items-start gap-4">
@@ -254,32 +272,30 @@ export function InviteMemberDialog({
                         size="sm"
                         className="flex h-10 items-center justify-between gap-2 px-3"
                         disabled={inviteMemberMutation.isPending}
-                        aria-label={`Role: ${ROLE_LABELS[role]}`}
+                        aria-label={`Role: ${ORGANIZATION_ROLE_LABELS[role]}`}
                       >
-                        {ROLE_LABELS[role]}
+                        {ORGANIZATION_ROLE_LABELS[role]}
                         <ChevronDown className="h-3 w-3" />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      {(['owner', 'admin', 'member', 'billing_manager'] as const).map(
-                        (roleOption: OrganizationRole) => {
-                          const isAvailable = availableRoles.includes(roleOption);
-                          const isSelected = role === roleOption;
+                      {ORGANIZATION_ROLES.map(roleOption => {
+                        const isAvailable = availableRoles.includes(roleOption);
+                        const isSelected = role === roleOption;
 
-                          return (
-                            <DropdownMenuItem
-                              key={roleOption}
-                              onClick={() => isAvailable && setRole(roleOption)}
-                              disabled={inviteMemberMutation.isPending || !isAvailable}
-                            >
-                              {ROLE_LABELS[roleOption]}
-                              {isSelected && (
-                                <span className="text-muted-foreground ml-2">(selected)</span>
-                              )}
-                            </DropdownMenuItem>
-                          );
-                        }
-                      )}
+                        return (
+                          <DropdownMenuItem
+                            key={roleOption}
+                            onClick={() => isAvailable && setRole(roleOption)}
+                            disabled={inviteMemberMutation.isPending || !isAvailable}
+                          >
+                            {ORGANIZATION_ROLE_LABELS[roleOption]}
+                            {isSelected && (
+                              <span className="text-muted-foreground ml-2">(selected)</span>
+                            )}
+                          </DropdownMenuItem>
+                        );
+                      })}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
@@ -310,7 +326,7 @@ export function InviteMemberDialog({
             {!seatCapacityAvailable && !isOrgEnterprise && (
               <div className="rounded-md border border-amber-800 bg-amber-950/30 p-3">
                 <p className="text-sm text-amber-300">
-                  {availableRoles.includes('billing_manager')
+                  {availableRoles.some(roleOption => !inviteConsumesSeat(roleOption))
                     ? `All seats are in use (${usedSeats}/${totalSeats}). You can still invite billing managers, who don't consume a seat.`
                     : `All seats are in use (${usedSeats}/${totalSeats}). Ask an organization owner to add seats before inviting more members.`}
                 </p>

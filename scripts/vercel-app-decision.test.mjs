@@ -2,9 +2,8 @@
 // tests build throwaway git repositories, commit real two-commit diffs (a move,
 // a .gitattributes edit, a Markdown page, test-only edits) and run
 // scripts/vercel-app-decision.mjs, which in turn runs
-// scripts/affected-workspaces.mjs. The package manager is the only stand-in: a
-// fixture `pnpm` prints the workspace list from the manifests on disk, because
-// the list comes from an installation these throwaway repositories do not have.
+// scripts/affected-workspaces.mjs. Each fixture writes a pnpm-workspace.yaml so
+// the detector discovers its workspaces without an installation.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,8 +14,6 @@ import test from 'node:test';
 
 const DECISION = fileURLToPath(new URL('./vercel-app-decision.mjs', import.meta.url));
 
-const WORKSPACES = ['packages/db', 'apps/web', 'apps/ai-gateway'];
-
 const MANIFESTS = {
   'packages/db/package.json': { name: '@kilocode/db', scripts: { test: 'vitest run' } },
   'apps/web/package.json': {
@@ -26,19 +23,6 @@ const MANIFESTS = {
   },
   'apps/ai-gateway/package.json': { name: 'ai-gateway', scripts: { test: 'vitest run' } },
 };
-
-const PNPM_STUB = `#!/usr/bin/env bash
-# Prints the workspace list the detector parses, from the manifests in cwd.
-${process.execPath} -e '
-const fs = require("node:fs");
-const path = require("node:path");
-const list = JSON.parse(process.env.FIXTURE_WORKSPACES).map(dir => ({
-  name: JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).name,
-  path: path.resolve(dir),
-}));
-console.log(JSON.stringify(list));
-'
-`;
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: 'decision-test',
@@ -51,9 +35,6 @@ const GIT_ENV = {
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 'vercel-decision-'));
-  const bin = join(directory, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'pnpm'), PNPM_STUB, { mode: 0o755 });
 
   const git = (...args) =>
     execFileSync('git', args, {
@@ -74,6 +55,7 @@ function fixture() {
   };
 
   git('init', '-q', '-b', 'main');
+  write('pnpm-workspace.yaml', 'packages:\n  - apps/*\n  - packages/*\n');
   for (const [path, manifest] of Object.entries(MANIFESTS)) {
     write(path, JSON.stringify(manifest, null, 2));
   }
@@ -93,8 +75,6 @@ function fixture() {
         encoding: 'utf8',
         env: {
           ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          FIXTURE_WORKSPACES: JSON.stringify(WORKSPACES),
           ...env,
         },
       }
@@ -122,6 +102,61 @@ test('a change nothing builds stages nothing', () =>
     assert.equal(decide('app', base).deploy, false);
     assert.equal(decide('ai_gateway', base).deploy, false);
     assert.match(decide('app', base).reason, /inputs unchanged/);
+  }));
+
+test('a config/env change stages only the Vercel app whose resolved production vars changed', () =>
+  withFixture(({ write, commit, decide }) => {
+    const renderManifest = (appVal, sharedVal, ghVal) => `version: 1
+visibility: public
+targets:
+  vercel:kilocode-app:
+    kind: vercel
+    projectName: kilocode-app
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+  vercel:kilocode-ai-gateway:
+    kind: vercel
+    projectName: kilocode-ai-gateway
+    projectId: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  APP_ONLY:
+    description: Web app only var.
+    production: ${appVal}
+    targets: [vercel:kilocode-app]
+  SHARED_VAR:
+    description: Shared between app and gateway.
+    production: ${sharedVal}
+    targets: [vercel:kilocode-app, vercel:kilocode-ai-gateway]
+  GH_ONLY:
+    description: CI var only.
+    production: ${ghVal}
+    targets: [github:repo]
+`;
+
+    write('config/env/targets.yaml', renderManifest('v1', 's1', 'ci1'));
+    const baseline = commit('add env manifest');
+
+    // Changing only GH_ONLY stages NEITHER Vercel app.
+    write('config/env/targets.yaml', renderManifest('v1', 's1', 'ci2'));
+    const ghChanged = commit('change github var');
+    assert.equal(decide('app', baseline).deploy, false);
+    assert.equal(decide('ai_gateway', baseline).deploy, false);
+
+    // Changing APP_ONLY stages ONLY app, not ai_gateway.
+    write('config/env/targets.yaml', renderManifest('v2', 's1', 'ci2'));
+    const appChanged = commit('change app var');
+    const appDecision = decide('app', ghChanged);
+    assert.equal(appDecision.deploy, true);
+    assert.match(appDecision.reason, /vercel:kilocode-app/);
+    assert.equal(decide('ai_gateway', ghChanged).deploy, false);
+
+    // Changing SHARED_VAR stages BOTH app and ai_gateway.
+    write('config/env/targets.yaml', renderManifest('v2', 's2', 'ci2'));
+    commit('change shared var');
+    assert.equal(decide('app', appChanged).deploy, true);
+    assert.equal(decide('ai_gateway', appChanged).deploy, true);
   }));
 
 test('a module moved out of apps/web still stages the app', () =>
@@ -240,11 +275,11 @@ test('a change the detector cannot attribute stages both', () =>
   }));
 
 test('a broken workspace listing stages the app', () =>
-  withFixture(({ write, commit, base, decide, directory }) => {
+  withFixture(({ write, commit, base, decide }) => {
     write('apps/web/src/page.ts', 'export const page = 3;\n');
     commit('web source');
-    // A pnpm that fails leaves the detector without a workspace graph.
-    writeFileSync(join(directory, 'bin', 'pnpm'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+    // A malformed pnpm-workspace.yaml leaves the detector without a workspace graph.
+    write('pnpm-workspace.yaml', 'packages:\n  - [broken\n');
     const decision = decide('app', base);
     assert.equal(decision.deploy, true);
     assert.match(decision.reason, /detector failed/);
@@ -256,4 +291,143 @@ test('a missing or malformed serving commit stages the app', () =>
     assert.match(decide('app', '').reason, /no serving commit/);
     assert.equal(decide('app', 'main').deploy, true);
     assert.match(decide('app', 'main').reason, /not a SHA/);
+  }));
+
+test('removing a Vercel env var changes the target digest and stages only that app', () =>
+  withFixture(({ write, commit, decide }) => {
+    write(
+      'config/env/env.yaml',
+      `targets:
+  vercel:kilocode-app:
+    kind: vercel
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+    projectName: kilocode-app
+  vercel:kilocode-ai-gateway:
+    kind: vercel
+    projectId: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+    projectName: kilocode-ai-gateway
+vars:
+  MANAGED_APP_VAR:
+    description: Managed app var.
+    production: one
+    targets: [vercel:kilocode-app]
+  LEGACY_APP_VAR:
+    description: App var later removed so reconciliation prunes it.
+    production: legacy
+    targets: [vercel:kilocode-app]
+  MANAGED_GW_VAR:
+    description: Managed gateway var.
+    production: two
+    targets: [vercel:kilocode-ai-gateway]
+`
+    );
+    const live = commit('add manifest with legacy app var');
+    write(
+      'config/env/env.yaml',
+      `targets:
+  vercel:kilocode-app:
+    kind: vercel
+    projectId: prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR
+    projectName: kilocode-app
+  vercel:kilocode-ai-gateway:
+    kind: vercel
+    projectId: prj_cFtsRYRBCm4qa8D35LC2j183FohC
+    projectName: kilocode-ai-gateway
+vars:
+  MANAGED_APP_VAR:
+    description: Managed app var.
+    production: one
+    targets: [vercel:kilocode-app]
+  MANAGED_GW_VAR:
+    description: Managed gateway var.
+    production: two
+    targets: [vercel:kilocode-ai-gateway]
+`
+    );
+    commit('remove legacy app var');
+    const appDecision = decide('app', live);
+    assert.equal(appDecision.deploy, true, appDecision.reason);
+    assert.match(appDecision.reason, /env-config production vars changed for vercel:kilocode-app/);
+    const gwDecision = decide('ai_gateway', live);
+    assert.equal(gwDecision.deploy, false, gwDecision.reason);
+  }));
+
+test('a pure CI-only global diff skips staging both Vercel apps', () =>
+  withFixture(({ write, commit, base, decide }) => {
+    write('.github/workflows/ci.yml', 'name: CI\n');
+    write('.github/actions/pnpm-store/action.yml', 'name: pnpm store\n');
+    commit('CI-only global change');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, base);
+      assert.equal(decision.deploy, false, decision.reason);
+      assert.match(decision.reason, /CI-only global paths/, role);
+    }
+  }));
+
+test('a mixed CI-only and app diff stages both Vercel apps', () =>
+  withFixture(({ write, commit, base, decide }) => {
+    write('.github/workflows/ci.yml', 'name: CI\n');
+    write('apps/web/src/page.ts', 'export const page = 4;\n');
+    commit('CI-only global change next to web source');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, base);
+      assert.equal(decision.deploy, true, role);
+      assert.match(decision.reason, /widened/, role);
+    }
+  }));
+
+test('a non-allowlisted global action stages both Vercel apps', () =>
+  withFixture(({ write, commit, base, decide }) => {
+    write('.github/actions/vercel-oidc-token/action.yml', 'name: Vercel OIDC token\n');
+    commit('Vercel OIDC action');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, base);
+      assert.equal(decision.deploy, true, role);
+      assert.match(decision.reason, /widened/, role);
+    }
+  }));
+
+test('a root build input stages both Vercel apps', () =>
+  withFixture(({ write, commit, base, decide }) => {
+    write('package.json', '{"name":"root"}\n');
+    commit('root build input');
+    for (const role of ['app', 'ai_gateway']) {
+      const decision = decide(role, base);
+      assert.equal(decision.deploy, true, role);
+      assert.match(decision.reason, /widened/, role);
+    }
+  }));
+
+test('a GitHub-only manifest change without Vercel targets stages neither Vercel app', () =>
+  withFixture(({ write, commit, decide }) => {
+    write(
+      'config/env/env.yaml',
+      `targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  GH_ONLY_VAR:
+    description: GitHub var v1.
+    production: one
+    targets: [github:repo]
+`
+    );
+    const live = commit('add github-only manifest');
+    write(
+      'config/env/env.yaml',
+      `targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  GH_ONLY_VAR:
+    description: GitHub var v2.
+    production: two
+    targets: [github:repo]
+`
+    );
+    commit('update github-only manifest');
+    assert.equal(decide('app', live).deploy, false);
+    assert.equal(decide('ai_gateway', live).deploy, false);
   }));

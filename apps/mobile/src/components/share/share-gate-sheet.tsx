@@ -33,7 +33,6 @@ import {
   peekSharePayload,
   type ShareId,
 } from '@/lib/share-payload';
-import { shouldShowRunOnSelector } from '@/lib/should-show-run-on-selector';
 import { useTRPC } from '@/lib/trpc';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 
@@ -103,7 +102,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
       refetchOnWindowFocus: true,
       staleTime: 5000,
     }),
-    enabled: orgLoaded && shouldShowRunOnSelector(organizationId),
+    enabled: orgLoaded,
   });
 
   // Committed id survives param replace + dismiss animation; only that id
@@ -394,7 +393,7 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
           const action = resolveRemoteSubmitOutcome({
             outcome,
             refetchedInstances: [],
-            selectedConnectionId: instance.connectionId,
+            selectedInstance: instance,
           });
 
           if (action.kind === 'navigate') {
@@ -403,7 +402,10 @@ export function ShareGateSheet({ shareId }: Readonly<ShareGateSheetProps>) {
             rotateKey();
             if (
               !shouldCommitShareSpawnReady({
-                committedShareId: committedShareIdRef.current,
+                // The retained marker keeps a committed payload through
+                // dismissal/unmount, but only this share's own commit may
+                // suppress its ready spawn.
+                committedShareId: committedShareIdRef.current === shareId ? shareId : null,
                 payloadStillStaged: peekSharePayload(shareId) !== null,
               })
             ) {

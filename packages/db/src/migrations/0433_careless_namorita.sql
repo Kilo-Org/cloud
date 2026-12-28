@@ -1,0 +1,1 @@
+DROP TABLE "web_uts_import"."uts_account_import_checkpoint" CASCADE;

@@ -1,17 +1,19 @@
 import { Effect, Layer, Option } from 'effect';
 import { layerTableCatalog } from '../plugins/catalog/table.js';
 import type { ModelCatalog } from './catalog.js';
+import { EntropySource } from './entropy.js';
 import { layerSeededEntropy } from '../plugins/entropy/seeded.js';
 import { fakeModel, type FakeReply } from '../plugins/model/fake.js';
 import { layerAssembler } from '../plugins/prompt/default.js';
 import type { SessionBusyError } from './ask.js';
 import type { ModelError, ModelRequest } from './model.js';
+import { handleOf, type SessionHandle } from './handle.js';
 import { openSession } from './run.js';
-import type { SessionHandle } from './handle.js';
-import type { SessionOptions } from './wiring.js';
+import { makeSession } from './session.js';
 import { SessionStore, StoreError, type StoredExchange } from './storage.js';
-import type { ToolRegistry } from './tool.js';
+import type { ToolMissingError, ToolRegistry } from './tool.js';
 import { textOf, type Turn } from './turn.js';
+import { type SessionContext, type SessionOptions, wiringFor } from './wiring.js';
 
 /**
  * What the session tests share. It lives outside a `*.test.ts` file so three
@@ -87,6 +89,23 @@ const run = <A>(
 ): Promise<{ readonly value: A; readonly calls: readonly ModelRequest[] }> =>
   runWith({ replies, use, ...(store === undefined ? {} : { store }) });
 
+/**
+ * Opens a session whose background driver reports when it parks on a busy
+ * holder. A test awaits that signal before releasing the holder so the wakeup
+ * is proven to come from the release token rather than a scheduling guess.
+ */
+const openWaiting = (
+  chosen: SessionOptions,
+  onWait: Effect.Effect<void>
+): Effect.Effect<SessionHandle, ToolMissingError, SessionContext> =>
+  Effect.gen(function* () {
+    const entropy = yield* EntropySource;
+    const opened = yield* makeSession(entropy);
+    const wiring = yield* wiringFor(chosen, opened);
+    const observed = { ...wiring, onWait };
+    return yield* handleOf(observed);
+  });
+
 /** What one session test needs. `run` is this with the usual catalog and options. */
 interface Setup<A> {
   readonly replies: readonly FakeReply[];
@@ -129,6 +148,7 @@ export {
   catalogSaying,
   catalogWindowed,
   emptyCatalog,
+  openWaiting,
   options,
   recordingStore,
   run,

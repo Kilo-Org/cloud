@@ -8,6 +8,7 @@ import {
 import { TaxonomyRouteKeySchema } from './taxonomy';
 import { DEFAULT_AUTO_ROUTER, type AutoRouter } from './router';
 import { addDuplicateKeyIssues } from './duplicate-keys';
+import { isVirtualAutoModelId } from './virtual-auto-model';
 import {
   POLICY_SETTINGS,
   POLICY_SETTING_VALUE_DEFAULTS,
@@ -27,12 +28,18 @@ export {
 /** Maximum models in one benchmark profile registration request. */
 export const MAX_POOL_ENTRIES = 10;
 
+const BenchmarkModelIdSchema = z.string().trim().min(1);
+
 export const PoolEntrySchema = z.object({
-  model: z.string().trim().min(1),
+  model: BenchmarkModelIdSchema.refine(
+    model => !isVirtualAutoModelId(model),
+    'Pool entry must name a concrete model'
+  ),
 });
 export type PoolEntry = z.infer<typeof PoolEntrySchema>;
 
-export const BenchmarkPairSchema = PoolEntrySchema.extend({
+export const BenchmarkPairSchema = z.object({
+  model: BenchmarkModelIdSchema,
   // Canonical catalog variant key, shared with every other variant field in the package.
   variant: VariantSchema,
 });
@@ -71,7 +78,7 @@ function cacheInputUsdPerToken(pricing: CandidatePricing): number {
 }
 
 export function estimateRequestCostUsd(
-  candidate: { avgCostUsd: number; pricing?: CandidatePricing | null },
+  candidate: { avgCostUsd: number; pricing?: CandidatePricing | null | undefined },
   profile: ProductionTokenProfile | null
 ): number {
   if (profile === null || candidate.pricing == null) return candidate.avgCostUsd;
@@ -84,8 +91,8 @@ export function estimateRequestCostUsd(
 
 type RequestCostCandidate = {
   avgCostUsd: number;
-  pricing?: CandidatePricing | null;
-  estimatedRequestCostUsd?: number | null;
+  pricing?: CandidatePricing | null | undefined;
+  estimatedRequestCostUsd?: number | null | undefined;
 };
 
 /**
@@ -98,12 +105,14 @@ function resolveRequestCostUsd(
   requestTokens: number | null,
   profile: ProductionTokenProfile | null
 ): number {
-  if (requestTokens === null) return estimateRequestCostUsd(candidate, profile);
   if (candidate.pricing != null) {
-    return estimateRequestCostUsd(candidate, {
-      uncachedInputTokens: requestTokens,
-      cachedInputTokens: 0,
-    });
+    if (requestTokens !== null) {
+      return estimateRequestCostUsd(candidate, {
+        uncachedInputTokens: requestTokens,
+        cachedInputTokens: 0,
+      });
+    }
+    return estimateRequestCostUsd(candidate, profile);
   }
   return candidate.estimatedRequestCostUsd ?? estimateRequestCostUsd(candidate, profile);
 }
@@ -122,7 +131,9 @@ function blendedUsdPerToken(pricing: CandidatePricing): number {
 
 export type LinkedCostSummary = {
   avgCostUsd: number | null;
+  /** Mean input tokens outside the cached-read subset, including cache writes. */
   avgInputTokens?: number | null;
+  /** Mean cached-read subset of input, priced at the cache-read rate. */
   avgCachedInputTokens?: number | null;
   avgOutputTokens?: number | null;
   avgReasoningTokens?: number | null;
@@ -205,7 +216,7 @@ export const EffortByComplexitySchema = z
 export type EffortByComplexity = z.infer<typeof EffortByComplexitySchema>;
 
 const routingTableFields = {
-  // Benchmark run id.
+  // Deterministic content hash of assembly contributors and policy knobs.
   version: z.string().min(1),
   generatedAt: z.string().min(1),
   minAccuracy: POLICY_SETTING_VALUE_SCHEMAS.minAccuracy,
@@ -250,6 +261,53 @@ const routingTableShape = {
   routes: routingTableRoutesSchema,
 };
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function stripUnknownTaxonomyRoutes(record: unknown): unknown {
+  if (!isPlainRecord(record)) return record;
+  return Object.fromEntries(
+    Object.entries(record).filter(([key]) => TaxonomyRouteKeySchema.safeParse(key).success)
+  );
+}
+
+function stripUnknownEffortByComplexity(record: unknown): unknown {
+  if (!isPlainRecord(record)) return record;
+  const result: Record<string, unknown> = {};
+  for (const [routeKey, routeValue] of Object.entries(record)) {
+    if (!TaxonomyRouteKeySchema.safeParse(routeKey).success) continue;
+    if (!isPlainRecord(routeValue)) {
+      result[routeKey] = routeValue;
+      continue;
+    }
+    const models: Record<string, unknown> = {};
+    for (const [model, complexityMap] of Object.entries(routeValue)) {
+      if (!isPlainRecord(complexityMap)) {
+        models[model] = complexityMap;
+        continue;
+      }
+      models[model] = Object.fromEntries(
+        Object.entries(complexityMap).filter(
+          ([label]) => ReasoningComplexitySchema.safeParse(label).success
+        )
+      );
+    }
+    result[routeKey] = models;
+  }
+  return result;
+}
+
+function stripUnknownRoutingTableEntries(value: unknown): unknown {
+  if (!isPlainRecord(value)) return value;
+  const result: Record<string, unknown> = { ...value };
+  if ('routes' in value) result['routes'] = stripUnknownTaxonomyRoutes(value['routes']);
+  if ('effortByComplexity' in value) {
+    result['effortByComplexity'] = stripUnknownEffortByComplexity(value['effortByComplexity']);
+  }
+  return result;
+}
+
 /**
  * Platform default routing table. Its producer builds an entry for every
  * taxonomy route and refuses to publish one whose candidate list is empty, so a
@@ -274,6 +332,27 @@ export type RoutingTable = z.infer<typeof RoutingTableSchema>;
 export const CustomRoutingTableSchema = RoutingTableSchema;
 export type CustomRoutingTable = z.infer<typeof CustomRoutingTableSchema>;
 
+/**
+ * Consumer readers tolerate taxonomy skew across rolling deploys: route keys and
+ * complexity labels this build does not recognize are dropped, while every
+ * recognized entry is validated by the strict schema. Strict publisher schemas
+ * above remain closed so producers never emit an invalid table.
+ */
+export const ConsumerEffortByComplexitySchema = z.preprocess(
+  stripUnknownEffortByComplexity,
+  EffortByComplexitySchema
+);
+export type ConsumerEffortByComplexity = z.infer<typeof ConsumerEffortByComplexitySchema>;
+
+export const ConsumerRoutingTableSchema = z.preprocess(
+  stripUnknownRoutingTableEntries,
+  RoutingTableSchema
+);
+export type ConsumerRoutingTable = z.infer<typeof ConsumerRoutingTableSchema>;
+
+export const ConsumerCustomRoutingTableSchema = ConsumerRoutingTableSchema;
+export type ConsumerCustomRoutingTable = z.infer<typeof ConsumerCustomRoutingTableSchema>;
+
 export const ROUTING_TABLE_KV_KEY = 'routing_table_v1';
 export const FRONTIER_ROUTING_TABLE_KV_KEY = 'routing_table_frontier_v1';
 
@@ -287,9 +366,9 @@ export function routingTableKvKey(router: AutoRouter = DEFAULT_AUTO_ROUTER): str
   return ROUTING_TABLE_KV_KEY_BY_ROUTER[router];
 }
 
-const LATENCY_WEIGHT = 1.5;
+export const LATENCY_WEIGHT = 1.5;
 export const LATENCY_TOTAL_WEIGHT = 0.15;
-const ACCURACY_WEIGHT = 15;
+export const ACCURACY_WEIGHT = 15;
 // Part of every registry table version: a policy change must republish tables
 // built from unchanged measurements.
 export const RANKING_POLICY_VERSION = 'value-ttft-prodcost-request-pairs-v6';
@@ -310,7 +389,7 @@ export function wilsonLowerBound(accuracy: number, n: number, zScore = 1.0): num
 
 export function effectiveLatencyMs(c: {
   p50LatencyMs: number | null;
-  p50TtftMs?: number | null;
+  p50TtftMs?: number | null | undefined;
 }): number | null {
   if (c.p50LatencyMs === null) return null;
   return c.p50TtftMs == null ? c.p50LatencyMs : c.p50TtftMs + LATENCY_TOTAL_WEIGHT * c.p50LatencyMs;
@@ -320,16 +399,16 @@ type ValueInput = {
   accuracy: number;
   // Lowered to the small-sample bound when present, so a small sample cannot outrank a
   // measured one.
-  cases?: number | null;
+  cases?: number | null | undefined;
   p50LatencyMs: number | null;
-  p50TtftMs?: number | null;
-  ignoreLatency?: boolean;
+  p50TtftMs?: number | null | undefined;
+  ignoreLatency?: boolean | undefined;
 };
 
 // ADR 0005: within the accuracy band a $0 candidate beats every paid one and takes no cost
 // term, so it omits `avgCostUsd` and scores `effectiveLatency^1.5 / accuracy^15`. Observed paid
 // cost keeps the value formula. One guard and one pair of exponents decide every score.
-export function rankValue(c: ValueInput & { avgCostUsd?: number }): number {
+export function rankValue(c: ValueInput & { avgCostUsd?: number | undefined }): number {
   const accuracy = c.cases == null ? c.accuracy : wilsonLowerBound(c.accuracy, c.cases);
   const effectiveLatency = c.ignoreLatency ? 1 : effectiveLatencyMs(c);
   if (effectiveLatency === null || accuracy <= 0) return Number.POSITIVE_INFINITY;

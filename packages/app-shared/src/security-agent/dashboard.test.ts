@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildSecurityDashboardMetrics, type DashboardStats } from './dashboard';
+import {
+  buildSecurityDashboardMetricValues,
+  buildSecurityDashboardMetrics,
+  type DashboardStats,
+} from './dashboard';
 
 function makeStats(overrides: Partial<DashboardStats> = {}): DashboardStats {
   return {
@@ -28,6 +32,62 @@ function makeStats(overrides: Partial<DashboardStats> = {}): DashboardStats {
     ...overrides,
   } satisfies DashboardStats;
 }
+
+describe('buildSecurityDashboardMetricValues', () => {
+  it('derives shared counts, severity buckets, percentage, and tones once', () => {
+    expect(buildSecurityDashboardMetricValues(makeStats(), true)).toEqual({
+      openFindings: {
+        count: 10,
+        severity: { critical: 2, high: 3, mediumLow: 1 },
+        tone: 'danger',
+      },
+      exploitable: { count: 2, tone: 'danger' },
+      needsReview: { count: 3, tone: 'warning' },
+      analysisIncomplete: { count: 4, tone: 'neutral' },
+      slaCompliance: {
+        measured: true,
+        percentage: 70,
+        withinSla: 7,
+        total: 10,
+        tone: 'warning',
+      },
+      deadlinePassed: {
+        count: 3,
+        severity: { critical: 1, high: 1, mediumLow: 1 },
+        tone: 'danger',
+      },
+      dueSoon: { count: 4, exploitable: 2, tone: 'warning' },
+      noDeadline: { count: 5, tone: 'neutral' },
+    });
+  });
+
+  it('marks SLA compliance unmeasured when there are no tracked deadlines', () => {
+    const emptySla = buildSecurityDashboardMetricValues(
+      makeStats({
+        sla: {
+          overall: { total: 0, withinSla: 0, overdue: 0 },
+          bySeverity: {
+            critical: { overdue: 0 },
+            high: { overdue: 0 },
+            medium: { overdue: 0 },
+            low: { overdue: 0 },
+          },
+          dueSoon: { total: 0, exploitable: 0 },
+          untrackedCount: 0,
+        },
+      }),
+      true
+    );
+
+    expect(emptySla.slaCompliance).toEqual({
+      measured: false,
+      percentage: null,
+      withinSla: 0,
+      total: 0,
+      tone: 'neutral',
+    });
+  });
+});
 
 describe('buildSecurityDashboardMetrics', () => {
   it('builds severity-based metrics when SLA tracking is disabled', () => {

@@ -9,7 +9,7 @@ import {
 import { Cause, Effect, Queue, Stream } from 'effect';
 import { z } from 'zod';
 
-import { nativeModelFailure } from './native-model-error';
+import { nativeAvailabilityFailure, nativeModelFailure } from './native-model-error';
 import { cancelNative, openProvider, type Provider } from './native-round-slot';
 import { estimatedTokens, inputTokensOf } from './native-model-usage';
 import {
@@ -305,25 +305,6 @@ function answer(
 }
 
 /**
- * The reason a restricted availability answer reads as at send time, when the
- * answer names none. Android's normal downloadable/downloading answer carries
- * no reason, so the status picks the same class its own reason would name; an
- * `unavailable` without a reason has nothing more specific to say.
- */
-function reasonAtSendTime(availability: NativeAvailability): string {
-  if (availability.reason !== undefined) {
-    return availability.reason;
-  }
-  if (availability.status === 'downloadable') {
-    return 'model_download_required';
-  }
-  if (availability.status === 'downloading') {
-    return 'model_downloading';
-  }
-  return 'model_unavailable';
-}
-
-/**
  * Inference over a native on-device model. The harness still owns the
  * conversation: every request carries the full rendered history, and nothing
  * falls back to another model when this one is unavailable or busy.
@@ -346,7 +327,7 @@ export function nativeModelClient(bridge: NativeModelBridge): ModelClientService
         }).pipe(
           Effect.filterOrFail(
             availability => availability.status === 'available',
-            availability => nativeModelFailure(reasonAtSendTime(availability), false)
+            availability => nativeAvailabilityFailure(availability)
           ),
           Effect.map(availability => answer(provider, availability, request))
         )

@@ -97,6 +97,46 @@ function readToolPart(id: string): ToolPart {
   };
 }
 
+type PartWorkCounter = { partTypeReads: number; filterCalls: number };
+
+function trackedToolMessage(
+  id: string,
+  count: number
+): { message: StoredMessage; counter: PartWorkCounter } {
+  const counter: PartWorkCounter = { partTypeReads: 0, filterCalls: 0 };
+  const parts = Array.from({ length: count }, (_, index) => {
+    const part = readToolPart(`${id}-tool-${index}`);
+    Object.defineProperty(part, 'type', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        counter.partTypeReads++;
+        return 'tool';
+      },
+    });
+    return part;
+  });
+  const trackedParts = new Proxy(parts, {
+    get(target, property, receiver) {
+      if (property === 'filter') {
+        return (
+          predicate: (value: unknown, index: number, array: unknown[]) => unknown,
+          thisArg?: unknown
+        ) => {
+          counter.filterCalls++;
+          return Array.prototype.filter.call(target, predicate, thisArg);
+        };
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
+  const base = childMessageWithTools(0);
+  return {
+    message: { ...base, info: { ...base.info, id }, parts: trackedParts },
+    counter,
+  };
+}
+
 function childMessageWithTools(count: number): StoredMessage {
   return {
     info: {
@@ -181,6 +221,140 @@ describe('ChildSessionSection live subscription', () => {
     root = undefined;
   });
 
+  it('keeps the tool count exact across streaming, appends, prepends, edits, shrinks, and resets', () => {
+    const prefix = childMessageWithTools(2);
+    const tail = childMessageWithTools(1);
+    const renderMessages = (childMessages: StoredMessage[]) => {
+      act(() =>
+        root?.render(
+          createElement(ChildSessionSection, {
+            taskToolPart: parentPart,
+            sessionId: childSessionId,
+            childMessages,
+            onOpenChildSession: jest.fn(),
+          })
+        )
+      );
+    };
+
+    renderMessages([prefix, tail]);
+    expect(container.textContent).toContain('3 tool calls');
+
+    const streamedTail: StoredMessage = {
+      ...tail,
+      parts: [...tail.parts, readToolPart('tail-extra')],
+    };
+    renderMessages([prefix, streamedTail]);
+    expect(container.textContent).toContain('4 tool calls');
+
+    const appended: StoredMessage = {
+      ...childMessageWithTools(0),
+      info: { ...childMessageWithTools(0).info, id: 'child-2' },
+      parts: [readToolPart('append-a'), readToolPart('append-b')],
+    };
+    renderMessages([prefix, streamedTail, appended]);
+    expect(container.textContent).toContain('6 tool calls');
+
+    const replacedPrefix: StoredMessage = {
+      ...prefix,
+      parts: [readToolPart('replacement')],
+    };
+    renderMessages([replacedPrefix, streamedTail, appended]);
+    expect(container.textContent).toContain('5 tool calls');
+
+    const prepended: StoredMessage = {
+      ...childMessageWithTools(0),
+      info: { ...childMessageWithTools(0).info, id: 'child-0' },
+      parts: [readToolPart('prepend')],
+    };
+    renderMessages([prepended, replacedPrefix, streamedTail, appended]);
+    expect(container.textContent).toContain('6 tool calls');
+
+    renderMessages([streamedTail]);
+    expect(container.textContent).toContain('2 tool calls');
+
+    renderMessages([]);
+    expect(container.textContent).not.toContain('tool call');
+  });
+
+  it('does not rescan prefix parts or allocate filtered arrays on tail streaming updates', () => {
+    const prefixA = trackedToolMessage('prefix-a', 3);
+    const prefixB = trackedToolMessage('prefix-b', 2);
+    const initialTail = trackedToolMessage('tail', 1);
+    const renderMessages = (childMessages: StoredMessage[]) => {
+      act(() =>
+        root?.render(
+          createElement(ChildSessionSection, {
+            taskToolPart: parentPart,
+            sessionId: childSessionId,
+            childMessages,
+            onOpenChildSession: jest.fn(),
+          })
+        )
+      );
+    };
+
+    renderMessages([prefixA.message, prefixB.message, initialTail.message]);
+    expect(container.textContent).toContain('6 tool calls');
+    prefixA.counter.partTypeReads = 0;
+    prefixA.counter.filterCalls = 0;
+    prefixB.counter.partTypeReads = 0;
+    prefixB.counter.filterCalls = 0;
+
+    const nextTail = trackedToolMessage('tail', 2);
+    renderMessages([prefixA.message, prefixB.message, nextTail.message]);
+    expect(container.textContent).toContain('7 tool calls');
+    expect(prefixA.counter.partTypeReads).toBe(0);
+    expect(prefixA.counter.filterCalls).toBe(0);
+    expect(prefixB.counter.partTypeReads).toBe(0);
+    expect(prefixB.counter.filterCalls).toBe(0);
+    expect(nextTail.counter.filterCalls).toBe(0);
+
+    nextTail.counter.partTypeReads = 0;
+    nextTail.counter.filterCalls = 0;
+    renderMessages([prefixA.message, prefixB.message, nextTail.message]);
+    expect(prefixA.counter.partTypeReads).toBe(0);
+    expect(prefixB.counter.partTypeReads).toBe(0);
+    expect(nextTail.counter.partTypeReads).toBe(0);
+    expect(nextTail.counter.filterCalls).toBe(0);
+  });
+
+  it('memoizes child messages across unrelated status updates', () => {
+    const status = atom({ type: 'busy' });
+    const store = createStore();
+    const getMessages = jest.fn(() => [childMessageWithTools(2)]);
+    jest.mocked(useOptionalManager).mockReturnValue({
+      atoms: {
+        childMessages: atom(() => getMessages),
+        childSessionStatus: atom(get => {
+          const current = get(status);
+          return (id: string) => (id === childSessionId ? current : undefined);
+        }),
+      },
+    } as unknown as SessionManager);
+    act(() =>
+      root?.render(
+        createElement(
+          Provider,
+          { store },
+          createElement(ChildSessionSection, {
+            taskToolPart: taskToolPart({ sessionId: childSessionId, status: 'running' }),
+            sessionId: childSessionId,
+            onOpenChildSession: jest.fn(),
+          })
+        )
+      )
+    );
+    expect(getMessages).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('2 tool calls');
+    act(() => {
+      store.set(status, { type: 'idle' });
+    });
+    expect(getMessages).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Completed');
+    expect(container.textContent).toContain('2 tool calls');
+  });
+
   it('updates the child tool count from the manager atom without new props', () => {
     const store = createStore();
     const sourceAtom = atom<{ getter: (sessionId: string) => StoredMessage[] }>({
@@ -244,7 +418,9 @@ describe('ChildSessionSection live subscription', () => {
       ...child,
       info: { ...child.info, time: { created: 3, completed: 4 } },
     };
-    act(() => store.set(source, [finished]));
+    act(() => {
+      store.set(source, [finished]);
+    });
     expect(container.textContent).toContain('Completed');
     expect(container.querySelector('button')?.hasAttribute('aria-busy')).toBe(false);
   });
@@ -275,9 +451,13 @@ describe('ChildSessionSection live subscription', () => {
       )
     );
     expect(container.textContent).not.toContain('Completed');
-    act(() => store.set(status, { type: 'idle' }));
+    act(() => {
+      store.set(status, { type: 'idle' });
+    });
     expect(container.textContent).toContain('Completed');
-    act(() => store.set(status, { type: 'busy' }));
+    act(() => {
+      store.set(status, { type: 'busy' });
+    });
     expect(container.textContent).not.toContain('Completed');
     expect(container.querySelector('button')?.getAttribute('aria-busy')).toBe('true');
   });
@@ -430,10 +610,14 @@ describe('ChildSessionSection live subscription', () => {
       expect(onOpenChildSession).toHaveBeenCalledWith(
         expect.objectContaining({ sessionId: childSessionId })
       );
-      act(() => store.set(hydration, { status: 'loading' }));
+      act(() => {
+        store.set(hydration, { status: 'loading' });
+      });
       expect(container.textContent).toContain('Working');
       expect(button.getAttribute('aria-busy')).toBe('true');
-      act(() => store.set(messages, [childMessageWithTools(1)]));
+      act(() => {
+        store.set(messages, [childMessageWithTools(1)]);
+      });
       expect(container.textContent).toContain('Completed');
       expect(container.textContent).not.toContain('Status unavailable');
       expect(button.hasAttribute('aria-busy')).toBe(false);
@@ -510,7 +694,7 @@ describe('ChildSessionSection live subscription', () => {
     if (!button) throw new Error('Missing child expansion control');
     click(button);
     expect(container.textContent).toContain('Grandchild initial');
-    act(() =>
+    act(() => {
       store.set(sourceAtom, {
         getter: (id: string) =>
           id === grandchildId
@@ -529,8 +713,8 @@ describe('ChildSessionSection live subscription', () => {
                 },
               ]
             : initialGetter(id),
-      })
-    );
+      });
+    });
     expect(container.textContent).toContain('Grandchild updated');
     expect(container.textContent).not.toContain('Grandchild initial');
   });
@@ -827,9 +1011,13 @@ describe('ChildSessionDrawer header', () => {
     drawerStore.set(drawerSource, [childMessageWithTools(1)]);
     renderDrawer({ sessionId: childSessionId, description: 'Child snapshot' });
     readDrawerMessages.mockClear();
-    act(() => drawerStore.set(manager.atoms.isStreaming, true));
+    act(() => {
+      drawerStore.set(manager.atoms.isStreaming, true);
+    });
     expect(readDrawerMessages).not.toHaveBeenCalled();
-    act(() => drawerStore.set(drawerSource, [childMessageWithTools(2)]));
+    act(() => {
+      drawerStore.set(drawerSource, [childMessageWithTools(2)]);
+    });
     expect(readDrawerMessages).toHaveBeenCalledTimes(1);
     expect(container.querySelectorAll('[data-message-id="child-1"]')).toHaveLength(1);
   });
@@ -843,7 +1031,9 @@ describe('ChildSessionDrawer header', () => {
       clientHeight: { value: 100 },
       scrollHeight: { value: 1000 },
     });
-    act(() => drawerStore.set(drawerSource, [childMessageWithTools(2)]));
+    act(() => {
+      drawerStore.set(drawerSource, [childMessageWithTools(2)]);
+    });
     expect(scroller.scrollTop).toBe(1000);
     const propsKey = Object.keys(scroller).find(key => key.startsWith('__reactProps$'));
     if (!propsKey) throw new Error('Child drawer scroll handler missing');
@@ -857,6 +1047,23 @@ describe('ChildSessionDrawer header', () => {
       expect(scroller.scrollTop).toBe(500);
     });
     expect(scroller.scrollTop).toBe(500);
+  });
+
+  it('does not scroll a hidden child transcript to the bottom', () => {
+    drawerStore.set(drawerSource, [childMessageWithTools(1)]);
+    renderDrawer({ sessionId: childSessionId, description: 'Hidden child history' });
+    const scroller = container.querySelector<HTMLElement>('.overflow-y-auto');
+    if (!scroller) throw new Error('Child drawer scroller missing');
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, value: 100 },
+      scrollHeight: { configurable: true, value: 1000 },
+      scrollTop: { configurable: true, value: 0, writable: true },
+      hidden: { configurable: true, value: true },
+    });
+    act(() => {
+      drawerStore.set(drawerSource, [childMessageWithTools(2)]);
+    });
+    expect(scroller.scrollTop).toBe(0);
   });
 
   it('keeps earlier child history available through an explicit load button', () => {
@@ -993,7 +1200,9 @@ describe('ChildSessionDrawer header', () => {
           : part
       ),
     };
-    act(() => drawerStore.set(drawerSource, [completed, finished]));
+    act(() => {
+      drawerStore.set(drawerSource, [completed, finished]);
+    });
     expect(container.querySelector('[data-message-id="running-child"] .invisible')).toBeNull();
     expect(container.querySelector('[data-message-id="running-child"]')?.textContent).not.toContain(
       'Thinking'

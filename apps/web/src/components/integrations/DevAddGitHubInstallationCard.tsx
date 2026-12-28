@@ -10,6 +10,7 @@ import { Wrench, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { getGitHubAppName } from '@/lib/integrations/platforms/github/github-app-name';
 
 type DevAddGitHubInstallationCardProps = {
   organizationId?: string;
@@ -68,7 +69,7 @@ export function DevAddGitHubInstallationCard({
     });
   };
 
-  const githubAppName = process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect';
+  const githubAppName = getGitHubAppName('standard');
 
   if (process.env.NODE_ENV !== 'development') return null;
 

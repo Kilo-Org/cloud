@@ -507,10 +507,10 @@ describe('IntegrationsScreen', () => {
           : `Open in browser. ${title}. ${row.props.subtitle}`;
       expect(row.props.accessibilityLabel).toBe(expectedName);
     }
-    // The blocked rows follow two role sets for a member: GitHub and Slack ask
-    // for the manage set, and every billing-role connect (GitLab, Linear,
-    // Discord, Bitbucket) adds the billing manager, so
-    // the sentence names all three and nothing else is rendered.
+    // The blocked rows follow two role sets for a member: GitHub, Slack and
+    // Linear ask for the manage set, and every billing-role connect (GitLab,
+    // Discord, Bitbucket) adds the billing manager, so the sentence names all
+    // three and nothing else is rendered.
     expect(sharedNotes(root)).toEqual([OWNER_ADMIN_BILLING_NOTE]);
 
     press(rowTitled(root, 'GitLab'));
@@ -543,7 +543,7 @@ describe('IntegrationsScreen', () => {
     expect(sharedNotes(root)).toEqual([]);
   });
 
-  it('names the manage roles for a billing manager, blocked on GitHub and Slack alone', () => {
+  it('names the manage roles for a billing manager, blocked on GitHub, Slack and Linear', () => {
     state.role = 'billing_manager';
     state.statuses.data = [
       { platform: 'github', installed: true, installation: { accountLogin: 'acme' } },
@@ -551,10 +551,10 @@ describe('IntegrationsScreen', () => {
     ];
     const root = mount('org-1').root;
 
-    // GitHub and Slack both ask for ORGANIZATION_MANAGE_ROLES, and every other
-    // row's rule admits a billing manager, so the sentence names the two manage
-    // roles and stops there.
-    for (const title of ['GitHub', 'Slack']) {
+    // GitHub, Slack and Linear all ask for ORGANIZATION_MANAGE_ROLES, and every
+    // other row's rule admits a billing manager, so the sentence names the two
+    // manage roles and stops there.
+    for (const title of ['GitHub', 'Slack', 'Linear']) {
       expect(actionOf(rowTitled(root, title))).toBeNull();
     }
     expect(sharedNotes(root)).toEqual([OWNER_ADMIN_NOTE]);

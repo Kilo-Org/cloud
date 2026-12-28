@@ -9,7 +9,8 @@ import { Textarea } from '@/components/ui/textarea';
 import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
 import { useEnvironmentSetupEnabled } from '@/hooks/useEnvironmentSetupRuns';
 import { EnvironmentSetupModelPicker } from './EnvironmentSetupModelPicker';
-import { SETUP_GUIDANCE_MAX_LENGTH, useEnvironmentSetupAgent } from './useEnvironmentSetupAgent';
+import { ENVIRONMENT_SETUP_LIMITS } from '@kilocode/cloud-agent-profile';
+import { useEnvironmentSetupAgent } from './useEnvironmentSetupAgent';
 
 type UpdateProps = {
   organizationId?: string;
@@ -91,7 +92,7 @@ function EnvironmentAgentUpdateForm({
           aria-describedby={descriptionId}
           value={setup.guidance}
           onChange={event => setup.setGuidance(event.target.value)}
-          maxLength={SETUP_GUIDANCE_MAX_LENGTH}
+          maxLength={ENVIRONMENT_SETUP_LIMITS.MAX_REQUIREMENTS_LENGTH}
           rows={3}
           placeholder="For example: add Playwright browsers so the end-to-end tests can run."
         />

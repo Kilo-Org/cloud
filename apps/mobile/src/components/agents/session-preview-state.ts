@@ -1,4 +1,3 @@
-import { type GlanceableStatusKind } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { useSyncExternalStore } from 'react';
 
 /**
@@ -12,20 +11,18 @@ export type SessionPreviewTarget = {
   title: string;
   /** The row's `renameInitialValue`, seeded into the rename prompt. */
   initialRenameValue: string;
-  /** Tray row / activeSessionIds member. */
+  /** Tray row / activeSessionIds member. Not derived from `status`. */
   live: boolean;
-  statusKind: GlanceableStatusKind | null;
-  needsInput: boolean;
   /**
-   * The row's own status at open time, so a preview that outlives the row can
-   * settle its state label once the ack store hydrates. Absent on a target that
-   * has no server status, which keeps `needsInput` as the answer.
+   * The row's raw status at open time, so a preview that outlives the row can
+   * derive its state label and needs-input attention once the ack store
+   * hydrates. The header always re-derives from this (or a polled live row), so
+   * derived state is never stored on the target.
    */
-  status?: string | null;
+  status: string | null;
   /**
    * The row's own raise time, so a preview that outlives the row reads the same
-   * raise identity its row used (`statusUpdatedAt ?? status`). Absent on a
-   * target that carries no status time, and on one that carries no status.
+   * raise identity its row used (`statusUpdatedAt ?? status`).
    */
   statusUpdatedAt?: string | null;
   totalCostMicrodollars: number | null;
@@ -41,6 +38,11 @@ export type SessionPreviewTarget = {
   onDelete?: () => void;
   /** Absent → no Exit item. */
   onExit?: () => void;
+  /**
+   * Returns accessibility focus to the row that opened the preview. Invoked
+   * after the overlay has unmounted; absent when there is no row to return to.
+   */
+  restoreFocus?: () => void;
 };
 
 /**
@@ -88,6 +90,7 @@ export function releaseSessionPreview(current: SessionPreviewState): SessionPrev
 // actually changes it, so `getSessionPreviewSnapshot` keeps a stable identity
 // while nothing changes — the `useSyncExternalStore` identity contract.
 let state: SessionPreviewState = CLOSED_SESSION_PREVIEW;
+let openEpoch = 0;
 const listeners = new Set<() => void>();
 
 /** `useSyncExternalStore` getSnapshot. Stable while the state is unchanged. */
@@ -114,7 +117,16 @@ function setSessionPreviewState(next: SessionPreviewState): void {
 }
 
 export function openSessionPreviewStore(next: SessionPreviewTarget): void {
+  openEpoch += 1;
   setSessionPreviewState(openSessionPreview(state, next));
+}
+
+/**
+ * Monotonic count of preview opens. A deferred focus restore reads it before
+ * releasing and again when its task runs, so a reopen that lands first wins.
+ */
+export function getSessionPreviewOpenEpoch(): number {
+  return openEpoch;
 }
 
 export function closeSessionPreviewStore(): void {
@@ -123,6 +135,14 @@ export function closeSessionPreviewStore(): void {
 
 export function releaseSessionPreviewStore(): void {
   setSessionPreviewState(releaseSessionPreview(state));
+}
+
+/** Drops the preview at the account boundary: its target is the leaving account's session. */
+export function clearSessionPreviewStore(): void {
+  // Fence any deferred focus restore scheduled before the boundary: its row
+  // belongs to the leaving account, so it must not run under the next one.
+  openEpoch += 1;
+  setSessionPreviewState(CLOSED_SESSION_PREVIEW);
 }
 
 export function useSessionPreview(): SessionPreviewState {

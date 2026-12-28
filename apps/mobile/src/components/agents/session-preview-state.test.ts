@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  clearSessionPreviewStore,
   CLOSED_SESSION_PREVIEW,
   closeSessionPreview,
   closeSessionPreviewStore,
+  getSessionPreviewOpenEpoch,
   getSessionPreviewSnapshot,
   openSessionPreview,
   openSessionPreviewStore,
@@ -19,8 +21,7 @@ const targetA: SessionPreviewTarget = {
   title: 'Fix login',
   initialRenameValue: 'Fix login',
   live: false,
-  statusKind: null,
-  needsInput: false,
+  status: null,
   totalCostMicrodollars: null,
 };
 
@@ -29,7 +30,7 @@ const targetB: SessionPreviewTarget = {
   sessionId: 'ses-b',
   title: 'Ship the preview',
   live: true,
-  statusKind: 'running',
+  status: 'running',
   totalCostMicrodollars: 12_345,
 };
 
@@ -133,5 +134,15 @@ describe('session preview store', () => {
     releaseSessionPreviewStore();
 
     expect(getSessionPreviewSnapshot()).toEqual({ target: targetB, visible: true });
+  });
+
+  it('advances the open epoch at the account boundary to fence pending restores', () => {
+    openSessionPreviewStore(targetA);
+    const before = getSessionPreviewOpenEpoch();
+
+    clearSessionPreviewStore();
+
+    expect(getSessionPreviewOpenEpoch()).toBeGreaterThan(before);
+    expect(getSessionPreviewSnapshot()).toEqual(CLOSED_SESSION_PREVIEW);
   });
 });

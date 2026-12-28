@@ -44,7 +44,6 @@ let pending: BrowserContinuation | undefined;
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
   });
@@ -57,7 +56,7 @@ beforeEach(() => {
     if (table === auth_audit_logs) return { values: () => ({ returning: async () => [] }) };
     if (table === web_browser_authorities) {
       return {
-        values: async (row: InitialAuthority) => {
+        values: (row: InitialAuthority) => {
           authority = {
             ...row,
             credential_hash: null,
@@ -69,6 +68,7 @@ beforeEach(() => {
             reservation_rotated: false,
             last_end_hash: null,
           };
+          return { returning: async () => [authority] };
         },
       };
     }
@@ -101,20 +101,23 @@ beforeEach(() => {
           }
           throw new Error('Unexpected fixture lock');
         };
-        return {
-          for: locked,
-          orderBy: () => ({ for: locked }),
-          limit: async () => {
-            const { params } = dialect.sqlToQuery(predicate);
-            if (table === web_browser_authorities) {
-              return params.includes(authority.binding_hash) ? [authority] : [];
-            }
-            if (table === web_browser_continuations) {
-              return pending && params.includes(pending.proof_hash) ? [pending] : [];
-            }
-            throw new Error('Unexpected fixture select');
-          },
-        };
+        return Object.assign(
+          Promise.resolve(table === web_browser_continuations ? [{ count: pending ? 1 : 0 }] : []),
+          {
+            for: locked,
+            orderBy: () => ({ for: locked }),
+            limit: async () => {
+              const { params } = dialect.sqlToQuery(predicate);
+              if (table === web_browser_authorities) {
+                return params.includes(authority.binding_hash) ? [authority] : [];
+              }
+              if (table === web_browser_continuations) {
+                return pending && params.includes(pending.proof_hash) ? [pending] : [];
+              }
+              throw new Error('Unexpected fixture select');
+            },
+          }
+        );
       },
     }),
   })) as never);
@@ -156,7 +159,65 @@ beforeEach(() => {
       }),
     };
   }) as never);
-  jest.spyOn(db, 'execute').mockImplementation((async () => []) as never);
+  jest.spyOn(db, 'execute').mockImplementation((async (statement: SQL) => {
+    const { sql: text, params } = dialect.sqlToQuery(statement);
+    if (text.includes('AS authorized')) {
+      // sign-out prepare: the user and live authority lock CTE.
+      const [userId, , , bindingHash, generation] = params;
+      const authorized =
+        (userId === oldUser.id || userId === newUser.id) &&
+        bindingHash === authority.binding_hash &&
+        generation === authority.generation;
+      return { rows: [{ authorized }] };
+    }
+    if (text.includes('WITH live AS')) {
+      // sign-out prepare: the live-cap count and continuation insert CTE.
+      const [, , proofHash, bindingHash, generation, userId, facts, expiresAt] = params;
+      if (
+        typeof proofHash !== 'string' ||
+        bindingHash !== authority.binding_hash ||
+        typeof generation !== 'string' ||
+        typeof userId !== 'string'
+      ) {
+        return { rows: [] };
+      }
+      pending = {
+        proof_hash: proofHash,
+        binding_hash: authority.binding_hash,
+        generation,
+        kind: 'sign_out',
+        user_id: userId,
+        captcha_guid: null,
+        facts: typeof facts === 'string' ? JSON.parse(facts) : null,
+        expires_at: typeof expiresAt === 'string' ? new Date(expiresAt).toISOString() : '',
+      };
+      return { rows: [{ proof_hash: proofHash }] };
+    }
+    if (text.includes('DELETE FROM web_browser_continuations')) {
+      if (
+        !pending ||
+        !params.includes(pending.proof_hash) ||
+        !params.includes(authority.binding_hash) ||
+        !params.includes(authority.generation)
+      ) {
+        return { rows: [] };
+      }
+      const action =
+        pending.facts === 'end_all' ? 'end_all' : pending.facts === 'end' ? 'end' : null;
+      if (action === null) return { rows: [] };
+      const claimed = pending;
+      pending = undefined;
+      authority = {
+        ...authority,
+        reservation_hash: claimed.proof_hash,
+        reservation_action: action,
+        reservation_rotated: false,
+        reservation_expires_at: claimed.expires_at,
+      };
+      return { rows: [claimed] };
+    }
+    return { rows: [] };
+  }) as never);
   jest
     .spyOn(db, 'transaction')
     .mockImplementation((async (run: (tx: typeof db) => Promise<unknown>) => run(db)) as never);

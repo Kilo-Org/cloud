@@ -19,17 +19,16 @@ export function VercelModelIdOverridesContent() {
   const items = data?.items ?? [];
 
   if (isLoading) {
-    return <div className="text-muted-foreground py-8 text-sm">Loading overrides...</div>;
+    return <div className="text-muted-foreground py-8 text-sm">Loading model ID mappings...</div>;
   }
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Model ID Overrides</CardTitle>
+        <CardTitle>Model ID mappings</CardTitle>
         <CardDescription>
-          Read-only. The provider and model sync generates these from models.dev canonical IDs and
-          legacy aliases, keeping only OpenRouter model IDs whose Vercel ID differs from the
-          built-in mapping.
+          Models with different IDs on OpenRouter and Vercel. Includes built-in mappings and
+          overrides detected during provider sync.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -38,14 +37,13 @@ export function VercelModelIdOverridesContent() {
             <TableRow>
               <TableHead>OpenRouter model ID</TableHead>
               <TableHead>Vercel model ID</TableHead>
-              <TableHead>Built-in mapping</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {items.length === 0 && (
               <TableRow>
-                <TableCell colSpan={3} className="text-muted-foreground text-center text-sm">
-                  No overrides. The built-in mapping applies to every model.
+                <TableCell colSpan={2} className="text-muted-foreground text-center text-sm">
+                  No differing model IDs found.
                 </TableCell>
               </TableRow>
             )}
@@ -53,9 +51,6 @@ export function VercelModelIdOverridesContent() {
               <TableRow key={item.openrouter_model_id}>
                 <TableCell className="font-mono text-sm">{item.openrouter_model_id}</TableCell>
                 <TableCell className="font-mono text-sm">{item.vercel_model_id}</TableCell>
-                <TableCell className="text-muted-foreground font-mono text-sm">
-                  {item.builtin_vercel_model_id}
-                </TableCell>
               </TableRow>
             ))}
           </TableBody>

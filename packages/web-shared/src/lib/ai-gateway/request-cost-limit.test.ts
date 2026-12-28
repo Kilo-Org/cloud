@@ -10,10 +10,13 @@ import {
 } from './providers/gateway-endpoint-pricing';
 import { getRawOpenRouterModels, pickerModelPricing } from './providers/openrouter';
 import { getPreferredProviderOrderConfig } from './providers/preferred-provider-order-config';
+import { getRuntimeGatewayRoutingConfig } from './providers/routing-config';
+import { getByokOnlyProviders } from './providers/byok-only-providers-config';
 import {
   enforceRequestCostLimit as enforceRequestCostLimitDecision,
   SYSTEM_ONE_MAX_OUTPUT_TOKENS,
   systemOneRequestCostBound,
+  textPricingRates,
 } from './request-cost-limit';
 import { SYSTEM_ONE_MAX_QUESTIONS, SYSTEM_ONE_MAX_STATE_BYTES } from './typesafe/schemas';
 import { addCacheBreakpoints } from './providers/openrouter/request-helpers';
@@ -30,6 +33,12 @@ jest.mock('./providers/openrouter', () => ({
 }));
 jest.mock('./providers/preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(),
+}));
+jest.mock('./providers/routing-config', () => ({
+  getRuntimeGatewayRoutingConfig: jest.fn(async () => ({ vercelOptOutModels: new Set() })),
+}));
+jest.mock('./providers/byok-only-providers-config', () => ({
+  getByokOnlyProviders: jest.fn(async () => []),
 }));
 jest.mock('./providers/vercel/mapModelIdToVercel', () => ({
   ...jest.requireActual('./providers/vercel/mapModelIdToVercel'),
@@ -119,6 +128,13 @@ function mockFreeCatalogModel() {
     data: [catalogModel(FREE_MODEL_ID, { prompt: '0', completion: '0' })],
   });
 }
+
+// Admission reads raw endpoint surcharges, not the effective rates shown in custom model lists.
+test.each([undefined, '0'])('counts completion once for a reasoning surcharge of %s', rate => {
+  const pricing = { prompt: '0.000001', completion: '0.000002', internal_reasoning: rate };
+  expect(textPricingRates(pricing).outputRate).toBe(0.000002);
+});
+
 describe('request cost admission', () => {
   it('fails closed for unknown or incompletely priced routes', async () => {
     await expect(
@@ -193,6 +209,7 @@ describe('request cost admission', () => {
     const vercelModel: GatewayModelWithEndpoints = {
       id,
       name: 'Preferred model',
+      type: 'language',
       endpoints: [
         { provider_name: 'novita', pricing: { prompt: '0.0000003', completion: '0.0000001' } },
         { provider_name: 'deepinfra', pricing: { prompt: '0.00001', completion: '0.00001' } },
@@ -231,11 +248,11 @@ describe('request cost admission', () => {
     );
     await expect(enforceRequestCostLimit('700', id, body, 2_000_000)).resolves.toBeNull();
   });
-  describe('picker price of a model only Vercel serves', () => {
-    const id = 'vendor/vercel-only';
+  describe('picker price on the default gateway', () => {
+    const id = 'vendor/model';
     const catalogEntry = catalogModel(id, { prompt: '0.00001', completion: '0.00002' });
     const vercelMetadata = (...endpoints: GatewayModelWithEndpoints['endpoints']) => ({
-      models: { [id]: { id, name: id, endpoints } },
+      models: { [id]: { id, name: id, type: 'language' as const, endpoints } },
       overrides: new Map(),
     });
     const togetherPreferred = { rules: [{ includes: ['vendor/'], providers: ['together'] }] };
@@ -273,30 +290,57 @@ describe('request cost admission', () => {
         completion: '0.000002000000',
       });
     });
-    it('falls back to the first Vercel endpoint when the preferred provider is absent', async () => {
+    it('uses the Vercel catalog instead of the first endpoint when no preference matches', async () => {
       const vercel = vercelMetadata(
         { provider_name: 'deepinfra', pricing: { prompt: '0.000003', completion: '0.000004' } },
         { provider_name: 'novita', pricing: { prompt: '0.000009', completion: '0.000009' } }
       );
 
+      const pricing = { input: '0.000005', output: '0.000006', input_cache_read: '0.0000001' };
+      const metadata = { ...vercel, models: { [id]: { ...vercel.models[id], pricing } } };
+      const openRouter = {
+        [id]: { id, name: id, endpoints: [{ tag: 'together', pricing: catalogEntry.pricing }] },
+      };
+      for (const order of [togetherPreferred, { rules: [] }]) {
+        await expect(
+          pickerModelPricing(catalogEntry, openRouter, order, metadata, 'shortContext')
+        ).resolves.toEqual({
+          prompt: '0.000005',
+          completion: '0.000006',
+          input_cache_read: '0.0000001',
+        });
+      }
       await expect(
-        pickerModelPricing(catalogEntry, {}, togetherPreferred, vercel, 'shortContext')
-      ).resolves.toEqual({
-        prompt: '0.000003',
-        completion: '0.000004',
-      });
-      await expect(
-        pickerModelPricing(catalogEntry, {}, { rules: [] }, vercel, 'shortContext')
-      ).resolves.toEqual({
-        prompt: '0.000003',
-        completion: '0.000004',
-      });
+        pickerModelPricing(catalogEntry, openRouter, togetherPreferred, metadata, 'worstCase')
+      ).resolves.toEqual(catalogEntry.pricing);
     });
-    it('falls back to the catalog price when the Vercel endpoint has no pricing', async () => {
-      const vercel = vercelMetadata({ provider_name: 'togetherai' });
-
+    it('uses the gateway catalog when the first available provider is unpriced', async () => {
+      const order = { rules: [{ includes: ['vendor/'], providers: ['together', 'novita'] }] };
+      const otherPrice = { prompt: '0.000003', completion: '0.000004' };
+      const vercel = vercelMetadata(
+        { provider_name: 'togetherai' },
+        { provider_name: 'novita', pricing: otherPrice }
+      );
+      const openRouter = {
+        [id]: {
+          id,
+          name: id,
+          endpoints: [{ tag: 'together' }, { tag: 'novita', pricing: otherPrice }],
+        },
+      };
+      const pricing = { input: '0.000005', output: '0.000006' };
+      const metadata = { ...vercel, models: { [id]: { ...vercel.models[id], pricing } } };
       await expect(
-        pickerModelPricing(catalogEntry, {}, togetherPreferred, vercel, 'shortContext')
+        pickerModelPricing(catalogEntry, openRouter, order, metadata, 'shortContext')
+      ).resolves.toEqual({ prompt: pricing.input, completion: pricing.output });
+      await expect(
+        pickerModelPricing(
+          catalogEntry,
+          openRouter,
+          order,
+          EMPTY_VERCEL_PRICING_METADATA,
+          'shortContext'
+        )
       ).resolves.toEqual(catalogEntry.pricing);
     });
     it('ignores Vercel for a free model id', async () => {
@@ -306,6 +350,8 @@ describe('request cost admission', () => {
           [freeEntry.id]: {
             id: freeEntry.id,
             name: freeEntry.id,
+            type: 'language' as const,
+            pricing: { input: '0.01', output: '0.01' },
             endpoints: [
               { provider_name: 'togetherai', pricing: { prompt: '0.01', completion: '0.01' } },
             ],
@@ -321,26 +367,32 @@ describe('request cost admission', () => {
         completion: '0',
       });
     });
-    it('does not use Vercel when OpenRouter knows the model', async () => {
+    it('skips OpenRouter-only and BYOK-only preferences and respects Vercel opt-outs', async () => {
       const routeModel: GatewayModelWithEndpoints = {
         id,
         name: id,
-        endpoints: [{ tag: 'together', pricing: { prompt: '0.000001', completion: '0.000001' } }],
+        endpoints: [
+          { tag: 'together/fp8', pricing: { prompt: '0.000001', completion: '0.000001' } },
+        ],
       };
-      const vercel = vercelMetadata({
-        provider_name: 'deepinfra',
-        pricing: { prompt: '0.0001', completion: '0.0001' },
-      });
-
-      await expect(
-        pickerModelPricing(
-          catalogEntry,
-          { [id]: routeModel },
-          { rules: [] },
-          vercel,
-          'shortContext'
-        )
-      ).resolves.toEqual({ prompt: '0.000001', completion: '0.000001' });
+      const vercel = vercelMetadata(
+        { provider_name: 'deepinfra', pricing: { prompt: '0.0001', completion: '0.0001' } },
+        { provider_name: 'novita', pricing: { prompt: '0.0002', completion: '0.0002' } }
+      );
+      const order = {
+        rules: [
+          { includes: ['vendor/'], providers: ['missing', 'together', 'novita', 'deepinfra'] },
+        ],
+      };
+      const price = () =>
+        pickerModelPricing(catalogEntry, { [id]: routeModel }, order, vercel, 'shortContext');
+      await expect(price()).resolves.toEqual({ prompt: '0.0002', completion: '0.0002' });
+      jest.mocked(getByokOnlyProviders).mockResolvedValueOnce(['novita']);
+      await expect(price()).resolves.toEqual({ prompt: '0.0001', completion: '0.0001' });
+      jest
+        .mocked(getRuntimeGatewayRoutingConfig)
+        .mockResolvedValueOnce({ vercelOptOutModels: new Set([id]) });
+      await expect(price()).resolves.toEqual({ prompt: '0.000001', completion: '0.000001' });
     });
   });
   it('undoes the catalog discount when no route matches', async () => {
@@ -414,6 +466,7 @@ describe('request cost admission', () => {
     const vercelModel: GatewayModelWithEndpoints = {
       id,
       name: 'Vercel tiers model',
+      type: 'language',
       endpoints: [
         {
           provider_name: 'novita',

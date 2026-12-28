@@ -7,13 +7,14 @@ import {
   type TaxonomyRouteKey,
 } from '@kilocode/auto-routing-contracts';
 import { countProbeCaseResults } from '../db';
-import { PROBE_CASES } from '../datasets/probe-cases';
+import { PROBE_CASE_IDS } from '../datasets/probe-cases';
+import { PROBE_TRANSCRIPT_METADATA } from '../datasets/probe-transcripts';
 import { variantToStorage } from '../reasoning-effort';
 import type { OfflineSweep } from '../scoreboard/schema';
 
 /** The agentic routes a probe measures: the subtasks of the probe transcripts. */
 export const PROBE_ROUTE_KEYS: readonly TaxonomyRouteKey[] = [
-  ...new Set(PROBE_CASES.map(probeCase => taxonomyRouteKey(probeCase))),
+  ...new Set(PROBE_TRANSCRIPT_METADATA.map(metadata => taxonomyRouteKey(metadata))),
 ];
 
 /** The pairs whose provenance run lacks a probe result at the probe revision. */
@@ -21,6 +22,7 @@ export async function pairsMissingProbeResults(
   db: D1Database,
   params: { entries: readonly { entry: BenchmarkPair; runId: string }[]; revision: number }
 ): Promise<Set<string>> {
+  if (params.entries.length === 0) return new Set<string>();
   const complete = new Set<string>();
   const rows = await countProbeCaseResults(db, {
     pairs: params.entries.map(({ entry, runId }) => ({
@@ -28,11 +30,11 @@ export async function pairsMissingProbeResults(
       model: entry.model,
       variant: variantToStorage(entry.variant),
     })),
-    caseIds: PROBE_CASES.map(probeCase => probeCase.id),
+    caseIds: PROBE_CASE_IDS,
     revision: params.revision,
   });
   for (const row of rows) {
-    if (row.probes < PROBE_CASES.length) continue;
+    if (row.probes < PROBE_CASE_IDS.length) continue;
     complete.add(JSON.stringify([row.run_id, row.model, row.variant]));
   }
   const missing = new Set<string>();

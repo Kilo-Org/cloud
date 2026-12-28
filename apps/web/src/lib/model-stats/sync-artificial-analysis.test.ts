@@ -14,7 +14,7 @@ import { eq, inArray } from 'drizzle-orm';
 import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
-const openrouterIds = ['aa-sync/matched', 'aa-sync/missing'];
+const openrouterIds = ['aa-sync/matched', 'aa-sync/missing', 'aa-sync/matched-second'];
 
 async function syncArtificialAnalysisBenchmarks() {
   const loaded = await import('./sync-artificial-analysis');
@@ -216,6 +216,65 @@ describe('syncArtificialAnalysisBenchmarks', () => {
     ]);
     const [stored] = await db.select().from(modelStats).where(eq(modelStats.id, matched.id));
     expect(stored?.speedTokensPerSec).toBe('80.07');
+  });
+
+  it('updates all matched models in a single set-based statement', async () => {
+    const existingEnkrypt = {
+      model_name: 'existing',
+      provider: 'existing',
+      ingestedAt: '2026-01-01T00:00:00.000Z',
+      evaluatedAt: null,
+    };
+    await insertTestModelStats({
+      openrouterId: 'aa-sync/matched',
+      aaSlug: 'glm-5-3',
+      benchmarks: { enkrypt: existingEnkrypt },
+    });
+    await insertTestModelStats({
+      openrouterId: 'aa-sync/matched-second',
+      aaSlug: 'other-model',
+    });
+    mockedFetch.mockResolvedValue(
+      jsonResponse({
+        data: [
+          model('glm-5-3', {
+            evaluations: {
+              artificial_analysis_coding_index: 42.5,
+              scicode: 0.59,
+              terminalbench_hard: null,
+              aa_lcr: 0.797,
+              ifbench: null,
+            },
+          }),
+          model('other-model'),
+        ],
+        pagination: { has_more: false },
+      })
+    );
+
+    const updateSpy = jest.spyOn(db, 'update');
+    await expect(syncArtificialAnalysisBenchmarks()).resolves.toEqual({
+      success: true,
+      matchedCount: 2,
+      unmatchedCount: 0,
+    });
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+
+    const rows = await db
+      .select()
+      .from(modelStats)
+      .where(inArray(modelStats.openrouterId, openrouterIds));
+    const storedFirst = rows.find(row => row.openrouterId === 'aa-sync/matched');
+    const storedSecond = rows.find(row => row.openrouterId === 'aa-sync/matched-second');
+    expect(storedFirst?.codingIndex).toBe('42.50');
+    expect(storedFirst?.speedTokensPerSec).toBe('80.07');
+    expect(storedFirst?.benchmarks?.enkrypt).toEqual(existingEnkrypt);
+    expect(storedFirst?.benchmarks?.artificialAnalysis).toMatchObject({ codingIndex: 42.5 });
+    expect(storedSecond?.speedTokensPerSec).toBe('80.07');
+    expect(storedSecond?.benchmarks?.artificialAnalysis).toMatchObject({
+      sciCode: 0.59,
+      lcr: 0.797,
+    });
   });
 
   it('returns models already fetched when pagination does not end', async () => {

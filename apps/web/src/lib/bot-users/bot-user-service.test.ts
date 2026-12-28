@@ -3,11 +3,29 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   logExceptInTest: jest.fn(),
   errorExceptInTest: jest.fn(),
 }));
+jest.mock('./eligibility', () => {
+  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
+  const actual = jest.requireActual<typeof import('./eligibility')>('./eligibility');
+  return {
+    ...actual,
+    internalBotAccountIssue: jest.fn(actual.internalBotAccountIssue),
+  };
+});
 
 import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { computeDatabaseUrl } from '@kilocode/db';
-import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  organization_memberships,
+  uts_account_import_outbox,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import {
+  enqueueUserAuthority,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -16,9 +34,12 @@ import { randomUUID } from 'crypto';
 import {
   ensureBotUserForOrg,
   ensureInternalBotUser,
+  getBotUserStatusesForOrgs,
   InternalBotUnusableError,
 } from './bot-user-service';
+import { internalBotAccountIssue } from './eligibility';
 import { generateBotUserId } from './types';
+import { internalBotUserEmail } from '@kilocode/uts-contracts';
 
 async function membershipsOf(userId: string) {
   return db
@@ -108,6 +129,7 @@ function errorMessages(): string[] {
 beforeEach(() => {
   jest.mocked(logExceptInTest).mockClear();
   jest.mocked(errorExceptInTest).mockClear();
+  jest.mocked(internalBotAccountIssue).mockClear();
 });
 
 describe('ensureInternalBotUser', () => {
@@ -126,6 +148,8 @@ describe('ensureInternalBotUser', () => {
     expect(first.user).toMatchObject({
       is_bot: true,
       google_user_email: `${slug}-internal-bot@kilocode.internal`,
+      normalized_email: `${slug}-internal-bot@kilocode.internal`,
+      email_domain: 'kilocode.internal',
       auto_top_up_enabled: false,
       blocked_at: null,
     });
@@ -142,6 +166,116 @@ describe('ensureInternalBotUser', () => {
     expect(memberships[0]).toMatchObject({ organization_id: org.id, role: 'member' });
   });
 
+  it('serializes behind a concurrent row-locked retirement and refuses to insert a membership', async () => {
+    const firstOrg = await newOrganization();
+    const secondOrg = await newOrganization();
+    const slug = `t-${randomUUID().slice(0, 8)}`;
+    const { user } = await ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: firstOrg.id,
+    });
+
+    const blocker = new Client({ connectionString: computeDatabaseUrl() });
+    const monitor = new Client({ connectionString: computeDatabaseUrl() });
+    let pending: Promise<unknown> | undefined;
+    try {
+      await blocker.connect();
+      await monitor.connect();
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT id FROM kilocode_users WHERE id = $1 FOR UPDATE', [user.id]);
+      await blocker.query('DELETE FROM organization_memberships WHERE kilo_user_id = $1', [
+        user.id,
+      ]);
+
+      pending = ensureInternalBotUser({
+        slug,
+        displayName: 'Test Bot',
+        organizationId: secondOrg.id,
+      });
+      await waitForBlockedBy(monitor, await backendPid(blocker));
+
+      await blocker.query(
+        `UPDATE kilocode_users SET blocked_at = now(), blocked_reason = $2 WHERE id = $1`,
+        [user.id, 'retired-internal-bot at 2026-12-12T00:00:00.000Z']
+      );
+      await blocker.query('COMMIT');
+      await expect(pending).rejects.toThrow(InternalBotUnusableError);
+    } finally {
+      await blocker.end().catch(() => undefined);
+      await monitor.end().catch(() => undefined);
+      if (pending) {
+        await pending.catch(() => undefined);
+      }
+    }
+
+    expect(await membershipsOf(user.id)).toHaveLength(0);
+  }, 30_000);
+
+  it('queues only retired bot revocations without copying the bots', async () => {
+    const saved = { copy: process.env.UTS_BROWSER_SESSIONS };
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    try {
+      const retiredBotId = `bot-internal-ret-${randomUUID().slice(0, 8)}`;
+      const ordinaryBotId = `bot-internal-ord-${randomUUID().slice(0, 8)}`;
+      const otherBotId = `bot-org-copy-${randomUUID().slice(0, 8)}`;
+      await insertTestUser({
+        id: retiredBotId,
+        is_bot: true,
+        blocked_at: new Date().toISOString(),
+        blocked_reason: 'retired-internal-bot at 2026-12-12T00:00:00.000Z',
+      });
+      await insertTestUser({
+        id: ordinaryBotId,
+        is_bot: true,
+        blocked_at: new Date().toISOString(),
+        blocked_reason: 'ordinary manual block',
+      });
+      await insertTestUser({ id: otherBotId, is_bot: true });
+
+      await withWebAuthorityWriter(async tx => {
+        await enqueueUserAuthority(tx, retiredBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
+        });
+        await enqueueUserAuthority(tx, ordinaryBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
+        });
+        await enqueueUserAuthority(tx, otherBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
+        });
+      });
+
+      const allIds = [retiredBotId, ordinaryBotId, otherBotId];
+      const versions = await db
+        .select({ subject: uts_web_authority_versions.subject })
+        .from(uts_web_authority_versions)
+        .where(inArray(uts_web_authority_versions.subject, allIds));
+      expect(versions).toEqual([{ subject: retiredBotId }]);
+
+      const ops = await db
+        .select({
+          subject: uts_web_authority_outbox.subject,
+          kind: uts_web_authority_outbox.kind,
+        })
+        .from(uts_web_authority_outbox)
+        .where(inArray(uts_web_authority_outbox.subject, allIds))
+        .orderBy(uts_web_authority_outbox.source_version);
+      expect(ops).toEqual([{ subject: retiredBotId, kind: 'revoke' }]);
+
+      const copies = await db
+        .select({ userId: uts_account_import_outbox.user_id })
+        .from(uts_account_import_outbox)
+        .where(inArray(uts_account_import_outbox.user_id, allIds));
+      expect(copies).toEqual([]);
+    } finally {
+      if (saved.copy === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = saved.copy;
+    }
+  });
+
   it('adds a membership for an existing bot in a second organization without re-creating it', async () => {
     const [orgA, orgB] = [await newOrganization(), await newOrganization()];
     const slug = `t-${randomUUID().slice(0, 8)}`;
@@ -154,7 +288,7 @@ describe('ensureInternalBotUser', () => {
     expect(orgIds).toEqual([orgA.id, orgB.id].sort());
   });
 
-  it('keeps an existing membership role instead of inserting a duplicate', async () => {
+  it('refuses a changed membership role instead of adopting it', async () => {
     const org = await newOrganization();
     const slug = `t-${randomUUID().slice(0, 8)}`;
     const { user } = await ensureInternalBotUser({
@@ -167,7 +301,9 @@ describe('ensureInternalBotUser', () => {
       .set({ role: 'owner' })
       .where(eq(organization_memberships.kilo_user_id, user.id));
 
-    await ensureInternalBotUser({ slug, displayName: 'Test Bot', organizationId: org.id });
+    await expect(
+      ensureInternalBotUser({ slug, displayName: 'Test Bot', organizationId: org.id })
+    ).rejects.toThrow(InternalBotUnusableError);
 
     const memberships = await membershipsOf(user.id);
     expect(memberships).toHaveLength(1);
@@ -183,6 +319,13 @@ describe('ensureInternalBotUser', () => {
     ],
     ['a soft-deleted bot', { is_bot: true, blocked_reason: 'soft-deleted' }, /is blocked/],
     ['a bot with an empty pepper', { is_bot: true, api_token_pepper: '' }, /no API token pepper/],
+    ['a staff bot', { is_bot: true, is_admin: true }, /is staff/],
+    ['a super-admin bot', { is_bot: true, is_admin: true, is_super_admin: true }, /is staff/],
+    [
+      'a bot with a different email',
+      { is_bot: true, google_user_email: internalBotUserEmail('other') },
+      /has a different email/,
+    ],
   ])('refuses to adopt %s that holds the internal bot id', async (_label, overrides, reason) => {
     const org = await newOrganization();
     const slug = `t-${randomUUID().slice(0, 8)}`;
@@ -190,6 +333,7 @@ describe('ensureInternalBotUser', () => {
     // case fails only on the condition it names.
     await insertTestUser({
       id: `bot-internal-${slug}`,
+      google_user_email: `${slug}-internal-bot@kilocode.internal`,
       api_token_pepper: 'a'.repeat(64),
       ...overrides,
     });
@@ -202,6 +346,53 @@ describe('ensureInternalBotUser', () => {
     await expect(attempt).rejects.toBeInstanceOf(InternalBotUnusableError);
     await expect(attempt).rejects.toThrow(reason);
     expect(await membershipsOf(`bot-internal-${slug}`)).toHaveLength(0);
+  });
+
+  it('uses the shared eligibility order when a row violates several internal bot rules', async () => {
+    const org = await newOrganization();
+    const slug = `t-${randomUUID().slice(0, 8)}`;
+    await insertTestUser({
+      id: `bot-internal-${slug}`,
+      google_user_email: `${slug}-internal-bot@kilocode.internal`,
+      is_bot: false,
+      blocked_at: '2026-10-01T00:00:00.000Z',
+      api_token_pepper: '',
+    });
+
+    const attempt = ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: org.id,
+    });
+    await expect(attempt).rejects.toBeInstanceOf(InternalBotUnusableError);
+    await expect(attempt).rejects.toThrow(/is not a bot/);
+    expect(await membershipsOf(`bot-internal-${slug}`)).toHaveLength(0);
+  });
+
+  it('refuses creation when the shared eligibility rule reports an issue', async () => {
+    const org = await newOrganization();
+    const slug = `t-${randomUUID().slice(0, 8)}`;
+    const botId = `bot-internal-${slug}`;
+    const { user } = await ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: org.id,
+    });
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.kilo_user_id, botId));
+
+    jest.mocked(internalBotAccountIssue).mockReturnValueOnce('blocked');
+
+    const attempt = ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: org.id,
+    });
+    await expect(attempt).rejects.toBeInstanceOf(InternalBotUnusableError);
+    await expect(attempt).rejects.toThrow(`Bot user ${user.id} is blocked`);
+    expect(internalBotAccountIssue).toHaveBeenCalledWith(expect.objectContaining({ id: botId }));
+    expect(await membershipsOf(botId)).toHaveLength(0);
   });
 
   it('creates exactly one user and one membership under concurrent calls', async () => {
@@ -238,6 +429,10 @@ describe('ensureBotUserForOrg', () => {
     ]);
 
     expect(results.map(user => user.id)).toEqual([botId, botId]);
+    expect(results[0]).toMatchObject({
+      normalized_email: `code-review-bot-${org.id}@kilocode.internal`,
+      email_domain: 'kilocode.internal',
+    });
     const users = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
@@ -310,20 +505,33 @@ describe('ensureBotUserForOrg', () => {
 
   it('does not report the bot as ready when the membership insert fails', async () => {
     const org = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
     const admin = new Client({ connectionString: computeDatabaseUrl() });
+    // PostgreSQL triggers are table-wide. Scope the injected failure to this
+    // test's bot so parallel test files can still insert memberships against
+    // the shared database.
+    const suffix = randomUUID().replaceAll('-', '');
+    const triggerName = `tmp_fail_membership_${suffix}`;
+    const functionName = `tmp_fail_membership_${suffix}`;
+    const botIdLiteral = `'${botId.replaceAll("'", "''")}'`;
+    const orgIdLiteral = `'${org.id.replaceAll("'", "''")}'`;
     let failure: unknown;
     try {
       await admin.connect();
       await admin.query(
-        `CREATE OR REPLACE FUNCTION tmp_fail_membership_insert() RETURNS trigger
+        `CREATE OR REPLACE FUNCTION ${functionName}() RETURNS trigger
          LANGUAGE plpgsql AS $$
          BEGIN
-           RAISE EXCEPTION 'injected membership insert failure';
+           IF NEW.kilo_user_id = ${botIdLiteral}
+             AND NEW.organization_id = ${orgIdLiteral}::uuid THEN
+             RAISE EXCEPTION 'injected membership insert failure';
+           END IF;
+           RETURN NEW;
          END $$`
       );
       await admin.query(
-        `CREATE TRIGGER tmp_fail_membership_insert BEFORE INSERT ON organization_memberships
-         FOR EACH ROW EXECUTE FUNCTION tmp_fail_membership_insert()`
+        `CREATE TRIGGER ${triggerName} BEFORE INSERT ON organization_memberships
+         FOR EACH ROW EXECUTE FUNCTION ${functionName}()`
       );
 
       try {
@@ -333,11 +541,9 @@ describe('ensureBotUserForOrg', () => {
       }
     } finally {
       await admin
-        .query('DROP TRIGGER IF EXISTS tmp_fail_membership_insert ON organization_memberships')
+        .query(`DROP TRIGGER IF EXISTS ${triggerName} ON organization_memberships`)
         .catch(() => undefined);
-      await admin
-        .query('DROP FUNCTION IF EXISTS tmp_fail_membership_insert()')
-        .catch(() => undefined);
+      await admin.query(`DROP FUNCTION IF EXISTS ${functionName}()`).catch(() => undefined);
       await admin.end().catch(() => undefined);
     }
 
@@ -360,5 +566,63 @@ describe('ensureBotUserForOrg', () => {
       `Cannot use blocked bot user ${botId}`
     );
     expect(await membershipsOf(botId)).toHaveLength(0);
+  });
+});
+
+describe('getBotUserStatusesForOrgs', () => {
+  it('classifies ready orgs and handles empty and duplicate inputs', async () => {
+    const org = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
+    await ensureBotUserForOrg(org.id, 'code-review');
+
+    const statuses = await getBotUserStatusesForOrgs([org.id, org.id], 'code-review');
+
+    expect([...statuses.keys()]).toEqual([org.id]);
+    expect(statuses.get(org.id)).toMatchObject({ status: 'ready', botUser: { id: botId } });
+    expect((await getBotUserStatusesForOrgs([], 'code-review')).size).toBe(0);
+  });
+
+  it.each([
+    ['blocked_at', { blocked_at: '2026-10-01T00:00:00.000Z' }],
+    ['blocked_reason', { blocked_reason: 'soft-deleted' }],
+  ])('classifies a bot with %s set as blocked', async (_label, overrides) => {
+    const org = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
+    await ensureBotUserForOrg(org.id, 'code-review');
+    await db.update(kilocode_users).set(overrides).where(eq(kilocode_users.id, botId));
+
+    const statuses = await getBotUserStatusesForOrgs([org.id], 'code-review');
+
+    expect(statuses.get(org.id)).toEqual({ status: 'blocked', botUserId: botId });
+  });
+
+  it('omits orgs missing a membership and ignores cross-org memberships', async () => {
+    const org = await newOrganization();
+    const otherOrg = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
+    await ensureBotUserForOrg(org.id, 'code-review');
+    await db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.kilo_user_id, [botId]));
+
+    expect((await getBotUserStatusesForOrgs([org.id], 'code-review')).has(org.id)).toBe(false);
+
+    await db.insert(organization_memberships).values({
+      organization_id: otherOrg.id,
+      kilo_user_id: botId,
+      role: 'member',
+    });
+
+    expect((await getBotUserStatusesForOrgs([org.id], 'code-review')).has(org.id)).toBe(false);
+  });
+
+  it('omits an org whose generated bot id is held by a non-bot user', async () => {
+    const org = await newOrganization();
+    const botId = generateBotUserId(org.id, 'code-review');
+    await insertTestUser({ id: botId, is_bot: false });
+
+    const statuses = await getBotUserStatusesForOrgs([org.id], 'code-review');
+
+    expect(statuses.has(org.id)).toBe(false);
   });
 });

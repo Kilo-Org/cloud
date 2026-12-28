@@ -1,42 +1,14 @@
-import type { StsEnvironment } from '@kilocode/sts-contracts';
-import { z } from 'zod';
+import { matchesCanonicalSecureProxyOrigin } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import { SECURE_PROXY_EXPECTED_ORIGIN } from '@kilocode/web-shared/lib/config.server';
+import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
-
-/**
- * `SECURE_PROXY_EXPECTED_ORIGIN`: exactly an `https:` origin, no path, query, fragment or
- * credentials. The same value as the proxy's own `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`.
- */
-const ExpectedOriginSchema = z.string().refine(value => {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && url.origin === value;
-  } catch {
-    return false;
-  }
-});
-
-/** The configured `https:` origin, or null when unset or invalid: no token is ever sent. */
-function expectedProxyOrigin(value: string | undefined): string | null {
-  const parsed = ExpectedOriginSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-/** `url`'s origin, or null when it is not a URL: then it can satisfy no expected origin. */
-function originOf(url: string): string | null {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
-}
 
 export type SecureProxySenderFailure =
   /** Outside the `ai-gateway` build, which alone can hold the forward scope. */
   | 'not_ai_gateway'
   /** The proxy URL's origin is not `SECURE_PROXY_EXPECTED_ORIGIN`, or that is unset. */
   | 'proxy_origin_mismatch'
-  /** This deployment has no STS environment (`stsEnvironmentOfDeployment` refused it). */
+  /** This deployment has no STS environment (`stsEnvironmentOfRuntime` refused it). */
   | 'no_sts_environment'
   /** No token arrived within the cold wait; the in-flight mint runs on under `waitUntil`. */
   | 'credential_not_held'
@@ -93,22 +65,15 @@ function unavailable(
 export async function secureProxyCredential(
   options: SecureProxyCredentialOptions
 ): Promise<SecureProxyCredential> {
-  const destination = expectedProxyOrigin(SECURE_PROXY_EXPECTED_ORIGIN);
-  if (destination === null || originOf(options.proxyUrl) !== destination) {
+  if (!matchesCanonicalSecureProxyOrigin(SECURE_PROXY_EXPECTED_ORIGIN, options.proxyUrl)) {
     return unavailable('proxy_origin_mismatch');
   }
   // Literal `process.env` access, so Next inlines the value `apps/ai-gateway/next.config.mjs`
   // sets at build time (`web-internal-sts.ts` does the same).
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable('not_ai_gateway');
   // Load the STS transport only when the gateway needs to forward through the proxy.
-  const { stsEnvironmentOfDeployment } =
-    await import('@kilocode/web-shared/lib/sts-secret-transport');
-  let environment: StsEnvironment;
-  try {
-    environment = stsEnvironmentOfDeployment(options.runtime ?? process.env);
-  } catch {
-    return unavailable('no_sts_environment');
-  }
+  const environment = stsEnvironmentOfRuntime(options.runtime ?? process.env);
+  if (environment === null) return unavailable('no_sts_environment');
   const { secureProxyToken } = await import('./secure-proxy-sts');
   const read = await secureProxyToken(environment, { signal: options.signal });
   switch (read.kind) {

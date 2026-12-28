@@ -1,8 +1,6 @@
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_VERSION, kiloTokenPayload } from '@kilocode/worker-utils/kilo-token';
 import { isKiloResourceAudienceAllowed } from '@kilocode/worker-utils/kilo-token-policy';
-import { isKiloTokenAdmissionObservationEnabled } from '@kilocode/worker-utils/kilo-token-admission-observation';
-import { observeWebBearerAdmission } from '@kilocode/web-shared/lib/kilo-token-admission';
 import { CloudAgentNextRuntimeAuthorizationClaimSchema } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -13,12 +11,10 @@ import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-
-/**
- * @deprecated Use `KILO_TOKEN_VERSION`. One test file outside this change holds
- * the only remaining caller, so the name stays until that file moves.
- */
-export { KILO_TOKEN_VERSION as JWT_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import {
+  markStsSecretReadFailure,
+  stsSecretReadFailureReason,
+} from '@kilocode/web-shared/lib/sts-secret-read-failure';
 
 const jwtSigningAlgorithm = 'HS256';
 
@@ -37,13 +33,40 @@ export async function readNextAuthSecret(): Promise<string> {
   const secret = await readServerSecret('NEXTAUTH_SECRET').catch(async error => {
     // Keep the STS client out of the environment-only import graph, as in readServerSecret.
     const { SecretUnavailableError } = await import('@kilocode/secrets-client');
-    if (error instanceof SecretUnavailableError) {
-      throw new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' });
-    }
-    throw new Error('The Web token signer is not configured');
+    const failure =
+      error instanceof SecretUnavailableError
+        ? new SecretUnavailableError(error.reason, {
+            secretName: 'NEXTAUTH_SECRET',
+            code: error.code,
+            retryAfterSeconds: error.retryAfterSeconds,
+          })
+        : new Error('The Web token signer is not configured');
+    // This error replaces the read's own, so record the reason it failed with: a caller that
+    // answers the failure reads it back, and the message above still names no secret.
+    markStsSecretReadFailure(failure, stsSecretReadFailureReason(error));
+    throw failure;
   });
   if (!/\S/.test(secret)) throw new Error('The Web token signer is not configured');
   return secret;
+}
+
+/**
+ * The signing secret for a dedicated HMAC use: the dedicated secret when one is provisioned,
+ * else NEXTAUTH_SECRET. Only an absent dedicated value (a `missing` failure or a blank read)
+ * keeps today's behavior, so the dedicated secret can be provisioned after this code ships with
+ * no flag day. Any other read failure (denial, no grant, outage, transport) means the secret is
+ * provisioned but unreadable: it propagates, because silently signing with NEXTAUTH_SECRET
+ * would mask the failure and mint tokens the dedicated-secret verifiers refuse.
+ */
+export async function readDedicatedOrNextAuthSecret(dedicatedName: string): Promise<string> {
+  let dedicated: string;
+  try {
+    dedicated = await readServerSecret(dedicatedName);
+  } catch (error) {
+    if (stsSecretReadFailureReason(error) !== 'missing') throw error;
+    return readNextAuthSecret();
+  }
+  return /\S/.test(dedicated) ? dedicated : readNextAuthSecret();
 }
 
 export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
@@ -88,7 +111,10 @@ export type JWTTokenExtraPayload = Pick<
   | 'orgMemberships'
 >;
 
+const compactJwsShape = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
 function tryJwtVerify(token: string, secret: string) {
+  if (!compactJwsShape.test(token)) return null;
   try {
     const verified = jwt.verify(token, secret, {
       algorithms: [jwtSigningAlgorithm],
@@ -100,7 +126,10 @@ function tryJwtVerify(token: string, secret: string) {
     }
     return parsed.data;
   } catch (error) {
-    warnExceptInTest('Token verification failed:', error);
+    warnExceptInTest(
+      'Token verification failed:',
+      error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+    );
     return null;
   }
 }
@@ -131,27 +160,32 @@ export function isRejectedCredentialReason(reason: string | undefined): boolean 
   return reason !== ANONYMOUS_FALL_THROUGH_REASON;
 }
 
+function hasBearerScheme(authHeader: string | null): authHeader is string {
+  return !!authHeader && authHeader.toLowerCase().startsWith('bearer ');
+}
+
+/**
+ * The token an `Authorization` header presents for verification, or null when it presents none:
+ * no `Bearer ` scheme, or exactly the anonymous sentinel. `validateAuthorizationHeader` answers a
+ * null `missing_credentials`. A padded sentinel such as `Bearer  anonymous` is a presented token.
+ */
+export function presentedBearerToken(authHeader: string | null): string | null {
+  if (!hasBearerScheme(authHeader)) return null;
+  const token = authHeader.substring(7);
+  return token === ANONYMOUS_BEARER_SENTINEL ? null : token;
+}
+
+/** Logs a missing `Authorization` header or one without the `Bearer` scheme. */
+export function warnIfNotBearerScheme(authHeader: string | null): void {
+  if (!hasBearerScheme(authHeader)) warnExceptInTest('Authorization header missing or invalid');
+}
+
 type AuthorizationHeaderOptions = {
   secret?: string;
   expectedAudience?: string;
   runtimeProxyAttestationVerified?: boolean;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
-  /**
-   * Set only by the request's admission point (`getUserFromAuth`), so a
-   * second read of the same header, such as the gateway rate-limit key,
-   * does not report the decision twice.
-   */
-  observeAdmission?: boolean;
-  /**
-   * Set only for a route that opted in to UTS while the mode admits both families
-   * (`legacy-and-uts`). A token the audience policy admitted but that names more
-   * than one audience is then refused, even when the expected one is among them
-   * (design 9.1, Q40), and only that refusal carries `multipleAudiencesRefused`.
-   * A token without an audience stays accepted, as everywhere the legacy path
-   * accepts it today.
-   */
-  singleLegacyAudience?: boolean;
 };
 
 export async function validateAuthorizationHeader(
@@ -159,17 +193,9 @@ export async function validateAuthorizationHeader(
   options?: AuthorizationHeaderOptions
 ) {
   const authHeader = headers.get('authorization');
-  if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
-    warnExceptInTest('Authorization header missing or invalid');
-    return {
-      error: 'Unauthorized - authentication required',
-      reason: ANONYMOUS_FALL_THROUGH_REASON,
-    };
-  }
-
-  const token = authHeader.substring(7);
-
-  if (token === ANONYMOUS_BEARER_SENTINEL) {
+  const token = presentedBearerToken(authHeader);
+  if (token === null) {
+    warnIfNotBearerScheme(authHeader);
     return {
       error: 'Unauthorized - authentication required',
       reason: ANONYMOUS_FALL_THROUGH_REASON,
@@ -189,11 +215,7 @@ export async function validateAuthorizationHeader(
   }
 
   const policyAudience = options?.expectedAudience ?? KILO_API_AUDIENCE;
-  const result = admitVerifiedToken(payload, policyAudience, options);
-  if (options?.observeAdmission === true && isKiloTokenAdmissionObservationEnabled()) {
-    observeWebBearerAdmission(headers, payload, policyAudience, result.reason ?? 'admitted');
-  }
-  return result;
+  return admitVerifiedToken(payload, policyAudience, options);
 }
 
 /** Every check after the signature; the result is the caller's verdict. */
@@ -210,22 +232,6 @@ function admitVerifiedToken(
     return {
       error: `Invalid token (${traceability_logging_id})`,
       reason: 'audience_not_allowed',
-    };
-  }
-
-  // Q40 on a dual-mode route. The reason stays the existing audience refusal, so the
-  // admission telemetry gains no outcome; the flag tells the caller this refusal apart.
-  if (
-    options?.singleLegacyAudience === true &&
-    Array.isArray(payload.aud) &&
-    payload.aud.length > 1
-  ) {
-    const traceability_logging_id = crypto.randomUUID();
-    warnExceptInTest(`Invalid token (${traceability_logging_id})`);
-    return {
-      error: `Invalid token (${traceability_logging_id})`,
-      reason: 'audience_not_allowed',
-      multipleAudiencesRefused: true as const,
     };
   }
 

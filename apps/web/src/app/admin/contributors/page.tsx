@@ -51,12 +51,18 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { ContributorChampionTier } from '@kilocode/db/schema-types';
-import { TIER_CREDIT_USD } from '@/lib/contributor-champions/constants';
+import type { ContributorChampionTier } from '@kilocode/db/schema-types';
+import {
+  CONTRIBUTOR_TIER_ORDER,
+  CONTRIBUTOR_TIER_VALUES,
+  parseContributorTier,
+  TIER_CREDIT_USD,
+  type DrillInWindow,
+} from '@/lib/contributor-champions/constants';
+import { partitionContributorLeaderboard } from '@/lib/contributor-champions/leaderboard';
+import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 
-const contributorTiers = Object.values(ContributorChampionTier);
 type ContributorTier = ContributorChampionTier;
-type DrillInWindow = 'all_time' | 'rolling_30_days';
 
 const PAGE_SIZE = 10;
 
@@ -141,6 +147,7 @@ type LeaderboardRow = {
   linkedUserName: string | null;
   contributionsAllTime: number;
   contributions30d: number;
+  contributions90d: number;
   suggestedTier: ContributorTier | null;
   selectedTier: ContributorTier | null;
   enrolledTier: ContributorTier | null;
@@ -156,21 +163,10 @@ function tierCreditDisplay(tier: ContributorTier): string {
   return usd > 0 ? `$${usd}/month in Kilo Credits` : 'No monthly credits';
 }
 
-function normalizeTier(value: string): ContributorTier | null {
-  if (value === 'contributor' || value === 'ambassador' || value === 'champion') {
-    return value;
-  }
-  return null;
-}
-
-const TIER_ORDER: Record<ContributorTier, number> = {
-  contributor: 0,
-  ambassador: 1,
-  champion: 2,
-};
-
 function higherTiersFor(current: ContributorTier): ContributorTier[] {
-  return contributorTiers.filter(t => TIER_ORDER[t] > TIER_ORDER[current]);
+  return CONTRIBUTOR_TIER_VALUES.filter(
+    t => CONTRIBUTOR_TIER_ORDER[t] > CONTRIBUTOR_TIER_ORDER[current]
+  );
 }
 
 function TierDisplay({ tier }: { tier: ContributorTier | null }) {
@@ -384,8 +380,7 @@ export default function ContributorChampionsAdminPage() {
     name: string | null;
   } | null>(null);
 
-  const reviewQuery = useQuery(trpc.admin.contributorChampions.reviewQueue.queryOptions());
-  const enrolledQuery = useQuery(trpc.admin.contributorChampions.enrolledList.queryOptions());
+  const leaderboardQuery = useQuery(trpc.admin.contributorChampions.leaderboard.queryOptions());
 
   const drillInQuery = useQuery({
     ...trpc.admin.contributorChampions.contributionDrillIn.queryOptions({
@@ -395,11 +390,16 @@ export default function ContributorChampionsAdminPage() {
     enabled: drillInState !== null,
   });
 
+  const trimmedManualEmail = manualEmail.trim();
+  const debouncedManualEmail = useDebouncedValue(trimmedManualEmail, 300);
+  const isManualEmailDebouncing = debouncedManualEmail !== trimmedManualEmail;
+
   const userSearchResults = useQuery({
     ...trpc.admin.contributorChampions.searchKiloUsers.queryOptions({
-      query: manualEmail,
+      query: debouncedManualEmail,
     }),
-    enabled: manualEmail.length >= 2 && !selectedKiloUser,
+    enabled:
+      debouncedManualEmail.length >= 2 && trimmedManualEmail.length >= 2 && !selectedKiloUser,
   });
 
   const manualEnrollMutation = useMutation(
@@ -421,10 +421,7 @@ export default function ContributorChampionsAdminPage() {
 
   const refreshContributorQueries = () => {
     void queryClient.invalidateQueries({
-      queryKey: trpc.admin.contributorChampions.reviewQueue.queryKey(),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: trpc.admin.contributorChampions.enrolledList.queryKey(),
+      queryKey: trpc.admin.contributorChampions.leaderboard.queryKey(),
     });
   };
 
@@ -484,10 +481,15 @@ export default function ContributorChampionsAdminPage() {
     })
   );
 
-  const isLoadingTables = reviewQuery.isLoading || enrolledQuery.isLoading;
+  const isLoadingTables = leaderboardQuery.isLoading;
+
+  const { enrolled: enrolledRows, reviewQueue: reviewRows } = useMemo(
+    () => partitionContributorLeaderboard(leaderboardQuery.data ?? []),
+    [leaderboardQuery.data]
+  );
 
   const enrolledFiltered = useMemo(() => {
-    const rows: LeaderboardRow[] = enrolledQuery.data ?? [];
+    const rows: LeaderboardRow[] = enrolledRows;
     return rows.filter(
       row =>
         matchesFilter(row.githubLogin, enrolledFilters.githubLogin) &&
@@ -496,7 +498,7 @@ export default function ContributorChampionsAdminPage() {
           row.enrolledTier === enrolledFilters.enrolledTier) &&
         matchesKiloAccount(row.linkedUserId, enrolledFilters.hasKiloAccount)
     );
-  }, [enrolledQuery.data, enrolledFilters]);
+  }, [enrolledRows, enrolledFilters]);
 
   const enrolledSorted = useMemo(
     () =>
@@ -532,7 +534,7 @@ export default function ContributorChampionsAdminPage() {
   }, [enrolledFilters, enrolledSort.sortConfig]);
 
   const reviewFiltered = useMemo(() => {
-    const rows: LeaderboardRow[] = reviewQuery.data ?? [];
+    const rows: LeaderboardRow[] = reviewRows;
     return rows.filter(row => {
       const effectiveTier = row.selectedTier ?? row.suggestedTier;
       return (
@@ -542,7 +544,7 @@ export default function ContributorChampionsAdminPage() {
         matchesKiloAccount(row.linkedUserId, reviewFilters.hasKiloAccount)
       );
     });
-  }, [reviewQuery.data, reviewFilters]);
+  }, [reviewRows, reviewFilters]);
 
   const reviewSorted = useMemo(
     () =>
@@ -583,7 +585,7 @@ export default function ContributorChampionsAdminPage() {
           variant="outline"
           size="sm"
           disabled={syncMutation.isPending}
-          onClick={() => void syncMutation.mutateAsync()}
+          onClick={() => syncMutation.mutate()}
         >
           {syncMutation.isPending ? (
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -662,7 +664,7 @@ export default function ContributorChampionsAdminPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__all__">All tiers</SelectItem>
-                  {contributorTiers.map(tier => (
+                  {CONTRIBUTOR_TIER_VALUES.map(tier => (
                     <SelectItem key={tier} value={tier}>
                       {tier}
                     </SelectItem>
@@ -840,7 +842,7 @@ export default function ContributorChampionsAdminPage() {
                               value={upgradeSelections[row.contributorId] ?? '__none__'}
                               disabled={!canManageContributorCredits}
                               onValueChange={value => {
-                                const parsed = normalizeTier(value);
+                                const parsed = parseContributorTier(value);
                                 if (!parsed) return;
                                 setUpgradeSelections(prev => ({
                                   ...prev,
@@ -873,6 +875,7 @@ export default function ContributorChampionsAdminPage() {
                               variant="outline"
                               size="icon"
                               className="h-8 w-8"
+                              aria-label="Apply selected tier upgrade"
                               disabled={
                                 !canManageContributorCredits ||
                                 !upgradeSelections[row.contributorId] ||
@@ -965,7 +968,7 @@ export default function ContributorChampionsAdminPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="__all__">All tiers</SelectItem>
-                  {contributorTiers.map(tier => (
+                  {CONTRIBUTOR_TIER_VALUES.map(tier => (
                     <SelectItem key={tier} value={tier}>
                       {tier}
                     </SelectItem>
@@ -1114,9 +1117,9 @@ export default function ContributorChampionsAdminPage() {
                             <Select
                               value={effectiveTier ?? '__none__'}
                               onValueChange={nextValue => {
-                                const parsed = normalizeTier(nextValue);
+                                const parsed = parseContributorTier(nextValue);
                                 if (!parsed) return;
-                                void setSelectedTierMutation.mutateAsync({
+                                setSelectedTierMutation.mutate({
                                   contributorId: row.contributorId,
                                   selectedTier: parsed,
                                 });
@@ -1129,7 +1132,7 @@ export default function ContributorChampionsAdminPage() {
                                 <SelectItem value="__none__" disabled>
                                   Choose tier…
                                 </SelectItem>
-                                {contributorTiers.map(tier => (
+                                {CONTRIBUTOR_TIER_VALUES.map(tier => (
                                   <SelectItem key={tier} value={tier}>
                                     {tier}
                                   </SelectItem>
@@ -1139,9 +1142,9 @@ export default function ContributorChampionsAdminPage() {
                             {effectiveTier ? (
                               <span className="text-muted-foreground text-xs">
                                 →{' '}
-                                {effectiveTier === 'contributor'
-                                  ? 'no credits'
-                                  : `$${effectiveTier === 'ambassador' ? '50' : '150'}/mo`}
+                                {TIER_CREDIT_USD[effectiveTier] > 0
+                                  ? `$${TIER_CREDIT_USD[effectiveTier]}/mo`
+                                  : 'no credits'}
                               </span>
                             ) : null}
                           </div>
@@ -1157,6 +1160,7 @@ export default function ContributorChampionsAdminPage() {
                           <Button
                             size="icon"
                             className="bg-green-600 hover:bg-green-700"
+                            aria-label="Enroll contributor"
                             disabled={
                               !canManageContributorCredits ||
                               !effectiveTier ||
@@ -1285,7 +1289,7 @@ export default function ContributorChampionsAdminPage() {
                 {enrollmentState.tier !== 'contributor' ? ', renewing every 30 days' : ''}
               </p>
               {(() => {
-                const matchedRow = (reviewQuery.data ?? []).find(
+                const matchedRow = reviewRows.find(
                   r => r.contributorId === enrollmentState.contributorId
                 );
                 if (
@@ -1320,7 +1324,7 @@ export default function ContributorChampionsAdminPage() {
               }
               onClick={() => {
                 if (!enrollmentState) return;
-                void enrollMutation.mutateAsync({
+                enrollMutation.mutate({
                   contributorId: enrollmentState.contributorId,
                   tier: enrollmentState.tier,
                 });
@@ -1374,7 +1378,7 @@ export default function ContributorChampionsAdminPage() {
                 renewal.
               </p>
               {(() => {
-                const matchedRow = (enrolledQuery.data ?? []).find(
+                const matchedRow = enrolledRows.find(
                   r => r.contributorId === upgradeState.contributorId
                 );
                 if (!matchedRow?.linkedUserId) {
@@ -1402,7 +1406,7 @@ export default function ContributorChampionsAdminPage() {
               }
               onClick={() => {
                 if (!upgradeState) return;
-                void upgradeMutation.mutateAsync({
+                upgradeMutation.mutate({
                   contributorId: upgradeState.contributorId,
                   newTier: upgradeState.newTier,
                 });
@@ -1449,9 +1453,9 @@ export default function ContributorChampionsAdminPage() {
                   }
                 }}
               />
-              {manualEmail.length >= 2 && !selectedKiloUser ? (
+              {trimmedManualEmail.length >= 2 && !selectedKiloUser ? (
                 <div className="max-h-[160px] overflow-y-auto rounded-md border">
-                  {userSearchResults.isLoading ? (
+                  {userSearchResults.isLoading || isManualEmailDebouncing ? (
                     <div className="flex items-center justify-center py-4">
                       <Loader2 className="h-4 w-4 animate-spin" />
                     </div>
@@ -1502,7 +1506,7 @@ export default function ContributorChampionsAdminPage() {
               <Select
                 value={manualTier}
                 onValueChange={value => {
-                  const parsed = normalizeTier(value);
+                  const parsed = parseContributorTier(value);
                   if (parsed) setManualTier(parsed);
                 }}
               >
@@ -1510,7 +1514,7 @@ export default function ContributorChampionsAdminPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {contributorTiers.map(tier => (
+                  {CONTRIBUTOR_TIER_VALUES.map(tier => (
                     <SelectItem key={tier} value={tier}>
                       {tier}
                       {TIER_CREDIT_USD[tier] > 0
@@ -1544,7 +1548,7 @@ export default function ContributorChampionsAdminPage() {
                 !/^[^@]+@[^@]+\.[^@]+$/.test(manualEmail)
               }
               onClick={() => {
-                void manualEnrollMutation.mutateAsync({
+                manualEnrollMutation.mutate({
                   email: manualEmail,
                   githubLogin: manualGithub || null,
                   tier: manualTier,

@@ -7,6 +7,10 @@ import {
   type WatchPrEvent,
   type WatchPrObservationState,
 } from './watch-pr-events';
+import {
+  prCheckRunStatusSchema,
+  prCommitStatusStateSchema,
+} from '@kilocode/app-shared/cloud-agent';
 
 const head = 'a'.repeat(40);
 const newer = 'b'.repeat(40);
@@ -122,6 +126,38 @@ function projection(state: WatchPrObservationState) {
 }
 
 describe('watch PR payload normalization', () => {
+  it('accepts every canonical shared check-run and commit status value', () => {
+    for (const status of prCheckRunStatusSchema.options) {
+      expect(
+        normalizeWatchPrEvent('check_run', {
+          ...envelope,
+          action: 'completed',
+          check_run: {
+            id: 1,
+            head_sha: head,
+            name: 'test',
+            app: { id: 1 },
+            status,
+            conclusion: null,
+            started_at: earlier,
+            completed_at: earlier,
+          },
+        })
+      ).not.toBeNull();
+    }
+    for (const state of prCommitStatusStateSchema.options) {
+      expect(
+        normalizeWatchPrEvent('status', {
+          ...envelope,
+          id: 1,
+          sha: head,
+          context: 'test',
+          state,
+          updated_at: earlier,
+        })
+      ).not.toBeNull();
+    }
+  });
   it('validates full PR head/base repository identity', () => {
     const payload = {
       ...envelope,

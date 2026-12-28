@@ -17,7 +17,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 /* eslint-enable eslint-plugin-import/no-nodejs-modules */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { getCreditStorefront } from './storefront';
+
+const platform = vi.hoisted(() => ({ OS: 'ios' as string }));
+vi.mock('react-native', () => ({ Platform: platform }));
 
 const CREDITS_LIB = fileURLToPath(new URL('./', import.meta.url));
 const CREDITS_COMPONENTS = fileURLToPath(new URL('../../components/credits/', import.meta.url));
@@ -50,14 +55,6 @@ function codeOf(source: string): string {
 }
 
 /**
- * The source with comment markers and line wrapping flattened, so a sentence
- * the author wrapped across two comment lines reads as one string.
- */
-function proseOf(source: string): string {
-  return source.replaceAll(/^\s*\*\s?/gm, '').replaceAll(/\s+/g, ' ');
-}
-
-/**
  * A per-platform branch in shared JS: a `Platform.OS`/`Platform.select` check,
  * or an import of a platform-suffixed module.
  */
@@ -74,23 +71,16 @@ describe('one implementation for both platforms in the credit-pack purchase flow
     expect(forked).toEqual(CAPABILITY_FILES);
   });
 
-  it('names the capability that fork covers, and nothing else on the path picks a store per platform', () => {
-    const storefront = flowSources().find(({ file }) => file === STOREFRONT_FILE);
-    expect(storefront).toBeDefined();
-    const prose = proseOf(storefront?.source ?? '');
-    expect(storefront?.source).toContain("return Platform.OS === 'ios' ? 'app_store' : 'play';");
-    // The comment has to name what each platform has and lacks, or the fork is
-    // indistinguishable from a preference.
-    expect(prose).toContain('iOS ships StoreKit and has no Google Play Billing');
-    expect(prose).toContain('Android ships Play Billing and has no App Store');
+  it('returns the store StoreKit or Play Billing actually provides on each platform', () => {
+    platform.OS = 'ios';
+    expect(getCreditStorefront()).toBe('app_store');
+    platform.OS = 'android';
+    expect(getCreditStorefront()).toBe('play');
   });
 
-  it('routes the row gate through the storefront rule, named in its comment', () => {
-    // `AddCreditsRow` asks the storefront rule instead of reading the platform
-    // itself, and names that rule in the comment above the gate.
-    const source = readFileSync(ADD_CREDITS_ROW, 'utf8');
-    expect(source.match(/if \(!onPress && !canLink\) \{/g) ?? []).toHaveLength(1);
-    expect(source).toContain('useCanLinkExternalPurchase');
-    expect(source).not.toMatch(PLATFORM_BRANCH);
+  it('routes the row gate through the storefront rule without a platform branch', () => {
+    const code = codeOf(readFileSync(ADD_CREDITS_ROW, 'utf8'));
+    expect(code).toContain('useCanLinkExternalPurchase');
+    expect(code).not.toMatch(PLATFORM_BRANCH);
   });
 });

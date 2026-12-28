@@ -8,6 +8,7 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isCodeIndexingEnabled } from '@/lib/code-indexing/availability.server';
+import { codeIndexingSsoContext, codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 import { getCodeIndexOrganizationId } from '@/routers/code-indexing/code-indexing-router';
 
 type EnabledResponse = { enabled: boolean };
@@ -44,7 +45,9 @@ function refusalResponse(error: unknown, organizationPath: boolean): EnabledRout
  * Returns { enabled: false } otherwise
  */
 export async function GET(request: NextRequest): Promise<EnabledRouteResponse> {
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const uts = codeIndexingUtsRoute('enabled', organizationId);
+  const auth = await getUserFromAuth({ adminOnly: false, ...(uts && { uts }) });
   if (auth.authFailedResponse) {
     return auth.authFailedResponse;
   }
@@ -53,18 +56,19 @@ export async function GET(request: NextRequest): Promise<EnabledRouteResponse> {
     return NextResponse.json({ enabled: false });
   }
 
-  const ctx = organizationRestAccessContext(auth, {
-    headers: request.headers,
-    method: request.method,
-  });
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const ctx = codeIndexingSsoContext(
+    organizationRestAccessContext(auth, {
+      headers: request.headers,
+      method: request.method,
+    })
+  );
 
   try {
     if (!organizationId) {
       await getCodeIndexOrganizationId(ctx, {}, { actionClass: 'platform_read' });
       return NextResponse.json({ enabled: true });
     }
-    const org = await ensureOrganizationAccessAndFetchOrg(ctx, organizationId);
+    const org = await ensureOrganizationAccessAndFetchOrg(ctx, organizationId.toLowerCase());
     return NextResponse.json({ enabled: org.settings?.code_indexing_enabled === true });
   } catch (error) {
     return refusalResponse(error, organizationId !== null && organizationId !== '');

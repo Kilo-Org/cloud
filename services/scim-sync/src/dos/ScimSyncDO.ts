@@ -1,17 +1,25 @@
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { WorkOS } from '@workos-inc/node';
-import { getCachedSecret } from '@kilocode/worker-utils';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { isStalePastAlarm } from '@kilocode/worker-utils';
 import {
   STS_WEB_SCIM_SYNC,
+  webInternalSender,
   webInternalCredential,
 } from '@kilocode/worker-utils/web-internal-credential';
 
 import migrations from '../../drizzle/migrations';
 import * as state from '../db/state';
 import { applyEvent, directoryIdOf } from '../dispatch/apply-event';
-import type { AppCallContext, AttemptClass, AttemptOutcome } from '../dispatch/app-client';
+import {
+  CREDENTIAL_UNAVAILABLE_CODE,
+  type AppCallContext,
+  type AttemptClass,
+  type AttemptOutcome,
+} from '../dispatch/app-client';
+import { isDsyncActivation } from '../dsync-events';
 import type { EventFailureState, PollResult, ScimSyncDOStatus } from '../types';
 import {
   CATCH_UP_DELAY_SECONDS,
@@ -22,10 +30,11 @@ import {
   MAX_RETRY_DELAY_SECONDS,
   PAGE_LIMIT,
   SCIM_SYNC_DO_NAME,
+  UNAVAILABLE_MAX_ATTEMPTS,
 } from '../util/constants';
 import { clampPollIntervalSeconds } from '../util/interval';
 import { logger } from '../util/logger';
-import { readScimSyncSecret, type ScimSyncSecretName } from '../secrets';
+import { stsBrokerProof, readScimSyncSecret, type ScimSyncSecretName } from '../secrets';
 
 /**
  * A failure the loop steps over, and what it records for it.
@@ -40,6 +49,12 @@ type ParkDecision = {
 };
 
 export class ScimSyncDO extends DurableObject<Env> {
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(this.prototype.getStatus);
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   private db: state.Db;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -51,10 +66,6 @@ export class ScimSyncDO extends DurableObject<Env> {
   }
 
   private async secret(name: ScimSyncSecretName): Promise<string> {
-    if (this.env.ENVIRONMENT === 'staging') {
-      return getCachedSecret({ get: () => readScimSyncSecret(this.env, name, this.ctx) }, name);
-    }
-
     const secret = await readScimSyncSecret(this.env, name, this.ctx);
     if (!secret) throw new Error(`Secret '${name}' is not configured`);
     return secret;
@@ -66,7 +77,7 @@ export class ScimSyncDO extends DurableObject<Env> {
    */
   async ensureScheduled(): Promise<{ armed: boolean; nextAlarmAt: number }> {
     const existing = await this.ctx.storage.getAlarm();
-    if (existing !== null) {
+    if (existing !== null && !isStalePastAlarm(existing)) {
       return { armed: false, nextAlarmAt: existing };
     }
 
@@ -159,7 +170,8 @@ export class ScimSyncDO extends DurableObject<Env> {
       cursorSource = resolved.source;
 
       const apiKey = await this.secret('WORKOS_API_KEY');
-      const clientId = await this.secret('WORKOS_CLIENT_ID');
+      // A public identifier, not a credential: production pins it in `vars`.
+      const clientId = this.env.WORKOS_CLIENT_ID;
       const workos = new WorkOS(apiKey, {
         clientId,
         // The SDK retries 4xx-adjacent and 5xx responses internally. Leaving
@@ -170,16 +182,17 @@ export class ScimSyncDO extends DurableObject<Env> {
       const app: AppCallContext = {
         origin: this.env.BACKEND_API_URL,
         credential: () =>
-          webInternalCredential(this.env, STS_WEB_SCIM_SYNC, {
-            header: 'x-internal-api-key',
-            secret: () => this.secret('INTERNAL_API_SECRET'),
-          }),
-        // A plain Worker secret rather than a Secrets Store binding, because
-        // only the protected origin needs one: a `secrets_store_secrets` entry
-        // for a secret that does not exist fails the deploy, so production
-        // could not simply omit it. `usage-ingest` holds its equivalent the
-        // same way. Undefined when unset, which omits the header.
-        protectionBypass: this.env.SCIM_PROTECTION_BYPASS,
+          // Production pins `sts`.
+          webInternalCredential(
+            webInternalSender(this.env, this.env.ENVIRONMENT === 'production'),
+            STS_WEB_SCIM_SYNC,
+            {
+              header: 'x-internal-api-key',
+              secret: () => this.secret('INTERNAL_API_SECRET'),
+            },
+            this.env.BACKEND_API_URL,
+            { brokerProof: () => stsBrokerProof(this.env) }
+          ),
       };
 
       const deadline = Date.now() + DRAIN_BUDGET_MS;
@@ -198,11 +211,12 @@ export class ScimSyncDO extends DurableObject<Env> {
 
         for (const event of page.data) {
           // Per event, not only per page: a page is up to `PAGE_LIMIT` events
-          // and one `dsync.group.user_added` issues three sequential calls,
-          // each bounded by `REQUEST_TIMEOUT_MS`, so checking only in the
-          // outer `while` lets one page run minutes past the budget the alarm
-          // schedule is built on. Stopping here leaves the cursor where the
-          // last applied event put it, and the next alarm resumes from there.
+          // and one `dsync.group.user_added` issues three calls, each bounded
+          // by `REQUEST_TIMEOUT_MS` — its group and user upserts concurrently,
+          // then the membership add — so checking only in the outer `while`
+          // lets one page run minutes past the budget the alarm schedule is
+          // built on. Stopping here leaves the cursor where the last applied
+          // event put it, and the next alarm resumes from there.
           if (Date.now() >= deadline) {
             budgetSpent = true;
             // Not caught up, whatever this page's length said: it still has
@@ -225,7 +239,7 @@ export class ScimSyncDO extends DurableObject<Env> {
               // applying leaves it open, because the window records stream time
               // the directory has already spent.
               state.closeConflictWindow(this.db, directoryId, event.id);
-              if (event.event === 'dsync.activated') {
+              if (isDsyncActivation(event.event)) {
                 // The binding makes the parked-activation marker stale, so it
                 // goes. The conflict window is unrelated to the binding.
                 state.clearParkedActivation(this.db, directoryId);
@@ -245,7 +259,7 @@ export class ScimSyncDO extends DurableObject<Env> {
             // point: the stream continues, and the event stays recoverable in
             // `parked_events` rather than being silently lost.
             state.parkEvent(this.db, event, outcome, decision, failure.attempts, now);
-            if (event.event === 'dsync.activated' && directoryId !== null) {
+            if (isDsyncActivation(event.event) && directoryId !== null) {
               // A parked activation leaves the directory without a bound
               // organization, so its missing-organization conflicts park at
               // once from here on.
@@ -344,9 +358,15 @@ export class ScimSyncDO extends DurableObject<Env> {
    *
    * `terminal` parks at once: no arrival order and no waiting repairs a
    * structural violation or a claim the directory cannot substantiate.
-   * `unavailable` never parks: the app not answering says nothing about the
-   * event, and parking the stream over a missing secret would discard every
-   * event behind it.
+   *
+   * `unavailable` retries with exponential backoff so transient network
+   * hiccups, outages, and deploy skew recover without discarding events, then
+   * parks once an event exhausts `UNAVAILABLE_MAX_ATTEMPTS` consecutive
+   * `unavailable` failures so a single poison event (such as a payload causing
+   * a persistent 500) cannot wedge the shared cursor forever. Auth and
+   * credential failures (401/403 and `credential_unavailable` from STS or
+   * secret configuration) happen before any event payload is read and stay
+   * held so a misconfigured secret or STS outage never discards events.
    *
    * `conflict` names a dependency an event *behind* the cursor can supply, so it
    * is retried — but only within two bounds, because the cursor is shared by
@@ -372,6 +392,30 @@ export class ScimSyncDO extends DurableObject<Env> {
     if (outcome.class === 'terminal') {
       return { class: 'terminal', reason: outcome.reason };
     }
+
+    if (outcome.class === 'unavailable') {
+      // Auth and credential failures (401/403 or an unmintable/missing app
+      // credential) occur before any event payload is read, so they cannot be
+      // a poison event; keep holding the cursor rather than discarding events
+      // over a secret mismatch or STS outage.
+      if (
+        outcome.status === 401 ||
+        outcome.status === 403 ||
+        outcome.code === CREDENTIAL_UNAVAILABLE_CODE
+      ) {
+        return null;
+      }
+
+      if (failure.attempts >= UNAVAILABLE_MAX_ATTEMPTS) {
+        const reason = outcome.reason ?? 'the app remained unavailable';
+        return {
+          class: 'unavailable',
+          reason: `${reason}; parked after ${failure.attempts} consecutive unavailable attempts`,
+        };
+      }
+      return null;
+    }
+
     if (outcome.class !== 'conflict') return null;
 
     const reason = outcome.reason ?? 'the app answered with a retryable conflict';

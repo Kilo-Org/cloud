@@ -1,5 +1,12 @@
 import { z } from 'zod';
 
+/**
+ * IPv4/IPv6 public-address classification shared with `@kilocode/app-shared`.
+ * Re-exported from this existing subpath so Node-bundled egress consumers do
+ * not pull the worker-utils root barrel into their artifacts.
+ */
+export { isIpAddress, isPublicIp } from '@kilocode/app-shared/utils';
+
 export const egressDomainSchema = z
   .string()
   .max(254)
@@ -47,3 +54,17 @@ export const egressPolicySchema = z
     message: 'egressAllowlist requires egressMode to be allowlist',
     path: ['egressAllowlist'],
   });
+
+/** The shared egress check: http or https, the default port, no userinfo, an exact listed host. */
+export function isAllowedEgressUrl(url: URL, allowlist: readonly string[]): boolean {
+  if (
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+    url.port !== '' ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
+    return false;
+  }
+  const hostname = egressDomainSchema.safeParse(url.hostname);
+  return hostname.success && allowlist.includes(hostname.data);
+}

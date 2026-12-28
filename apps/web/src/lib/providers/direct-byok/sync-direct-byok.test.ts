@@ -4,12 +4,34 @@ import { ai_gateway_sync_providers_state, direct_byok_model_lists } from '@kiloc
 import { eq, inArray } from 'drizzle-orm';
 import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import {
+  directByokMetadataSources,
   indexCatalogModelIdsByCanonicalId,
   parseModelsDevProviderModels,
   parseOpenAICompatibleProviderModels,
   syncAndStoreDirectByokProviders,
   syncDirectByokModels,
 } from './sync-direct-byok';
+
+describe('directByokMetadataSources', () => {
+  test('lists every synced provider model URL and the models.dev catalogs', () => {
+    expect(directByokMetadataSources.map(source => source.url).sort()).toEqual(
+      [
+        'https://models.dev/api.json',
+        'https://models.dev/experimental/v2.0/api.json',
+        'https://api.neuralwatt.com/v1/models',
+        'https://integrate.api.nvidia.com/v1/models',
+        'https://llm.chutes.ai/v1/models',
+        'https://api.orcarouter.ai/v1/models',
+        'https://api.inceptron.io/v1/models',
+        'https://api.synthetic.new/v1/models',
+        'https://www.morphllm.com/api/models/json',
+        'https://api.edenai.run/v3/models',
+        'https://ollama.com/v1/models',
+        'https://opencode.ai/zen/go/v1/models',
+      ].sort()
+    );
+  });
+});
 
 describe('parseOpenAICompatibleProviderModels', () => {
   test('parses Morph OpenAI-compatible model metadata', () => {
@@ -78,50 +100,105 @@ describe('parseOpenAICompatibleProviderModels', () => {
 });
 
 describe('parseModelsDevProviderModels', () => {
-  test('excludes deprecated and non-text-output models while retaining other statuses', () => {
-    const models = parseModelsDevProviderModels(
-      {
-        models: {
-          stable: {
-            id: 'stable',
-            name: 'provider/stable',
-            reasoning: true,
-            reasoning_options: [
-              { type: 'toggle' },
-              { type: 'effort', values: ['high', 'max', 'default', null] },
+  test('keeps context thresholds and zero cache rates, ignoring the duplicate legacy tier', () => {
+    const [model] = parseModelsDevProviderModels({
+      models: {
+        model: {
+          id: 'model',
+          cost: {
+            input: 1,
+            output: 3,
+            cache_read: 0,
+            tiers: [
+              {
+                tier: { type: 'context', size: 256_000 },
+                input: 2,
+                output: 6,
+                cache_read: 0.2,
+                cache_write: 2.5,
+              },
             ],
-            limit: { context: 128_000, output: 32_000 },
-            modalities: { input: ['text', 'image'], output: ['text'] },
-          },
-          alpha: {
-            id: 'alpha',
-            status: 'alpha',
-            reasoning: true,
-            reasoning_options: [{ type: 'toggle' }],
-          },
-          beta: {
-            id: 'claude-beta',
-            status: 'beta',
-            reasoning: false,
-          },
-          unknownStatus: {
-            id: 'unknown-status',
-            status: 'active',
-          },
-          deprecated: {
-            id: 'mimo-v2-omni',
-            name: 'MiMo V2 Omni',
-            status: 'deprecated',
-          },
-          imageOnly: {
-            id: 'wan2.7-image',
-            name: 'Wan2.7 Image',
-            modalities: { input: ['text'], output: ['image'] },
+            context_over_200k: { input: 2, output: 6 },
           },
         },
       },
-      'alibaba-token-plan'
-    );
+    });
+    expect(model.pricing).toEqual([
+      {
+        start_context_length: 0,
+        input: 1,
+        output: 3,
+        cache_read: 0,
+      },
+      {
+        start_context_length: 256_000,
+        input: 2,
+        output: 6,
+        cache_read: 0.2,
+        cache_write: 2.5,
+      },
+    ]);
+  });
+
+  test('keeps usable models even when a provider publishes invalid pricing', () => {
+    const models = parseModelsDevProviderModels({
+      models: {
+        missing: { id: 'missing', cost: { input: 1 } },
+        negative: { id: 'negative', cost: { input: -1, output: 4 } },
+        legacy: {
+          id: 'legacy',
+          cost: { input: 1, output: 2, context_over_200k: { input: 2, output: 4 } },
+        },
+      },
+    });
+    expect(models.map(model => model.pricing?.map(tier => tier.start_context_length))).toEqual([
+      undefined,
+      undefined,
+      [0, 200_001],
+    ]);
+  });
+
+  test('excludes deprecated and non-text-output models while retaining other statuses', () => {
+    const models = parseModelsDevProviderModels({
+      models: {
+        stable: {
+          id: 'stable',
+          name: 'provider/stable',
+          reasoning: true,
+          reasoning_options: [
+            { type: 'toggle' },
+            { type: 'effort', values: ['high', 'max', 'default', null] },
+          ],
+          limit: { context: 128_000, output: 32_000 },
+          modalities: { input: ['text', 'image'], output: ['text'] },
+        },
+        alpha: {
+          id: 'alpha',
+          status: 'alpha',
+          reasoning: true,
+          reasoning_options: [{ type: 'toggle' }],
+        },
+        beta: {
+          id: 'claude-beta',
+          status: 'beta',
+          reasoning: false,
+        },
+        unknownStatus: {
+          id: 'unknown-status',
+          status: 'active',
+        },
+        deprecated: {
+          id: 'mimo-v2-omni',
+          name: 'MiMo V2 Omni',
+          status: 'deprecated',
+        },
+        imageOnly: {
+          id: 'wan2.7-image',
+          name: 'Wan2.7 Image',
+          modalities: { input: ['text'], output: ['image'] },
+        },
+      },
+    });
 
     expect(models).toEqual([
       {
@@ -166,60 +243,67 @@ describe('parseModelsDevProviderModels', () => {
     ]);
   });
 
-  test('ignores reasoning option types that are not supported locally', () => {
-    const models = parseModelsDevProviderModels(
-      {
-        models: {
-          futureControl: {
-            id: 'future-control',
-            reasoning: true,
-            reasoning_options: [{ type: 'budget_tokens', min: 0, max: 32_000 }],
-          },
+  test('ignores unsupported options but keeps the ones listed next to them', () => {
+    const budget = { type: 'budget_tokens', min: 0, max: 32_000 };
+    const efforts = { type: 'effort', values: ['low', 'high'] };
+    const models = parseModelsDevProviderModels({
+      models: {
+        budgetOnly: { id: 'budget-only', reasoning: true, reasoning_options: [budget] },
+        toggle: { id: 'toggle', reasoning: true, reasoning_options: [{ type: 'toggle' }, budget] },
+        effort: { id: 'effort', reasoning: true, reasoning_options: [efforts, budget] },
+        future: {
+          id: 'future',
+          reasoning: true,
+          reasoning_options: [
+            { type: 'toggle' },
+            { type: 'future' },
+            { type: 'effort', values: ['future'] },
+          ],
         },
       },
-      'alibaba-token-plan'
-    );
-
-    expect(models[0]).toMatchObject({
-      id: 'future-control',
-      flags: ['reasoning'],
     });
-    expect(models[0].reasoning_options).toBeUndefined();
+
+    expect(models.map(model => model.reasoning_options)).toEqual([
+      undefined,
+      [{ type: 'toggle' }],
+      [efforts],
+      [{ type: 'toggle' }],
+    ]);
+    expect(models.every(model => model.flags?.includes('reasoning'))).toBe(true);
   });
 
-  test('leaves reasoning options without sendable controls to the model-name fallback', () => {
-    const models = parseModelsDevProviderModels(
-      {
-        models: {
-          alwaysOn: { id: 'always-on', reasoning: true, reasoning_options: [] },
-          defaultOnly: {
-            id: 'default-only',
-            reasoning: true,
-            reasoning_options: [{ type: 'effort', values: ['default', null] }],
-          },
+  test('drops reasoning options without sendable controls', () => {
+    const models = parseModelsDevProviderModels({
+      models: {
+        alwaysOn: { id: 'always-on', reasoning: true, reasoning_options: [] },
+        defaultOnly: {
+          id: 'default-only',
+          reasoning: true,
+          reasoning_options: [{ type: 'effort', values: ['default', null] }],
         },
       },
-      'alibaba-token-plan'
-    );
+    });
 
     expect(models.map(model => model.reasoning_options)).toEqual([undefined, undefined]);
     expect(models.map(model => model.flags)).toEqual([['reasoning'], ['reasoning']]);
   });
 
-  test('excludes models missing from the provider model list', () => {
+  test('uses the provider model list regardless of native SDK metadata', () => {
     const models = parseModelsDevProviderModels(
       {
         models: {
-          available: { id: 'available', limit: { context: 128_000 } },
-          removed: { id: 'removed', limit: { context: 64_000 } },
+          argon: {
+            id: 'gemini-4-argon',
+            provider: { npm: '@ai-sdk/google' },
+          },
+          vertex: { id: 'vertex-gemini', provider: { npm: '@ai-sdk/google-vertex' } },
+          neon: { id: 'gemini-4-neon', provider: { npm: '@ai-sdk/google' } },
         },
       },
-      'alibaba-token-plan',
-      new Set(['available', 'provider-only'])
+      new Set(['gemini-4-argon', 'vertex-gemini', 'provider-only'])
     );
 
-    expect(models.map(model => model.id)).toEqual(['available']);
-    expect(models[0].context_length).toBe(128_000);
+    expect(models.map(model => model.id)).toEqual(['gemini-4-argon', 'vertex-gemini']);
   });
 
   test('excludes explicit capability mismatches while accepting missing metadata', () => {
@@ -249,7 +333,6 @@ describe('parseModelsDevProviderModels', () => {
           }),
         },
       },
-      'nvidia-byok',
       new Set([
         'nvidia/chat',
         'nvidia/vision',
@@ -271,73 +354,6 @@ describe('parseModelsDevProviderModels', () => {
         input_modalities: ['text', 'image'],
       }),
       expect.objectContaining({ id: 'nvidia/unknown' }),
-    ]);
-  });
-
-  test('excludes models served only over the native Gemini API', () => {
-    const models = parseModelsDevProviderModels(
-      {
-        models: {
-          'glm-5.3': {
-            id: 'glm-5.3',
-            provider: { api: 'https://opencode.ai/inference/go/openai/v1' },
-          },
-          'qwen3.7-plus': {
-            id: 'qwen3.7-plus',
-            provider: {
-              npm: '@ai-sdk/anthropic',
-              api: 'https://opencode.ai/inference/go/anthropic/v1',
-            },
-          },
-          'gpt-6-luna': {
-            id: 'gpt-6-luna',
-            provider: { npm: '@ai-sdk/openai', api: 'https://opencode.ai/inference/go/openai/v1' },
-          },
-          'compatible-model': {
-            id: 'compatible-model',
-            provider: { npm: '@ai-sdk/openai-compatible' },
-          },
-          'gemini-4-argon-contributor': {
-            id: 'gemini-4-argon-contributor',
-            provider: {
-              npm: '@ai-sdk/google',
-              api: 'https://opencode.ai/inference/go/google/v1beta',
-            },
-          },
-          'vertex-gemini': {
-            id: 'vertex-gemini',
-            provider: { npm: '@ai-sdk/google-vertex' },
-          },
-          'mistral-alias': {
-            id: 'mistral-alias',
-            provider: { npm: '@ai-sdk/mistral', api: 'https://opencode.ai/inference/openai/v1' },
-          },
-          'openrouter-alias': {
-            id: 'openrouter-alias',
-            provider: { npm: '@openrouter/ai-sdk-provider' },
-          },
-        },
-      },
-      'opencode-go',
-      new Set([
-        'glm-5.3',
-        'qwen3.7-plus',
-        'gpt-6-luna',
-        'compatible-model',
-        'gemini-4-argon-contributor',
-        'vertex-gemini',
-        'mistral-alias',
-        'openrouter-alias',
-      ])
-    );
-
-    expect(models.map(model => model.id)).toEqual([
-      'glm-5.3',
-      'qwen3.7-plus',
-      'gpt-6-luna',
-      'compatible-model',
-      'mistral-alias',
-      'openrouter-alias',
     ]);
   });
 });
@@ -372,10 +388,55 @@ describe('indexCatalogModelIdsByCanonicalId', () => {
     });
   });
 
+  test('breaks equal-length ties lexicographically independent of catalog order', () => {
+    const catalog = (ids: string[]) => ({
+      openrouter: {
+        models: Object.fromEntries(
+          ids.map(id => [id, { id, canonical_model_id: 'zhipuai/glm-5.2' }])
+        ),
+      },
+    });
+
+    expect(
+      Object.fromEntries(
+        indexCatalogModelIdsByCanonicalId(catalog(['z-ai/glm-5.2-b', 'z-ai/glm-5.2-a']))
+      )
+    ).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2-a' });
+    expect(
+      Object.fromEntries(
+        indexCatalogModelIdsByCanonicalId(catalog(['z-ai/glm-5.2-a', 'z-ai/glm-5.2-b']))
+      )
+    ).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2-a' });
+  });
+
   test('returns an empty index when models.dev lacks the openrouter provider', () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     expect(indexCatalogModelIdsByCanonicalId({}).size).toBe(0);
     jest.restoreAllMocks();
+  });
+
+  test('reads only model ids and ignores other model fields', () => {
+    const ignoredField = () => {
+      throw new Error('canonical ID indexing must not read pricing or reasoning options');
+    };
+    const index = indexCatalogModelIdsByCanonicalId({
+      openrouter: {
+        models: {
+          'z-ai/glm-5.2': {
+            id: 'z-ai/glm-5.2',
+            canonical_model_id: 'zhipuai/glm-5.2',
+            get cost() {
+              return ignoredField();
+            },
+            get reasoning_options() {
+              return ignoredField();
+            },
+          },
+        },
+      },
+    });
+
+    expect(Object.fromEntries(index)).toEqual({ 'zhipuai/glm-5.2': 'z-ai/glm-5.2' });
   });
 });
 
@@ -386,6 +447,7 @@ describe('syncDirectByokModels database snapshots', () => {
     reasoner: {
       id: 'nvidia/reasoner',
       name: 'NVIDIA / Vision Reasoner ',
+      cost: { input: 0.25, output: 1 },
       reasoning: true,
       reasoning_options: [{ type: 'toggle' }, { type: 'effort', values: ['high', 'max'] }],
       limit: { context: 16_000, output: 64_000 },
@@ -399,6 +461,13 @@ describe('syncDirectByokModels database snapshots', () => {
     {
       id: 'nvidia/reasoner',
       name: 'Vision Reasoner',
+      pricing: [
+        {
+          start_context_length: 0,
+          input: 0.25,
+          output: 1,
+        },
+      ],
       flags: ['reasoning', 'vision'],
       context_length: 16_000,
       max_completion_tokens: 16_000,
@@ -413,9 +482,10 @@ describe('syncDirectByokModels database snapshots', () => {
   ];
   let providerModels: Record<string, { id: string } & Record<string, unknown>>;
   let openCodeGoModels: Record<string, { id: string } & Record<string, unknown>>;
+  let availableOpenCodeGoModelIds: string[];
   let openRouterModels: Record<string, { id: string } & Record<string, unknown>>;
   let chutesModelsDevModels: Record<string, { id: string } & Record<string, unknown>>;
-  let chutesModels: Array<{ id: string }>;
+  let chutesModels: Array<{ id: string; pricing?: { prompt: string; completion: string } }>;
   let fetchAvailableModels: () => Promise<Response>;
 
   beforeEach(async () => {
@@ -429,6 +499,7 @@ describe('syncDirectByokModels database snapshots', () => {
       );
     providerModels = downloadedModels;
     openCodeGoModels = { placeholder: { id: 'placeholder/model' } };
+    availableOpenCodeGoModelIds = ['placeholder/model'];
     openRouterModels = {};
     chutesModelsDevModels = {};
     chutesModels = [{ id: 'placeholder/model' }];
@@ -453,7 +524,7 @@ describe('syncDirectByokModels database snapshots', () => {
         return fetchAvailableModels();
       }
       if (input === 'https://opencode.ai/zen/go/v1/models') {
-        return Response.json({ data: Object.values(openCodeGoModels).map(({ id }) => ({ id })) });
+        return Response.json({ data: availableOpenCodeGoModelIds.map(id => ({ id })) });
       }
       if (input === 'https://llm.chutes.ai/v1/models') {
         return Response.json({ data: chutesModels });
@@ -493,6 +564,46 @@ describe('syncDirectByokModels database snapshots', () => {
     expect(counts[providerId]).toBe(normalizedModels.length);
     const snapshots = await db.select().from(direct_byok_model_lists);
     expect(snapshots.map(row => row.provider_id).sort()).toEqual(Object.keys(counts).sort());
+  });
+
+  test('uses only models.dev rates and still lists unmatched provider models', async () => {
+    const pricing = { prompt: '$0.000001', completion: '$0.000003' };
+    chutesModels = [
+      { id: 'provider-model', pricing },
+      { id: 'unmatched', pricing },
+    ];
+    chutesModelsDevModels = { entry: { id: 'provider-model', cost: { input: 2, output: 8 } } };
+    await syncDirectByokModels();
+    const [row] = await db
+      .select()
+      .from(direct_byok_model_lists)
+      .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
+    expect(row.models.map(model => model.pricing?.[0].input)).toEqual([2, undefined]);
+  });
+
+  test("adds models.dev reasoning options to models from a provider's own list", async () => {
+    chutesModels = [{ id: 'effort' }, { id: 'budget' }, { id: 'always-on' }, { id: 'unmatched' }];
+    chutesModelsDevModels = {
+      effort: { id: 'effort', reasoning_options: [{ type: 'effort', values: ['low', 'high'] }] },
+      budget: {
+        id: 'budget',
+        reasoning_options: [{ type: 'toggle' }, { type: 'budget_tokens' }],
+      },
+      alwaysOn: { id: 'always-on', reasoning_options: [] },
+    };
+    await syncDirectByokModels();
+    const [row] = await db
+      .select()
+      .from(direct_byok_model_lists)
+      .where(eq(direct_byok_model_lists.provider_id, 'chutes-byok'));
+    expect(
+      Object.fromEntries(row.models.map(model => [model.id, model.reasoning_options]))
+    ).toStrictEqual({
+      effort: [{ type: 'effort', values: ['low', 'high'] }],
+      budget: [{ type: 'toggle' }],
+      'always-on': undefined,
+      unmatched: undefined,
+    });
   });
 
   test('persists the OpenRouter catalog model ID that models.dev identifies', async () => {
@@ -580,7 +691,7 @@ describe('syncDirectByokModels database snapshots', () => {
     expect(await readSnapshot()).toStrictEqual(previousSnapshot);
   });
 
-  test('re-sync removes previously synced OpenCode Go models served only over the Gemini API', async () => {
+  test('re-sync persists Argon and excludes Gemini models missing from the OpenCode Go model list', async () => {
     const previouslySyncedModels = [
       {
         id: 'gemini-4-argon-contributor',
@@ -603,12 +714,40 @@ describe('syncDirectByokModels database snapshots', () => {
         target: direct_byok_model_lists.provider_id,
         set: { models: previouslySyncedModels, synced_at: oldSyncedAt },
       });
+    const googleProvider = {
+      npm: '@ai-sdk/google',
+      api: 'https://opencode.ai/inference/go/google/v1beta',
+    };
     openCodeGoModels = {
       'glm-5.3': { id: 'glm-5.3', name: 'GLM-5.3' },
+      'gemini-4-argon': {
+        id: 'gemini-4-argon',
+        name: 'Gemini 4 Argon',
+        canonical_model_id: 'google/gemini-4-argon',
+        provider: googleProvider,
+        reasoning: true,
+        reasoning_options: [{ type: 'effort', values: ['low', 'medium', 'high'] }],
+        limit: { context: 1_048_576, output: 65_536 },
+        modalities: { input: ['text', 'image', 'video', 'audio', 'pdf'], output: ['text'] },
+        tool_call: true,
+      },
       'gemini-4-argon-contributor': {
         id: 'gemini-4-argon-contributor',
         name: 'Gemini 4 Argon Contributor',
-        provider: { npm: '@ai-sdk/google', api: 'https://opencode.ai/inference/go/google/v1beta' },
+        provider: googleProvider,
+        status: 'deprecated',
+      },
+      // A models.dev entry alone must not make Neon available.
+      'gemini-4-neon': {
+        id: 'gemini-4-neon',
+        provider: googleProvider,
+      },
+    };
+    availableOpenCodeGoModelIds = ['glm-5.3', 'gemini-4-argon'];
+    openRouterModels = {
+      'google/gemini-4-argon': {
+        id: 'google/gemini-4-argon',
+        canonical_model_id: 'google/gemini-4-argon',
       },
     };
 
@@ -620,8 +759,17 @@ describe('syncDirectByokModels database snapshots', () => {
 
     expect(snapshot.models).toStrictEqual([
       { id: 'glm-5.3', name: 'GLM-5.3', context_length: 200_000, max_completion_tokens: 32_000 },
+      {
+        id: 'gemini-4-argon',
+        name: 'Gemini 4 Argon',
+        catalog_model_id: 'google/gemini-4-argon',
+        context_length: 1_048_576,
+        max_completion_tokens: 65_536,
+        flags: ['reasoning', 'vision'],
+        reasoning_options: [{ type: 'effort', values: ['low', 'medium', 'high'] }],
+      },
     ]);
-    expect(counts['opencode-go']).toBe(1);
+    expect(counts['opencode-go']).toBe(2);
   });
 
   test('rejects an upstream failure without replacing the last successful snapshot', async () => {

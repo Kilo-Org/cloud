@@ -5,7 +5,7 @@ import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 import '@/i18n';
 import { PrMergeSheet } from './pr-merge-sheet';
 import { resetDraftTimersForTests } from '@/lib/persist/drafts';
-import { __resetMergePartialSuccessStoreForTests } from '@/lib/pr-review/merge/merge-result-banner-store';
+import { clearAllMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
 
 export { state };
 
@@ -33,7 +33,6 @@ export const baseProps: SheetProps = {
   mode: 'merge',
   sheetTitle: 'Merge pull request',
   eyebrow: 'octocat/hello#1',
-  onRefetch: vi.fn<() => Promise<void>>(),
   onDismiss: vi.fn<() => void>(),
   mergeStateRetry: { retry: vi.fn<() => void>(), isRetrying: false },
 };
@@ -51,14 +50,18 @@ beforeEach(() => {
   state.merge.mutateAsync.mockReset().mockResolvedValue(mergeResult);
   state.autoMerge.isPending = false;
   state.autoMerge.error = null;
+  state.windowHeight = 800;
+  state.useWindowDimensions.mockImplementation(() => ({
+    height: state.windowHeight,
+    width: 400,
+  }));
   state.autoMerge.mutateAsync.mockReset().mockResolvedValue({});
   state.getItem
     .mockReset()
     .mockImplementation((scope, key) =>
       Promise.resolve(state.rows.get(`${scope}\u0000${key}`) ?? null)
     );
-  vi.mocked(baseProps.onRefetch).mockReset().mockResolvedValue(undefined);
-  __resetMergePartialSuccessStoreForTests();
+  clearAllMergePartialSuccess();
 });
 afterEach(async () => {
   await act(() => {

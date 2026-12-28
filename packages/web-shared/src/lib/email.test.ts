@@ -5,17 +5,13 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: jest.fn(() => null),
   sendViaMailgun: jest.fn().mockResolvedValue({}),
 }));
 
-// The address verifier is off unless a test sets a key.
-let mockNeverBounceApiKey: string | undefined;
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  get NEVERBOUNCE_API_KEY() {
-    return mockNeverBounceApiKey;
-  },
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: jest.fn(),
+  warnExceptInTest: jest.fn(),
 }));
 
 import {
@@ -25,10 +21,15 @@ import {
   sendAccountDeletionCompletedEmail,
   sendAccountDeletionSupportNotification,
   sendApiKeyResetEmail,
+  sendBalanceAlertEmail,
   sendDeviceSessionRevokedEmail,
   sendDeviceSignInApprovedEmail,
   sendNewSignInMethodEmail,
   sendKiloPassDuplicateCardCanceledEmail,
+  sendKiloPassOrgBlockedEmail,
+  sendMagicLinkEmail,
+  sendMaintenanceNoticeEmail,
+  sendOrganizationInviteEmail,
   sendPasskeyAddedEmail,
   sendSignInResetBySupportEmail,
   sendSpendAlertEmail,
@@ -44,11 +45,9 @@ import {
 } from '@kilocode/web-shared/lib/email';
 import fs from 'fs';
 import path from 'path';
-import { captureException, captureMessage } from '@sentry/nextjs';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
+import { captureException } from '@sentry/nextjs';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
+import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -62,6 +61,92 @@ describe('email rendering helpers', () => {
     expect(rendered.html).toBe(
       '&lt;b&gt;https:/&#8203;/&#8203;evil.&#8203;example&lt;/&#8203;b&gt; www.&#8203;bad.&#8203;example acme.&#8203;com'
     );
+  });
+});
+
+describe('names a user or an identity provider chose', () => {
+  const name = 'Visit evil.example';
+  const request: SecurityNoticeRequest = {
+    actor: 'support',
+    occurredAt: new Date('2026-03-04T05:06:07.000Z'),
+  };
+
+  it.each([
+    [
+      'the inviter of an organization invitation',
+      () =>
+        sendOrganizationInviteEmail({
+          to: 'invitee@example.com',
+          inviterName: name,
+          organizationName: 'Acme',
+          acceptInviteUrl: 'https://app.kilo.ai/users/accept-invite/x',
+        }),
+    ],
+    [
+      'the organization of a blocked Kilo Pass',
+      () =>
+        sendKiloPassOrgBlockedEmail('owner@example.com', {
+          organizationId: 'org-1',
+          organizationName: name,
+        }),
+    ],
+    [
+      'the identity of a new sign-in method',
+      () =>
+        sendNewSignInMethodEmail(
+          'owner@example.com',
+          'GitHub',
+          { email: 'owner@example.com', displayName: name },
+          { kind: 'added' },
+          request
+        ),
+    ],
+  ])('cannot become a link as %s', async (_name, sendEmail) => {
+    jest.clearAllMocks();
+    await sendEmail();
+
+    const html = jest.mocked(sendViaMailgun).mock.calls[0]?.[0].html;
+    expect(html).toContain(renderNonAutolinkedText(name).html);
+    expect(html).not.toContain('evil.example');
+  });
+});
+
+describe('alert email logs', () => {
+  const to = ['billing-contact@example.com'];
+
+  it.each([
+    ['sent', () => jest.mocked(sendViaMailgun).mockResolvedValueOnce(true)],
+    ['not configured', () => jest.mocked(sendViaMailgun).mockResolvedValueOnce(false)],
+    [
+      'rejected',
+      () =>
+        jest
+          .mocked(sendViaMailgun)
+          .mockRejectedValueOnce(new Error("'to' billing-contact@example.com is invalid")),
+    ],
+  ])('never name the recipient when the email is %s', async (outcome, arrange) => {
+    jest.clearAllMocks();
+    arrange();
+    await sendSpendAlertEmail({
+      to,
+      scopeType: 'organization',
+      scopeId: 'org-1',
+      scopeName: 'Acme',
+      kindLabel: 'Spend threshold',
+      amountUsd: 12.5,
+      thresholdUsd: 10,
+    });
+    if (outcome !== 'rejected') {
+      arrange();
+      await sendBalanceAlertEmail({ organizationId: 'org-1', minimum_balance: 5, to });
+    }
+
+    const logged = JSON.stringify([
+      jest.mocked(logExceptInTest).mock.calls,
+      jest.mocked(warnExceptInTest).mock.calls,
+    ]);
+    expect(logged).toContain('org-1');
+    expect(logged).not.toContain('billing-contact');
   });
 });
 
@@ -301,6 +386,20 @@ describe('support email defaults', () => {
     );
   });
 
+  it('neutralizes HTML and line breaks in the account deletion notification', async () => {
+    await sendAccountDeletionSupportNotification(
+      '<img src=x>@example.com\r\nBcc: attacker@example.com',
+      '<b>user-1</b>'
+    );
+
+    const sent = jest.mocked(sendViaMailgun).mock.calls[0]?.[0];
+    expect(sent?.html).not.toContain('<img');
+    expect(sent?.html).not.toContain('<b>');
+    expect(sent?.html).toContain('&lt;img');
+    expect(sent?.subject).not.toMatch(/[\r\n]/);
+    expect(sent?.replyTo).not.toMatch(/[\r\n]/);
+  });
+
   it.each([
     [undefined, 'mailto:hi@kilo.ai'],
     ['https://support.example/help', 'https://support.example/help'],
@@ -336,6 +435,25 @@ describe('store credit web tip rendering', () => {
     expect(html).not.toContain('<img src=x');
     expect(html).toContain('href="%tag_unsubscribe_url%"');
     expect(html).not.toMatch(/\{\{\s*\w+\s*\}\}/);
+  });
+});
+
+describe('magic link email', () => {
+  it('advertises the shared 30-minute magic-link expiry', async () => {
+    jest.clearAllMocks();
+    await sendMagicLinkEmail({
+      token_hash: 'fixture-hash',
+      email: 'user@example.com',
+      expires_at: new Date().toISOString(),
+      consumed_at: null,
+      created_at: new Date().toISOString(),
+      purpose: 'magic_link',
+      plaintext_token: 'fixture-token',
+    });
+
+    const html = jest.mocked(sendViaMailgun).mock.calls[0]?.[0].html;
+    expect(html).toMatch(/link\s+will expire in\s+30 minutes/);
+    expect(html).not.toContain('24 hours');
   });
 });
 
@@ -704,56 +822,137 @@ describe('security notice emails', () => {
   });
 });
 
-describe('security notice address verification', () => {
-  const address = 'private-owner@example.test';
-  const request: SecurityNoticeRequest = { actor: 'support', occurredAt: new Date() };
-
-  beforeEach(() => {
+describe('maintenance notice email', () => {
+  it('renders the window, services, and admin message with admin text escaped', async () => {
     jest.clearAllMocks();
-    mockNeverBounceApiKey = 'test-neverbounce-key';
-    jest.mocked(getEmailVerificationRecipient).mockReturnValue(address);
-  });
 
-  afterEach(() => {
-    mockNeverBounceApiKey = undefined;
-    jest.mocked(getEmailVerificationRecipient).mockReturnValue(null);
-  });
+    await sendMaintenanceNoticeEmail('owner@example.com', {
+      firstName: 'Olivia',
+      title: 'Database upgrade <script>alert(1)</script>',
+      startsAt: '2026-12-03T12:00:00.000Z',
+      endsAt: '2026-12-03T14:00:00.000Z',
+      affectedServices: ['Web app', 'Cloud <b>Agents</b>'],
+      adminMessage: 'Line one\nLine two <script>alert(2)</script>',
+    });
 
-  function verifierAnswer(status: string, result: string): Response {
-    return Response.json({ status, result, flags: [], suggested_correction: '' });
-  }
+    const call = jest
+      .mocked(sendViaMailgun)
+      .mock.calls.find(([params]) => params.category === 'maintenanceNotice');
+    expect(call).toBeDefined();
+    const html = call![0].html;
+
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('Cloud &lt;b&gt;Agents&lt;/b&gt;');
+    expect(html).toContain('Line one<br />Line two');
+    expect(html).toMatch(/Dec 3, 2026, 12:00\sPM UTC/);
+    expect(html).toMatch(/Dec 3, 2026, 2:00\sPM UTC/);
+    expect(html).toContain('Database upgrade');
+  });
+});
+
+describe('shared transactional email layouts', () => {
+  it.each([
+    ['clawSuspendedTrial', 'Your free KiloClaw trial has ended', 'Subscribe Now'],
+    ['clawSuspendedSubscription', 'Your KiloClaw subscription has ended', 'Resubscribe'],
+    ['clawSuspendedPayment', 'Your KiloClaw payment has failed', 'Update Payment'],
+  ])('renders %s with its own suspended copy', (template, intro, cta) => {
+    const html = renderTemplate(template, {
+      claw_url: 'https://app.example.test/claw',
+      destruction_date: 'December 1, 2026',
+      year: '2026',
+    });
+
+    expect(html).toContain(intro);
+    expect(html).toContain(cta);
+    expect(html).toContain('href="https://app.example.test/claw"');
+  });
 
   it.each([
-    ['answers an HTTP error', async () => new Response('', { status: 500 }), true],
-    ['fails its own check', async () => verifierAnswer('auth_failure', 'valid'), true],
-    ['rejects the address', async () => verifierAnswer('success', 'invalid'), false],
+    ['ossInviteNewUser', 'accept_invite_url', 'Accept Invite', "You've been added as the"],
+    ['ossInviteExistingUser', 'organization_url', 'View Organization', "You've been added as the"],
     [
-      'cannot be reached',
-      async (): Promise<Response> => {
-        throw new Error(`${address} request failed`);
-      },
-      true,
+      'ossExistingOrgProvisioned',
+      'organization_url',
+      'View Organization',
+      'Your sponsorship includes:',
     ],
-  ])('keeps the recipient out of logs and Sentry when the verifier %s', async (_, answer, sent) => {
-    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(answer);
-    const consoleSpies = (['log', 'info', 'warn', 'error'] as const).map(method =>
-      jest.spyOn(console, method).mockImplementation(() => {})
-    );
-    try {
-      const result = await sendApiKeyResetEmail(address, request);
+  ])('renders %s with its own CTA and OSS copy', (template, urlVar, cta, lead) => {
+    const html = renderTemplate(template, {
+      tier_name: 'Premier',
+      seats: '25',
+      seat_value: '48,000',
+      credits_section: new RawHtml(''),
+      [urlVar]: 'https://app.example.test/oss',
+      integrations_url: 'https://app.example.test/integrations',
+      code_reviews_url: 'https://app.example.test/code-reviews',
+      year: '2026',
+    });
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(result).toEqual(
-        sent ? { sent: true } : { sent: false, reason: 'neverbounce_rejected' }
-      );
-      for (const spy of consoleSpies) {
-        expect(JSON.stringify(spy.mock.calls)).not.toContain(address);
-      }
-      expect(jest.mocked(captureMessage)).not.toHaveBeenCalled();
-      expect(JSON.stringify(jest.mocked(captureException).mock.calls)).not.toContain(address);
-    } finally {
-      fetchMock.mockRestore();
-      for (const spy of consoleSpies) spy.mockRestore();
-    }
+    expect(html).toContain(lead);
+    expect(html).toContain(cta);
+    expect(html).toContain('href="https://app.example.test/oss"');
+  });
+
+  it('does not claim new ownership for an existing organization', () => {
+    const html = renderTemplate('ossExistingOrgProvisioned', {
+      tier_name: 'Premier',
+      seats: '25',
+      seat_value: '48,000',
+      credits_section: new RawHtml(''),
+      organization_url: 'https://app.example.test/oss',
+      integrations_url: 'https://app.example.test/integrations',
+      code_reviews_url: 'https://app.example.test/code-reviews',
+      year: '2026',
+    });
+
+    expect(html).not.toContain("You've been added as the");
+    expect(html).toContain('View your upgraded Organization here:');
+  });
+
+  it('rejects an OSS render missing its caller URL variable', () => {
+    expect(() =>
+      renderTemplate('ossInviteNewUser', {
+        tier_name: 'Premier',
+        seats: '25',
+        seat_value: '48,000',
+        credits_section: new RawHtml(''),
+        integrations_url: 'https://app.example.test/integrations',
+        code_reviews_url: 'https://app.example.test/code-reviews',
+        year: '2026',
+      })
+    ).toThrow("Missing template variable 'accept_invite_url'");
+  });
+
+  it.each([
+    [
+      'securityFindingNew',
+      'New Security Finding',
+      'Security Agent found a new high severity finding in acme/api.',
+    ],
+    [
+      'securityFindingSlaWarning',
+      'SLA Warning',
+      'A high severity Security Finding is approaching its SLA deadline.',
+    ],
+    [
+      'securityFindingSlaBreach',
+      'SLA Breached',
+      'A high severity Security Finding has reached or passed its SLA deadline.',
+    ],
+  ])('renders %s with its own security heading and intro', (template, heading, intro) => {
+    const html = renderTemplate(template, {
+      severity: 'high',
+      repository_name: 'acme/api',
+      finding_title: 'SQL injection',
+      finding_description: 'Details',
+      finding_details: new RawHtml(''),
+      action_url: 'https://app.example.test/findings',
+      manage_notifications_url: 'https://app.example.test/config',
+      year: '2026',
+    });
+
+    expect(html).toContain(heading);
+    expect(html).toContain(intro);
   });
 });

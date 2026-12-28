@@ -1,6 +1,9 @@
 import { ENKRYPT_MAX_SCAN_CHARACTERS } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import {
+  renderedSegmentHeaderLength,
+  renderedSegmentLength,
   renderSegment,
+  renderSegmentBody,
   segmentHeaderLine,
   type RequestSegment,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text';
@@ -32,17 +35,9 @@ function splitsPair(text: string, index: number): boolean {
   return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
 }
 
-function sliceHeader(header: string, beginning: boolean, ending: boolean): string {
-  const omitted =
-    beginning && ending
-      ? ', beginning and end omitted'
-      : beginning
-        ? ', beginning omitted'
-        : ending
-          ? ', end omitted'
-          : '';
-  return segmentHeaderLine(`${header}${omitted}`);
-}
+const OMITTED_BEGINNING = ', beginning omitted';
+const OMITTED_END = ', end omitted';
+const BOTH_OMITTED = ', beginning and end omitted';
 
 /**
  * Text repeated from the end of a slice at the start of the next slice of the same segment, so
@@ -61,29 +56,49 @@ export const ENKRYPT_SLICE_OVERLAP_CHARACTERS = 4_000;
  */
 function segmentUnits(
   segment: RequestSegment,
-  maxScanCharacters: number
-): Omit<ScanUnit, 'segment'>[] {
-  const whole = renderSegment(segment);
+  maxScanCharacters: number,
+  segmentIndex: number,
+  units: ScanUnit[]
+): void {
   const { header, body } = segment;
   if (
-    whole.length <= maxScanCharacters ||
     body === null ||
-    header.length > MAX_SPLIT_HEADER_CHARACTERS
+    header.length > MAX_SPLIT_HEADER_CHARACTERS ||
+    renderedSegmentLength(segment) <= maxScanCharacters
   ) {
-    return [{ text: whole }];
+    units.push({ text: renderSegment(segment), segment: segmentIndex });
+    return;
   }
-  const longestHeader = sliceHeader(header, true, true).length;
-  const step = maxScanCharacters - longestHeader - 1 - ENKRYPT_SLICE_OVERLAP_CHARACTERS;
-  const units: Omit<ScanUnit, 'segment'>[] = [];
-  for (let cut = 0; cut < body.length; cut += step) {
-    const overlapStart = Math.max(0, cut - ENKRYPT_SLICE_OVERLAP_CHARACTERS);
+  const longestHeader = renderedSegmentHeaderLength(header, BOTH_OMITTED);
+  const step = maxScanCharacters - longestHeader - ENKRYPT_SLICE_OVERLAP_CHARACTERS;
+  const length = body.length;
+  let startHeaderLine: string | undefined;
+  let middleHeaderLine: string | undefined;
+  let endHeaderLine: string | undefined;
+  for (let cut = 0; cut < length; cut += step) {
+    const overlapStart =
+      cut > ENKRYPT_SLICE_OVERLAP_CHARACTERS ? cut - ENKRYPT_SLICE_OVERLAP_CHARACTERS : 0;
     const start = splitsPair(body, overlapStart) ? overlapStart + 1 : overlapStart;
     const next = cut + step;
-    const end = next >= body.length ? body.length : splitsPair(body, next) ? next - 1 : next;
-    const sliced = sliceHeader(header, start > 0, end < body.length);
-    units.push({ text: `${sliced}\n${body.slice(start, end)}`, bodyRange: { start, end } });
+    const end = next >= length ? length : splitsPair(body, next) ? next - 1 : next;
+    const beginning = start > 0;
+    const ending = end < length;
+    let headerLine: string;
+    if (!beginning) {
+      headerLine = ending
+        ? (startHeaderLine ??= segmentHeaderLine(header, OMITTED_END))
+        : segmentHeaderLine(header);
+    } else if (ending) {
+      headerLine = middleHeaderLine ??= segmentHeaderLine(header, BOTH_OMITTED);
+    } else {
+      headerLine = endHeaderLine ??= segmentHeaderLine(header, OMITTED_BEGINNING);
+    }
+    units.push({
+      text: renderSegmentBody(headerLine, body.slice(start, end)),
+      segment: segmentIndex,
+      bodyRange: { start, end },
+    });
   }
-  return units;
 }
 
 /**
@@ -95,10 +110,12 @@ export function scanUnits(
   segments: RequestSegment[],
   maxScanCharacters: number = ENKRYPT_MAX_SCAN_CHARACTERS
 ): ScanUnit[] {
-  return segments.flatMap((segment, index) =>
-    segmentUnits(segment, maxScanCharacters).map(unit => ({
-      ...unit,
-      segment: index,
-    }))
-  );
+  const units: ScanUnit[] = [];
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index];
+    if (segment !== undefined) {
+      segmentUnits(segment, maxScanCharacters, index, units);
+    }
+  }
+  return units;
 }

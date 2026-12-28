@@ -40,6 +40,10 @@ const functions = [
   'continueSession',
   'cloneSession',
   'hitRatio',
+  'addUsage',
+  'subtractUsage',
+  'isZeroUsage',
+  'parseUsage',
   'said',
   'textOf',
   'questionTool',
@@ -72,6 +76,11 @@ it('exports every layer a consumer wires', () => {
   const missing = layers.filter(name => !(name in sdk));
 
   expect(missing).toStrictEqual([]);
+});
+
+it('exports the canonical API kind tuple from the root and core entry points', () => {
+  expect(sdk.apiKinds).toBe(core.apiKinds);
+  expect(sdk.apiKinds).toStrictEqual(['messages', 'responses', 'chat_completions']);
 });
 
 it('exports every call a consumer makes', () => {

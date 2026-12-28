@@ -8,7 +8,15 @@ import { getDiscordOAuthUrl } from '@/lib/integrations/discord-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { beginProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@/lib/integrations/discord-service', () => ({
   getDiscordOAuthUrl: jest.fn(),
 }));
@@ -16,9 +24,11 @@ jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   beginProviderOAuthAttempt: jest.fn(async () => undefined),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
 }));
 
@@ -105,6 +115,31 @@ describe('GET /api/integrations/discord/connect', () => {
     expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 
+  test('refuses an organization connect when the live SSO policy denies a non-SSO session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callDiscordConnect(
+      makeRequest(`/api/integrations/discord/connect?organizationId=${ORGANIZATION_ID}`)
+    );
+
+    expect(`${redirectUrl(response).pathname}${redirectUrl(response).search}`).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/discord?error=sso_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
+    );
+    expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
+  });
+
   test('keeps a personal connection free of an organization role check', async () => {
     await callDiscordConnect(makeRequest('/api/integrations/discord/connect'));
 
@@ -113,5 +148,20 @@ describe('GET /api/integrations/discord/connect', () => {
     expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({ owner: `user_${USER_ID}`, userId: USER_ID })
     );
+  });
+
+  test('refuses an organization-scoped bearer token targeting personal scope', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+
+    const response = await callDiscordConnect(makeRequest('/api/integrations/discord/connect'));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 });

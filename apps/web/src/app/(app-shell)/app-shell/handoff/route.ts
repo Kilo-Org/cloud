@@ -1,9 +1,8 @@
 import type { NextRequest, NextResponse } from 'next/server';
-import {
-  readScopedUtsBrowserSession,
-  type ScopedUtsBrowserSession,
-} from '@kilocode/web-shared/lib/user/server';
+import { readScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
+import { isSpeculativeRequest } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { consumeAppShellHandoff } from '@/lib/app-shell/handoff-token';
+import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import {
   APP_SHELL_ACCOUNT_UNAVAILABLE_PATH,
@@ -17,27 +16,34 @@ import {
   loadAppShellUser,
 } from '@/lib/app-shell/session';
 
+function isSameOriginDocumentNavigation(request: NextRequest): boolean {
+  return (
+    !isSpeculativeRequest(request) &&
+    request.headers.get('sec-fetch-site') === 'same-origin' &&
+    request.headers.get('sec-fetch-mode') === 'navigate' &&
+    request.headers.get('sec-fetch-dest') === 'document' &&
+    isSameOriginNavigation(request)
+  );
+}
+
 /**
  * The native app's entry point into the shell. The token is single use: the
  * first request consumes it and receives the session cookie plus a redirect to
  * the target that was stored with it. Anything else — a missing token, a
- * replay, an expired row, an account that the web session path refuses, or a
- * UTS browser session the mint was bound to and that has since ended — lands
- * on a terminal "return to the app" page instead of a sign-in page or a full
- * web page.
+ * replay, an expired row, an account that the web session path refuses, a
+ * request that is not a same-origin document navigation, or a UTS browser
+ * session the mint was bound to and that has since ended — lands on a terminal
+ * "return to the app" page instead of a sign-in page or a full web page.
  */
 export async function GET(request: NextRequest) {
   const token = request.nextUrl.searchParams.get('token');
-  if (!token) return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
-  // The request's browser session is resolved only when the token is bound to
-  // one; a legacy hand-off is spent without asking UTS.
-  let browser: ScopedUtsBrowserSession | null = null;
-  const handoff = await consumeAppShellHandoff(token, async () => {
-    browser = await readScopedUtsBrowserSession(request.headers.get('cookie'));
-    return browser;
-  });
-
-  if (!handoff) {
+  if (!token || !isSameOriginDocumentNavigation(request)) {
+    return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
+  }
+  const browser = await readScopedUtsBrowserSession(request.headers.get('cookie'));
+  if (!browser) return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
+  const handoff = await consumeAppShellHandoff(token, async () => browser);
+  if (!handoff || !handoff.utsSessionId || handoff.utsSessionId !== browser.sessionId) {
     return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
   }
 

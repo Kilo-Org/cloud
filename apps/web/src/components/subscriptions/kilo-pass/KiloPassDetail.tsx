@@ -31,9 +31,13 @@ import {
 } from '@/components/profile/kilo-pass/useKiloPassSubscriptionInfo';
 import { useKiloPassChurnkeyCancelFlow } from '@/components/profile/kilo-pass/useKiloPassChurnkeyCancelFlow';
 import type { KiloPassSubscription } from '@/components/profile/kilo-pass/kiloPassSubscription';
+import { invalidateKiloPassSubscriptionCache } from '@/components/profile/kilo-pass/kiloPassSubscriptionCache';
 import { KiloPassSubscriptionSettingsModal } from '@/components/profile/kilo-pass/KiloPassSubscriptionSettingsModal';
 import { KiloPassBonusRampDialog } from '@/components/profile/kilo-pass/KiloPassBonusRampDialog';
-import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import {
+  KiloPassCadence,
+  type KiloPassPaymentProvider,
+} from '@kilocode/web-shared/lib/kilo-pass/enums';
 import {
   computeUsageProgressModel,
   computeRenewInfoRowModel,
@@ -59,7 +63,11 @@ import type {
   KiloPassProviderManagementModel,
 } from './KiloPassDetail.logic';
 
-export function KiloPassDetail() {
+export function KiloPassDetail({
+  initialPaymentProvider,
+}: {
+  initialPaymentProvider?: KiloPassPaymentProvider;
+} = {}) {
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
@@ -67,13 +75,10 @@ export function KiloPassDetail() {
 
   const stateQuery = useQuery(trpc.kiloPass.getState.queryOptions());
   const subscription = stateQuery.data?.subscription ?? null;
-  const providerManagement = subscription
-    ? getKiloPassProviderManagementModel(subscription.paymentProvider)
+  const effectivePaymentProvider = subscription?.paymentProvider ?? initialPaymentProvider ?? null;
+  const providerManagement = effectivePaymentProvider
+    ? getKiloPassProviderManagementModel(effectivePaymentProvider)
     : null;
-  const scheduledChangeQuery = useQuery({
-    ...trpc.kiloPass.getScheduledChange.queryOptions(),
-    enabled: providerManagement?.canUseScheduledChanges ?? false,
-  });
   const billingQuery = useQuery({
     ...trpc.kiloPass.getBillingHistory.queryOptions({}),
     enabled: providerManagement?.canViewBillingHistory ?? false,
@@ -98,33 +103,12 @@ export function KiloPassDetail() {
     resetKey: subscriptionId,
   });
 
-  const scheduledChange = scheduledChangeQuery.data?.scheduledChange ?? null;
-
-  async function refreshData() {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getState.queryKey() }),
-      queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getScheduledChange.queryKey() }),
-      queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getBillingHistory.queryKey({}) }),
-      queryClient.invalidateQueries({ queryKey: trpc.kiloPass.getCreditHistory.queryKey({}) }),
-    ]);
-  }
-
-  async function handleResume() {
-    await trpcClient.kiloPass.resumeCancelledSubscription.mutate();
-    toast.success('Subscription resumed');
-    await refreshData();
-  }
-
-  async function handleResumePaused() {
-    await trpcClient.kiloPass.resumePausedSubscription.mutate();
-    toast.success('Subscription resumed');
-    await refreshData();
-  }
+  const scheduledChange = subscription?.scheduledChange ?? null;
 
   async function handleCancelScheduledChange() {
     await trpcClient.kiloPass.cancelScheduledChange.mutate();
     toast.success('Scheduled change canceled');
-    await refreshData();
+    await invalidateKiloPassSubscriptionCache({ queryClient, trpc, history: 'billing' });
   }
 
   if (stateQuery.isLoading) {
@@ -252,8 +236,6 @@ export function KiloPassDetail() {
         {isKiloPassTerminal(subscription.status) ? null : (
           <KiloPassInlineActions
             onOpenSettings={() => setSettingsOpen(true)}
-            onResume={handleResume}
-            onResumePaused={handleResumePaused}
             hasScheduledChange={Boolean(scheduledChange)}
             providerManagement={providerManagementModel}
           />
@@ -303,14 +285,10 @@ export function KiloPassDetail() {
 
 function KiloPassInlineActions({
   onOpenSettings,
-  onResume,
-  onResumePaused,
   hasScheduledChange,
   providerManagement,
 }: {
   onOpenSettings: () => void;
-  onResume: () => Promise<void>;
-  onResumePaused: () => Promise<void>;
   hasScheduledChange: boolean;
   providerManagement: KiloPassProviderManagementModel;
 }) {
@@ -321,7 +299,6 @@ function KiloPassInlineActions({
   });
   const [confirmationAction, setConfirmationAction] =
     useState<KiloPassInlineConfirmationAction | null>(null);
-  const [pendingAction, setPendingAction] = useState<KiloPassInlineConfirmationAction | null>(null);
 
   const primaryAction: KiloPassInlinePrimaryAction = view.actions.resumePaused
     ? 'resumePaused'
@@ -341,18 +318,18 @@ function KiloPassInlineActions({
 
   const confirmationDetails = getKiloPassInlineConfirmationDetails({
     confirmationAction,
-    onResume,
-    onResumePaused,
+    onResume: actions.resumeCancelledSubscription,
+    onResumePaused: actions.resumePausedSubscription,
   });
 
   function confirmAction() {
     if (!confirmationAction || !confirmationDetails) return;
-    setPendingAction(confirmationAction);
     void confirmationDetails
       .action()
-      .then(() => setConfirmationAction(null))
-      .catch(() => {})
-      .finally(() => setPendingAction(null));
+      .then(success => {
+        if (success !== false) setConfirmationAction(null);
+      })
+      .catch(() => {});
   }
 
   return (
@@ -424,7 +401,7 @@ function KiloPassInlineActions({
       <AlertDialog
         open={confirmationAction !== null}
         onOpenChange={open => {
-          if (!open && pendingAction === null) {
+          if (!open && !actions.isResumingSubscription) {
             setConfirmationAction(null);
           }
         }}
@@ -435,13 +412,13 @@ function KiloPassInlineActions({
             <AlertDialogDescription>{confirmationDetails?.description}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={pendingAction !== null}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={actions.isResumingSubscription}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant={confirmationDetails?.confirmVariant ?? 'default'}
               onClick={confirmAction}
-              disabled={pendingAction !== null}
+              disabled={actions.isResumingSubscription}
             >
-              {pendingAction !== null
+              {actions.isResumingSubscription
                 ? confirmationDetails?.pendingLabel
                 : confirmationDetails?.confirmLabel}
             </AlertDialogAction>

@@ -4,6 +4,8 @@ import {
   CLASSIFIER_FIELD_WEIGHTS,
   gradeClassifierOutput,
   gradeDeciderOutput,
+  MechanicalDeciderCheckSchema,
+  mechanicalCheckRubric,
   normalizeAnswer,
   runDeciderCheck,
   type ClassifierExpectation,
@@ -103,6 +105,72 @@ describe('runDeciderCheck: regex', () => {
   it('fails when the pattern does not match', () => {
     expect(runDeciderCheck({ kind: 'regex', pattern: '^\\d+$' }, 'not a number')).toBe(false);
   });
+
+  it('evaluates multiline checks against every line terminator sequence', () => {
+    const pattern = '^\\s*A\\s*,\\s*D\\s*,\\s*B\\s*,\\s*C\\s*$';
+    expect(
+      runDeciderCheck(
+        { kind: 'regex', pattern, flags: 'im' },
+        'Reasoning first\r\n a , d, b , c \r\nmore prose'
+      )
+    ).toBe(true);
+    expect(
+      runDeciderCheck({ kind: 'regex', pattern, flags: 'im' }, 'A\u2028nope\u2029A, D, B, C')
+    ).toBe(true);
+    expect(
+      runDeciderCheck({ kind: 'regex', pattern, flags: 'im' }, 'Reasoning\nnot an answer')
+    ).toBe(false);
+  });
+
+  it('preserves empty-line, trailing-newline, and CRLF behavior', () => {
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^$', flags: 'm' }, '')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^$', flags: 'm' }, 'answer\n')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^$', flags: 'm' }, 'answer')).toBe(false);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^$', flags: 'm' }, 'a\r\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^\\s*$', flags: 'm' }, 'a\r\nb')).toBe(true);
+    expect(
+      runDeciderCheck({ kind: 'regex', pattern: '^\\d+$', flags: 'm' }, 'note\r\n42\r\n')
+    ).toBe(true);
+  });
+
+  it('keeps full-string semantics for constructs that can match line terminators', () => {
+    expect(
+      runDeciderCheck(
+        {
+          kind: 'regex',
+          pattern: '^\\s*A\\s*,\\s*D\\s*,\\s*B\\s*,\\s*C\\s*$',
+          flags: 'im',
+        },
+        'A,\nD,\nB,\nC'
+      )
+    ).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\cJb$', flags: 'm' }, 'a\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\cMb$', flags: 'm' }, 'a\rb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\12b$', flags: 'm' }, 'a\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\15b$', flags: 'm' }, 'a\rb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a[^x]b$', flags: 'm' }, 'a\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^[\\s\\S]$', flags: 'm' }, '\n')).toBe(true);
+  });
+
+  it('keeps full-string semantics for dotAll and explicit line-terminator patterns', () => {
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a.b$', flags: 'ms' }, 'a\nb')).toBe(true);
+    expect(runDeciderCheck({ kind: 'regex', pattern: '^a\\nb$', flags: 'm' }, 'a\nb')).toBe(true);
+  });
+
+  it('grades long multiline inputs without quadratic backtracking', () => {
+    const pattern = '^\\s*A\\s*,\\s*D\\s*,\\s*B\\s*,\\s*C\\s*$';
+    const inputs = ['\n'.repeat(50_000), ' \n'.repeat(25_000)];
+    for (const output of inputs) {
+      const started = performance.now();
+      expect(runDeciderCheck({ kind: 'regex', pattern, flags: 'im' }, output)).toBe(false);
+      expect(performance.now() - started).toBeLessThan(250);
+    }
+    const started = performance.now();
+    expect(
+      runDeciderCheck({ kind: 'regex', pattern: '^a[^x]*b$', flags: 'm' }, '\n'.repeat(50_000))
+    ).toBe(false);
+    expect(performance.now() - started).toBeLessThan(250);
+  });
 });
 
 describe('runDeciderCheck: json_equal', () => {
@@ -127,6 +195,29 @@ describe('runDeciderCheck: json_equal', () => {
   // ORDER is significant. Dataset authoring must mirror the prompted key order.
   it('is sensitive to object key order (documented behavior)', () => {
     expect(runDeciderCheck({ kind: 'json_equal', value: { a: 1, b: 2 } }, '{"b": 2, "a": 1}')).toBe(
+      false
+    );
+  });
+});
+
+describe('mechanicalCheckRubric', () => {
+  it('derives rubrics for every schema check kind', () => {
+    const checks = [
+      { kind: 'exact', value: 'YES' },
+      { kind: 'json_equal', value: { a: 1 } },
+      { kind: 'contains_all', values: ['a', 'b'] },
+      { kind: 'regex', pattern: '^42$', flags: 'm' },
+    ].map(check => MechanicalDeciderCheckSchema.parse(check));
+    expect(checks.map(mechanicalCheckRubric)).toEqual([
+      'The final answer equals "YES" after removing markdown fences, trimming whitespace and ignoring case. Accept a matching last non-empty line even if preceded by prose.',
+      'The final answer equals {"a":1} as JSON, preserving array and object key order. Ignore surrounding prose and markdown fences.',
+      'The final answer contains every string in ["a","b"], ignoring case and markdown fences.',
+      'The final answer matches the JavaScript regular expression "^42$" with flags "m".',
+    ]);
+  });
+
+  it('rejects non-mechanical check kinds', () => {
+    expect(MechanicalDeciderCheckSchema.safeParse({ kind: 'judged', rubric: 'x' }).success).toBe(
       false
     );
   });

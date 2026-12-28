@@ -1,6 +1,8 @@
+import { RUNTIME_HARNESSES, runtimeHarnessSchema } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   CloudAgentQueueReportSchema,
+  CloudAgentRunContainerSchema,
   CloudAgentRunFailureClassifications,
   CloudAgentRunStatuses,
 } from './cloud-agent-queue-report.js';
@@ -164,6 +166,27 @@ describe('CloudAgentQueueReportSchema', () => {
       }
     }
   );
+
+  it('accepts the compute account limit before dispatch with user responsibility', () => {
+    const report = CloudAgentQueueReportSchema.parse(
+      reportWithRun({
+        status: 'failed',
+        terminalAt,
+        failureStage: 'pre_dispatch',
+        failureCode: 'compute_account_limit_reached',
+        failureResponsibility: 'user',
+        failureReason: 'compute_account_limit_reached',
+      })
+    );
+
+    expect(report.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'compute_account_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'compute_account_limit_reached',
+    });
+  });
 
   it('accepts payment_required before dispatch without acceptance or activity timestamps', () => {
     const report = CloudAgentQueueReportSchema.parse(
@@ -359,6 +382,26 @@ describe('CloudAgentQueueReportSchema', () => {
         session: { cloudAgentSessionId: 'agent_reporting_session' },
       }).success
     ).toBe(true);
+  });
+
+  it('accepts every canonical runtime harness and rejects values outside the contract', () => {
+    expect(runtimeHarnessSchema.options).toEqual([...RUNTIME_HARNESSES]);
+    for (const runtimeHarness of RUNTIME_HARNESSES) {
+      expect(
+        CloudAgentRunContainerSchema.safeParse({
+          provider: 'vercel',
+          sandboxId: 'sb_123',
+          runtimeHarness,
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      CloudAgentRunContainerSchema.safeParse({
+        provider: 'vercel',
+        sandboxId: 'sb_123',
+        runtimeHarness: 'unknown',
+      }).success
+    ).toBe(false);
   });
 
   it('rejects a partial reporting anchor', () => {

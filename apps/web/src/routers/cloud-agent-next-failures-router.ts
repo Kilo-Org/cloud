@@ -8,7 +8,6 @@ import {
   cloud_agent_session_runs,
   cloud_agent_sessions,
   cli_sessions_v2,
-  type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
 import {
   CLOUD_AGENT_FAILURE_CODES,
@@ -18,22 +17,21 @@ import {
   type CloudAgentFailureCode,
   type CloudAgentSessionFailureCode,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { CloudAgentRunStatuses } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
+import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 
 const RUN_HISTORY_LIMIT = 50;
 const RUN_EXPORT_LIMIT = 500;
 const RUN_RETENTION_DAYS = 90;
 const DIAGNOSTIC_RETENTION_DAYS = 30;
 
-const CLOUD_AGENT_SESSION_RUN_STATUSES = [
-  'queued',
-  'accepted',
-  'completed',
-  'failed',
-  'interrupted',
-] as const satisfies readonly CloudAgentSessionRunStatus[];
-
-const cloudAgentRunStatusSchema = z.enum(CLOUD_AGENT_SESSION_RUN_STATUSES);
+const cloudAgentRunStatusSchema = z.enum(CloudAgentRunStatuses);
 
 const isoTimestampSchema = z.string().datetime();
 const nullableIsoTimestampSchema = isoTimestampSchema.nullable();
@@ -170,10 +168,11 @@ type SessionFailureDetail = {
 };
 
 async function loadSessionFailureDetail(
-  userId: string,
+  ctx: TRPCContext,
   cloudAgentSessionId: string,
   runLimit: number
 ): Promise<SessionFailureDetail> {
+  const userId = ctx.user.id;
   const accessible = await queryAccessibleCloudAgentSession(db, {
     kiloUserId: userId,
     cloudAgentSessionId,
@@ -207,6 +206,15 @@ async function loadSessionFailureDetail(
       code: 'NOT_FOUND',
       message: 'Session not found or access denied',
     });
+  }
+
+  // The stored row's tenant decides before any diagnostic detail is read: a
+  // personal delegated grant never reads an organization's failure history,
+  // an organization row needs live membership, and its SSO policy applies.
+  assertSignedOrganizationScope(ctx, cliRow.organizationId ?? undefined);
+  if (cliRow.organizationId) {
+    await ensureOrganizationAccess(ctx, cliRow.organizationId);
+    await assertOrganizationSso(ctx, cliRow.organizationId);
   }
 
   const sessionRow = (
@@ -422,7 +430,7 @@ export const cloudAgentNextFailuresRouter = createTRPCRouter({
     .output(failureHistoryOutputSchema)
     .query(async ({ ctx, input }) => {
       const detail = await loadSessionFailureDetail(
-        ctx.user.id,
+        ctx,
         input.cloudAgentSessionId,
         RUN_HISTORY_LIMIT
       );
@@ -441,7 +449,7 @@ export const cloudAgentNextFailuresRouter = createTRPCRouter({
     .output(failureExportOutputSchema)
     .query(async ({ ctx, input }) => {
       const detail = await loadSessionFailureDetail(
-        ctx.user.id,
+        ctx,
         input.cloudAgentSessionId,
         RUN_EXPORT_LIMIT
       );

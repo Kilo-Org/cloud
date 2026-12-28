@@ -17,6 +17,7 @@ import { randomUUID } from 'crypto';
 import { sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { operation_ledgers, type OperationLedgerRow } from '@kilocode/db/schema';
+import type { isSecurityLedgerIntent as isSecurityLedgerIntentType } from '@kilocode/app-shared/analytics';
 
 const mockSubmitManualAnalysisStart = jest.fn() as jest.MockedFunction<
   typeof manualAnalysisClientModule.submitManualAnalysisStart
@@ -43,14 +44,20 @@ jest.mock('./services/manual-remediation-client', () => ({
 }));
 jest.mock('./services/manual-sync-client', () => ({ submitManualSecuritySync: jest.fn() }));
 jest.mock('./services/manual-dismiss-client', () => ({ submitManualFindingDismissal: jest.fn() }));
-jest.mock('@kilocode/db/operation-ledger', () => ({
-  admitOperation: mockAdmitOperation,
-  isTerminalOperationStatus: (status: string) =>
-    ['completed', 'failed', 'no_op', 'interrupted', 'superseded'].includes(status),
-  markReconcilePending: mockMarkReconcilePending,
-  recordOperationAcceptance: mockRecordOperationAcceptance,
-  settleOperation: mockSettleOperation,
-}));
+jest.mock('@kilocode/db/operation-ledger', () => {
+  const { isSecurityLedgerIntent } = jest.requireActual<{
+    isSecurityLedgerIntent: typeof isSecurityLedgerIntentType;
+  }>('@kilocode/app-shared/analytics');
+  return {
+    admitOperation: mockAdmitOperation,
+    isSecurityLedgerIntent,
+    isTerminalOperationStatus: (status: string) =>
+      ['completed', 'failed', 'no_op', 'interrupted', 'superseded'].includes(status),
+    markReconcilePending: mockMarkReconcilePending,
+    recordOperationAcceptance: mockRecordOperationAcceptance,
+    settleOperation: mockSettleOperation,
+  };
+});
 jest.mock('./github/permissions', () => ({
   hasSecurityReviewPermissions: () => true,
   getReauthorizeUrl: jest.fn(),

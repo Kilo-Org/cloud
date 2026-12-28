@@ -1,42 +1,27 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
-import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
+import {
+  LOCAL_STS_ISSUER,
+  type WebInternalAuthEnv,
+} from '@kilocode/worker-utils/web-internal-credential';
 import type { notifyOrganizationBalanceAlert } from './balance-alert';
-import { STS_SOURCE_READ_EVENT } from './secrets';
+import type * as ContainerUsageMeterSecrets from './secrets';
 
 type AlertEnv = Parameters<typeof notifyOrganizationBalanceAlert>[0];
 type MintTokens = NonNullable<WebInternalAuthEnv['STS']>['mintTokens'];
 
-const BUNDLE = 'bundle-internal-value';
 const LEGACY = 'legacy-internal-value';
 // The generated Env pins the production base URL; every test stubs `fetch`, so nothing is sent.
 const ALERT_URL = 'https://api.kilo.ai/api/internal/organizations/compute-balance-alert';
 
-function okBundle(value: string) {
-  return {
-    status: 'ok' as const,
-    workload: 'container-usage-meter',
-    environment: 'production' as const,
-    etag: '"0123456789abcdef"',
-    stale: false,
-    fetchedAt: '2026-11-28T00:00:00.000Z',
-    secrets: { INTERNAL_API_SECRET: { value, version: 1 } },
-    missing: [],
-  };
-}
-
 type Fixture = {
   env: AlertEnv;
-  ctx: SecretsExecutionContext;
   store: MockInstance<() => Promise<string>>;
-  getBundle: MockInstance<BundleBinding['getBundle']>;
-  settle: () => Promise<unknown[]>;
 };
 
-/** The production vars by default: `WORKER_ENV` `production` and `WEB_INTERNAL_AUTH` unset. */
-function fixture(vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string } = {}): Fixture {
+/** Uses the production environment by default. */
+function fixture(vars: { WORKER_ENV?: string; baseUrl?: string } = {}): Fixture {
+  const { baseUrl, ...overrides } = vars;
   const store = vi.fn(async () => LEGACY);
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => okBundle(BUNDLE));
   const mintTokens = vi.fn<MintTokens>(async request => ({
     status: 'ok',
     tokens: request.tokens.map(({ audience, scope }) => ({
@@ -48,19 +33,16 @@ function fixture(vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string } = {})
       expiresAt: Math.floor(Date.now() / 1000) + 300,
     })),
   }));
-  const pending: Promise<unknown>[] = [];
   return {
     env: {
-      KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      KILOCODE_BACKEND_BASE_URL: baseUrl ?? 'https://api.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: store },
       WORKER_ENV: 'production',
-      STS: { getBundle, mintTokens },
-      ...vars,
-    },
-    ctx: { waitUntil: promise => void pending.push(promise) },
+      STS: { mintTokens },
+      ...overrides,
+    } as AlertEnv,
     store,
-    getBundle,
-    settle: () => Promise.all(pending),
   };
 }
 
@@ -70,28 +52,23 @@ function logged(spy: MockInstance<typeof console.log>, event: string) {
     .filter(line => line?.event === event);
 }
 
-function markerLines(spy: MockInstance<typeof console.log>) {
-  return spy.mock.calls.filter(([event]) => event === STS_SOURCE_READ_EVENT);
-}
-
-let log: MockInstance<typeof console.log>;
 let error: MockInstance<typeof console.error>;
 
 beforeEach(() => {
   vi.resetModules();
-  log = vi.spyOn(console, 'log').mockImplementation(() => {});
   error = vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.doUnmock('./secrets');
 });
 
 async function notify(f: Fixture, organizationId = 'org-1') {
-  // A fresh module per test gives each test a fresh isolate (the STS client and the once-per-isolate
-  // source marker), which a static import would share across tests.
+  // A fresh module per test gives each test a fresh isolate (the held STS token), which a static
+  // import would share across tests.
   const alert = await import('./balance-alert');
-  await alert.notifyOrganizationBalanceAlert(f.env, organizationId, f.ctx);
+  await alert.notifyOrganizationBalanceAlert(f.env, organizationId);
 }
 
 function stubFetch() {
@@ -99,101 +76,314 @@ function stubFetch() {
 }
 
 describe('balance alert in production', () => {
-  it('sends the bundle value as the legacy header and marks the source once', async () => {
+  it('mints and reuses the balance-alert token without reading the store', async () => {
     const f = fixture();
     const fetchMock = stubFetch();
 
     await notify(f);
-    // A second alert from the same module (isolate) reuses the bundle and logs no second marker.
+    // A second alert from the same module (isolate) reuses the held token.
     await notify(f, 'org-2');
-    await f.settle();
 
-    // Checked here, not inside the mock: the alert's catch would swallow a failed assertion there.
     expect(fetchMock).toHaveBeenCalledTimes(2);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url instanceof URL ? url.href : url).toBe(ALERT_URL);
-      expect(new Headers(init?.headers).get('X-Internal-Secret')).toBe(BUNDLE);
-      expect(new Headers(init?.headers).has('authorization')).toBe(false);
+      expect(init?.redirect).toBe('manual');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
+      expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
     }
     expect(f.store).not.toHaveBeenCalled();
-    expect(f.getBundle).toHaveBeenCalledOnce();
-    expect(markerLines(log)).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
-    expect(JSON.stringify(log.mock.calls)).not.toContain(BUNDLE);
   });
 
-  it('sends nothing and never reads the legacy binding when the bundle refuses the secret', async () => {
+  it('sends nothing and reads no store when the mint is unavailable', async () => {
     const f = fixture();
-    f.getBundle.mockResolvedValue({
-      ...okBundle(BUNDLE),
-      secrets: {},
-      missing: ['INTERNAL_API_SECRET'],
+    vi.spyOn(f.env.STS!, 'mintTokens').mockResolvedValue({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
     });
-    // Stubbed so a regression that sends anyway never reaches the real URL.
     const fetchMock = stubFetch();
 
     await notify(f);
-    await f.settle();
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(f.store).not.toHaveBeenCalled();
-    expect(markerLines(log)).toEqual([]);
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
-      { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'credential_unavailable',
+        credentialReason: 'token_unavailable',
+      },
     ]);
   });
 
-  it('sends an STS token instead of the secret and reads neither source', async () => {
-    const f = fixture({ WEB_INTERNAL_AUTH: 'sts' });
+  it('mints nothing and sends nothing when the base URL is outside the web origins', async () => {
+    const f = fixture({ baseUrl: 'https://not-the-web.example' });
     const fetchMock = stubFetch();
+    const mint = vi.spyOn(f.env.STS!, 'mintTokens');
 
     await notify(f);
-    await f.settle();
 
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url instanceof URL ? url.href : url).toBe(ALERT_URL);
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
-    expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
-    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(f.store).not.toHaveBeenCalled();
-    expect(f.getBundle).not.toHaveBeenCalled();
-    expect(markerLines(log)).toEqual([]);
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'credential_unavailable',
+        credentialReason: 'origin_mismatch',
+      },
+    ]);
   });
 });
 
 describe('balance alert outside production', () => {
-  it('sends the local Secrets Store value in development and never reads a bundle', async () => {
+  it('sends the local Secrets Store value in development', async () => {
     const f = fixture({ WORKER_ENV: 'development' });
     const fetchMock = stubFetch();
 
     await notify(f);
-    await f.settle();
 
     expect(fetchMock).toHaveBeenCalledOnce();
     const [, init] = fetchMock.mock.calls[0];
     expect(new Headers(init?.headers).get('X-Internal-Secret')).toBe(LEGACY);
     expect(f.store).toHaveBeenCalledOnce();
-    expect(f.getBundle).not.toHaveBeenCalled();
-    expect(markerLines(log)).toEqual([]);
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
   });
 
   it.each([undefined, 'staging', 'secrets-store'])(
-    'sends nothing and reads neither source when WORKER_ENV is %s',
+    'sends nothing and reads no store when WORKER_ENV is %s',
     async workerEnv => {
       const f = fixture({ WORKER_ENV: workerEnv });
       const fetchMock = stubFetch();
 
       await notify(f);
-      await f.settle();
 
       expect(fetchMock).not.toHaveBeenCalled();
       expect(f.store).not.toHaveBeenCalled();
-      expect(f.getBundle).not.toHaveBeenCalled();
       expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
-        { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
+        {
+          event: 'organization_compute_balance_alert_failed',
+          organizationId: 'org-1',
+          reason: 'invalid_environment',
+          errorName: 'Error',
+        },
       ]);
     }
   );
+
+  it.each([undefined, '', 'staging', 'sts', 'Production'])(
+    'refuses WORKER_ENV %j before selecting the loopback STS sender',
+    async workerEnv => {
+      const f = fixture({ WORKER_ENV: workerEnv });
+      // The local stack pin that would otherwise select the STS sender outside production.
+      f.env.STS_ISSUER = LOCAL_STS_ISSUER;
+      const mint = vi.spyOn(f.env.STS!, 'mintTokens');
+      const fetchMock = stubFetch();
+      // A valid proof lets an unguarded loopback sender reach the mint; the guard must refuse
+      // before the broker proof or any sender credential resolution runs.
+      const brokerProof = vi.fn(() => ({
+        key: 'synthetic-sts-worker-test-broker-key',
+        caller: 'container-usage-meter',
+        environment: 'production' as const,
+      }));
+      vi.doMock('./secrets', async importOriginal => ({
+        ...(await importOriginal<typeof ContainerUsageMeterSecrets>()),
+        containerUsageMeterBrokerProof: brokerProof,
+      }));
+
+      await notify(f);
+
+      expect(brokerProof).not.toHaveBeenCalled();
+      expect(mint).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(f.store).not.toHaveBeenCalled();
+      expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+        {
+          event: 'organization_compute_balance_alert_failed',
+          organizationId: 'org-1',
+          reason: 'invalid_environment',
+          errorName: 'Error',
+        },
+      ]);
+    }
+  );
+});
+
+describe('balance alert failure logging', () => {
+  it('logs credential store errors as credential_error without raw error messages', async () => {
+    const f = fixture({ WORKER_ENV: 'development' });
+    f.store.mockRejectedValue(new Error('secret store unreachable detail'));
+    const fetchMock = stubFetch();
+
+    await notify(f);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'credential_error',
+        errorName: 'Error',
+      },
+    ]);
+    expect(JSON.stringify(error.mock.calls)).not.toContain('secret store unreachable detail');
+  });
+
+  it('logs invalid base URLs as invalid_url without the URL value', async () => {
+    const f = fixture({ baseUrl: 'not a valid url' });
+    const fetchMock = stubFetch();
+
+    await notify(f);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'invalid_url',
+        errorName: 'TypeError',
+      },
+    ]);
+    expect(JSON.stringify(error.mock.calls)).not.toContain('not a valid url');
+  });
+
+  it.each([
+    [new DOMException('timeout detail', 'TimeoutError'), 'timeout', 'TimeoutError'],
+    [new DOMException('abort detail', 'AbortError'), 'aborted', 'AbortError'],
+    [new TypeError('network detail'), 'network', 'TypeError'],
+    [new RangeError('unknown detail'), 'unknown', 'RangeError'],
+  ] as const)(
+    'classifies fetch failures and keeps raw messages out of the log',
+    async (thrown, reason, errorName) => {
+      const f = fixture();
+      stubFetch().mockRejectedValue(thrown);
+
+      await notify(f);
+
+      expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+        {
+          event: 'organization_compute_balance_alert_failed',
+          organizationId: 'org-1',
+          reason,
+          errorName,
+        },
+      ]);
+      expect(JSON.stringify(error.mock.calls)).not.toContain('detail');
+    }
+  );
+
+  it.each([
+    ['a non-Error throw', 'not an error', 'NonErrorThrow'],
+    [
+      'a malformed error name',
+      Object.assign(new Error('malformed name detail'), { name: 'bad name!' }),
+      'Error',
+    ],
+    [
+      'an overlong error name',
+      Object.assign(new Error('overlong name detail'), { name: 'A'.repeat(65) }),
+      'Error',
+    ],
+  ])('logs %s with a bounded errorName', async (_label, thrown, errorName) => {
+    const f = fixture();
+    stubFetch().mockRejectedValue(thrown);
+
+    await notify(f);
+
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'unknown',
+        errorName,
+      },
+    ]);
+    expect(JSON.stringify(error.mock.calls)).not.toContain('detail');
+  });
+
+  it('distinguishes redirects from non-2xx HTTP errors', async () => {
+    const f = fixture();
+    const fetchMock = stubFetch()
+      .mockResolvedValueOnce(new Response(null, { status: 302 }))
+      .mockResolvedValueOnce({
+        status: 0,
+        ok: false,
+        type: 'opaqueredirect',
+        body: null,
+      } as unknown as Response)
+      .mockResolvedValueOnce(Response.json({ secret: 'response detail' }, { status: 503 }));
+
+    await notify(f);
+    await notify(f);
+    await notify(f);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'redirect',
+        status: 302,
+      },
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'redirect',
+        status: 0,
+      },
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'http_error',
+        status: 503,
+      },
+    ]);
+    expect(JSON.stringify(error.mock.calls)).not.toContain('response detail');
+  });
+
+  it('preserves the HTTP status when body cancellation fails', async () => {
+    const f = fixture();
+    const response = new Response('cancel body', { status: 502 });
+    vi.spyOn(response.body!, 'cancel').mockRejectedValue(
+      new DOMException('cancel detail', 'AbortError')
+    );
+    stubFetch().mockResolvedValue(response);
+
+    await notify(f);
+
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'http_error',
+        status: 502,
+        errorName: 'AbortError',
+      },
+    ]);
+    expect(JSON.stringify(error.mock.calls)).not.toContain('cancel detail');
+  });
+
+  it('does not report a delivered alert as a network failure when body cancellation fails', async () => {
+    const f = fixture();
+    const response = new Response('cancel body', { status: 200 });
+    vi.spyOn(response.body!, 'cancel').mockRejectedValue(
+      new DOMException('cancel detail', 'AbortError')
+    );
+    stubFetch().mockResolvedValue(response);
+
+    await notify(f);
+
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      {
+        event: 'organization_compute_balance_alert_failed',
+        organizationId: 'org-1',
+        reason: 'unknown',
+        status: 200,
+        errorName: 'AbortError',
+      },
+    ]);
+    expect(JSON.stringify(error.mock.calls)).not.toContain('cancel detail');
+  });
 });

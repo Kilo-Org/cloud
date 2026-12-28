@@ -1,10 +1,7 @@
+import { MODE_TOOL_GROUPS, type ModeToolGroup } from '@kilocode/app-shared/organizations';
 import { useTranslation } from 'react-i18next';
 import { type LayoutChangeEvent, View } from 'react-native';
 
-import {
-  MODE_TOOL_GROUPS,
-  type ModeToolGroup,
-} from '@/components/organization/org-mode-form-model';
 import { FormField } from '@/components/ui/form-field';
 import { InlineCodeText } from '@/components/ui/inline-code-text';
 import { PreferenceRow } from '@/components/ui/preference-row';

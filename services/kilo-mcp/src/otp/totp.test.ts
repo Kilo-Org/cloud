@@ -11,11 +11,10 @@ import {
   AUTHENTICATOR_STEP_SECONDS,
   AUTHENTICATOR_WINDOW_STEPS,
   InvalidBase32Error,
-  authenticatorUri,
+  MAX_TOTP_INPUT_LENGTH,
   currentStep,
   decodeBase32,
-  encodeBase32,
-  generateAuthenticatorSecret,
+  parseTotpCode,
   totpCode,
   verifyTotp,
 } from './totp';
@@ -37,26 +36,20 @@ describe('constants', () => {
     expect(AUTHENTICATOR_STEP_SECONDS).toBe(30);
     expect(AUTHENTICATOR_DIGITS).toBe(6);
     expect(AUTHENTICATOR_WINDOW_STEPS).toBe(1);
+    expect(MAX_TOTP_INPUT_LENGTH).toBe(16);
   });
 });
 
-describe('encodeBase32 / decodeBase32', () => {
-  it('encodes RFC 4648 vectors, unpadded and uppercase', () => {
-    expect(encodeBase32(utf8('foo'))).toBe('MZXW6');
-    expect(encodeBase32(utf8('foobar'))).toBe('MZXW6YTBOI');
-    expect(encodeBase32(utf8('12345678901234567890'))).toBe(RFC_SECRET);
+describe('decodeBase32', () => {
+  it('decodes unpadded RFC 4648 vectors across bit boundaries', () => {
+    expect(decodeBase32('MY')).toEqual(utf8('f'));
+    expect(decodeBase32('MZXQ')).toEqual(utf8('fo'));
+    expect(decodeBase32('MZXW6')).toEqual(utf8('foo'));
+    expect(decodeBase32('MZXW6YQ')).toEqual(utf8('foob'));
+    expect(decodeBase32('MZXW6YTB')).toEqual(utf8('fooba'));
+    expect(decodeBase32('MZXW6YTBOI')).toEqual(utf8('foobar'));
+    expect(decodeBase32(RFC_SECRET)).toEqual(utf8('12345678901234567890'));
   });
-
-  it('round-trips arbitrary bytes, including each length that shifts the bit boundary', () => {
-    for (let length = 1; length <= 20; length++) {
-      const bytes = new Uint8Array(length);
-      for (let index = 0; index < length; index++) {
-        bytes[index] = (index * 37 + length * 11) & 0xff;
-      }
-      expect(decodeBase32(encodeBase32(bytes))).toEqual(bytes);
-    }
-  });
-
   it('accepts the padded form an external authenticator app may use', () => {
     expect(decodeBase32('MZXW6===')).toEqual(utf8('foo'));
     expect(decodeBase32('MZXW6YTBOI======')).toEqual(utf8('foobar'));
@@ -84,18 +77,6 @@ describe('encodeBase32 / decodeBase32', () => {
     // '74' encodes one 0xff byte; '75' differs only in the unused trailing bit.
     expect(decodeBase32('74')).toEqual(new Uint8Array([0xff]));
     expect(() => decodeBase32('75')).toThrow(InvalidBase32Error);
-  });
-});
-
-describe('generateAuthenticatorSecret', () => {
-  it('returns 32 unpadded base32 characters (20 bytes)', () => {
-    const secret = generateAuthenticatorSecret();
-    expect(secret).toMatch(/^[A-Z2-7]{32}$/);
-    expect(decodeBase32(secret)).toHaveLength(20);
-  });
-
-  it('returns a fresh secret on every call', () => {
-    expect(generateAuthenticatorSecret()).not.toBe(generateAuthenticatorSecret());
   });
 });
 
@@ -139,6 +120,44 @@ describe('totpCode', () => {
 
   it('rejects a malformed secret instead of deriving a code', async () => {
     await expect(totpCode('not-base32!', 0)).rejects.toThrow(InvalidBase32Error);
+  });
+});
+
+describe('parseTotpCode', () => {
+  it('accepts and normalizes valid codes, including padded and single-space forms', () => {
+    for (const submitted of ['123456', ' 123456 ', '\t123456\n', '123 456', '  123 456  ']) {
+      expect(parseTotpCode(submitted), submitted).toBe('123456');
+    }
+  });
+
+  it('rejects non-strings and inputs outside the accepted length range', () => {
+    const values = [undefined, null, 123456, {}, [], '1'.repeat(MAX_TOTP_INPUT_LENGTH + 1)];
+    for (const [index, value] of values.entries()) {
+      expect(parseTotpCode(value), `case ${index}`).toBeNull();
+    }
+    expect(parseTotpCode('')).toBeNull();
+    expect(parseTotpCode('12345')).toBeNull();
+  });
+
+  it('rejects non-digit codes and malformed spacing', () => {
+    for (const submitted of [
+      'abcdef',
+      '12a456',
+      '-123456',
+      '123 4 56',
+      '1'.repeat(MAX_TOTP_INPUT_LENGTH),
+    ]) {
+      expect(parseTotpCode(submitted), submitted).toBeNull();
+    }
+  });
+
+  it('caps the raw input length before normalization', () => {
+    const padded = `${' '.repeat(5)}123456${' '.repeat(5)}`;
+    const tooLong = `${padded} `;
+    expect(padded).toHaveLength(MAX_TOTP_INPUT_LENGTH);
+    expect(tooLong).toHaveLength(MAX_TOTP_INPUT_LENGTH + 1);
+    expect(parseTotpCode(padded)).toBe('123456');
+    expect(parseTotpCode(tooLong)).toBeNull();
   });
 });
 
@@ -189,7 +208,7 @@ describe('verifyTotp', () => {
 
   it('rejects a code from a different secret', async () => {
     const nowMs = 1_111_111_109 * 1000;
-    const otherSecret = encodeBase32(utf8('abcdefghijklmnopqrst'));
+    const otherSecret = 'MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U';
     const otherCode = await totpCode(otherSecret, nowMs);
     expect(otherCode).not.toBe(await totpCode(RFC_SECRET, nowMs));
     await expect(verifyTotp(RFC_SECRET, otherCode, nowMs)).resolves.toEqual({ ok: false });
@@ -232,6 +251,20 @@ describe('verifyTotp', () => {
     }
   });
 
+  it('caps the raw input length before normalization', async () => {
+    const nowMs = 1_111_111_109 * 1000;
+    const code = await totpCode(RFC_SECRET, nowMs);
+    const padded = `${' '.repeat(5)}${code}${' '.repeat(5)}`;
+    const tooLong = `${padded} `;
+    expect(padded).toHaveLength(MAX_TOTP_INPUT_LENGTH);
+    expect(tooLong).toHaveLength(MAX_TOTP_INPUT_LENGTH + 1);
+    await expect(verifyTotp(RFC_SECRET, padded, nowMs)).resolves.toEqual({
+      ok: true,
+      step: currentStep(nowMs),
+    });
+    await expect(verifyTotp(RFC_SECRET, tooLong, nowMs)).resolves.toEqual({ ok: false });
+  });
+
   it('refuses a malformed code without decoding the secret (no HMAC runs)', async () => {
     // A malformed secret would throw from decodeBase32; a `{ ok: false }` here
     // proves the length gate answers before any key is imported.
@@ -243,7 +276,7 @@ describe('verifyTotp', () => {
     const spies = ['log', 'info', 'warn', 'error', 'debug'].map(method =>
       vi.spyOn(console, method as 'log')
     );
-    const secret = generateAuthenticatorSecret();
+    const secret = RFC_SECRET;
     const nowMs = 1_111_111_109 * 1000;
     const code = await totpCode(secret, nowMs);
     await verifyTotp(secret, code, nowMs);
@@ -251,24 +284,5 @@ describe('verifyTotp', () => {
     for (const spy of spies) {
       expect(spy).not.toHaveBeenCalled();
     }
-  });
-});
-
-describe('authenticatorUri', () => {
-  it('is deterministic and carries the encoded secret and issuer', () => {
-    const secret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
-    const first = authenticatorUri({ secret, account: 'admin@kilo.ai' });
-    const second = authenticatorUri({ secret, account: 'admin@kilo.ai' });
-
-    expect(second).toBe(first);
-    expect(first).toBe(
-      `otpauth://totp/Kilo%3AMCP-admin%40kilo.ai?secret=${secret}` +
-        '&issuer=Kilo&algorithm=SHA1&digits=6&period=30'
-    );
-  });
-
-  it('URL-encodes an account with reserved characters', () => {
-    const uri = authenticatorUri({ secret: 'MZXW6', account: 'a/b c' });
-    expect(uri.startsWith('otpauth://totp/Kilo%3AMCP-a%2Fb%20c?')).toBe(true);
   });
 });

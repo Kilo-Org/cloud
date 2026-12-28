@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the controls, scoped row wrapper, direct-link form, and section share one module */
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -10,7 +11,13 @@ import { PackageSearch } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { localTargetId } from '@/lib/chat/backend-target';
 import { GGUF_URL_ERROR_KEYS, readGgufLink } from '@/lib/chat/gguf-catalog';
-import { ggufDownloadActions, ggufUrlSource, useGgufModels } from '@/lib/chat/gguf-models';
+import {
+  ggufDownloadActions,
+  type GgufFileState,
+  ggufUrlSource,
+  useGgufFileState,
+  useGgufModelSectionState,
+} from '@/lib/chat/gguf-models';
 import {
   type GgufDownload,
   type GgufDownloadProblem,
@@ -58,7 +65,8 @@ function progressKey(download: GgufDownload): string {
 type ControlsProps = {
   readonly fileId: string;
   readonly name: string;
-  readonly snapshot: GgufDownloadsSnapshot;
+  /** Explicit snapshot for callers that already hold one; omitted rows select their own. */
+  readonly snapshot?: GgufDownloadsSnapshot;
   readonly onDownload: (() => void) | undefined;
   /**
    * The quant or model name that tells this row from the others on the same
@@ -116,19 +124,34 @@ function TransferControls({
   );
 }
 
-/** One model's state on the device: downloaded, downloading, or ready to download. */
-export function GgufDownloadControls({
+function fileStateOf(snapshot: GgufDownloadsSnapshot, fileId: string): GgufFileState {
+  return {
+    record: snapshot.models.find(model => model.fileId === fileId),
+    download: snapshot.download?.fileId === fileId ? snapshot.download : undefined,
+    failure: snapshot.failure?.fileId === fileId ? snapshot.failure : undefined,
+    downloading: snapshot.download !== null,
+    loadFailed: snapshot.loadFailed,
+  };
+}
+
+type ControlsViewProps = {
+  readonly fileId: string;
+  readonly name: string;
+  readonly state: GgufFileState;
+  readonly onDownload: (() => void) | undefined;
+  readonly downloadDetail?: string;
+};
+
+function GgufDownloadControlsView({
   fileId,
   name,
-  snapshot,
+  state,
   onDownload,
   downloadDetail,
-}: ControlsProps) {
+}: ControlsViewProps) {
   const { t, i18n } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
-  const record = snapshot.models.find(model => model.fileId === fileId);
-  const download = snapshot.download?.fileId === fileId ? snapshot.download : undefined;
-  const failure = snapshot.failure?.fileId === fileId ? snapshot.failure : undefined;
+  const { record, download, failure } = state;
   const size = (bytes: number) => formatFileSize(bytes, i18n.language);
   const downloadText = t('modelChat.gguf.download');
   const deleteText = t('common.delete');
@@ -177,7 +200,7 @@ export function GgufDownloadControls({
       {record === undefined && download === undefined && onDownload !== undefined && (
         <Button
           variant="outline"
-          disabled={snapshot.download !== null || snapshot.loadFailed}
+          disabled={state.downloading || state.loadFailed}
           onPress={onDownload}
           accessibilityLabel={namedWithDetail(downloadText, detail)}
         >
@@ -194,7 +217,57 @@ export function GgufDownloadControls({
   );
 }
 
-function DirectLinkForm({ snapshot }: Readonly<{ snapshot: GgufDownloadsSnapshot }>) {
+function ScopedGgufDownloadControls({
+  fileId,
+  name,
+  onDownload,
+  downloadDetail,
+}: Omit<ControlsProps, 'snapshot'>) {
+  const state = useGgufFileState(fileId);
+  return (
+    <GgufDownloadControlsView
+      fileId={fileId}
+      name={name}
+      state={state}
+      onDownload={onDownload}
+      downloadDetail={downloadDetail}
+    />
+  );
+}
+
+/** One model's state on the device: downloaded, downloading, or ready to download. */
+export function GgufDownloadControls({
+  fileId,
+  name,
+  snapshot,
+  onDownload,
+  downloadDetail,
+}: ControlsProps) {
+  if (snapshot === undefined) {
+    return (
+      <ScopedGgufDownloadControls
+        fileId={fileId}
+        name={name}
+        onDownload={onDownload}
+        downloadDetail={downloadDetail}
+      />
+    );
+  }
+  return (
+    <GgufDownloadControlsView
+      fileId={fileId}
+      name={name}
+      state={fileStateOf(snapshot, fileId)}
+      onDownload={onDownload}
+      downloadDetail={downloadDetail}
+    />
+  );
+}
+
+function DirectLinkForm({
+  downloading,
+  loadFailed,
+}: Readonly<{ downloading: boolean; loadFailed: boolean }>) {
   const { t } = useTranslation();
   const link = useRef('');
   const [error, setError] = useState<string | null>(null);
@@ -228,7 +301,7 @@ function DirectLinkForm({ snapshot }: Readonly<{ snapshot: GgufDownloadsSnapshot
       <Text variant="muted">{t('modelChat.gguf.urlHelp')}</Text>
       <Button
         variant="outline"
-        disabled={snapshot.download !== null || snapshot.loadFailed}
+        disabled={downloading || loadFailed}
         onPress={() => {
           void start();
         }}
@@ -246,19 +319,25 @@ export function GgufModelSection({
 }: Readonly<{ onBrowse: () => void }> & ProviderSelection) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const snapshot = useGgufModels();
+  const state = useGgufModelSectionState();
   const [advanced, setAdvanced] = useState(false);
+  const active =
+    state.downloadFileId === undefined || state.downloadName === undefined
+      ? null
+      : { fileId: state.downloadFileId, name: state.downloadName };
   const rows = [
-    ...snapshot.models.map(model => ({ fileId: model.fileId, name: model.name })),
-    ...(snapshot.download === null ||
-    snapshot.models.some(model => model.fileId === snapshot.download?.fileId)
+    ...state.models.map(model => ({ fileId: model.fileId, name: model.name })),
+    ...(active === null || state.models.some(model => model.fileId === active.fileId)
       ? []
-      : [{ fileId: snapshot.download.fileId, name: snapshot.download.name }]),
+      : [active]),
   ];
+  const failure =
+    state.failureFileId === undefined || state.failureProblem === undefined
+      ? null
+      : { fileId: state.failureFileId, problem: state.failureProblem };
   const otherFailure =
-    snapshot.failure !== null && !rows.some(row => row.fileId === snapshot.failure?.fileId)
-      ? snapshot.failure
-      : null;
+    failure !== null && !rows.some(row => row.fileId === failure.fileId) ? failure : null;
+  const downloading = state.downloadFileId !== undefined;
   return (
     <View className="gap-3">
       <Text variant="heading">{t('modelChat.gguf.title')}</Text>
@@ -267,7 +346,7 @@ export function GgufModelSection({
         <PackageSearch size={18} color={colors.primaryForeground} />
         <Text>{t('modelChat.catalog.browse')}</Text>
       </Button>
-      {snapshot.loadFailed && (
+      {state.loadFailed && (
         <Card>
           <Text>{t('common.couldNotLoadModels')}</Text>
           <Button
@@ -287,7 +366,7 @@ export function GgufModelSection({
             name={row.name}
             description={t('modelChat.gguf.localPurpose')}
             modelId={
-              snapshot.models.some(model => model.fileId === row.fileId)
+              state.models.some(model => model.fileId === row.fileId)
                 ? localTargetId('gguf', row.fileId)
                 : undefined
             }
@@ -295,7 +374,6 @@ export function GgufModelSection({
           <GgufDownloadControls
             fileId={row.fileId}
             name={row.name}
-            snapshot={snapshot}
             downloadDetail={row.name}
             onDownload={undefined}
           />
@@ -310,7 +388,7 @@ export function GgufModelSection({
       >
         <Text>{t('modelChat.gguf.advanced')}</Text>
       </Button>
-      {advanced && <DirectLinkForm snapshot={snapshot} />}
+      {advanced && <DirectLinkForm downloading={downloading} loadFailed={state.loadFailed} />}
       {otherFailure !== null && (
         <Text accessibilityRole="alert" className="text-destructive">
           {t(GGUF_FAILURE_KEYS[otherFailure.problem])}

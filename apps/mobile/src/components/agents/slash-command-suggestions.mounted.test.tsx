@@ -54,7 +54,7 @@ vi.mock('@/lib/tool-summary-translation/tool-summary-translation-client', () => 
 // import; mock it the same way as the client so this suite stays native-free.
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
-  writeToolSummaryTranslation: writeMock,
+  writeToolSummaryTranslations: writeMock,
 }));
 vi.mock('react-native', () => ({
   FlatList: 'FlatList',
@@ -73,6 +73,8 @@ vi.mock('@/components/ui/text', () => ({
 // of the real catalogue, matching how the other mounted suites isolate it.
 vi.mock('@/lib/utils', () => ({
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
+  lookup: (dictionary: Readonly<Record<string, unknown>>, key: string) =>
+    Object.hasOwn(dictionary, key) ? dictionary[key] : undefined,
 }));
 // The row localizes a command the catalogue accounts for through this instance,
 // so mock it like the sibling mounted suites instead of initializing the real
@@ -230,7 +232,9 @@ describe('SlashCommandSuggestions translation', () => {
     await vi.waitFor(() => {
       expect(writeMock).toHaveBeenCalled();
     });
-    const writtenIds = writeMock.mock.calls.map(call => (call[0] as { itemId: string }).itemId);
+    const writtenIds = writeMock.mock.calls.flatMap(call =>
+      (call[0] as { itemId: string }[]).map(entry => entry.itemId)
+    );
     expect(writtenIds).toContain('slash-command:mcp-tool');
     expect(writtenIds).toContain('slash-command:skill-tool');
     act(() => {

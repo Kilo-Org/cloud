@@ -1,6 +1,14 @@
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
+import { SELECTED_MODEL_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/code-review';
+import {
+  FEATURE_HEADER,
+  KNOWN_PLATFORMS,
+  validateFeatureHeader,
+  type FeatureValue,
+} from '@kilocode/app-shared/platforms';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   issueRuntimeProxyAttestation,
@@ -17,8 +25,30 @@ import type { PersistenceEnv } from './persistence/types.js';
 const MODEL_VALIDATION_TIMEOUT_MS = 5_000;
 const MODEL_VALIDATION_MAX_ATTEMPTS = 3;
 const MODEL_VALIDATION_RETRY_BASE_DELAY_MS = 100;
-const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
+const MODEL_VALIDATION_RETRY_WAIT_BUDGET_MS = 2_000;
+const MODEL_VALIDATION_RETRY_AFTER_MAX_MS = 30_000;
+const MODEL_VALIDATION_CACHE_TTL_MS = 60_000;
+const MODEL_VALIDATION_CACHE_MAX_ENTRIES = 500;
+const MODEL_VALIDATION_COOLDOWN_MAX_ENTRIES = 500;
 const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be verified';
+const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
+const RETRY_AFTER_DELTA_SECONDS_RE = /^\d+$/;
+const RETRY_AFTER_HTTP_DATE_RE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const RETRY_AFTER_MONTH_INDEX: Readonly<Record<string, number | undefined>> = {
+  Jan: 0,
+  Feb: 1,
+  Mar: 2,
+  Apr: 3,
+  May: 4,
+  Jun: 5,
+  Jul: 6,
+  Aug: 7,
+  Sep: 8,
+  Oct: 9,
+  Nov: 10,
+  Dec: 11,
+};
 
 type ModelValidationEnv = Pick<
   PersistenceEnv,
@@ -35,7 +65,7 @@ type ModelValidationEnv = Pick<
 type EffectiveCatalogContext = {
   token?: string;
   organizationId?: string;
-  feature: string;
+  feature: FeatureValue;
   runtimeCredential?: boolean;
   proof?: string;
 };
@@ -68,18 +98,154 @@ type EndpointValidationResult =
   | { type: 'http-error'; status: number }
   | { type: 'unavailable' };
 
+type ModelValidationFailureCategory =
+  | 'fetch-timeout'
+  | 'fetch-error'
+  | 'invalid-json'
+  | 'invalid-schema'
+  | 'http-error'
+  | 'cooldown';
+
+type FetchWithTimeoutResult =
+  | { response: Response }
+  | { failureCategory: Extract<ModelValidationFailureCategory, 'fetch-timeout' | 'fetch-error'> };
+
+function logValidationAttemptFailure(
+  source: 'official' | 'override',
+  attempt: number,
+  failureCategory: ModelValidationFailureCategory,
+  httpStatus?: number
+): void {
+  logger
+    .withFields({
+      catalogSource: source,
+      attempt,
+      failureCategory,
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+    })
+    .warn('Model validation attempt failed');
+}
+
+type CachedModelValidationResult = {
+  result: Extract<ModelValidationResult, { type: 'valid' }>;
+  expiresAt: number;
+};
+
+const modelValidationCache = new Map<string, CachedModelValidationResult>();
+const modelValidationRateLimitCooldowns = new Map<string, number>();
+
+export function clearModelValidationCache(): void {
+  modelValidationCache.clear();
+  modelValidationRateLimitCooldowns.clear();
+}
+
+function pruneExpiredRateLimitCooldowns(now: number): void {
+  for (const [url, cooldownUntil] of modelValidationRateLimitCooldowns) {
+    if (cooldownUntil <= now) {
+      modelValidationRateLimitCooldowns.delete(url);
+    }
+  }
+}
+
+function activeRateLimitCooldownUntil(url: string, now: number): number {
+  const cooldownUntil = modelValidationRateLimitCooldowns.get(url);
+  if (cooldownUntil === undefined) return 0;
+  if (cooldownUntil <= now) {
+    modelValidationRateLimitCooldowns.delete(url);
+    return 0;
+  }
+  return cooldownUntil;
+}
+
+function recordRateLimitCooldown(url: string, cooldownMs: number, now: number): void {
+  pruneExpiredRateLimitCooldowns(now);
+  const existingCooldownUntil = modelValidationRateLimitCooldowns.get(url);
+  const proposedCooldownUntil = now + cooldownMs;
+  const cooldownUntil =
+    existingCooldownUntil !== undefined && existingCooldownUntil > proposedCooldownUntil
+      ? existingCooldownUntil
+      : proposedCooldownUntil;
+  modelValidationRateLimitCooldowns.delete(url);
+  while (modelValidationRateLimitCooldowns.size >= MODEL_VALIDATION_COOLDOWN_MAX_ENTRIES) {
+    const oldestKey = modelValidationRateLimitCooldowns.keys().next().value;
+    if (oldestKey === undefined) break;
+    modelValidationRateLimitCooldowns.delete(oldestKey);
+  }
+  modelValidationRateLimitCooldowns.set(url, cooldownUntil);
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function modelValidationCacheKey(
+  selectedUrl: string,
+  officialUrl: string,
+  modelId: string,
+  context: EffectiveCatalogContext
+): string {
+  const tokenDigest = sha256Hex(context.token ?? '');
+  return JSON.stringify([
+    selectedUrl,
+    officialUrl,
+    modelId,
+    context.organizationId ?? null,
+    context.feature,
+    Boolean(context.runtimeCredential),
+    tokenDigest,
+  ]);
+}
+
+function readModelValidationCache(key: string): CachedModelValidationResult['result'] | undefined {
+  const entry = modelValidationCache.get(key);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    modelValidationCache.delete(key);
+    return undefined;
+  }
+  // Refresh insertion order so the most recently used entry is evicted last.
+  modelValidationCache.delete(key);
+  modelValidationCache.set(key, entry);
+  return entry.result;
+}
+
+function writeModelValidationCache(
+  key: string,
+  result: CachedModelValidationResult['result']
+): void {
+  modelValidationCache.delete(key);
+  while (modelValidationCache.size >= MODEL_VALIDATION_CACHE_MAX_ENTRIES) {
+    const oldestKey = modelValidationCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    modelValidationCache.delete(oldestKey);
+  }
+  modelValidationCache.set(key, {
+    result,
+    expiresAt: Date.now() + MODEL_VALIDATION_CACHE_TTL_MS,
+  });
+}
+
 function effectiveCatalogContext(input: AssertKiloModelAvailableInput): EffectiveCatalogContext {
   return {
     token: input.originalToken,
     organizationId: input.env.KILOCODE_ORG_ID_OVERRIDE ?? input.originalOrganizationId,
-    feature: input.createdOnPlatform ?? 'cloud-agent',
+    feature: validateFeatureHeader(input.createdOnPlatform ?? null) ?? 'cloud-agent',
   };
+}
+
+/**
+ * The caller platform for a log line. A known label passes through; absent and
+ * unrecognized input gets a fixed value, so request text never enters telemetry.
+ */
+function loggedCreatedOnPlatform(createdOnPlatform: string | undefined): string {
+  if (!createdOnPlatform) return 'missing';
+  return KNOWN_PLATFORM_LABELS.has(createdOnPlatform) ? createdOnPlatform : 'unrecognized';
 }
 
 function requestHeaders(context: EffectiveCatalogContext): Headers {
   const headers = new Headers();
   headers.set('Content-Type', 'application/json');
-  headers.set('X-KiloCode-Feature', context.feature);
+  headers.set(FEATURE_HEADER, context.feature);
   if (context.proof) headers.set(RUNTIME_PROXY_ATTESTATION_HEADER, context.proof);
   if (context.token) headers.set('Authorization', `Bearer ${context.token}`);
   if (context.organizationId) {
@@ -88,14 +254,21 @@ function requestHeaders(context: EffectiveCatalogContext): Headers {
   return headers;
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response | undefined> {
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<FetchWithTimeoutResult> {
   try {
-    return await fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(MODEL_VALIDATION_TIMEOUT_MS),
-    });
-  } catch {
-    return undefined;
+    return {
+      response: await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(MODEL_VALIDATION_TIMEOUT_MS),
+      }),
+    };
+  } catch (error) {
+    const isTimeout =
+      typeof error === 'object' &&
+      error !== null &&
+      'name' in error &&
+      (error as { name?: unknown }).name === 'TimeoutError';
+    return { failureCategory: isTimeout ? 'fetch-timeout' : 'fetch-error' };
   }
 }
 
@@ -103,28 +276,164 @@ function isTransientValidationStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
 }
 
-async function waitBeforeValidationRetry(attempt: number): Promise<void> {
-  const delayMs = MODEL_VALIDATION_RETRY_BASE_DELAY_MS * 2 ** attempt;
+function parseRetryAfterHttpDateMs(value: string): number | undefined {
+  const match = RETRY_AFTER_HTTP_DATE_RE.exec(value);
+  if (!match) return undefined;
+  const [, dayText, monthText, yearText, hourText, minuteText, secondText] = match;
+  if (
+    dayText === undefined ||
+    monthText === undefined ||
+    yearText === undefined ||
+    hourText === undefined ||
+    minuteText === undefined ||
+    secondText === undefined
+  ) {
+    return undefined;
+  }
+  const month = RETRY_AFTER_MONTH_INDEX[monthText];
+  if (month === undefined) return undefined;
+  const year = Number(yearText);
+  const day = Number(dayText);
+  const hour = Number(hourText);
+  const minute = Number(minuteText);
+  const second = Number(secondText);
+  if (day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return undefined;
+  }
+  const retryAt = Date.UTC(year, month, day, hour, minute, second);
+  const parsed = new Date(retryAt);
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month ||
+    parsed.getUTCDate() !== day ||
+    parsed.getUTCHours() !== hour ||
+    parsed.getUTCMinutes() !== minute ||
+    parsed.getUTCSeconds() !== second
+  ) {
+    return undefined;
+  }
+  return retryAt;
+}
+
+function parseRetryAfterMs(value: string | null, now: number): number | undefined {
+  const trimmed = value?.trim();
+  if (!trimmed) return undefined;
+  if (RETRY_AFTER_DELTA_SECONDS_RE.test(trimmed)) {
+    return Math.min(Number(trimmed) * 1_000, MODEL_VALIDATION_RETRY_AFTER_MAX_MS);
+  }
+  const retryAt = parseRetryAfterHttpDateMs(trimmed);
+  if (retryAt === undefined) return undefined;
+  return Math.min(Math.max(0, retryAt - now), MODEL_VALIDATION_RETRY_AFTER_MAX_MS);
+}
+
+function boundedJitteredBackoffMs(attempt: number): number {
+  const ceilingMs = MODEL_VALIDATION_RETRY_BASE_DELAY_MS * 2 ** attempt;
+  const floorMs = ceilingMs / 2;
+  return Math.round(floorMs + Math.random() * (ceilingMs - floorMs));
+}
+
+function boundedPositiveJitterMs(): number {
+  return 1 + Math.floor(Math.random() * MODEL_VALIDATION_RETRY_BASE_DELAY_MS);
+}
+
+async function waitBeforeValidationRetry(delayMs: number): Promise<void> {
   await new Promise(resolve => setTimeout(resolve, delayMs));
 }
 
-async function validateEndpoint(url: string, init: RequestInit): Promise<EndpointValidationResult> {
+async function validateEndpoint(
+  url: string,
+  init: RequestInit,
+  source: 'official' | 'override'
+): Promise<EndpointValidationResult> {
+  let ownCooldownUntil = 0;
+  let remainingWaitBudgetMs = MODEL_VALIDATION_RETRY_WAIT_BUDGET_MS;
+
+  const recordCooldown = (cooldownMs: number, now: number): void => {
+    recordRateLimitCooldown(url, cooldownMs, now);
+    ownCooldownUntil = Math.max(ownCooldownUntil, now + cooldownMs);
+  };
+
+  const waitForRetry = async (delayMs: number): Promise<void> => {
+    remainingWaitBudgetMs = Math.max(0, remainingWaitBudgetMs - delayMs);
+    await waitBeforeValidationRetry(delayMs);
+  };
+
   for (let attempt = 0; attempt < MODEL_VALIDATION_MAX_ATTEMPTS; attempt += 1) {
-    const response = await fetchWithTimeout(url, init);
-    if (!response) {
+    const now = Date.now();
+    const cooldownUntil = activeRateLimitCooldownUntil(url, now);
+    if (cooldownUntil > ownCooldownUntil) {
+      logValidationAttemptFailure(source, attempt + 1, 'cooldown');
+      return { type: 'unavailable' };
+    }
+
+    const fetched = await fetchWithTimeout(url, init);
+    if ('failureCategory' in fetched) {
+      logValidationAttemptFailure(source, attempt + 1, fetched.failureCategory);
       if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-        await waitBeforeValidationRetry(attempt);
+        await waitForRetry(boundedJitteredBackoffMs(attempt));
       }
       continue;
     }
+    const response = fetched.response;
+
+    const responseNow = Date.now();
+    const retryAfterHeader =
+      response.status === 429 || response.status === 503
+        ? response.headers.get('retry-after')
+        : null;
 
     if (!response.ok) {
+      logValidationAttemptFailure(source, attempt + 1, 'http-error', response.status);
+      try {
+        await response.body?.cancel();
+      } catch {
+        // The body may be null or already closed.
+      }
       if (!isTransientValidationStatus(response.status)) {
         return { type: 'http-error', status: response.status };
       }
-      if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-        await waitBeforeValidationRetry(attempt);
+
+      const retryAfterMs =
+        response.status === 429 || response.status === 503
+          ? parseRetryAfterMs(retryAfterHeader, responseNow)
+          : undefined;
+      let cooldownMs: number | undefined;
+      let delayMs: number | undefined;
+
+      if (response.status === 429) {
+        if (retryAfterMs !== undefined) {
+          cooldownMs = retryAfterMs;
+          if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
+            if (retryAfterMs > remainingWaitBudgetMs) {
+              recordCooldown(cooldownMs, responseNow);
+              return { type: 'unavailable' };
+            }
+            delayMs = retryAfterMs + boundedPositiveJitterMs();
+          }
+        } else {
+          delayMs = boundedJitteredBackoffMs(attempt);
+          cooldownMs = delayMs;
+        }
+      } else if (response.status === 503 && retryAfterMs !== undefined) {
+        cooldownMs = retryAfterMs;
+        if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
+          if (retryAfterMs > remainingWaitBudgetMs) {
+            recordCooldown(cooldownMs, responseNow);
+            return { type: 'unavailable' };
+          }
+          delayMs = retryAfterMs + boundedPositiveJitterMs();
+        }
+      } else if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
+        delayMs = boundedJitteredBackoffMs(attempt);
       }
+
+      if (cooldownMs !== undefined) {
+        recordCooldown(cooldownMs, responseNow);
+      }
+      if (attempt >= MODEL_VALIDATION_MAX_ATTEMPTS - 1 || delayMs === undefined) {
+        continue;
+      }
+      await waitForRetry(delayMs);
       continue;
     }
 
@@ -132,8 +441,9 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
     try {
       body = await response.json();
     } catch {
+      logValidationAttemptFailure(source, attempt + 1, 'invalid-json');
       if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-        await waitBeforeValidationRetry(attempt);
+        await waitForRetry(boundedJitteredBackoffMs(attempt));
       }
       continue;
     }
@@ -142,15 +452,16 @@ async function validateEndpoint(url: string, init: RequestInit): Promise<Endpoin
     if (parsed.success) {
       return { type: 'validated', valid: parsed.data.valid };
     }
+    logValidationAttemptFailure(source, attempt + 1, 'invalid-schema');
     if (attempt < MODEL_VALIDATION_MAX_ATTEMPTS - 1) {
-      await waitBeforeValidationRetry(attempt);
+      await waitForRetry(boundedJitteredBackoffMs(attempt));
     }
   }
 
   return { type: 'unavailable' };
 }
 
-function anonymousCatalogContext(feature: string): EffectiveCatalogContext {
+function anonymousCatalogContext(feature: FeatureValue): EffectiveCatalogContext {
   return { feature };
 }
 
@@ -180,35 +491,45 @@ function officialValidationUrl(
     : `${backendUrl}/api/openrouter/models/validate`;
 }
 
-async function validateFromOfficialSource(
-  env: ModelValidationEnv,
+async function validateFromSource(
+  validationUrl: string,
+  publicOfficialUrl: string,
+  source: 'official' | 'override',
   modelId: string,
   context: EffectiveCatalogContext
 ): Promise<ModelValidationResult> {
-  const result = await validateEndpoint(officialValidationUrl(env, context.organizationId), {
-    method: 'POST',
-    headers: requestHeaders(context),
-    ...(context.runtimeCredential ? { redirect: 'manual' as const } : {}),
-    body: JSON.stringify({ modelId }),
-  });
+  const result = await validateEndpoint(
+    validationUrl,
+    {
+      method: 'POST',
+      headers: requestHeaders(context),
+      ...(context.runtimeCredential ? { redirect: 'manual' as const } : {}),
+      body: JSON.stringify({ modelId }),
+    },
+    source
+  );
   if (result.type === 'unavailable') {
-    return { type: 'validation-unavailable', source: 'official' };
+    return { type: 'validation-unavailable', source };
   }
   if (result.type === 'http-error') {
-    if (result.status === 404 && !context.runtimeCredential)
+    if (source === 'official' && result.status === 404 && !context.runtimeCredential)
       return { type: 'skipped', source: 'official' };
     if (result.status === 401 && context.runtimeCredential) {
-      return { type: 'access-denied', source: 'official' };
+      return { type: 'access-denied', source };
     }
     if (result.status === 401 && (context.token || context.organizationId)) {
-      return validateFromOfficialSource(env, modelId, anonymousCatalogContext(context.feature));
+      return validateFromSource(
+        publicOfficialUrl,
+        publicOfficialUrl,
+        'official',
+        modelId,
+        anonymousCatalogContext(context.feature)
+      );
     }
-    if (result.status === 403) return { type: 'access-denied', source: 'official' };
-    return { type: 'validation-unavailable', source: 'official' };
+    if (result.status === 403) return { type: 'access-denied', source };
+    return { type: 'validation-unavailable', source };
   }
-  return result.valid
-    ? { type: 'valid', source: 'official' }
-    : { type: 'unavailable-model', source: 'official' };
+  return result.valid ? { type: 'valid', source } : { type: 'unavailable-model', source };
 }
 
 export function buildKiloOverrideValidationUrl(
@@ -246,45 +567,12 @@ function catalogBaseUrlEncodedInToken(token: string | undefined): string | undef
   }
 }
 
-async function validateFromOverrideSource(
-  env: ModelValidationEnv,
-  baseURL: string,
-  modelId: string,
-  context: EffectiveCatalogContext,
-  tokenSelectedSource = false
-): Promise<ModelValidationResult> {
-  const validationUrl = tokenSelectedSource
-    ? `${baseURL}/models/validate`
-    : buildKiloOverrideValidationUrl(baseURL, context.organizationId);
-  const result = await validateEndpoint(validationUrl, {
-    method: 'POST',
-    headers: requestHeaders(context),
-    ...(context.runtimeCredential ? { redirect: 'manual' as const } : {}),
-    body: JSON.stringify({ modelId }),
-  });
-  if (result.type === 'unavailable') {
-    return { type: 'validation-unavailable', source: 'override' };
-  }
-  if (result.type === 'http-error') {
-    if (result.status === 401 && context.runtimeCredential) {
-      return { type: 'access-denied', source: 'override' };
-    }
-    if (result.status === 401 && (context.token || context.organizationId)) {
-      return validateFromOfficialSource(env, modelId, anonymousCatalogContext(context.feature));
-    }
-    if (result.status === 403) return { type: 'access-denied', source: 'override' };
-    return { type: 'validation-unavailable', source: 'override' };
-  }
-  return result.valid
-    ? { type: 'valid', source: 'override' }
-    : { type: 'unavailable-model', source: 'override' };
-}
-
 // Decoding only selects the stricter path; every claim used to issue proof is verified below.
 async function attestCatalogContext(
   env: ModelValidationEnv,
   context: EffectiveCatalogContext,
   selectedUrl: string,
+  officialUrl: string,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
   if (!context.token) return;
@@ -298,8 +586,7 @@ async function attestCatalogContext(
   const deny = () =>
     new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
   // Only the exact configured backend route may receive a runtime proof or bearer.
-  if (encodedBase || selectedUrl !== officialValidationUrl(env, context.organizationId))
-    throw deny();
+  if (encodedBase || selectedUrl !== officialUrl) throw deny();
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret) throw deny();
   try {
@@ -334,23 +621,32 @@ export async function assertKiloModelAvailable(
 
   const context = effectiveCatalogContext(input);
   const startTime = Date.now();
+  const officialUrl = officialValidationUrl(input.env, context.organizationId);
+  const publicOfficialUrl = context.organizationId
+    ? officialValidationUrl(input.env, undefined)
+    : officialUrl;
   const tokenSelectedBaseUrl = catalogBaseUrlEncodedInToken(context.token);
-  const selectedUrl = tokenSelectedBaseUrl
-    ? `${tokenSelectedBaseUrl}/models/validate`
-    : input.env.KILO_OPENROUTER_BASE
-      ? buildKiloOverrideValidationUrl(input.env.KILO_OPENROUTER_BASE, context.organizationId)
-      : officialValidationUrl(input.env, context.organizationId);
-  await attestCatalogContext(input.env, context, selectedUrl, input.ctx);
-  const result = tokenSelectedBaseUrl
-    ? await validateFromOverrideSource(input.env, tokenSelectedBaseUrl, modelId, context, true)
-    : input.env.KILO_OPENROUTER_BASE
-      ? await validateFromOverrideSource(
-          input.env,
-          input.env.KILO_OPENROUTER_BASE,
-          modelId,
-          context
-        )
-      : await validateFromOfficialSource(input.env, modelId, context);
+  let source: 'official' | 'override' = 'official';
+  let selectedUrl = officialUrl;
+  if (tokenSelectedBaseUrl) {
+    source = 'override';
+    selectedUrl = `${tokenSelectedBaseUrl}/models/validate`;
+  } else if (input.env.KILO_OPENROUTER_BASE) {
+    source = 'override';
+    selectedUrl = buildKiloOverrideValidationUrl(
+      input.env.KILO_OPENROUTER_BASE,
+      context.organizationId
+    );
+  }
+  await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
+  const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
+  let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
+  if (!result) {
+    result = await validateFromSource(selectedUrl, publicOfficialUrl, source, modelId, context);
+    if (result.type === 'valid') {
+      writeModelValidationCache(cacheKey, result);
+    }
+  }
   const fields = {
     procedure: input.procedure,
     catalogSource: result.source,
@@ -371,8 +667,13 @@ export async function assertKiloModelAvailable(
     return;
   }
   if (result.type === 'unavailable-model') {
-    logger.withFields(fields).warn('Selected model is unavailable');
-    throw new TRPCError({ code: 'BAD_REQUEST', message: MODEL_UNAVAILABLE_MESSAGE });
+    logger
+      .withFields({
+        ...fields,
+        createdOnPlatform: loggedCreatedOnPlatform(input.createdOnPlatform),
+      })
+      .warn('Selected model is unavailable');
+    throw new TRPCError({ code: 'BAD_REQUEST', message: SELECTED_MODEL_UNAVAILABLE_MESSAGE });
   }
   if (result.type === 'access-denied') {
     logger.withFields(fields).warn('Model catalog access denied');

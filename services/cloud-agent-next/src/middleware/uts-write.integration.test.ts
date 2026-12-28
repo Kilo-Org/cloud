@@ -1,7 +1,9 @@
 import { trpcServer } from '@hono/trpc-server';
 import type * as DbClientModule from '@kilocode/db/client';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type * as UserTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
 import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-session-access';
+import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +14,8 @@ import type { HonoContext } from '../hono-context.js';
 import { router } from '../router/auth.js';
 import { createSessionExecutionV2Handlers } from '../router/handlers/session-execution.js';
 import { createSessionQuestionHandlers } from '../router/handlers/session-questions.js';
+import { createSessionWorktreeChangesHandlers } from '../router/handlers/session-worktree-changes.js';
+import { createTrpcContext } from '../trpc-context.js';
 import type * as QueueMessageModule from '../session/queue-message.js';
 import type * as ModelPreflightModule from '../session/model-preflight.js';
 import type * as SessionMetadataModule from '../session/metadata.js';
@@ -32,6 +36,12 @@ const { enqueue, initiate, answer } = vi.hoisted(() => ({
 vi.mock('@kilocode/db/client', async importOriginal => ({
   ...(await importOriginal<typeof DbClientModule>()),
   getWorkerDb: vi.fn(),
+}));
+// The write path answers the live organization SSO policy from the real database; this suite
+// fixes its answer so the write flow stays the subject. SSO itself has its own tests.
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: vi.fn(async () => true),
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<typeof UserTokenAuthModule>()),
@@ -63,15 +73,19 @@ vi.mock('../session/model-preflight.js', async importOriginal => ({
 }));
 vi.mock('../session/metadata.js', async importOriginal => ({
   ...(await importOriginal<typeof SessionMetadataModule>()),
-  fetchSessionMetadata: vi.fn(async () => ({})),
+  fetchSessionMetadata: vi.fn(async (_env, userId, sessionId) => ({
+    metadataSchemaVersion: 2,
+    identity: { sessionId, userId, createdOnPlatform: 'cloud-agent-web' },
+    auth: { kilocodeToken: 'token' },
+    agent: { mode: 'code', model: 'kilo/vendor/model' },
+    lifecycle: { version: 1, timestamp: 1 },
+  })),
 }));
 vi.mock('../session/answer-admission.js', () => ({ answerWithAdmission: answer }));
 
 const fixture = await createUtsFixture();
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
-  USER_BEARER_ACCEPT: 'legacy-and-uts',
-  UTS_KILO_API_WRITE_ACCEPT: 'true',
   ENVIRONMENT: 'development',
   UTS_FEED: fixture.feed,
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:3000',
@@ -82,28 +96,22 @@ app.use(
   '/trpc/*',
   trpcServer({
     endpoint: '/trpc',
-    router: router({ ...createSessionExecutionV2Handlers(), ...createSessionQuestionHandlers() }),
-    createContext: (_opts, c) => ({
-      env: c.env,
-      userId: c.get('userId'),
-      authToken: c.get('authToken'),
-      utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
-      utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
-      utsWriteBearer: c.get('utsWriteBearer'),
-      utsAdmittedModelId: c.get('utsAdmittedModelId'),
-      validatedSessionAccess: c.get('validatedSessionAccess'),
-      request: c.req.raw,
+    router: router({
+      ...createSessionExecutionV2Handlers(),
+      ...createSessionQuestionHandlers(),
+      ...createSessionWorktreeChangesHandlers(),
     }),
+    createContext: createTrpcContext,
   })
 );
 
-async function writeBearer(organizationId = ORG_A) {
+async function writeBearer(organizationId: string | null = ORG_A) {
   return fixture.mint({
     aud: 'kilo-api',
     scope: 'kilo-api:cloud-agent.sessions.write',
     client_id: 'kilo-extension',
     sub: USER,
-    org: organizationId,
+    ...(organizationId === null ? {} : { org: organizationId }),
   });
 }
 
@@ -141,24 +149,6 @@ describe('UTS writes through auth, billing and tRPC', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.resetAllMocks();
-  });
-
-  it('keeps UTS writes off when only general UTS bearer admission is enabled', async () => {
-    const http = vi.fn(async () => new Response(null, { status: 204 }));
-    vi.stubGlobal('fetch', http);
-    const response = await post(
-      'answerPermission',
-      await writeBearer(),
-      {
-        sessionId: SESSION_A,
-        permissionId: 'perm',
-        response: 'reject',
-      },
-      { ...env, UTS_KILO_API_WRITE_ACCEPT: undefined }
-    );
-    expect(response.status).toBe(401);
-    expect(http).not.toHaveBeenCalled();
-    expect(answer).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -201,6 +191,90 @@ describe('UTS writes through auth, billing and tRPC', () => {
       );
     }
   );
+
+  it('checks an immediate prepare against the write-admission payer and organization', async () => {
+    const requests: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: URL, init: RequestInit) => {
+        const request = new Request(url, init);
+        requests.push([request.url, request.headers.get('authorization'), await request.json()]);
+        return new Response(null, { status: 402 });
+      })
+    );
+    const signed = await writeBearer();
+
+    const response = await post('prepareSession', signed, {
+      autoInitiate: true,
+      kilocodeOrganizationId: ORG_A,
+      model: 'kilo/vendor/model',
+    });
+
+    expect(response.status).toBe(402);
+    expect(requests).toEqual([
+      [
+        `${env.KILOCODE_BACKEND_BASE_URL}/api/cloud-agent-next/write-admission`,
+        `Bearer ${signed}`,
+        {
+          operation: 'prepare',
+          organizationId: ORG_A,
+          requiresBalance: true,
+          modelId: 'vendor/model',
+        },
+      ],
+    ]);
+  });
+
+  it('admits an organization write with an unbound UTS bearer and no organization header', async () => {
+    answer.mockResolvedValue({ outcome: 'sent' });
+    const admission = vi.fn(async (url: URL, init: RequestInit) => {
+      expect(await new Request(url, init).json()).toMatchObject({
+        organizationId: ORG_A,
+        requiresBalance: false,
+      });
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', admission);
+    const response = await post('answerQuestion', await writeBearer(null), {
+      sessionId: SESSION_A,
+      questionId: 'question',
+      answers: [['yes']],
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ result: { data: { success: true } } });
+    expect(admission).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a direct personal session reader on a same-owner organization worktree', async () => {
+    const bearer = await fixture.mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      client_id: 'kilo-web',
+      sub: USER,
+    });
+    const query = new URLSearchParams({
+      input: JSON.stringify({
+        cloudAgentSessionId: SESSION_A,
+        path: 'README.md',
+        expectedRevision: 1,
+      }),
+    });
+    const response = await app.request(
+      `/trpc/getWorktreeFile?${query.toString()}`,
+      { headers: { Authorization: `Bearer ${bearer}` } },
+      env
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'Session access denied', data: { code: 'FORBIDDEN' } },
+    });
+    expect(vi.mocked(queryAccessibleCloudAgentSession).mock.calls[0]?.[1]).toEqual({
+      kiloUserId: USER,
+      cloudAgentSessionId: SESSION_A,
+    });
+  });
 
   it.each(['kilo-auto/free', 'kilo/kilo-auto/free'])(
     'admits low-balance prompts on %s but still requires balance for slash commands',
@@ -247,12 +321,20 @@ describe('UTS writes through auth, billing and tRPC', () => {
   );
 
   it('refuses another organization before billing even when the same subject owns both sessions', async () => {
-    const http = vi.fn(async () => new Response(null, { status: 204 }));
+    const http = vi.fn(
+      async (_url: URL, _init?: RequestInit) => new Response(null, { status: 204 })
+    );
     vi.stubGlobal('fetch', http);
     const bearer = await writeBearer();
     expect(
-      (await post('sendMessageV2', bearer, { cloudAgentSessionId: SESSION_B, prompt: 'hello' }))
-        .status
+      (
+        await post('sendMessageV2', bearer, {
+          cloudAgentSessionId: SESSION_B,
+          prompt: 'hello',
+          mode: 'code',
+          model: 'kilo/vendor/model',
+        })
+      ).status
     ).toBe(403);
     expect(
       (
@@ -263,7 +345,10 @@ describe('UTS writes through auth, billing and tRPC', () => {
         })
       ).status
     ).toBe(403);
-    expect(http).not.toHaveBeenCalled();
+    expect(http).toHaveBeenCalledTimes(2);
+    for (const [url] of http.mock.calls) {
+      expect(String(url)).toContain('/api/cloud-agent-next/write-admission');
+    }
     expect(enqueue).not.toHaveBeenCalled();
     expect(answer).not.toHaveBeenCalled();
   });
@@ -290,5 +375,50 @@ describe('UTS writes through auth, billing and tRPC', () => {
         requiresBalance: false,
       }))
     );
+  });
+
+  it('overlaps session access with org-scoped write admission', async () => {
+    enqueue.mockResolvedValue(ack());
+    const bearer = await writeBearer();
+    let admissionStarted = false;
+    let admissionStartedBeforeAccessResolved = false;
+    vi.mocked(queryAccessibleCloudAgentSession).mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      admissionStartedBeforeAccessResolved = admissionStarted;
+      return { kiloSessionId: ORG_A, organizationId: ORG_A };
+    });
+    const admission = vi.fn(async () => {
+      admissionStarted = true;
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', admission);
+
+    const response = await post('sendMessageV2', bearer, {
+      cloudAgentSessionId: SESSION_A,
+      prompt: 'hello',
+      mode: 'code',
+      model: 'kilo/vendor/model',
+    });
+
+    expect(response.status).toBe(200);
+    expect(admissionStartedBeforeAccessResolved).toBe(true);
+    expect(admission).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+
+  it('rejects invalid sendMessageV2 input before session access or write admission', async () => {
+    const bearer = await writeBearer();
+    const admission = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', admission);
+
+    const response = await post('sendMessageV2', bearer, {
+      cloudAgentSessionId: SESSION_A,
+      prompt: 42,
+    });
+
+    expect(response.status).toBe(400);
+    expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
+    expect(admission).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
   });
 });

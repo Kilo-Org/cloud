@@ -1,26 +1,23 @@
+import { classifyToolActivity, type ToolActivityKey } from '@kilocode/cloud-agent-sdk';
+
 import type { Part } from './types';
 
-const toolStatusMap: Record<string, string> = {
-  read: 'Exploring',
-  grep: 'Searching the codebase',
-  glob: 'Searching the codebase',
-  list: 'Searching the codebase',
-  edit: 'Making edits',
-  write: 'Making edits',
-  bash: 'Running commands',
-  websearch: 'Searching the web',
-  webfetch: 'Searching the web',
-  codesearch: 'Searching the web',
-  todowrite: 'Planning next steps',
-  todoread: 'Planning next steps',
-  task: 'Delegating work',
-  question: 'Asking a question',
-  skill: 'Loading skill',
+const toolActivityCopy: Record<ToolActivityKey, string> = {
+  exploring: 'Exploring',
+  'searching-codebase': 'Searching the codebase',
+  'making-edits': 'Making edits',
+  'running-commands': 'Running commands',
+  'searching-web': 'Searching the web',
+  'planning-next-steps': 'Planning next steps',
+  'delegating-work': 'Delegating work',
+  'asking-question': 'Asking a question',
+  'loading-skill': 'Loading skill',
+  'considering-next-steps': 'Considering next steps',
 };
 
 export function computeStatus(part: Part): string {
   if (part.type === 'tool') {
-    return toolStatusMap[part.tool] ?? 'Considering next steps';
+    return toolActivityCopy[classifyToolActivity(part.tool)];
   }
   if (part.type === 'reasoning') {
     return 'Thinking';

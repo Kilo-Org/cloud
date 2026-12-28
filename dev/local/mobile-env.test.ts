@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { parseEnvFile } from '../../packages/env-config/src/index';
 import {
   applyEnvValues,
   buildMobileEnvValues,
@@ -95,6 +96,16 @@ test('upserts quoted web app URL values in root env', () => {
   );
 });
 
+test('upsertRootEnv escapes special characters onto one line and round-trips them', () => {
+  const specialValue = 'line1\nline2\rline3 "quoted" \\ tab\t#hash';
+  const result = upsertRootEnv('', new Map([['SPECIAL', specialValue]]));
+  const specialLine = result.split('\n').find(line => line.startsWith('SPECIAL='));
+
+  assert.ok(specialLine);
+  assert.equal(specialLine.includes('\r'), false);
+  assert.equal(parseEnvFile(`${specialLine}\n`).get('SPECIAL'), specialValue);
+});
+
 test('validates IPv4-looking host values', () => {
   assert.equal(isUsableIpv4('192.168.1.10'), true);
   assert.equal(isUsableIpv4('999.999.999.999'), false);
@@ -131,20 +142,10 @@ test('prepares loopback URLs when the dev host is localhost', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('copies the primary worktree root env when a secondary worktree is missing it', () => {
+test('requires a root env in this worktree before preparing mobile development', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-mobile-env-'));
-  const primary = path.join(root, 'primary');
-  const secondary = path.join(root, 'secondary');
-  fs.mkdirSync(primary);
-  fs.mkdirSync(secondary);
-  fs.writeFileSync(path.join(primary, '.env.local'), 'NEXTAUTH_SECRET=secret\n');
-
-  ensureRootEnv(secondary, [primary, secondary]);
-
-  assert.equal(
-    fs.readFileSync(path.join(secondary, '.env.local'), 'utf8'),
-    'NEXTAUTH_SECRET=secret\n'
-  );
+  assert.throws(() => ensureRootEnv(root), /Run pnpm dev:setup-env/);
+  assert.equal(fs.existsSync(path.join(root, '.env.local')), false);
   fs.rmSync(root, { recursive: true, force: true });
 });
 

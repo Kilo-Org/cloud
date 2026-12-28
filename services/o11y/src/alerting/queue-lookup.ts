@@ -22,17 +22,22 @@ const QueueListResponseSchema = z.discriminatedUnion('success', [
   }),
 ]);
 
-export async function resolveQueueId(
+type QueueEntry = { queue_name: string; queue_id: string };
+
+function validateQueueId(queueName: string, queueId: string): string {
+  if (!/^[a-f0-9]{32}$/.test(queueId)) throw new Error(`Queue ${queueName} has an unexpected id`);
+  return queueId;
+}
+
+async function fetchQueuePages(
   env: QueryEnv,
   fetchFn: FetchFn,
-  queueName: string,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const token = await readO11ySecret(env, 'O11Y_CF_CONTAINERS_API_TOKEN', ctx);
-
-  const ids: string[] = [];
+  token: string,
+  query: string
+): Promise<QueueEntry[]> {
+  const queues: QueueEntry[] = [];
   for (let page = 1; page <= MAX_LOOKUP_PAGES; page++) {
-    const url = `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/queues?name=${encodeURIComponent(queueName)}&page=${page}`;
+    const url = `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/queues?${query}&page=${page}`;
     const response = await fetchFn(url, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(5_000),
@@ -43,17 +48,56 @@ export async function resolveQueueId(
       const details = parsed.errors?.map(error => error.message).join('; ') || 'unknown error';
       throw new Error(`Queue lookup request failed: ${details}`);
     }
-    ids.push(
-      ...parsed.result.filter(queue => queue.queue_name === queueName).map(queue => queue.queue_id)
-    );
+    queues.push(...parsed.result);
     const totalPages = parsed.result_info.total_pages;
     if (!Number.isInteger(totalPages) || totalPages > MAX_LOOKUP_PAGES)
       throw new Error('Queue lookup returned incomplete pagination');
     if (page >= totalPages) break;
   }
+  return queues;
+}
 
+export function selectQueueId(
+  queueIds: ReadonlyMap<string, readonly string[]>,
+  queueName: string
+): string {
+  const ids = queueIds.get(queueName) ?? [];
   if (ids.length !== 1)
     throw new Error(`Expected one queue named ${queueName}, found ${ids.length}`);
-  if (!/^[a-f0-9]{32}$/.test(ids[0])) throw new Error(`Queue ${queueName} has an unexpected id`);
-  return ids[0];
+  return validateQueueId(queueName, ids[0]);
+}
+
+export async function listQueueIds(
+  env: QueryEnv,
+  fetchFn: FetchFn,
+  ctx?: SecretsExecutionContext
+): Promise<Map<string, string[]>> {
+  const token = await readO11ySecret(env, 'O11Y_CF_CONTAINERS_API_TOKEN', ctx);
+  const queues = await fetchQueuePages(env, fetchFn, token, 'per_page=100');
+  const queueIds = new Map<string, string[]>();
+  for (const queue of queues) {
+    const ids = queueIds.get(queue.queue_name);
+    if (ids) ids.push(queue.queue_id);
+    else queueIds.set(queue.queue_name, [queue.queue_id]);
+  }
+  return queueIds;
+}
+
+export async function resolveQueueId(
+  env: QueryEnv,
+  fetchFn: FetchFn,
+  queueName: string,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  const token = await readO11ySecret(env, 'O11Y_CF_CONTAINERS_API_TOKEN', ctx);
+  const queues = await fetchQueuePages(
+    env,
+    fetchFn,
+    token,
+    `name=${encodeURIComponent(queueName)}`
+  );
+  const ids = queues.filter(queue => queue.queue_name === queueName).map(queue => queue.queue_id);
+  if (ids.length !== 1)
+    throw new Error(`Expected one queue named ${queueName}, found ${ids.length}`);
+  return validateQueueId(queueName, ids[0]);
 }

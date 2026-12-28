@@ -4,18 +4,27 @@ import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
+  presentedBearerToken,
   readKiloBearerSecret,
+  warnIfNotBearerScheme,
   readNextAuthSecret,
 } from '@kilocode/web-shared/lib/tokens';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
   RuntimeProxyAttestationAudienceSchema,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { NextResponse } from 'next/server';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { createHash } from 'node:crypto';
+import { Socket } from 'node:net';
+import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -26,12 +35,20 @@ import { guardNextAuthLogger } from '@kilocode/web-shared/lib/auth/next-auth-log
 import { IS_DEVELOPMENT, ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { redirect } from 'next/navigation';
 import type { Organization, User } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -52,6 +69,8 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   deriveCredentialKind,
+  isBrowserSessionCredential,
+  type AdminRequestSurface,
   type PrivilegedActionClass,
   type PrivilegedCredentialKind,
   type PrivilegedTarget,
@@ -60,9 +79,11 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { actionClassForRoute } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import {
+  freshUtsSessionStepUpState,
   stepUpRefusalPayload,
   stepUpRequirement,
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import {
   admitStaff,
@@ -76,50 +97,69 @@ import type {
   AdminNetworkRefusal,
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import { z } from 'zod';
-import {
-  guidedWorkosBinding,
-  type GuidedWorkosBinding,
-} from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
 import { v5 as uuidv5 } from 'uuid';
 import {
   isWebSessionCurrent,
-  readWebSessionPepper,
+  isWebSessionRevoked,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   browserSessionCookieNames,
+  browserSessionReadEpoch,
   cookieValues,
+  hasNextAuthSessionCookie,
   isBrowserSessionBindingCurrent,
+  isSecureBrowserAuthority,
   SessionCheckUnavailableError,
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
+  type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { createBrowserSessionSigner } from '@kilocode/web-shared/lib/uts-bff/browser-session-signer';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
+  browserReservationIsLive,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   readBrowserAuthority,
+  readBrowserAuthorityWithUser,
+  type BrowserAuthority,
   type BrowserAuthorityFamily,
+  type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { KILO_API_AUTO_ROUTING_READ_SCOPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import { findUserWithSsoAuthority } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
+import type * as BrowserSessionModuleNamespace from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  UTS_TOKEN_EXCHANGE_ACTOR,
+  isInteractiveUserUtsGrant,
+  isServiceAccountUserId,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
+import { reportRetiredNextAuthCookieIgnored } from '@kilocode/web-shared/lib/user/retired-nextauth-cookie';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
-import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_EXCHANGE_SAFE_CLAIM_NAMES,
   isKiloCredentialExchangeEligible,
+  readVerifiedControlTokenSsoOrganizationId,
   verifyKiloTokenForPolicy,
   type KiloCredentialExchangeEligibilityPolicy,
+  type KiloResourceAudiencePolicy,
   type KiloTokenPolicyClaims,
+  type VerifiedKiloBearerContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { waitUntil } from '@vercel/functions';
+import { NO_STORE_HEADERS, bearerChallengeHeader } from '@kilocode/sts-contracts/service-names';
 import {
-  KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_RESOURCE_METADATA_PATH,
-  kiloApiBearerAcceptance,
   type KiloApiUtsPolicy,
   type KiloApiUtsRoute,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -128,6 +168,11 @@ import {
   prewarmsFeedToken,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
+import {
+  orgPendingInteractionsGrant,
+  utsScopeEntry,
+  type OrgPendingInteractionsGrant,
+} from '@kilocode/uts-contracts';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,
 // and its debug payloads contain sensitive data (tokens, secrets, provider config).
@@ -180,13 +225,12 @@ export const sessionAuthOptions = {
   debug: !!getEnvVariable('DEBUG_AUTH'),
 } satisfies NextAuthOptions;
 
-async function readBrowserSessionSigner(): Promise<string> {
-  try {
-    return await readNextAuthSecret();
-  } catch {
-    throw new SessionCheckUnavailableError(UTS_RETRY_AFTER_SECONDS);
-  }
-}
+/**
+ * The browser-session signer through `browser-session-signer.ts`: a failed read answers an
+ * unavailable session and logs that failure's sanitized reason once per report window. Any last
+ * good value it serves is the STS client's own, within the client's stale deadline.
+ */
+const readBrowserSessionSigner = createBrowserSessionSigner({ read: readNextAuthSecret });
 
 export async function readSessionAuthOptions() {
   return { ...sessionAuthOptions, secret: await readBrowserSessionSigner() };
@@ -206,13 +250,25 @@ function acceptsBrowserSessions(): boolean {
  * session. With the JWT strategy the read only parses and re-serializes request
  * cookies, so a throw means the cookies are unusable, for example a malformed
  * cookie name that `cookie.serialize` rejects while NextAuth clears an invalid
- * session token. Any other failure is rethrown so it stays visible.
+ * session token. Any other failure is rethrown so it stays visible. Only on
+ * unregistered deployments without UTS browser sessions does a bare NextAuth
+ * session sign anyone in; where UTS serves, that cookie is the retired browser credential.
  */
 async function readSession(
   cookieHeader: string | null,
-  onVerifiedToken?: (token: Record<string, unknown>) => void
+  onVerifiedToken: ((token: Record<string, unknown>) => void) | undefined,
+  requestHeaders: Headers
 ): Promise<Session | null> {
-  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) return null;
+  // A request without a NextAuth cookie is never decoded; where UTS serves browser sessions, the
+  // NextAuth cookie is the retired credential and is never decoded either. The second case is
+  // reported once for the request, so a ramp step that retires browsers is visible at the gate.
+  if (!acceptsBrowserSessions() || !hasNextAuthSessionCookie(cookieHeader)) {
+    return null;
+  }
+  if (servesUtsBrowserSignIn()) {
+    reportRetiredNextAuthCookieIgnored(requestHeaders);
+    return null;
+  }
   const options = await readSessionAuthOptions();
   const selectedOptions = onVerifiedToken
     ? {
@@ -227,7 +283,19 @@ async function readSession(
       }
     : options;
   try {
-    return await getServerSession(selectedOptions);
+    // NextAuth's one-argument overload reads ambient request headers and cookies. Give it
+    // the caller's captured snapshot instead, so a read that outlives the response never
+    // touches the request store that Next.js forbids inside `after()`.
+    const request = new NextRequest(NEXTAUTH_URL, { headers: requestHeaders });
+    const legacyRequest = Object.assign(new IncomingMessage(new Socket()), {
+      headers: Object.fromEntries(request.headers),
+      cookies: Object.fromEntries(request.cookies.getAll().map(({ name, value }) => [name, value])),
+    });
+    return await getServerSession(
+      legacyRequest,
+      new ServerResponse(legacyRequest),
+      selectedOptions
+    );
   } catch (error) {
     if (!isCookieValidationError(error)) throw error;
     warnExceptInTest(
@@ -235,14 +303,6 @@ async function readSession(
     );
     return null;
   }
-}
-
-/** Reads only the legacy NextAuth session, not a bearer or UTS credential. */
-export async function readNextAuthSession(): Promise<Session | null> {
-  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential((await headers()).get('cookie'))) {
-    return null;
-  }
-  return getServerSession(await readSessionAuthOptions());
 }
 
 const COOKIE_VALIDATION_ERROR_MESSAGE = /^(argument|option) \w+ (is invalid|must be a string)$/;
@@ -258,14 +318,21 @@ function isCookieValidationError(error: unknown): boolean {
  * `exp` is when the presented session ends. It is captured for this read only; NextAuth still
  * encodes its rolling token internally, but this read sends no renewed cookie.
  */
-async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promise<{
+async function readSessionWithVerifiedExpiry(
+  cookieHeader: string | null,
+  requestHeaders: Headers
+): Promise<{
   session: Session;
   expires: string;
 } | null> {
   let verifiedExp: unknown;
-  const session = await readSession(cookieHeader, token => {
-    verifiedExp = token.exp;
-  });
+  const session = await readSession(
+    cookieHeader,
+    token => {
+      verifiedExp = token.exp;
+    },
+    requestHeaders
+  );
   if (session === null) return null;
   if (typeof verifiedExp !== 'number' || !Number.isFinite(verifiedExp)) {
     throw new Error('NextAuth session read returned a session without a verified expiry');
@@ -280,43 +347,86 @@ type RestrictedUtsBrowserSession = {
   webSessionPepper: string | null;
 };
 
-type UtsBrowserSessionResolution = {
-  auth: GetAuthResponse;
-  restrictedSession?: RestrictedUtsBrowserSession;
-  /** Set only for an authorized session. */
-  expires: string | null;
-  /**
-   * The session handle the read named, for a caller that mints from this same session without a
-   * second read of the primary. Null on every refusal.
-   */
-  handle: string | null;
-  /**
-   * The cookie names no session here any more. `none`: it holds no well-formed handle, so there
-   * is nothing UTS could end and the cookie may simply be cleared. `pending`: it holds a handle
-   * that only an explicit end UTS confirms may retire (UTS answered `invalid_session`, which may
-   * follow an end it committed but whose feed entry it has not published; a rotated pepper; no
-   * account; an ambiguous cookie). Null when the cookie still names a session.
-   */
-  ended: 'none' | 'pending' | null;
+type BrowserAuthFailure = Extract<GetAuthResponse, { user: null }>;
+
+type BrowserSessionFailure =
+  // A selected UTS cookie can need retirement even though it proves no usable session.
+  // `pending` requires issuer confirmation; `none` has no well-formed handle to end.
+  | { status: 'signed_out'; retirement?: 'none' | 'pending' }
+  | { status: 'unavailable'; retryAfterSeconds: number | null }
+  | { status: 'refused'; httpStatus: number };
+
+type ActiveBrowserSession<Expiry> = {
+  status: 'signed_in';
+  family: BrowserAuthorityFamily;
+  expires: Expiry;
 };
 
+type BrowserSessionResolution = (
+  | (ActiveBrowserSession<string | null> & {
+      auth: Extract<GetAuthResponse, { user: User }>;
+      authProvider?: string;
+    })
+  | (BrowserSessionFailure & {
+      auth: BrowserAuthFailure;
+      restrictedSession?: RestrictedUtsBrowserSession;
+    })
+) & { authorityRead?: BrowserAuthorityRead };
+
+function browserSessionCheckUnavailable(retryAfterSeconds: number | null) {
+  return authError(503, 'Session check unavailable', '?', {
+    sessionCheckUnavailable: { retryAfterSeconds },
+  });
+}
+
+function browserAdmissionFailure(
+  auth: BrowserAuthFailure,
+  restrictedSession?: RestrictedUtsBrowserSession
+): BrowserSessionResolution {
+  const unavailable = auth.sessionCheckUnavailable;
+  return unavailable
+    ? { status: 'unavailable', retryAfterSeconds: unavailable.retryAfterSeconds, auth }
+    : { status: 'refused', httpStatus: auth.authFailedResponse.status, auth, restrictedSession };
+}
+
+function browserSignedOut(
+  auth: BrowserAuthFailure = authError(401, 'Reauthentication required', '?', {
+    credentialsRejected: true,
+  }),
+  retirement?: 'none' | 'pending'
+): BrowserSessionResolution {
+  return { status: 'signed_out', auth, retirement };
+}
+
 /**
- * The UTS browser session (design 5.5) of a request where `UTS_BROWSER_SESSIONS=on`. Null when
+ * The UTS browser session (design 5.5) of a request in a deployment that serves them. Null when
  * the request carries no UTS session cookie: the NextAuth session then decides, as before.
  * Otherwise the cookie is selected: the request belongs to the UTS family and this answer is
  * final. An ended, malformed, duplicate, unbound or refused UTS cookie is never replaced by a
  * NextAuth session of the same browser; a missing or failing setup, an outage or a failed account
- * read is 503 with `Retry-After`, never a sign-out; staff requests are refused by name (design
- * 5.12 is not built for UTS sessions yet). Every refusal carries `utsBrowserRefusal`, keeps its
+ * read is 503 with `Retry-After`, never a sign-out. A staff request goes on to the same staff
+ * admission as any browser session. Every refusal carries `utsBrowserRefusal`, keeps its
  * own status and flags, and is never cached. Its logs name no account. Only a session the app
  * authorized for an unblocked account moves its idle clock.
  */
+type UtsBrowserSessionReadOptions = {
+  freshIssuerRead?: boolean;
+  touch?: false;
+  /** Reuse an authority snapshot the caller already read for this exact cookie header. */
+  authorityRead?: BrowserAuthorityRead;
+};
+
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
-  fromDb: typeof db,
   requestCookieHeader: string | null,
-  scopedCredential?: string
-): Promise<UtsBrowserSessionResolution | null> {
+  scopedCredential?: {
+    credential: string;
+    authority: BrowserAuthority;
+    user?: User | null;
+    ssoAuthority?: SsoDomainAuthority;
+  },
+  { freshIssuerRead = false, touch }: UtsBrowserSessionReadOptions = {}
+): Promise<BrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
     scopedCredential === undefined
@@ -326,96 +436,157 @@ async function resolveUtsBrowserSession(
   const cookieHeader =
     scopedCredential === undefined
       ? requestCookieHeader
-      : `${browserSessionCookieNames(environment).session}=${scopedCredential}`;
-  if (cookieValues(cookieHeader, browserSessionCookieNames(environment).session).length === 0) {
+      : `${browserSessionCookieNames(environment).session}=${scopedCredential.credential}`;
+  if (
+    scopedCredential === undefined &&
+    cookieValues(cookieHeader, browserSessionCookieNames(environment).session).length === 0
+  ) {
     return null;
   }
-  const refused = (
-    auth: Extract<GetAuthResponse, { user: null }>,
-    ended: UtsBrowserSessionResolution['ended'] = null
-  ): UtsBrowserSessionResolution => {
-    auth.authFailedResponse.headers.set('cache-control', 'no-store');
-    return { auth: { ...auth, utsBrowserRefusal: true }, expires: null, handle: null, ended };
+  const utsRefusal = (auth: BrowserAuthFailure): BrowserAuthFailure => {
+    auth.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+    return { ...auth, utsBrowserRefusal: true };
   };
   const ended = (retirement: 'none' | 'pending') =>
-    refused(
-      authError(401, 'Reauthentication required', '?', { credentialsRejected: true }),
+    browserSignedOut(
+      utsRefusal(authError(401, 'Reauthentication required', '?', { credentialsRejected: true })),
       retirement
     );
   const unavailable = (retryAfterSeconds: number | null) =>
-    refused(browserSessionCheckUnavailable(retryAfterSeconds));
-  if (opts.adminOnly) {
-    return refused(
-      authError(403, 'Access denied (UTS browser session)', '?', { authorizationRefused: true })
-    );
-  }
+    browserAdmissionFailure(utsRefusal(browserSessionCheckUnavailable(retryAfterSeconds)));
   const loaded = await loadBrowserSessionSetup(
     scopedCredential === undefined ? 'issue' : 'existing'
   );
   if (loaded === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
   const { bff, setup } = loaded;
-  const read = await bff.readBrowserSession(setup, cookieHeader);
+  const read = freshIssuerRead
+    ? await bff.readBrowserSession(setup, cookieHeader)
+    : await bff.readBrowserSessionForRequest(setup, cookieHeader);
   if (read.status === 'unavailable') {
-    warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
+    // The shared read counts a rate-limited refusal once per issuer call; a fresh read answers
+    // this one request, so it counts it here.
+    if (read.counted !== true) {
+      warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
+    }
     return unavailable(read.retryAfterSeconds);
   }
   if (read.status !== 'active') {
     return ended(read.status === 'ended' && read.wellFormedHandle ? 'pending' : 'none');
   }
   const { session, binding, handle } = read;
+  if (scopedCredential !== undefined && session.subject !== scopedCredential.authority.user_id) {
+    return browserSignedOut();
+  }
 
-  const admit = async (): Promise<UtsBrowserSessionResolution> => {
-    const user = await findUserById(session.subject, fromDb);
+  const admit = async (): Promise<BrowserSessionResolution> => {
+    // Reuse the primary user row already fetched alongside `web_browser_authorities` when the
+    // issuer read hit the warm isolate cache (no network wait between the SQL read and pepper
+    // verification). Cold and fresh-issuer paths read the user and its SSO authority in one primary SELECT
+    // after the issuer confirmed the session, so the pepper and block checks below stay on
+    // the same fresh snapshot the serial user read gave, without a second SSO resolver read.
+    const loaded =
+      !freshIssuerRead && read.fromCache === true && scopedCredential?.user !== undefined
+        ? { user: scopedCredential.user, ssoAuthority: scopedCredential.ssoAuthority }
+        : await findUserWithSsoAuthority(session.subject, db);
+    const user = loaded?.user;
     if (!user) return ended('pending');
-    // As for a NextAuth session, the primary decides whether the pepper rotated.
-    const pepper =
-      fromDb === db ? (user.web_session_pepper ?? null) : await readWebSessionPepper(user.id);
+    const pepper = user.web_session_pepper ?? null;
     if (!isBrowserSessionBindingCurrent(binding, pepper)) return ended('pending');
-    const sso = await bff.browserSessionSsoDecision(user, session);
+    const sso = await bff.browserSessionSsoDecision(user, session, loaded.ssoAuthority);
     if (sso.decision === 'refuse') {
-      return refused(
-        authError(403, `Access denied (${sso.reason})`, '?', { authorizationRefused: true })
+      const auth = authError(403, `Access denied (${sso.reason})`, '?', {
+        authorizationRefused: true,
+        refusedAccount: { id: user.id, email: user.google_user_email ?? null },
+      });
+      return browserAdmissionFailure(
+        utsRefusal(
+          sso.reason === 'sso_required' || sso.reason === 'sso_organization_mismatch'
+            ? { ...auth, browserSessionSsoRequired: true }
+            : auth
+        )
       );
     }
+    const authTimeFromStepUp =
+      session.auth_time > session.issued_at ||
+      (session.amr.includes('passkey') && session.amr.length > 1);
     const auth = await validateUserAuthorization({
       kiloUserId: user.id,
       user,
       opts,
       isNewUser: false,
-      fromDb,
+      fromDb: db,
       anonymousTelemetry: true,
       webSession: {
         id: session.session_id,
         pepper,
         authenticatedAt: session.auth_time,
+        authTimeFromStepUp,
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
     if (!auth.user) {
-      const result = refused(auth);
-      if (scopedCredential !== undefined && auth.refusalReason) {
-        result.restrictedSession = {
-          status: 'restricted',
-          userId: user.id,
-          sessionId: session.session_id,
-          webSessionPepper: pepper,
-        };
-      }
-      return result;
+      return browserAdmissionFailure(
+        utsRefusal(auth),
+        scopedCredential !== undefined && auth.refusalReason
+          ? {
+              status: 'restricted',
+              userId: user.id,
+              sessionId: session.session_id,
+              webSessionPepper: pepper,
+            }
+          : undefined
+      );
     }
     if (
+      touch !== false &&
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
-      bff.isBrowserSessionTouchDue(session) &&
-      (await bff.touchBrowserSession(setup, handle)) === 'ended'
+      bff.isBrowserSessionTouchDue(session)
     ) {
-      return ended('pending');
+      const touched = await bff.touchBrowserSession(setup, handle);
+      // A prepared hold masks the account even if the read just returned active or came from
+      // cache/grace. Deny this request retryably and keep the cookie: the same cookie works
+      // once the hold aborts and UTS confirms the session again.
+      if (touched.kind === 'account_held') {
+        warnExceptInTest('UTS browser session touch held; served no session for this request');
+        return unavailable(touched.retryAfterSeconds);
+      }
+      if (touched.kind === 'ended') return ended('pending');
     }
+    const utsPasskeyVerifiedAt = session.amr.includes('passkey')
+      ? new Date(session.auth_time * 1000)
+      : undefined;
     return {
-      auth: { ...auth, browserSessionFamily: 'uts' },
+      status: 'signed_in',
+      family: 'uts',
+      auth: {
+        ...auth,
+        browserSessionFamily: 'uts',
+        ...(utsPasskeyVerifiedAt === undefined ? {} : { utsPasskeyVerifiedAt }),
+        ...(session.sso_organization === undefined
+          ? {}
+          : { browserSessionSsoOrganization: session.sso_organization }),
+        ...(scopedCredential === undefined
+          ? {}
+          : {
+              scopedUtsBrowserSession: true,
+              utsBrowserSession: {
+                handle,
+                expiresAt: session.expires_at,
+                generation: scopedCredential.authority.generation,
+                reservationLive: browserReservationIsLive(scopedCredential.authority),
+                sso:
+                  session.amr.includes('sso') && session.sso_connection !== undefined
+                    ? {
+                        connection: session.sso_connection,
+                        organization: session.sso_organization ?? null,
+                      }
+                    : null,
+              },
+            }),
+      },
       expires: new Date(session.expires_at * 1000).toISOString(),
-      handle,
-      ended: null,
+      authProvider: auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
     };
   };
 
@@ -429,6 +600,8 @@ async function resolveUtsBrowserSession(
   }
 }
 
+let hasWarmScopedUtsSessionReadFn: ((cookieHeader: string | null) => boolean) | null = null;
+
 /**
  * The UTS browser-session module and its setup, or null when this deployment cannot read the
  * selected cookie: no setup, or one that failed to build. Loaded only for a request with the
@@ -436,9 +609,21 @@ async function resolveUtsBrowserSession(
  * the UTS client or its key reader. A failure logs a fixed line only: a thrown key or setup
  * error's name or message may name configuration.
  */
+type BrowserSessionModule = typeof BrowserSessionModuleNamespace;
+let browserSessionModulePromise: Promise<BrowserSessionModule> | null = null;
+
 async function loadBrowserSessionSetup(mode: 'issue' | 'existing') {
   try {
-    const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
+    // The dynamic import resolves once per isolate (it stays dynamic because a deployment
+    // with the switch off must never load the UTS client or its key reader); a failed import
+    // clears the cache so the next request retries it instead of serving the failure forever.
+    browserSessionModulePromise ??=
+      import('@kilocode/web-shared/lib/uts-bff/browser-session').catch(error => {
+        browserSessionModulePromise = null;
+        throw error;
+      });
+    const bff = await browserSessionModulePromise;
+    hasWarmScopedUtsSessionReadFn = bff.hasWarmScopedUtsSessionRead;
     const setup = bff.browserSessionSetup(undefined, undefined, mode);
     return setup === null ? null : { bff, setup };
   } catch {
@@ -479,7 +664,10 @@ const SAFE_DRIVER_CODE = /^[A-Z0-9_]{1,32}$/;
  * statement and its parameters (the subject id among them) never reach a log, Sentry or the
  * response.
  */
-function reportAccountCheckFailure(path: 'bearer' | 'browser_session', failure: Error): void {
+function reportAccountCheckFailure(
+  path: 'bearer' | 'browser_session' | 'legacy_bearer',
+  failure: Error
+): void {
   const cause: unknown = failure.cause;
   const code =
     typeof cause === 'object' && cause !== null && 'code' in cause ? cause.code : undefined;
@@ -489,18 +677,6 @@ function reportAccountCheckFailure(path: 'bearer' | 'browser_session', failure: 
   );
 }
 
-type ScopedBrowserSession = {
-  auth: GetAuthResponse;
-  restrictedSession?: RestrictedUtsBrowserSession;
-  family: BrowserAuthorityFamily | null;
-  expires: string | null;
-  handle: string | null;
-  ended?: 'none' | 'pending' | null;
-  authProvider?: string;
-  guidedMethodKey?: string;
-  guidedWorkos?: GuidedWorkosBinding;
-};
-
 const ScopedLegacyClaims = z.strictObject({
   webBridgeGeneration: z.uuid(),
   webBridgePepperBinding: z.string().regex(/^(?:none|[A-Za-z0-9_-]{43})$/),
@@ -508,12 +684,18 @@ const ScopedLegacyClaims = z.strictObject({
   authenticatedAt: z.int().nonnegative(),
   isNewUser: z.boolean(),
   authProvider: z.string(),
+  ssoSourceOrganizationId: z.string().optional(),
+  // Previously issued cookies may carry these claims; they no longer grant any authority.
   guidedMethodKey: z
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
-  guidedWorkos: guidedWorkosBinding.optional(),
-  ssoSourceOrganizationId: z.string().optional(),
+  guidedWorkos: z
+    .strictObject({
+      appOrganizationId: z.uuid(),
+      workosOrganizationId: z.string().min(1).max(255),
+    })
+    .optional(),
   iat: z.int(),
   exp: z.int(),
   jti: z.string(),
@@ -521,61 +703,73 @@ const ScopedLegacyClaims = z.strictObject({
 
 async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
-  fromDb: typeof db,
   cookieHeader: string | null,
-  utsOnly = false
-): Promise<ScopedBrowserSession | null> {
+  utsOnly = false,
+  options: UtsBrowserSessionReadOptions = {}
+): Promise<BrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
-  const secure = NEXTAUTH_URL.startsWith('https://');
+  const secure = isSecureBrowserAuthority();
   const tagged = hasScopedBrowserAuthority(cookieHeader);
   if (!tagged && !hasBrowserBinding(cookieHeader)) {
     return null;
   }
-  const authority = await readBrowserAuthority(cookieHeader, secure);
-  if (authority.kind === 'initial' || authority.kind === 'unbound') {
-    return tagged
-      ? {
-          auth: authError(401, 'Reauthentication required', '?', { credentialsRejected: true }),
-          family: null,
-          expires: null,
-          handle: null,
-        }
-      : null;
+  const canReusePreloadedUser =
+    options.authorityRead === undefined &&
+    !options.freshIssuerRead &&
+    hasWarmScopedUtsSessionReadFn !== null &&
+    hasWarmScopedUtsSessionReadFn(cookieHeader);
+  const preloaded = canReusePreloadedUser
+    ? await readBrowserAuthorityWithUser(cookieHeader, secure)
+    : undefined;
+  const authority =
+    options.authorityRead ?? preloaded ?? (await readBrowserAuthority(cookieHeader, secure));
+  if (authority.kind === 'initial' || authority.kind === 'unbound' || authority.kind === 'stale') {
+    // An unused binding alone must not outrank a switch-off legacy session.
+    return tagged ? { ...browserSignedOut(), authorityRead: authority } : null;
   }
-  const refuse = (auth: GetAuthResponse): ScopedBrowserSession => ({
-    auth,
-    family: null,
-    expires: null,
-    handle: null,
-  });
   if (authority.kind === 'unavailable') {
-    return refuse(browserSessionCheckUnavailable(null));
-  }
-  const ended = () =>
-    refuse(authError(401, 'Reauthentication required', '?', { credentialsRejected: true }));
-  if (authority.kind !== 'current') return ended();
-  const { credential, authority: current } = authority;
-  if (current.family === 'uts') {
-    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
-    const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
-    if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
     return {
-      auth: result.auth.user ? { ...result.auth, scopedUtsBrowserSession: true } : result.auth,
-      restrictedSession: result.restrictedSession,
-      family: 'uts',
-      expires: result.expires,
-      handle: result.handle,
-      ended: result.ended,
-      authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
+      ...browserAdmissionFailure(browserSessionCheckUnavailable(null)),
+      authorityRead: authority,
     };
   }
+  if (authority.kind !== 'current') return { ...browserSignedOut(), authorityRead: authority };
+  const { credential, authority: current } = authority;
+  const preloadedUser = preloaded?.kind === 'current' ? preloaded : undefined;
+  const authorityRead: BrowserAuthorityRead =
+    preloadedUser === undefined
+      ? authority
+      : {
+          kind: 'current',
+          authority: current,
+          credential,
+          ...(authority.superseded && { superseded: authority.superseded }),
+        };
+  const ended = () => ({ ...browserSignedOut(), authorityRead });
+  if (current.user_id === null) return ended();
+  if (current.family === 'uts') {
+    const result = await resolveUtsBrowserSession(
+      opts,
+      null,
+      {
+        credential,
+        authority: current,
+        user: preloadedUser?.user,
+        ssoAuthority: preloadedUser?.ssoAuthority,
+      },
+      options
+    );
+    return { ...(result ?? browserSignedOut()), authorityRead };
+  }
   if (utsOnly) return null;
-  if (current.family !== 'nextauth' || current.user_id === null) return ended();
+  if (current.family !== 'nextauth') return ended();
   const secret = await readBrowserSessionSigner();
   const token = ScopedLegacyClaims.safeParse(
     await decodeNextAuthToken({ token: credential, secret }).catch(() => null)
   );
   if (!token.success || token.data.webBridgeGeneration !== current.generation) return ended();
+  // Read the primary user row after async signer lookup + JWT decode so a pepper rotation or block
+  // committed during verification cannot be missed.
   const user = await findUserById(current.user_id, db);
   if (
     !user ||
@@ -587,127 +781,170 @@ async function resolveScopedBrowserSession(
   ) {
     return ended();
   }
-  return {
-    auth: await validateUserAuthorization({
-      kiloUserId: current.user_id,
-      user,
-      opts,
-      fromDb,
-      isNewUser: token.data.isNewUser,
-      webSession: {
-        id: token.data.webSessionId,
-        pepper: user.web_session_pepper ?? null,
-        authenticatedAt: token.data.authenticatedAt,
-        ssoSourceOrganizationId: token.data.ssoSourceOrganizationId,
-      },
-    }),
-    family: 'nextauth',
-    expires: new Date(current.expires_at).toISOString(),
-    handle: null,
-    authProvider: token.data.authProvider,
-    guidedMethodKey: token.data.guidedMethodKey,
-    guidedWorkos: token.data.guidedWorkos,
-  };
+  // A local sign-out revoked this exact legacy session: a copied JWT must not resolve again,
+  // while the account's other sessions (different ids) stay live.
+  if (await isWebSessionRevoked(token.data.webSessionId)) return ended();
+  const auth = await validateUserAuthorization({
+    kiloUserId: current.user_id,
+    user,
+    opts,
+    fromDb: db,
+    isNewUser: token.data.isNewUser,
+    webSession: {
+      id: token.data.webSessionId,
+      pepper: user.web_session_pepper ?? null,
+      authenticatedAt: token.data.authenticatedAt,
+      ssoSourceOrganizationId: token.data.ssoSourceOrganizationId,
+      legacy: true,
+    },
+  });
+  return auth.user
+    ? {
+        status: 'signed_in',
+        family: 'nextauth',
+        auth,
+        expires: new Date(current.expires_at).toISOString(),
+        authProvider: token.data.authProvider,
+        authorityRead,
+      }
+    : { ...browserAdmissionFailure(auth), authorityRead };
 }
 
 export type ScopedUtsBrowserSession =
-  | { status: 'active'; user: User; userId: string; sessionId: string }
+  | {
+      status: 'active';
+      user: User;
+      userId: string;
+      sessionId: string;
+      /** Kilo source organization the browser session signed through, when SSO. */
+      ssoSourceOrganizationId?: string;
+      /** WorkOS organization attested by the live UTS session, when SSO. */
+      browserSessionSsoOrganization?: string;
+    }
   | RestrictedUtsBrowserSession;
 
 /** Resolves only the current scoped UTS authority, never a bearer or a fallback cookie. */
 export async function readScopedUtsBrowserSession(
   cookieHeader: string | null
 ): Promise<ScopedUtsBrowserSession | null> {
-  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader, true);
-  if (resolved?.family !== 'uts') return null;
-  if (resolved.restrictedSession) return resolved.restrictedSession;
-  const { user, webSessionId } = resolved.auth;
-  return user && webSessionId
-    ? { status: 'active', user, userId: user.id, sessionId: webSessionId }
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader, true);
+  if (resolved?.status === 'refused') return resolved.restrictedSession ?? null;
+  if (resolved?.status !== 'signed_in' || resolved.family !== 'uts') return null;
+  const { user, webSessionId, ssoSourceOrganizationId, browserSessionSsoOrganization } =
+    resolved.auth;
+  return webSessionId
+    ? {
+        status: 'active',
+        user,
+        userId: user.id,
+        sessionId: webSessionId,
+        ...(ssoSourceOrganizationId === undefined ? {} : { ssoSourceOrganizationId }),
+        ...(browserSessionSsoOrganization === undefined ? {} : { browserSessionSsoOrganization }),
+      }
     : null;
 }
 
-/**
- * The request's browser session as the server decides it, for the app's own pages where
- * `UTS_BROWSER_SESSIONS` is on. A UTS session cookie makes the UTS family answer, and no NextAuth
- * session of the same browser ever does; otherwise the NextAuth session answers, read without
- * re-signing its cookie. `signed_out` and `ended` mean the request's session cookies hold no
- * session; an `ended` UTS cookie whose `retirement` is `pending` still holds a handle, and is
- * cleared only by an explicit end that UTS confirms. `unavailable` is neither signed in nor
- * signed out. The primary decides, so a replica that has not seen a new account or a new pepper
- * never ends a live session.
- */
-export type BrowserSessionState =
-  | { status: 'signed_in'; family: 'uts' | 'nextauth'; expires: string }
-  | { status: 'signed_out' }
-  | { status: 'ended'; retirement: 'none' | 'pending' }
-  | { status: 'refused'; httpStatus: number }
-  | { status: 'unavailable'; retryAfterSeconds: number | null };
-
-export async function getBrowserSessionState(): Promise<BrowserSessionState> {
-  const opts = { adminOnly: false };
-  const cookieHeader = (await headers()).get('cookie');
-  try {
-    const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
-    if (scoped !== null) {
-      if (scoped.auth.user && scoped.family !== null && scoped.expires !== null) {
-        return { status: 'signed_in', family: scoped.family, expires: scoped.expires };
-      }
-      if (scoped.ended) return { status: 'ended', retirement: scoped.ended };
-      if (scoped.auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
-      return refusedOrUnavailable(scoped.auth);
-    }
-    const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
-    if (uts !== null) {
-      if (uts.expires !== null) return { status: 'signed_in', family: 'uts', expires: uts.expires };
-      if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
-      return refusedOrUnavailable(uts.auth);
-    }
-    const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
-    const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, db);
-    if (auth.user && legacy !== null) {
-      return { status: 'signed_in', family: 'nextauth', expires: legacy.expires };
-    }
-    // Every NextAuth 401 means no session: none, an unreadable one, no account, a rotated pepper.
-    if (auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
-    return refusedOrUnavailable(auth);
-  } catch (error) {
-    if (!(error instanceof SessionCheckUnavailableError)) throw error;
-    return { status: 'unavailable', retryAfterSeconds: error.retryAfterSeconds };
-  }
-}
-
-function browserSessionCheckUnavailable(retryAfterSeconds: number | null) {
-  return authError(503, 'Session check unavailable', '?', {
-    sessionCheckUnavailable: { retryAfterSeconds },
+/** Checks the exact published UTS generation without letting a DBSC refresh extend its idle life. */
+export async function checkScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<
+  | { status: 'active'; generation: string }
+  | { status: 'unavailable'; retryAfterSeconds: number | null }
+  | { status: 'inactive' }
+> {
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader, true, {
+    freshIssuerRead: true,
+    touch: false,
   });
+  if (resolved?.status === 'unavailable') {
+    return { status: 'unavailable', retryAfterSeconds: resolved.retryAfterSeconds };
+  }
+  const authority = resolved?.authorityRead;
+  if (resolved?.status !== 'signed_in' || resolved.family !== 'uts') return { status: 'inactive' };
+  if (authority?.kind !== 'current') return { status: 'inactive' };
+  return { status: 'active', generation: authority.authority.generation };
 }
 
-function refusedOrUnavailable(auth: GetAuthResponse): BrowserSessionState {
-  if (auth.sessionCheckUnavailable) {
-    return {
-      status: 'unavailable',
-      retryAfterSeconds: auth.sessionCheckUnavailable.retryAfterSeconds,
-    };
-  }
-  return { status: 'refused', httpStatus: auth.authFailedResponse?.status ?? 403 };
+/** The browser decision without account data or credentials. */
+export type BrowserSessionState =
+  | (ActiveBrowserSession<string> & { isNewUser: boolean })
+  | BrowserSessionFailure;
+
+export type BrowserSessionStateReadOptions = {
+  /** Reuse a browser-authority snapshot already read for the same request. */
+  authorityRead?: BrowserAuthorityRead;
+  /** Request headers captured before async I/O, so the caller's cookie header is read once. */
+  requestHeaders?: Headers;
+};
+
+export async function getBrowserSessionState(
+  options?: BrowserSessionStateReadOptions
+): Promise<BrowserSessionState> {
+  return (await getBrowserSessionStateWithAuthority(options)).state;
 }
 
 /**
- * Returns the signed-in user id when the request carries a valid NextAuth
- * session, or null when it does not. This performs no authorization checks and
- * never redirects; it is used to decide where an OAuth callback error lands.
+ * {@link getBrowserSessionState} beside the scoped authority read that decided it, when the
+ * scoped path ran. A caller that must act on that same authority snapshot (the UTS start
+ * route) reuses the row instead of reading it a second time; every downstream lock and CAS
+ * still decides. Undefined on the unscoped UTS and legacy paths, which read no authority row.
+ */
+export async function getBrowserSessionStateWithAuthority(
+  options: BrowserSessionStateReadOptions = {}
+): Promise<{
+  state: BrowserSessionState;
+  authorityRead?: BrowserAuthorityRead;
+}> {
+  const requestHeaders = options.requestHeaders ?? (await headers());
+  const result = await resolveBrowserSession({ adminOnly: false }, requestHeaders.get('cookie'), {
+    includeVerifiedExpiry: true,
+    requestHeaders,
+    authorityRead: options.authorityRead,
+  });
+  if (result === null) return { state: { status: 'signed_out' } };
+  const { status, authorityRead } = result;
+  switch (status) {
+    case 'signed_in':
+      if (result.expires === null) throw new Error('Browser session has no verified expiry');
+      return {
+        state: {
+          status,
+          family: result.family,
+          expires: result.expires,
+          isNewUser: result.auth.isNewUser === true,
+        },
+        authorityRead,
+      };
+    case 'signed_out':
+      return {
+        state:
+          result.retirement === undefined ? { status } : { status, retirement: result.retirement },
+        authorityRead,
+      };
+    case 'unavailable':
+      return { state: { status, retryAfterSeconds: result.retryAfterSeconds }, authorityRead };
+    case 'refused':
+      return { state: { status, httpStatus: result.httpStatus }, authorityRead };
+  }
+}
+
+/**
+ * Returns the signed-in user id of the request's browser session, or null. Where UTS is selected
+ * a bare NextAuth cookie is the retired browser credential and never answers; the app-started
+ * flow binding is required. This performs no authorization checks and never redirects; it is
+ * used to decide where an OAuth callback error lands.
  */
 export async function getUserFromSession(): Promise<{ id: string } | null> {
   if (!acceptsBrowserSessions()) return null;
-  const cookieHeader = (await headers()).get('cookie');
-  if (hasScopedBrowserAuthority(cookieHeader) || hasBrowserBinding(cookieHeader)) {
-    const scoped = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader);
-    if (scoped !== null) {
-      return scoped.family === 'nextauth' && scoped.auth.user ? { id: scoped.auth.user.id } : null;
-    }
+  const requestHeaders = await headers();
+  const cookieHeader = requestHeaders.get('cookie');
+  const scoped = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader);
+  if (scoped !== null) {
+    return scoped.status === 'signed_in' && scoped.family === 'nextauth'
+      ? { id: scoped.auth.user.id }
+      : null;
   }
-  const session = await readSession(cookieHeader);
+  const session = await readSession(cookieHeader, undefined, requestHeaders);
   return session?.kiloUserId ? { id: session.kiloUserId } : null;
 }
 
@@ -723,7 +960,6 @@ export type RequiredPermissions = {
    */
   allowRefusedAccountSelfCleanup?: boolean;
   expectedAudience?: string;
-  singleLegacyAudience?: boolean;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
   /** Narrow legacy bearer admission to the credential used for account policy reads. */
@@ -732,7 +968,7 @@ export type RequiredPermissions = {
   requestMethod?: string;
   requestHeaders?: Headers;
   /** How this admin read arrived; server components are not REST routes. */
-  stepUpSurface?: 'rest' | 'server-component';
+  stepUpSurface?: AdminRequestSurface;
   /**
    * The exact record an admin request acts on, for its operation proof. It runs
    * only for an admin browser session that passed the current role, network,
@@ -746,9 +982,21 @@ export type RequiredPermissions = {
   requestTarget?: (currentUser: User) => Promise<PrivilegedTarget>;
   /** Server-selected Kilo API bearer policy. Absent on non-opted-in routes. */
   uts?: KiloApiUtsPolicy;
+  /**
+   * Defer the route's effective-membership read to the route (`'route'`). Validation keeps the
+   * organization-id format and managed service-account checks; the route reads membership in the
+   * same query as the data it serves.
+   */
+  organizationMembership?: 'route';
+  /**
+   * Verify a legacy HS256 credential once with `verifyKiloTokenForPolicy`, read its account row
+   * once from the primary, and check a bound device session on the primary. The verified context
+   * is returned for a credential exchange that would otherwise repeat the verification.
+   */
+  verifyBearerForPolicy?: true;
 };
 
-type GetAuthResponse =
+export type GetAuthResponse =
   | {
       user: null;
       authFailedResponse: NextResponse<FailureResult<string>>;
@@ -782,6 +1030,12 @@ type GetAuthResponse =
        * option, not this value.
        */
       refusalReason?: AccountBlockedRefusalReason;
+      /**
+       * The authenticated account that authorization refused (for example R0 domain blacklist, R1
+       * blocked account, or legacy SSO policy refusal). Never grants access (`user` stays `null`);
+       * lets auth routes attribute refusal audit entries to the known subject.
+       */
+      refusedAccount?: { id: string; email: string | null };
       rejectionReason?: 'empty_organization_context';
       /** Set when the admin network allowlist refused an admin. */
       adminNetworkDenial?: AdminNetworkDenialReason;
@@ -791,25 +1045,33 @@ type GetAuthResponse =
        * verification interstitial from it.
        */
       stepUp?: StepUpRequirementPayload;
+      /** Account whose refused proof the server-rendered recovery control belongs to. */
+      stepUpUserId?: string;
       isNewUser?: undefined;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
       botId?: string;
       tokenSource?: string;
       deviceSessionId?: string;
+      verifiedBearer?: undefined;
       cloudAgentAuthority?: CloudAgentAuthority;
       cloudAgentRuntimeProxied?: undefined;
       credential?: undefined;
       webSessionId?: undefined;
       webSessionPepper?: undefined;
       authenticatedAt?: undefined;
+      authTimeFromStepUp?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
-       * Set when the request's browser session could not be checked: the request is neither
-       * signed in nor signed out, and the answer is a retryable 503.
+       * Set when the request's presented credential could not be checked (a browser session, a
+       * legacy or account bearer, or a credential exchange): the request is neither signed in nor
+       * signed out, and the answer is a retryable 503.
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
+      utsPasskeyVerifiedAt?: undefined;
+      browserSessionSsoOrganization?: undefined;
+      browserSessionSsoRequired?: true;
       scopedUtsBrowserSession?: undefined;
       utsBrowserSession?: undefined;
       /**
@@ -830,6 +1092,15 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      /** Never set on a refusal: both are facts of a verified credential. */
+      utsInteractiveSso?: undefined;
+      signedOrganizationId?: undefined;
+      controlTokenSsoOrganizationId?: undefined;
+      utsPersonalScopeOnly?: undefined;
+      orgPendingInteractionsGrant?: undefined;
+      userBearerSid?: undefined;
+      userBearerClientId?: undefined;
+      utsGrant?: undefined;
     }
   | {
       user: User;
@@ -837,6 +1108,7 @@ type GetAuthResponse =
       credentialsRejected?: undefined;
       authorizationRefused?: undefined;
       refusalReason?: undefined;
+      refusedAccount?: undefined;
       rejectionReason?: undefined;
       adminNetworkDenial?: undefined;
       stepUp?: undefined;
@@ -846,6 +1118,8 @@ type GetAuthResponse =
       botId?: string;
       tokenSource?: string;
       deviceSessionId?: string;
+      /** Verified once under the legacy token policy when `verifyBearerForPolicy` was requested. */
+      verifiedBearer?: VerifiedKiloBearerContext;
       cloudAgentAuthority?: CloudAgentAuthority;
       /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
       cloudAgentRuntimeProxied?: boolean;
@@ -856,6 +1130,8 @@ type GetAuthResponse =
       webSessionPepper?: string | null;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
+      /** True when `authenticatedAt` reflects a UTS passkey step-up rather than sign-in. */
+      authTimeFromStepUp?: boolean;
       /**
        * The WorkOS organization this browser session authenticated through,
        * recorded only when the session signed in through SSO. Server-only: it
@@ -866,18 +1142,59 @@ type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
+      /** UTS-verified passkey `auth_time` when the live UTS browser session `amr` includes `'passkey'`. */
+      utsPasskeyVerifiedAt?: Date;
+      /** The WorkOS organization attested by the live UTS session, independent of email domain. */
+      browserSessionSsoOrganization?: string;
       /** Set only when the current scoped authority supplied the authenticated UTS credential. */
       scopedUtsBrowserSession?: true;
       /**
        * The session this scoped authority read, so a caller can mint from it and compare the
        * minted lifetime against its hard expiry without a second read of the primary.
+       * `expiresAt` is Unix seconds. `generation` and `reservationLive` come from the same
+       * authority row, so a caller binds to the exact generation without another read.
        */
-      utsBrowserSession?: { handle: string; expiresAt: string };
+      utsBrowserSession?: RequestSessionMintSession;
       utsRefusal?: undefined;
       utsDiscoveryChallenge?: undefined;
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      /**
+       * A verified interactive UTS user bearer's `amr`, for a receiver that resolves the target
+       * organization after the gate: a personal token carries no organization, so the procedure
+       * that names one applies that organization's live SSO policy. `ssoOrganizationId` is the
+       * WorkOS organization the token signed through (`sso_org`), absent on a token minted
+       * before that provenance was recorded.
+       */
+      utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+      /** The organization the credential itself signs, in canonical spelling. */
+      signedOrganizationId?: string;
+      /**
+       * Verified WorkOS organization provenance on a non-exchangeable control token bound to
+       * `opts.expectedAudience`. Absent on legacy bearers, API keys, and device tokens.
+       */
+      controlTokenSsoOrganizationId?: string;
+      /**
+       * Set only for a delegated MCP call token (`kilo-api:mcp.call`) whose signed tenant is
+       * personal (`org: null`): the grant consented to the caller's personal namespace only, so
+       * every organization target must fail closed even where a procedure derives its tenant
+       * from a stored row instead of its input.
+       */
+      utsPersonalScopeOnly?: true;
+      orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
+      /** That bearer's signed `sid` (its UTS grant), when it carries one. */
+      userBearerSid?: string;
+      /** That bearer's verified OAuth `client_id`, when it carries one. */
+      userBearerClientId?: string;
+      /** The verified UTS grant and the token metadata needed to recheck it. */
+      utsGrant?: {
+        sid: string;
+        issuedAt: number;
+        expiresAt: number;
+        authenticatedAt?: number;
+        kid?: string;
+      };
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -912,7 +1229,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     });
     // A non-session credential never holds staff authority, so every bearer
     // outcome is a denial.
-    const isBearer = credential !== 'session';
+    const isBearer = !isBrowserSessionCredential(credential);
     const emitBearerDenied = (ip: string | null = clientIpFromHeaders(headersList)) => {
       if (!isBearer) return;
       emitPrivilegedAccessEvent({
@@ -958,12 +1275,12 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     try {
       admitted = await admitStaff({
         user: admin,
-        // An admin browser session read its row from the primary (see
-        // `resolveUserFromAuth`), so the admission reuses it.
+        // The admin browser auth read already asked primary and UTS without the shared cache.
         primaryUser: isBearer ? undefined : admin,
         credential,
         webSessionId: result.webSessionId,
         webSessionPepper: result.webSessionPepper,
+        utsPasskeyVerifiedAt: result.utsPasskeyVerifiedAt,
         headers: headersList,
         surface,
         route,
@@ -1007,6 +1324,22 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
   return result;
 }
 
+type SessionReadOptions = {
+  includeVerifiedExpiry?: true;
+  requestHeaders?: Headers;
+  /** Reuse an authority snapshot already read for this request instead of querying it again. */
+  authorityRead?: BrowserAuthorityRead;
+  /**
+   * Ask UTS for the session instead of reusing this instance's read. Credential issuance and staff
+   * step-up need the issuer's current answer, or a session the issuer ended elsewhere could act for
+   * its account.
+   */
+  freshIssuerRead?: true;
+};
+
+/** A session read after the request headers were captured once, before any async I/O. */
+type CapturedSessionReadOptions = SessionReadOptions & { requestHeaders: Headers };
+
 /**
  * Reads the browser session only. A request that presents a credential is
  * refused, never downgraded to its session, because these callers mint or
@@ -1019,14 +1352,18 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
  */
 async function resolveSessionOnly(
   opts: RequiredPermissions,
-  includeVerifiedExpiry = false
+  options?: SessionReadOptions
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  const headersList = await headers();
+  const headersList = options?.requestHeaders ?? (await headers());
   if (authViaTokenFromHeaders(headersList)) {
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db, headersList.get('cookie'), includeVerifiedExpiry);
+  return resolveUserFromSession(opts, headersList.get('cookie'), {
+    ...options,
+    requestHeaders: headersList,
+    freshIssuerRead: true,
+  });
 }
 
 /**
@@ -1057,47 +1394,118 @@ function requestProof(
   };
 }
 
-export async function getUserFromSessionForCredentialIssuance(options?: {
-  includeVerifiedExpiry: true;
-}): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  return resolveSessionOnly({ adminOnly: false }, options?.includeVerifiedExpiry);
+/**
+ * The browser session for a credential issuance, from a fresh issuer read. A page that renders
+ * for a blocked account too (and sends it on with `userOrRedirect`) passes
+ * `DANGEROUS_allowBlockedUsers`, so one read answers both the account and its redirect.
+ */
+export async function getUserFromSessionForCredentialIssuance(
+  options?: SessionReadOptions & { DANGEROUS_allowBlockedUsers?: true }
+): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
+  const { DANGEROUS_allowBlockedUsers, ...readOptions } = options ?? {};
+  return resolveSessionOnly(
+    { adminOnly: false, DANGEROUS_allowBlockedUsers: DANGEROUS_allowBlockedUsers === true },
+    readOptions
+  );
 }
 
-/** The login time and method come from the same live legacy browser credential. */
-export async function readLegacyMigrationSession() {
-  const requestHeaders = await headers();
-  if (authViaTokenFromHeaders(requestHeaders)) return null;
-  const cookieHeader = requestHeaders.get('cookie');
-  const opts = { adminOnly: false };
-  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
-  if (scoped !== null) {
-    throwIfSessionCheckUnavailable(scoped.auth);
-    if (scoped.family !== 'nextauth') return null;
+/** One fresh issuer read per HTTP request, keyed on its headers: a tRPC batch shares it. */
+const freshStaffSessionReads = new WeakMap<Headers, Promise<GetAuthResponse>>();
+
+function freshStaffSessionAuth(headers: Headers): Promise<GetAuthResponse> {
+  const prior = freshStaffSessionReads.get(headers);
+  if (prior !== undefined) return prior;
+
+  const started = getUserFromSessionForCredentialIssuance({ requestHeaders: headers });
+  freshStaffSessionReads.set(headers, started);
+  const evict = () => {
+    if (freshStaffSessionReads.get(headers) === started) freshStaffSessionReads.delete(headers);
+  };
+  void started.then(result => {
+    if (result.sessionCheckUnavailable) evict();
+  }, evict);
+  return started;
+}
+
+/**
+ * How long a confirmed staff session answers a read-only staff request without asking the issuer
+ * again. A polling admin page then spends at most twelve of the handle's sixty reads a minute; a
+ * write and every operation proof always ask.
+ */
+const FRESH_STAFF_READ_REUSE_MS = 5_000;
+const FRESH_STAFF_READ_REUSE_LIMIT = 10_000;
+/**
+ * Each confirmed session (by its user and the hashed cookie that carried it) until it expires,
+ * with the browser-session read epoch it was confirmed under: a local sign-out or hold bumps
+ * the epoch, and a confirmation from before the bump must not answer a later read.
+ */
+const confirmedStaffSessions = new Map<string, { expiresAt: number; epoch: number }>();
+
+/**
+ * Whether the issuer still holds the UTS browser session a staff request authenticated with, as
+ * `admitStaff`'s `freshSession`. The request's own session read can trail the issuer by its cache
+ * window, so every staff admission asks the issuer, and every admission of one HTTP request shares
+ * that one read instead of spending the issuer's per-handle allowance once per procedure. A failed
+ * read is not shared, so another procedure of the request asks again. Only a UTS session has an
+ * issuer to ask, and a request without a cookie has no browser session behind it.
+ */
+export async function freshStaffSessionRefusal(params: {
+  userId: string;
+  webSessionId: string | undefined;
+  credential: PrivilegedCredentialKind | undefined;
+  headers: Headers;
+  readOnly?: boolean;
+}): Promise<StaffRefusal | null> {
+  const { headers } = params;
+  const cookie = headers.get('cookie');
+  if (params.credential !== 'uts_session' || cookie === null) return null;
+  const confirmation = createHash('sha256')
+    .update(`${params.userId}\0${params.webSessionId}\0${cookie}`)
+    .digest('base64');
+  const epoch = browserSessionReadEpoch();
+  const confirmed = confirmedStaffSessions.get(confirmation);
+  if (confirmed !== undefined) {
+    if (confirmed.epoch !== epoch || confirmed.expiresAt <= Date.now()) {
+      confirmedStaffSessions.delete(confirmation);
+    } else if (params.readOnly) {
+      return null;
+    }
+  }
+  const fresh = await freshStaffSessionAuth(headers);
+  if (fresh.sessionCheckUnavailable) {
+    confirmedStaffSessions.delete(confirmation);
     return {
-      auth: scoped.auth,
-      provider: scoped.authProvider,
-      methodKey: scoped.guidedMethodKey,
-      workos: scoped.guidedWorkos,
+      kind: 'session_unavailable',
+      retryAfterSeconds: fresh.sessionCheckUnavailable.retryAfterSeconds,
     };
   }
-  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
-  if (uts !== null) {
-    throwIfSessionCheckUnavailable(uts.auth);
-    return null;
+  if (!fresh.user) {
+    confirmedStaffSessions.delete(confirmation);
+    return { kind: 'session_ended' };
   }
-  const proof: { methodKey?: string; workos?: GuidedWorkosBinding } = {};
-  const legacy = await readSession(cookieHeader, token => {
-    proof.methodKey = typeof token.guidedMethodKey === 'string' ? token.guidedMethodKey : undefined;
-    proof.workos = guidedWorkosBinding.safeParse(token.guidedWorkos).data;
-  });
-  if (legacy === null) return null;
-  const auth = await resolveNextAuthSession(legacy, opts, db);
-  throwIfSessionCheckUnavailable(auth);
-  return {
-    auth,
-    provider: legacy.authProvider,
-    ...proof,
-  };
+  if (
+    fresh.browserSessionFamily !== 'uts' ||
+    fresh.user.id !== params.userId ||
+    fresh.webSessionId !== params.webSessionId
+  ) {
+    confirmedStaffSessions.delete(confirmation);
+    return { kind: 'reauth' };
+  }
+  // Cache only when the epoch still matches the one captured before the
+  // awaited issuer read: a revocation or hold that bumped the epoch while
+  // the read was in flight must not leave this confirmation reusable.
+  if (browserSessionReadEpoch() === epoch) {
+    if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
+    confirmedStaffSessions.set(confirmation, {
+      expiresAt: Date.now() + FRESH_STAFF_READ_REUSE_MS,
+      epoch,
+    });
+  }
+  return null;
+}
+
+export function resetFreshStaffSessionReadsForTest(): void {
+  confirmedStaffSessions.clear();
 }
 
 /**
@@ -1110,13 +1518,17 @@ export async function readLegacyMigrationSession() {
  * the current role, the network and the session.
  */
 export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
-  const result = await resolveSessionOnly({ adminOnly: true });
-  if (!result.user) return result;
   const headersList = await headers();
+  const result = await resolveSessionOnly({ adminOnly: true }, { requestHeaders: headersList });
+  if (!result.user) return result;
+  const credential = deriveCredentialKind({
+    authViaToken: false,
+    utsBrowserSession: result.browserSessionFamily === 'uts',
+  });
   const admitted = await admitStaff({
     user: result.user,
     primaryUser: result.user,
-    credential: 'session',
+    credential,
     webSessionId: result.webSessionId,
     webSessionPepper: result.webSessionPepper,
     headers: headersList,
@@ -1127,7 +1539,7 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
     proof: { kind: 'bootstrap' },
   });
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, result);
-  return { ...result, user: admitted.admission.user, credential: 'session' };
+  return { ...result, user: admitted.admission.user, credential };
 }
 
 /**
@@ -1152,26 +1564,61 @@ export async function requireStaffAuthorityForRequest(
     actionClass: PrivilegedActionClass;
     target: PrivilegedTarget;
     authorize?: StaffAuthorization;
-    surface?: 'rest' | 'server-component';
+    surface?: AdminRequestSurface;
     requestHeaders?: Headers;
     requestMethod?: string;
   }
 ): Promise<GetAuthResponse> {
   const headersList = params.requestHeaders ?? (await headers());
-  const admitted = await admitStaff({
-    user: auth.user,
-    credential: auth.credential,
-    webSessionId: auth.webSessionId,
-    webSessionPepper: auth.webSessionPepper,
-    headers: headersList,
-    surface: params.surface ?? 'rest',
-    route: routeFromHeaders(headersList),
-    method: methodFromHeaders(headersList, params.requestMethod),
-    actionClass: params.actionClass,
-    proof: { kind: 'request', target: params.target, authorize: params.authorize },
-  });
+  const run = (passkeyAt: Date | undefined) =>
+    admitStaff({
+      user: auth.user,
+      credential: auth.credential,
+      webSessionId: auth.webSessionId,
+      webSessionPepper: auth.webSessionPepper,
+      utsPasskeyVerifiedAt: passkeyAt,
+      headers: headersList,
+      surface: params.surface ?? 'rest',
+      route: routeFromHeaders(headersList),
+      method: methodFromHeaders(headersList, params.requestMethod),
+      actionClass: params.actionClass,
+      proof: { kind: 'request', target: params.target, authorize: params.authorize },
+      // `auth` came from the request's shared session read; staff authority asks the issuer.
+      freshSession: readOnly =>
+        freshStaffSessionRefusal({
+          userId: auth.user.id,
+          webSessionId: auth.webSessionId,
+          credential: auth.credential,
+          headers: headersList,
+          readOnly,
+        }),
+    });
+  let activePasskeyAt = auth.utsPasskeyVerifiedAt;
+  let admitted = await run(activePasskeyAt);
+  if (
+    !admitted.ok &&
+    admitted.refusal.kind === 'step_up' &&
+    auth.browserSessionFamily === 'uts' &&
+    auth.webSessionId &&
+    !isOperationStepUpClass(params.actionClass) &&
+    freshUtsSessionStepUpState(activePasskeyAt, params.actionClass) === null
+  ) {
+    const refreshed = await refreshUtsPasskeyVerifiedAt(
+      headersList,
+      auth.user.id,
+      auth.webSessionId
+    );
+    if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
+      activePasskeyAt = refreshed ?? undefined;
+      admitted = await run(activePasskeyAt);
+    }
+  }
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, auth);
-  return { ...auth, user: admitted.admission.user };
+  return {
+    ...auth,
+    user: admitted.admission.user,
+    ...(activePasskeyAt === undefined ? {} : { utsPasskeyVerifiedAt: activePasskeyAt }),
+  };
 }
 
 /** The REST answer for a refused staff admission. */
@@ -1192,11 +1639,12 @@ function staffRefusalAuthFailure(
     case 'network':
       return adminNetworkAuthFailure(admin, refusal.denial);
     case 'reauth':
+    case 'session_ended':
       return authError(401, 'Reauthentication required', admin.user.id);
-    case 'uts_session':
-      return authError(403, 'Access denied (UTS browser session)', admin.user.id, {
-        authorizationRefused: true,
-      });
+    case 'session_unavailable':
+      return browserSessionCheckUnavailable(refusal.retryAfterSeconds);
+    case 'cross_origin':
+      return authError(403, 'Cross-origin request refused', admin.user.id);
     case 'step_up':
       return authError(403, refusal.cause.code, admin.user.id, {
         stepUp: stepUpRefusalPayload(refusal.cause),
@@ -1225,16 +1673,17 @@ export async function getUserFromSessionForCredentialIssuanceOrRedirect(
 ): Promise<User> {
   const headersList = await headers();
   if (authViaTokenFromHeaders(headersList)) {
-    redirect(await appendCallbackPath(loggedOutRedirectUrl));
+    redirect(await appendCallbackPath(loggedOutRedirectUrl, headersList));
   }
 
   return userOrRedirect(
     await resolveUserFromSession(
       { adminOnly: false, DANGEROUS_allowBlockedUsers: true },
-      db,
-      headersList.get('cookie')
+      headersList.get('cookie'),
+      { freshIssuerRead: true, requestHeaders: headersList }
     ),
-    loggedOutRedirectUrl
+    loggedOutRedirectUrl,
+    { requestHeaders: headersList }
   );
 }
 
@@ -1258,51 +1707,74 @@ export async function getBrowserSignInOrRedirect(
 ): Promise<BrowserSignIn> {
   const headersList = await headers();
   if (authViaTokenFromHeaders(headersList)) {
-    redirect(await appendCallbackPath(loggedOutRedirectUrl));
+    redirect(await appendCallbackPath(loggedOutRedirectUrl, headersList));
   }
   const opts = { adminOnly: false, DANGEROUS_allowBlockedUsers: true };
   const cookieHeader = headersList.get('cookie');
-  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
-  if (scoped !== null) {
-    return {
-      user: await userOrRedirect(scoped.auth, loggedOutRedirectUrl),
-      authProvider: scoped.authProvider,
-      ssoSourceOrganizationId: scoped.auth.ssoSourceOrganizationId,
-    };
-  }
-  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
-  if (uts !== null) {
-    const user = await userOrRedirect(uts.auth, loggedOutRedirectUrl);
-    const { ssoSourceOrganizationId } = uts.auth;
-    return ssoSourceOrganizationId === undefined
-      ? { user }
-      : { user, authProvider: 'workos', ssoSourceOrganizationId };
-  }
-  const session = await readSession(cookieHeader);
-  const user = await userOrRedirect(
-    await resolveNextAuthSession(session, opts, db),
-    loggedOutRedirectUrl
-  );
+  const result = await resolveBrowserSession(opts, cookieHeader, {
+    requestHeaders: headersList,
+  });
+  const auth = result?.auth ?? authError(401, 'Unauthorized', '?');
   return {
-    user,
-    authProvider: session?.authProvider,
-    ssoSourceOrganizationId: session?.ssoSourceOrganizationId,
+    user: await userOrRedirect(auth, loggedOutRedirectUrl, { requestHeaders: headersList }),
+    authProvider: result?.status === 'signed_in' ? result.authProvider : undefined,
+    ssoSourceOrganizationId:
+      result?.status === 'signed_in' ? result.auth.ssoSourceOrganizationId : undefined,
   };
 }
 
-async function verifyKiloApiBearer(requestHeaders: Headers) {
+async function verifyKiloApiBearer(
+  requestHeaders: Headers,
+  policy: KiloResourceAudiencePolicy = { audience: KILO_API_AUDIENCE, mode: 'allow-legacy' }
+) {
   const token = extractBearerToken(requestHeaders.get('authorization'));
   if (!token) return null;
   const secret = await readKiloBearerSecret(token);
   if (!secret) return null;
   try {
-    return await verifyKiloTokenForPolicy(token, secret, {
-      audience: KILO_API_AUDIENCE,
-      mode: 'allow-legacy',
-    });
+    return await verifyKiloTokenForPolicy(token, secret, policy);
   } catch {
     return null;
   }
+}
+
+export async function getUserFromInstanceSetupBearer(requestHeaders: Headers, audience: string) {
+  const auth = await verifyKiloApiBearer(requestHeaders, { audience, mode: 'required' });
+  if (!auth) return null;
+  const { userId, claims } = auth;
+  const { instanceId, organizationId, deviceSessionId } = claims;
+  if (
+    claims.aud !== audience ||
+    claims.tokenPurpose !== 'delegated-workload' ||
+    claims.credentialExchange !== false ||
+    claims.env !== process.env.NODE_ENV ||
+    instanceId === undefined
+  ) {
+    return null;
+  }
+  const user = await findUserById(userId, db);
+  if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+    return null;
+  }
+  const result = await validateUserAuthorization({
+    kiloUserId: userId,
+    user,
+    opts: { adminOnly: false },
+  });
+  if (!result.user) return { authFailedResponse: result.authFailedResponse };
+  if (deviceSessionId !== undefined) {
+    const session = await checkDeviceSession(deviceSessionId, userId, {
+      read: 'primary',
+      refusal: 'plain',
+    });
+    if (!session.accepted) return null;
+  }
+  return {
+    authFailedResponse: null,
+    user,
+    instanceId: instanceId.toLowerCase(),
+    organizationId: organizationId?.toLowerCase() ?? null,
+  };
 }
 
 export async function getUserFromBearerForCredentialExchange(
@@ -1310,30 +1782,50 @@ export async function getUserFromBearerForCredentialExchange(
   policy: KiloCredentialExchangeEligibilityPolicy
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
-  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
+  if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   if (auth.claims.env !== process.env.NODE_ENV) {
     return authError(401, 'Unauthorized', auth.userId);
   }
 
-  const user = await findUserById(auth.userId, db);
-  if (!user || !isKiloUserCredentialPepperCurrent(auth.claims, user.api_token_pepper)) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(auth.userId, db);
+    if (!user || !isKiloUserCredentialPepperCurrent(auth.claims, user.api_token_pepper)) {
+      return authError(401, 'Unauthorized', auth.userId);
+    }
 
-  const result = await validateUserAuthorization({
-    kiloUserId: auth.userId,
-    user,
-    opts: { adminOnly: false },
-    isNewUser: false,
-    deviceSessionId: auth.claims.deviceSessionId,
+    const result = await validateUserAuthorization({
+      kiloUserId: auth.userId,
+      user,
+      opts: { adminOnly: false },
+      isNewUser: false,
+    });
+    if (!result.user) return result;
+    const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
+    if (!isKiloCredentialExchangeEligible(auth, policy)) {
+      return authError(401, 'Unauthorized', auth.userId, { refusedAccount });
+    }
+    // A credential exchange mints a fresh credential, so its device-session
+    // check reads the primary like `getUserFromAccountBearer`: a session
+    // revoked on another instance must not exchange inside the per-instance
+    // cache window and extend the revoked access by the new credential's life.
+    const { deviceSessionId } = auth.claims;
+    if (deviceSessionId !== undefined) {
+      const session = await checkDeviceSession(deviceSessionId, auth.userId, {
+        read: 'primary',
+        refusal: 'rejected-credential',
+      });
+      if (!session.accepted) {
+        return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
+          credentialsRejected: session.credentialsRejected,
+          refusedAccount,
+        });
+      }
+      return { ...result, deviceSessionId };
+    }
+    return result;
   });
-  if (!result.user) return result;
-  if (!isKiloCredentialExchangeEligible(auth, policy)) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-  return result;
 }
 
 // Spreading the shared `ReadonlySet<string>` widens the literal array to `string[]`, so the
@@ -1351,10 +1843,10 @@ const accountBearerClaimNames: ReadonlySet<string> = new Set([
 
 export async function getUserFromAccountBearer(
   requestHeaders: Headers,
-  options?: { organizationHeader?: string | null; singleLegacyAudience: boolean }
+  options?: { organizationHeader?: string | null }
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
-  if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
+  if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   const { userId, claims, claimNames } = auth;
@@ -1371,44 +1863,48 @@ export async function getUserFromAccountBearer(
   ) {
     return authError(401, 'Unauthorized', userId);
   }
-  if (options?.singleLegacyAudience && Array.isArray(claims.aud) && claims.aud.length > 1) {
-    return legacyMultipleAudiencesRefused();
-  }
-
-  const user = await findUserById(userId, db);
-  if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
-    return authError(401, 'Unauthorized', userId);
-  }
-  const organizationHeader = options?.organizationHeader;
-  const organizationId =
-    organizationHeader === undefined
-      ? claims.organizationId
-      : requestOrganizationId(claims.organizationId, organizationHeader);
-  const result = await validateUserAuthorization({
-    kiloUserId: userId,
-    user,
-    opts: { adminOnly: false },
-    organizationId: organizationHeader === undefined ? undefined : organizationId,
-  });
-  if (!result.user) return result;
-
-  if (deviceSessionId !== undefined) {
-    // This path answers immediately, so it reads the primary instead of the
-    // cached answer: a session created moments ago must authenticate its first
-    // request, and a revocation must not wait out the cache window. Its refusal
-    // is plain — the rejected-credential flag is deliberately not set here —
-    // because this path reports only that the account binding no longer works.
-    const session = await checkDeviceSession(deviceSessionId, userId, {
-      read: 'primary',
-      refusal: 'plain',
-    });
-    if (!session.accepted) {
-      return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, userId);
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(userId, db);
+    if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+      return authError(401, 'Unauthorized', userId);
     }
-  }
+    const organizationHeader = options?.organizationHeader;
+    const organizationId =
+      organizationHeader === undefined
+        ? claims.organizationId
+        : requestOrganizationId(claims.organizationId, organizationHeader);
+    const result = await validateUserAuthorization({
+      kiloUserId: userId,
+      user,
+      opts: { adminOnly: false },
+      organizationId: organizationHeader === undefined ? undefined : organizationId,
+    });
+    if (!result.user) return result;
 
-  // Without a profile scope the caller authorizes the route against the signed binding.
-  return { ...result, organizationId };
+    if (deviceSessionId !== undefined) {
+      // This path answers immediately, so it reads the primary instead of the
+      // cached answer: a session created moments ago must authenticate its first
+      // request, and a revocation must not wait out the cache window. Its refusal
+      // is plain — the rejected-credential flag is deliberately not set here —
+      // because this path reports only that the account binding no longer works.
+      const session = await checkDeviceSession(deviceSessionId, userId, {
+        read: 'primary',
+        refusal: 'plain',
+      });
+      if (!session.accepted) {
+        return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, userId);
+      }
+    }
+
+    // Without a profile scope the caller authorizes the route against the signed binding.
+    return {
+      ...result,
+      organizationId,
+      ...(claims.organizationId !== undefined && {
+        signedOrganizationId: claims.organizationId.toLowerCase(),
+      }),
+    };
+  });
 }
 
 export async function getUserFromAccountBearerOrUts(
@@ -1428,7 +1924,21 @@ export async function getUserFromAccountBearerOrUts(
     organizationMembership
   );
   if (typeof resolved !== 'string') return resolved;
-  return getUserFromAccountBearer(headers, { singleLegacyAudience: resolved === 'legacy-and-uts' });
+  return getUserFromAccountBearer(headers);
+}
+
+/** A route that admits only a Cloud Agent runtime's UTS token: no legacy bearer, no cookie. */
+export async function getUserFromRuntimeUtsBearer(
+  headers: Headers,
+  policy: KiloApiUtsRoute & { runtimeActor: 'cloud-agent-next' }
+): Promise<GetAuthResponse> {
+  const resolved = await resolveKiloApiBearer(
+    KILO_API_UTS_ACCOUNT_PERMISSIONS,
+    policy,
+    headers,
+    headers.get('Authorization')
+  );
+  return typeof resolved === 'string' ? authError(401, 'Unauthorized', '?') : resolved;
 }
 
 const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false };
@@ -1438,6 +1948,95 @@ const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false
  * its verifier, browser signer or browser-session setup is unavailable, or the account read failed.
  */
 const UTS_RETRY_AFTER_SECONDS = 60;
+
+/**
+ * A presented credential that could not be checked (its verifier or the account read is
+ * unavailable): a retryable 503 that never downgrades to anonymous, never rejects the credential,
+ * and carries no sign-out hint.
+ */
+function credentialCheckUnavailable(error: string): BrowserAuthFailure {
+  return authError(503, error, '?', {
+    authorizationRefused: true,
+    sessionCheckUnavailable: { retryAfterSeconds: UTS_RETRY_AFTER_SECONDS },
+  });
+}
+
+async function withLegacyAccountCheck(
+  read: () => Promise<GetAuthResponse>
+): Promise<GetAuthResponse> {
+  try {
+    return await read();
+  } catch (error) {
+    const failure = findDatabaseQueryError(error);
+    if (failure === null) throw error;
+    reportAccountCheckFailure('legacy_bearer', failure);
+    return credentialCheckUnavailable('Account check unavailable');
+  }
+}
+
+/** How a route's deferred organization read was authenticated; selects its refusal shape. */
+export type DeferredOrganizationMembershipCredential =
+  | 'legacy_bearer'
+  | 'browser_session'
+  | 'uts_bearer'
+  | 'uts_browser_session';
+
+function deferredCredentialLogIdentity(
+  credential: DeferredOrganizationMembershipCredential,
+  kiloUserId: string
+): string {
+  return credential === 'uts_bearer' || credential === 'uts_browser_session' ? '?' : kiloUserId;
+}
+
+/**
+ * The refusal for a failed database read a route deferred out of the auth gate with
+ * `organizationMembership: 'route'`. Returns null when `error` is not a failed database
+ * statement, so the route keeps propagating programming errors.
+ */
+export function deferredOrganizationMembershipErrorResponse(
+  error: unknown,
+  credential: DeferredOrganizationMembershipCredential
+): NextResponse<{ success: false; error: string }> | null {
+  const failure = findDatabaseQueryError(error);
+  if (failure === null) return null;
+  if (credential === 'uts_bearer') {
+    reportAccountCheckFailure('bearer', failure);
+    return bearerGateRefusal(
+      503,
+      'account_check_unavailable',
+      { error: 'temporarily_unavailable' },
+      { 'retry-after': String(UTS_RETRY_AFTER_SECONDS) }
+    ).authFailedResponse;
+  }
+  if (credential === 'browser_session' || credential === 'uts_browser_session') {
+    reportAccountCheckFailure('browser_session', failure);
+    const refusal = browserSessionCheckUnavailable(UTS_RETRY_AFTER_SECONDS);
+    refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+    return refusal.authFailedResponse;
+  }
+  reportAccountCheckFailure('legacy_bearer', failure);
+  const refusal = credentialCheckUnavailable('Account check unavailable');
+  refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+  return refusal.authFailedResponse;
+}
+
+/**
+ * The refusal for a non-member whose organization membership a route deferred out of the auth
+ * gate, logged and marked uncached like the gate's own membership refusal.
+ */
+export function organizationMembershipRefusalResponse(
+  kiloUserId: string,
+  credential: DeferredOrganizationMembershipCredential
+): NextResponse<{ success: false; error: string }> {
+  const refusal = authError(
+    403,
+    'Access denied (not a member of the organization)',
+    deferredCredentialLogIdentity(credential, kiloUserId),
+    { authorizationRefused: true }
+  );
+  refusal.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
+  return refusal.authFailedResponse;
+}
 
 /**
  * An answer of the `kilo-api` bearer gate. `utsRefusal` types it: routes and the tRPC context send
@@ -1452,13 +2051,13 @@ function bearerGateRefusal(
   reason: string,
   body: { error: string; scope?: string },
   headers: Record<string, string>
-): GetAuthResponse {
+): BrowserAuthFailure {
   console.warn(`AUTH-FAIL ${status} (?): uts ${reason}`);
   return {
     user: null,
     authFailedResponse: NextResponse.json(
       { ...failureResult(body.error), ...(body.scope !== undefined && { scope: body.scope }) },
-      { status, headers: { ...headers, 'cache-control': 'no-store' } }
+      { status, headers: { ...headers, ...NO_STORE_HEADERS } }
     ),
     credentialsRejected: true,
     authorizationRefused: false,
@@ -1466,28 +2065,24 @@ function bearerGateRefusal(
   };
 }
 
-function resourceMetadataParameter(resource: string): string {
-  return `resource_metadata="${resource}${KILO_API_RESOURCE_METADATA_PATH}"`;
+function resourceMetadataUrl(resource: string | null): string | null {
+  return resource === null ? null : `${resource}${KILO_API_RESOURCE_METADATA_PATH}`;
 }
 
 /**
  * A Bearer challenge (RFC 6750, RFC 9728). It names the resource metadata only when this instance
  * serves it, that is while it accepts UTS tokens and its verifier is configured.
  */
-function bearerChallenge(params: string, resource: string | null): string {
-  return resource === null
-    ? `Bearer ${params}`
-    : `Bearer ${params}, ${resourceMetadataParameter(resource)}`;
-}
-
-/** A bearer of a family the mode refuses: 401 `invalid_token`, whatever the request's scopes. */
-function familyRefused(resource: string | null): GetAuthResponse {
-  return bearerGateRefusal(
-    401,
-    'family_not_accepted',
-    { error: 'invalid_token' },
-    { 'www-authenticate': bearerChallenge('error="invalid_token"', resource) }
-  );
+function bearerChallenge(
+  error: 'invalid_token' | 'insufficient_scope',
+  resource: string | null,
+  scope?: string
+): string {
+  return bearerChallengeHeader({
+    error,
+    ...(scope === undefined ? {} : { scope }),
+    resourceMetadataUrl: resourceMetadataUrl(resource),
+  });
 }
 
 /** 403 `insufficient_scope`, naming the required scope when there is one. */
@@ -1496,32 +2091,30 @@ function utsInsufficientScope(
   resource: string,
   requiredScope: string | null
 ): GetAuthResponse {
-  const scope = requiredScope === null ? '' : `, scope="${requiredScope}"`;
   return bearerGateRefusal(
     403,
     reason,
     { error: 'insufficient_scope', ...(requiredScope !== null && { scope: requiredScope }) },
-    { 'www-authenticate': bearerChallenge(`error="insufficient_scope"${scope}`, resource) }
+    {
+      'www-authenticate': bearerChallenge(
+        'insufficient_scope',
+        resource,
+        requiredScope ?? undefined
+      ),
+    }
   );
 }
 
 /**
- * Which legacy path an opted-in route's bearer runs. Both `legacy-only` and additive mode use
- * the same path as a route that did not opt in. Strict `legacy-and-uts` also enforces the
- * one-audience rule of design 9.1 (Q40). All other checks stay those of the legacy path.
- */
-type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
-
-/**
- * The bearer of a route that opted in to UTS. Answers a `LegacyBearerPath` when the legacy path
- * must run, which is whenever the mode admits the legacy family and the request carries no UTS
- * bearer. It runs only for a request that carries an `Authorization` header. A bearer of a family
- * the mode refuses gets 401 on every opted-in request, so a request needing more than one scope
- * cannot pass a legacy bearer under `uts-only` or `disabled`. A UTS bearer reaches only the UTS
- * verifier, loaded on first use; no route accepts a delegated token, so any actor is refused. A
- * UTS request's only organization is the one the route names: a personal route refuses a token
- * bound to an organization and any organization header. A database failure while the account is
- * read is a retryable 503 that carries no part of the failure.
+ * The bearer of a route that opted in to UTS. Answers `'legacy'` when the legacy path must run,
+ * which is whenever the request carries no UTS bearer. Only a UTS bearer reaches the UTS verifier,
+ * loaded on first use; the two families never fall back into each other. Only the delegated Kilo
+ * MCP scopes admit an actor, and only
+ * Kilo MCP through the broker exchange. A UTS request's only organization is the one the route
+ * names, except that a Kilo MCP read carries its signed organization, whose membership is
+ * rechecked on the primary: a personal route refuses a token bound to another organization and
+ * any other organization header. A database failure while the account is read is a retryable
+ * 503 that carries no part of the failure.
  */
 async function resolveKiloApiBearer(
   opts: RequiredPermissions,
@@ -1529,34 +2122,22 @@ async function resolveKiloApiBearer(
   headersList: Headers,
   authorization: string | null,
   organizationMembership: 'replica' | 'route' = 'replica'
-): Promise<GetAuthResponse | LegacyBearerPath> {
+): Promise<GetAuthResponse | 'legacy'> {
   if (opts.adminOnly) throw new Error('an admin route cannot accept UTS tokens');
   if (opts.expectedAudience !== undefined && opts.expectedAudience !== KILO_API_AUDIENCE) {
     throw new Error(`a UTS route serves ${KILO_API_AUDIENCE} only`);
   }
-  const acceptance = kiloApiBearerAcceptance();
   const benchmarkBotOnly = 'benchmarkBotOnly' in uts && uts.benchmarkBotOnly === true;
-  if (benchmarkBotOnly && acceptance?.uts !== true) return 'legacy-only';
-  if (acceptance === null) {
-    console.error(`kilo-api bearer: ${KILO_API_BEARER_ACCEPT_ENV} is outside the closed set`);
-    return bearerGateRefusal(500, 'acceptance_misconfigured', { error: 'server_error' }, {});
-  }
-  if (acceptance.legacy && !acceptance.uts) return 'legacy-only';
-
-  // `disabled`: no family is accepted, and no metadata is served.
-  if (!acceptance.uts) return familyRefused(null);
+  // A legacy (or absent) bearer runs the legacy path; only a UTS-shaped one reaches the verifier.
+  if (authorization === null) return 'legacy';
   const token = extractBearerToken(authorization);
+  if (token === null || benchmarkBotOnly || kiloApiBearerFamily(token) === 'legacy') {
+    return 'legacy';
+  }
 
   // Loaded here, not statically: the verifier, key-set, feed and STS client code stay out of
-  // every route that imports this module until a mode admits UTS, so the default mode pays none.
+  // every route that imports this module until a request presents a UTS bearer.
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
-  if (authorization === null || token === null || kiloApiBearerFamily(token) === 'legacy') {
-    if (benchmarkBotOnly) return 'legacy-only';
-    if (acceptance.legacy)
-      return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
-    const state = transport.kiloApiUserVerifier();
-    return familyRefused(state.status === 'ready' ? state.resource : null);
-  }
 
   const verifierState = transport.kiloApiUserVerifier();
   if (verifierState.status === 'unconfigured') {
@@ -1572,7 +2153,7 @@ async function resolveKiloApiBearer(
   // spelling. The shared verifier compares the signed `org` with it exactly and UTS signs the
   // canonical spelling (a Postgres `uuid`), so a path naming the same organization in another
   // case is not refused.
-  const routeOrganizationId =
+  let routeOrganizationId =
     uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
@@ -1591,61 +2172,161 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
   if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
     return bearerGateRefusal(
       401,
       'caller_kind',
       { error: 'invalid_token' },
-      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+      { 'www-authenticate': bearerChallenge('invalid_token', verifierState.resource) }
     );
   }
-  const { subject, org, actor } = verified.caller;
-  if (actor !== null) {
+  if (uts.refuseVerified === true) {
+    return utsInsufficientScope('procedure_not_allowed', verifierState.resource, null);
+  }
+  const { subject, org, sessionId, clientId, actor } = verified.caller;
+  const { claims } = verified;
+  // A runtime lease never outlives its expiry within verifier skew.
+  if (uts.runtimeActor !== undefined && claims.exp <= Math.floor(Date.now() / 1000)) {
+    return bearerGateRefusal(
+      401,
+      'expired',
+      { error: 'invalid_token' },
+      { 'www-authenticate': bearerChallenge('invalid_token', verifierState.resource) }
+    );
+  }
+  const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
+  const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
+  const mcpDelegation = mcpCall || mcpRead;
+  const actorAllowed =
+    uts.runtimeActor !== undefined
+      ? actor?.sub === uts.runtimeActor &&
+        actor.act === undefined &&
+        clientId === uts.runtimeActor &&
+        claims.req === uts.runtimeActor &&
+        claims.workflow_grant === true &&
+        claims.workflow_root !== undefined
+      : mcpDelegation
+        ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
+          actor.client_id === undefined &&
+          actor.act === undefined &&
+          claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+        : actor === null;
+  let pendingGrant: (OrgPendingInteractionsGrant & { environment: UtsEnvironment }) | undefined;
+  if (uts.orgPendingInteractions === true) {
+    const grant = orgPendingInteractionsGrant(verified.claims);
+    const scope = utsScopeEntry(uts.scope);
+    if (
+      grant === null ||
+      scope === null ||
+      verified.claims.exp - verified.claims.iat > scope.maxLifetimeSeconds
+    ) {
+      return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
+    }
+    routeOrganizationId = grant.organizationId;
+    pendingGrant = { ...grant, environment: verified.claims.env };
+  } else if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
+  }
+  // A call token names exactly the one procedure the policy resolved from this request; any other
+  // token names none. A runtime route's workflow grant always carries its own signed target and
+  // keeps that route's admission unchanged. The issuer signs the target, so a batch, another path
+  // or a raw actor value can never substitute one.
+  if (
+    mcpCall
+      ? typeof claims.target !== 'string' ||
+        uts.target === undefined ||
+        claims.target !== uts.target
+      : uts.runtimeActor === undefined && claims.target !== undefined
+  ) {
+    return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
   const benchmarkGrant =
     uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
-    (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
-  if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(verified.claims) : benchmarkGrant) {
+    (claims.req !== undefined || claims.bot_user !== undefined);
+  if (
+    uts.benchmarkBotOnly
+      ? !isBenchmarkBotGrant(claims)
+      : benchmarkGrant && (uts.allowBenchmarkGrant !== true || !isBenchmarkBotGrant(claims))
+  ) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
   // registry clients do not bound every receiver (the Gateway applies its own CI policy).
-  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
+  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
-  // A signed `org` must equal the route's organization, so an org-bound token never reaches a
-  // personal route, and an organization header may only repeat it, so a header never upgrades a
-  // personal route. Refused before any database read.
+  // MCP delegates from the signed tenant and checks membership below. For all other scopes the
+  // route selects the tenant. A signed `org` must equal the request's organization, so an
+  // org-bound token never reaches a personal route, and an organization header may only repeat
+  // it, so a header never upgrades a personal route. Refused before any database read.
+  const signedOrganizationId = org === null ? null : canonicalOrganizationId(org);
+  const organizationId = mcpDelegation ? signedOrganizationId : routeOrganizationId;
+  if (mcpCall && (await uts.acceptsOrganization?.(signedOrganizationId)) !== true) {
+    return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
+  }
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (
-    (org === null ? null : canonicalOrganizationId(org)) !== routeOrganizationId ||
+    signedOrganizationId !== organizationId ||
     (headerOrganizationId !== null &&
-      canonicalOrganizationId(headerOrganizationId) !== routeOrganizationId)
+      canonicalOrganizationId(headerOrganizationId) !== organizationId)
   ) {
     return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
 
   // Default to checking membership on the replica. A route may instead authorize with its
-  // own primary snapshot after this gate has verified the signed organization binding.
+  // own primary snapshot after this gate has verified the signed organization binding. The
+  // global MCP resolvers do not recheck organization access, so their membership is read from
+  // the primary and a committed removal takes effect on the next request.
   let result: GetAuthResponse;
+  const accountDb = mcpDelegation && organizationId !== null ? db : readDb;
   try {
-    const user = await findUserById(subject, readDb);
-    if (uts.benchmarkBotOnly && user && !user.is_bot) {
+    const user = await findUserById(subject, accountDb);
+    if ((uts.benchmarkBotOnly || benchmarkGrant) && user && !user.is_bot) {
       return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
     }
+    const explicitRouteMembership = organizationMembership === 'route';
+    const routeDeferredMembership =
+      !explicitRouteMembership && opts.organizationMembership === 'route';
+    // An interactive UTS bearer answers to the organization's live SSO policy right below, so
+    // its membership must still be checked first: a non-member must be refused before any SSO
+    // policy read can distinguish a required organization from an open one.
+    const interactiveUtsSso = actor === null && isInteractiveUserUtsGrant(claims);
     result = await validateUserAuthorization({
       kiloUserId: subject,
       user,
-      opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
+      opts:
+        routeDeferredMembership && !interactiveUtsSso
+          ? { ...KILO_API_UTS_ACCOUNT_PERMISSIONS, organizationMembership: 'route' }
+          : KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
       organizationId:
-        organizationMembership === 'replica' ? (routeOrganizationId ?? undefined) : undefined,
-      fromDb: readDb,
+        mcpDelegation ||
+        organizationMembership === 'replica' ||
+        opts.organizationMembership === 'route'
+          ? (organizationId ?? undefined)
+          : undefined,
+      serviceAccountOrganizationId: organizationId ?? undefined,
+      fromDb: accountDb,
       anonymousTelemetry: true,
     });
+    // An interactive user token acting for an organization answers to that organization's live
+    // SSO policy. A workload, bot or delegated token keeps its grant-based admission. The read
+    // shares the membership check's connection, so its failure reaches the retryable 503 below.
+    if (
+      result.user &&
+      organizationId !== null &&
+      actor === null &&
+      isInteractiveUserUtsGrant(claims) &&
+      !(await admitsInteractiveOrganizationCredential(accountDb, {
+        organizationId,
+        amr: claims.amr,
+        tokenOrganizationId: organizationId,
+        ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+      }))
+    ) {
+      return bearerGateRefusal(403, 'sso_required', { error: 'access_denied' }, {});
+    }
   } catch (error) {
     const failure = findDatabaseQueryError(error);
     if (failure === null) throw error;
@@ -1662,11 +2343,11 @@ async function resolveKiloApiBearer(
     // route sends it unchanged rather than as a missing session. Its body keeps the account
     // refusal's own message; the code a tRPC client reads is the standard one for its status.
     const status = result.authFailedResponse.status;
-    result.authFailedResponse.headers.set('cache-control', 'no-store');
+    result.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
     if (status === 401) {
       result.authFailedResponse.headers.set(
         'www-authenticate',
-        bearerChallenge('error="invalid_token"', verifierState.resource)
+        bearerChallenge('invalid_token', verifierState.resource)
       );
     }
     const error =
@@ -1684,8 +2365,31 @@ async function resolveKiloApiBearer(
       can_view_sessions: false,
       can_manage_credits: false,
       can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+      can_access_factory: false,
     },
     userBearerFamily: 'uts',
+    ...(actor === null &&
+      isInteractiveUserUtsGrant(claims) && {
+        utsInteractiveSso: {
+          amr: claims.amr,
+          ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+        },
+      }),
+    ...(organizationId !== null && { signedOrganizationId: organizationId }),
+    ...(mcpCall && organizationId === null && { utsPersonalScopeOnly: true as const }),
+    ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
+    ...(sessionId !== null && { userBearerSid: sessionId }),
+    ...(typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),
+    ...(typeof claims.sid === 'string' && {
+      utsGrant: {
+        sid: claims.sid,
+        issuedAt: claims.iat,
+        expiresAt: claims.exp,
+        ...(claims.auth_time !== undefined && { authenticatedAt: claims.auth_time }),
+        ...(verified.kid !== undefined && { kid: verified.kid }),
+      },
+    }),
   };
 }
 
@@ -1704,97 +2408,235 @@ async function withUtsDiscoveryChallenge(
   unauthorized: Extract<GetAuthResponse, { user: null }>,
   cookieHeader: string | null
 ): Promise<GetAuthResponse> {
-  if (kiloApiBearerAcceptance()?.uts !== true) return unauthorized;
   if (mayCarryBrowserSessionCookie(cookieHeader)) return unauthorized;
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   const state = transport.kiloApiUserVerifier();
   if (state.status !== 'ready') return unauthorized;
   unauthorized.authFailedResponse.headers.set(
     'www-authenticate',
-    `Bearer ${resourceMetadataParameter(state.resource)}`
+    bearerChallengeHeader({ resourceMetadataUrl: resourceMetadataUrl(state.resource) })
   );
-  unauthorized.authFailedResponse.headers.set('cache-control', 'no-store');
+  unauthorized.authFailedResponse.headers.set('cache-control', NO_STORE_HEADERS['cache-control']);
   return { ...unauthorized, utsDiscoveryChallenge: true };
-}
-
-/**
- * NextAuth's session cookie name, `__Secure-`-prefixed where the app runs over HTTPS. NextAuth's
- * reader takes every cookie whose name starts with it as a chunk of the session.
- */
-const NEXTAUTH_SESSION_COOKIE_NAMES = [
-  'next-auth.session-token',
-  '__Secure-next-auth.session-token',
-];
-
-function isNextAuthSessionCookie(name: string): boolean {
-  return NEXTAUTH_SESSION_COOKIE_NAMES.some(sessionName => name.startsWith(sessionName));
-}
-
-function hasNextAuthSessionCredential(cookieHeader: string | null): boolean {
-  if (cookieHeader === null) return false;
-  return cookieHeader.split(';').some(pair => {
-    const separator = pair.indexOf('=');
-    return (
-      separator !== -1 &&
-      pair.slice(separator + 1).trim() !== '' &&
-      isNextAuthSessionCookie(pair.slice(0, separator).trim())
-    );
-  });
 }
 
 /** The UTS browser session cookie under each environment's name, read here or not. */
 const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
-  (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
+  (['production', 'development'] satisfies UtsEnvironment[]).map(
     environment => browserSessionCookieNames(environment).session
   )
 );
 
 /**
  * Whether a `Cookie` header holds a browser session cookie: one NextAuth's reader would take as its
- * session, under either prefix, or a UTS session cookie under any environment's name. A presented
- * session that was rejected or not read is never mistaken for none.
+ * session, under either prefix (by name, even if malformed or empty), or a UTS session cookie under
+ * any environment's name. A presented session that was rejected or not read is never mistaken for
+ * none.
  */
 function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
   if (cookieHeader === null) return false;
-  return cookieHeader.split(';').some(pair => {
+  const hasNextAuthName = cookieHeader.split(';').some(pair => {
     const separator = pair.indexOf('=');
     const name = (separator === -1 ? pair : pair.slice(0, separator)).trim();
-    return UTS_SESSION_COOKIE_NAMES.has(name) || isNextAuthSessionCookie(name);
+    return (
+      name === 'next-auth.session-token' ||
+      name === '__Secure-next-auth.session-token' ||
+      name.startsWith('next-auth.session-token.') ||
+      name.startsWith('__Secure-next-auth.session-token.')
+    );
   });
+  if (hasNextAuthName) return true;
+  return [...UTS_SESSION_COOKIE_NAMES].some(name => cookieValues(cookieHeader, name).length > 0);
 }
 
-function legacyMultipleAudiencesRefused(): GetAuthResponse {
-  return bearerGateRefusal(
-    401,
-    'legacy_multiple_audiences',
-    { error: 'invalid_token' },
-    { 'www-authenticate': bearerChallenge('error="invalid_token"', null) }
-  );
+/**
+ * Authoritatively re-reads the current UTS browser session to pick up a fresh passkey step-up
+ * completed on UTS when a warm isolate still holds a pre-step-up cached read.
+ */
+export async function refreshUtsPasskeyVerifiedAt(
+  headersList: Headers,
+  expectedUserId: string,
+  expectedSessionId: string
+): Promise<Date | null> {
+  if (!headersList.get('cookie')) return null;
+  // A read-only confirmation can admit a read, but cannot supply a passkey timestamp.
+  const auth = await freshStaffSessionAuth(headersList);
+  return auth.browserSessionFamily === 'uts' &&
+    auth.user?.id === expectedUserId &&
+    auth.webSessionId === expectedSessionId
+    ? (auth.utsPasskeyVerifiedAt ?? null)
+    : null;
+}
+
+async function resolveUserFromVerifiedBearerPolicy(
+  opts: RequiredPermissions,
+  headersList: Headers,
+  rawAuthorization: string | null
+): Promise<GetAuthResponse> {
+  const credential = extractBearerToken(rawAuthorization);
+  if (credential === null || credential === 'anonymous') {
+    return authError(401, 'Unauthorized - authentication required', '?', {
+      credentialsRejected: false,
+    });
+  }
+  let signingSecret: string;
+  try {
+    signingSecret = await readKiloBearerSecret(credential);
+  } catch {
+    return credentialCheckUnavailable('Token verification unavailable');
+  }
+  let verified: VerifiedKiloBearerContext;
+  try {
+    verified = await verifyKiloTokenForPolicy(credential, signingSecret, {
+      audience: opts.expectedAudience ?? KILO_API_AUDIENCE,
+      mode: 'allow-legacy',
+    });
+  } catch {
+    return authError(401, 'Invalid API token', '?', { credentialsRejected: true });
+  }
+
+  const claims = verified.claims;
+  const scope = claims.cloudAgentAuthority;
+  if (
+    scope &&
+    (claims.env !== process.env.NODE_ENV ||
+      !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname))
+  ) {
+    return authError(401, 'Invalid scoped API token', claims.kiloUserId, {
+      credentialsRejected: true,
+      cloudAgentAuthority: scope,
+    });
+  }
+  let cloudAgentRuntimeProxied = false;
+  if (claims.runtimeAuthorization !== undefined) {
+    const attestationAudience = RuntimeProxyAttestationAudienceSchema.safeParse(
+      opts.expectedAudience ?? KILO_API_AUDIENCE
+    );
+    const attested =
+      attestationAudience.success &&
+      (await verifyRuntimeProxyAttestation({
+        value: headersList.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+        secret: signingSecret,
+        audience: attestationAudience.data,
+        userId: verified.userId,
+        authorizationId: claims.runtimeAuthorization.id,
+        resourceId: claims.runtimeAuthorization.resourceId,
+        bearer: credential,
+      }));
+    if (!attested) {
+      return authError(401, 'Invalid API token', '?', { credentialsRejected: true });
+    }
+    cloudAgentRuntimeProxied = true;
+  }
+  if (scope && opts.adminOnly) {
+    return authError(403, 'Scoped credentials cannot access admin APIs', scope.ownerId, {
+      credentialsRejected: true,
+      internalApiUse: claims.internalApiUse,
+      tokenSource: claims.tokenSource,
+      cloudAgentAuthority: scope,
+    });
+  }
+
+  const kiloUserId = verified.userId;
+  const deviceSessionId = claims.deviceSessionId;
+  return withLegacyAccountCheck(async () => {
+    const user = await findUserById(kiloUserId, db);
+    if (!user) {
+      return authError(401, 'User not found', kiloUserId);
+    }
+    if (!isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
+      return authError(401, 'Invalid API token', kiloUserId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
+    if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
+      return authError(403, 'Scoped organization mismatch', scope.ownerId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    const organizationId = scope
+      ? (scope.organizationId ?? undefined)
+      : requestOrganizationId(claims.organizationId, headerOrganizationId);
+    const signedOrganizationId = (
+      scope ? scope.organizationId : claims.organizationId
+    )?.toLowerCase();
+    const result = await validateUserAuthorization({
+      kiloUserId,
+      user,
+      opts,
+      isNewUser: false,
+      organizationId,
+      internalApiUse: claims.internalApiUse,
+      fromDb: db,
+      blacklistDb: db,
+      botId: claims.botId,
+      tokenSource: claims.tokenSource,
+      deviceSessionId,
+      deviceSessionCheck: 'primary',
+      cloudAgentAuthority: scope,
+      cloudAgentRuntimeProxied,
+    });
+    if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
+      return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
+        credentialsRejected: true,
+        internalApiUse: claims.internalApiUse,
+        tokenSource: claims.tokenSource,
+        cloudAgentAuthority: scope,
+      });
+    }
+    if (!result.user) return result;
+    const controlTokenSsoOrganizationId =
+      opts.expectedAudience !== undefined
+        ? readVerifiedControlTokenSsoOrganizationId(claims, opts.expectedAudience)
+        : undefined;
+    return {
+      ...result,
+      ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+      ...(controlTokenSsoOrganizationId === undefined ? {} : { controlTokenSsoOrganizationId }),
+      verifiedBearer: verified,
+    };
+  });
 }
 
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
-  headersList: Awaited<ReturnType<typeof headers>>
+  headersList: Headers
 ): Promise<GetAuthResponse> {
-  // This path is executed for non-next-auth requests
   // all calls from the extension including the openrouter proxy call use this auth method
   // also val.town and other blessed API users who are given their own custom JWTs use this path
   if (authViaTokenFromHeaders(headersList)) {
     const rawAuthorization = headersList.get('Authorization');
-    // True only for an opted-in route in `legacy-and-uts`; see `LegacyBearerPath`.
-    let dualMode = false;
     if (opts.uts !== undefined) {
       const resolved = await resolveKiloApiBearer(opts, opts.uts, headersList, rawAuthorization);
       if (typeof resolved !== 'string') return resolved;
-      dualMode = resolved === 'legacy-and-uts';
+    }
+    if (opts.verifyBearerForPolicy === true) {
+      return await resolveUserFromVerifiedBearerPolicy(opts, headersList, rawAuthorization);
     }
     if (opts.accountPolicyCredential) {
       return getUserFromAccountBearer(headersList, {
         organizationHeader: headersList.get(ORGANIZATION_ID_HEADER),
-        singleLegacyAudience: dualMode || opts.singleLegacyAudience === true,
       });
     }
     const bearer = extractBearerToken(rawAuthorization);
+    // A header that presents no credential has nothing to decode or verify: answer it as
+    // `validateAuthorizationHeader` would, without the decode and the secret read.
+    if (
+      (bearer === null || bearer === 'anonymous') &&
+      presentedBearerToken(rawAuthorization) === null
+    ) {
+      warnIfNotBearerScheme(rawAuthorization);
+      return authError(401, 'Unauthorized - authentication required', '?', {
+        credentialsRejected: false,
+      });
+    }
     let decoded: ReturnType<typeof jwt.decode>;
     try {
       decoded = bearer ? jwt.decode(bearer) : null;
@@ -1805,7 +2647,7 @@ async function resolveUserFromAuth(
     try {
       signingSecret = await readKiloBearerSecret(bearer);
     } catch {
-      return authError(503, 'Token verification unavailable', '?', { authorizationRefused: true });
+      return credentialCheckUnavailable('Token verification unavailable');
     }
     const decodedPayload = decoded !== null && typeof decoded !== 'string' ? decoded : null;
     const decodedRuntimeAuthorization: unknown = decodedPayload?.runtimeAuthorization;
@@ -1821,7 +2663,7 @@ async function resolveUserFromAuth(
       attestationAudience.success &&
       typeof decodedPayload?.kiloUserId === 'string'
         ? await verifyRuntimeProxyAttestation({
-            value: headersList.get('X-Kilo-Runtime-Proxy-Attestation'),
+            value: headersList.get(RUNTIME_PROXY_ATTESTATION_HEADER),
             secret: signingSecret,
             audience: attestationAudience.data,
             userId: decodedPayload.kiloUserId,
@@ -1835,17 +2677,8 @@ async function resolveUserFromAuth(
       expectedAudience: opts.expectedAudience,
       runtimeProxyAttestationVerified,
       requestPathname: opts.requestPathname,
-      observeAdmission: true,
-      singleLegacyAudience: dualMode || opts.singleLegacyAudience === true,
     });
     if (authorizationValidationResult.error != undefined) {
-      // Only the Q40 refusal of a dual-mode route (a token the audience policy admitted, but with
-      // more than one audience) is the bearer gate's typed answer, which a route or the tRPC
-      // context sends as a rejected token. Every other refusal, a wrong audience included, keeps
-      // the legacy 401 and its re-sign-in contract.
-      if (authorizationValidationResult.multipleAudiencesRefused === true) {
-        return legacyMultipleAudiencesRefused();
-      }
       return authError(401, authorizationValidationResult.error, '?', {
         credentialsRejected: isRejectedCredentialReason(authorizationValidationResult.reason),
       });
@@ -1862,74 +2695,217 @@ async function resolveUserFromAuth(
         cloudAgentAuthority: scope,
       });
     }
-    const fromDb = scope ? db : readDb;
-    const user = await findUserById(authorizationValidationResult.kiloUserId, fromDb);
+    const { kiloUserId, cloudAgentRuntimeProxied } = authorizationValidationResult;
+    const webAdmission = !scope && acceptsBrowserSessions();
+    // These routes read the profile and admission in one primary snapshot.
+    // Other web routes keep the replica profile; the AI gateway keeps replica admission too.
+    const primaryProfile =
+      webAdmission &&
+      !opts.adminOnly &&
+      !cloudAgentRuntimeProxied &&
+      (opts.requestPathname === '/api/user' ||
+        opts.requestPathname === '/api/upload-cli-session-blob-v2');
+    return withLegacyAccountCheck(async () => {
+      let user = await findUserById(kiloUserId, scope || primaryProfile ? db : readDb);
+      let deletedOnPrimary = false;
+      if (primaryProfile && !user) {
+        // A replica-only account rejects the credential; an unknown account is "User not found".
+        const replica = await readDb.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, kiloUserId),
+          columns: { id: true },
+        });
+        deletedOnPrimary = replica !== undefined;
+      } else if (webAdmission && !primaryProfile && user) {
+        const admission = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: {
+            id: true,
+            api_token_pepper: true,
+            blocked_at: true,
+            blocked_reason: true,
+            is_admin: true,
+            is_super_admin: true,
+            can_view_sessions: true,
+            can_manage_credits: true,
+            can_export_api_request_logs: true,
+            can_use_internal_read_proxy: true,
+            can_access_factory: true,
+          },
+        });
+        if (admission) user = { ...user, ...admission };
+        else deletedOnPrimary = true;
+      }
 
-    if (
-      user &&
-      !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper)
-    ) {
-      return authError(401, 'Invalid API token', user.id, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    // A token-bound organization is signed; the request header is mutable.
-    // Legacy and personal tokens intentionally continue to use the header.
-    const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
-    if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
-      return authError(403, 'Scoped organization mismatch', scope.ownerId, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    const organizationId = scope
-      ? (scope.organizationId ?? undefined)
-      : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
-    const botId = authorizationValidationResult.botId;
-    const deviceSessionId = authorizationValidationResult.deviceSessionId;
+      if (
+        deletedOnPrimary ||
+        (user &&
+          !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper))
+      ) {
+        return authError(401, 'Invalid API token', kiloUserId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      // A token-bound organization is signed; the request header is mutable.
+      // Legacy and personal tokens intentionally continue to use the header.
+      const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
+      if (scope && headerOrganizationId !== null && headerOrganizationId !== scope.organizationId) {
+        return authError(403, 'Scoped organization mismatch', scope.ownerId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      const organizationId = scope
+        ? (scope.organizationId ?? undefined)
+        : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
+      // The token's own organization is signed, unlike the request header: it is what a procedure
+      // naming another organization must be refused against.
+      const signedOrganizationId = (
+        scope ? scope.organizationId : authorizationValidationResult.organizationId
+      )?.toLowerCase();
+      const botId = authorizationValidationResult.botId;
+      const deviceSessionId = authorizationValidationResult.deviceSessionId;
 
-    const result = await validateUserAuthorization({
-      kiloUserId: authorizationValidationResult.kiloUserId,
-      user,
-      opts,
-      isNewUser: false,
-      organizationId,
-      internalApiUse,
-      fromDb,
-      botId,
-      tokenSource,
-      deviceSessionId,
-      cloudAgentAuthority: scope,
-      cloudAgentRuntimeProxied: authorizationValidationResult.cloudAgentRuntimeProxied,
+      const result = await validateUserAuthorization({
+        kiloUserId,
+        user,
+        opts,
+        isNewUser: false,
+        organizationId,
+        internalApiUse,
+        fromDb: scope ? db : readDb,
+        blacklistDb: webAdmission ? db : undefined,
+        botId,
+        tokenSource,
+        deviceSessionId,
+        cloudAgentAuthority: scope,
+        cloudAgentRuntimeProxied,
+      });
+      if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
+        return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
+          credentialsRejected: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority: scope,
+        });
+      }
+      if (!result.user) return result;
+      const controlTokenSsoOrganizationId =
+        opts.expectedAudience !== undefined && decodedPayload !== null
+          ? readVerifiedControlTokenSsoOrganizationId(decodedPayload, opts.expectedAudience)
+          : undefined;
+      if (signedOrganizationId === undefined && controlTokenSsoOrganizationId === undefined) {
+        return result;
+      }
+      return {
+        ...result,
+        ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+        ...(controlTokenSsoOrganizationId === undefined ? {} : { controlTokenSsoOrganizationId }),
+      };
     });
-    if (scope && !isCloudAgentAuthorityHttpPathAllowed(scope, opts.requestPathname)) {
-      return authError(401, 'Cloud Agent authority has expired', scope.ownerId, {
-        credentialsRejected: true,
-        internalApiUse,
-        tokenSource,
-        cloudAgentAuthority: scope,
-      });
-    }
-    return result;
   }
 
-  // On apps/ai-gateway `readSession` finds no session, so this is the anonymous result.
-  // An admin request reads the row from the primary: the staff admission needs
-  // the current role and pepper, and this read then serves both.
+  // Administrative requests start on primary; verified sessions may retry only their account read.
+  // They also ask the issuer for the session instead of reusing a cached read, so a session UTS
+  // ended a moment ago never acts with staff authority.
   const cookieHeader = headersList.get('cookie');
-  return resolveUserFromSession(
-    opts,
-    opts.adminOnly ? db : readDb,
-    cookieHeader,
-    false,
-    opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined
-  );
+  const discoveryCookieHeader =
+    opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined;
+  const cacheableRequestAuth = !opts.adminOnly && opts.requestTarget === undefined;
+  if (cacheableRequestAuth) {
+    const allowBlocked = opts.DANGEROUS_allowBlockedUsers === true ? 1 : 0;
+    const cleanup = opts.allowRefusedAccountSelfCleanup === true ? 1 : 0;
+    const discovery = discoveryCookieHeader !== undefined ? 1 : 0;
+    const cacheKey = `${allowBlocked}:${cleanup}:${discovery}`;
+    const siblingKey = `${allowBlocked === 1 ? 0 : 1}:${cleanup}:${discovery}`;
+    const epoch = browserSessionReadEpoch();
+    let perRequest = requestSessionAuthReads.get(headersList);
+    if (perRequest === undefined) {
+      perRequest = new Map();
+      requestSessionAuthReads.set(headersList, perRequest);
+    }
+    const prior = perRequest.get(cacheKey);
+    if (prior !== undefined && prior.epoch === epoch) {
+      let priorResult: GetAuthResponse | null = null;
+      try {
+        priorResult = await prior.promise;
+      } catch {
+        // Fall through to this caller's own resolve if the prior read threw a transient error.
+      }
+      if (priorResult !== null) {
+        if (priorResult.user === null) return cloneFailedAuthResponse(priorResult);
+        if (browserSessionReadEpoch() === epoch) return priorResult;
+      }
+    }
+    // Coalesce concurrent in-flight sibling `DANGEROUS_allowBlockedUsers` reads sharing the same
+    // request `Headers` (e.g. tRPC batch or concurrent RSC Suspense boundaries) when the sibling
+    // resolves to an authenticated unblocked user; blocked or refused outcomes fall through to
+    // the exact key, and every entry evicts on settlement so subsequent mutations (pepper rotation,
+    // sign-out, authority hold) are always observed immediately.
+    const sibling = perRequest.get(siblingKey);
+    if (sibling !== undefined && sibling.epoch === epoch) {
+      let siblingResult: GetAuthResponse | null = null;
+      try {
+        siblingResult = await sibling.promise;
+      } catch {
+        // Fall through to this caller's own resolve if the sibling threw a transient error.
+      }
+      if (siblingResult !== null) {
+        // Share failures whose outcome does not depend on `DANGEROUS_allowBlockedUsers` (401
+        // ended/signed_out, 503 unavailable, 403 R0 domain blacklist, 403 SSO) before the epoch
+        // guard: an ended/held issuer refusal bumps the epoch itself when evicting the read cache.
+        if (siblingResult.user === null && siblingResult.refusalReason !== 'account_blocked') {
+          return cloneFailedAuthResponse(siblingResult);
+        }
+        if (
+          browserSessionReadEpoch() === epoch &&
+          siblingResult.user !== null &&
+          !isBlockedAccount(siblingResult.user)
+        ) {
+          return siblingResult;
+        }
+      }
+    }
+    const started = resolveUserFromSession(opts, cookieHeader, {
+      discoveryCookieHeader,
+      requestHeaders: headersList,
+    });
+    const entry = { epoch, promise: started };
+    perRequest.set(cacheKey, entry);
+    const evict = () => {
+      if (perRequest.get(cacheKey) === entry) perRequest.delete(cacheKey);
+    };
+    void started.then(evict, evict);
+    return started;
+  }
+  return resolveUserFromSession(opts, cookieHeader, {
+    discoveryCookieHeader,
+    freshIssuerRead: opts.adminOnly === true ? true : undefined,
+    requestHeaders: headersList,
+  });
 }
+
+function cloneFailedAuthResponse(result: GetAuthResponse): GetAuthResponse {
+  if (result.user !== null) return result;
+  return {
+    ...result,
+    authFailedResponse: new NextResponse(result.authFailedResponse.clone().body, {
+      status: result.authFailedResponse.status,
+      statusText: result.authFailedResponse.statusText,
+      headers: new Headers(result.authFailedResponse.headers),
+    }),
+  };
+}
+
+/** Per-request memo of non-admin session auth keyed on the request's `Headers` instance and read epoch. */
+const requestSessionAuthReads = new WeakMap<
+  Headers,
+  Map<string, { epoch: number; promise: Promise<GetAuthResponse> }>
+>();
 
 /**
  * `discoveryCookieHeader` is the request's `Cookie` header for an opted-in route (`null` when it
@@ -1938,94 +2914,102 @@ async function resolveUserFromAuth(
  */
 async function resolveUserFromSession(
   opts: RequiredPermissions,
-  fromDb: typeof db,
   cookieHeader: string | null,
-  includeVerifiedExpiry = false,
-  discoveryCookieHeader?: string | null
+  options: CapturedSessionReadOptions & { discoveryCookieHeader?: string | null }
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
+  const result = await resolveBrowserSession(opts, cookieHeader, options);
+  if (result === null) {
+    const unauthorized = authError(401, 'Unauthorized', '?');
+    return options.discoveryCookieHeader !== undefined && !options.includeVerifiedExpiry
+      ? withUtsDiscoveryChallenge(unauthorized, options.discoveryCookieHeader)
+      : unauthorized;
+  }
+  return options.includeVerifiedExpiry && result.status === 'signed_in' && result.expires !== null
+    ? { ...result.auth, verifiedExpiresAt: result.expires }
+    : result.auth;
+}
+
+// Null is reserved for an absent session. A selected cookie's answer is final, even on failure.
+async function resolveBrowserSession(
+  opts: RequiredPermissions,
+  cookieHeader: string | null,
+  {
+    includeVerifiedExpiry,
+    requestHeaders,
+    freshIssuerRead,
+    authorityRead,
+  }: CapturedSessionReadOptions
+): Promise<BrowserSessionResolution | null> {
   try {
-    const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
-    if (scoped !== null) {
-      return scoped.family === 'uts' &&
-        scoped.auth.user &&
-        scoped.handle !== null &&
-        scoped.expires !== null
-        ? {
-            ...scoped.auth,
-            utsBrowserSession: { handle: scoped.handle, expiresAt: scoped.expires },
-          }
-        : scoped.auth;
-    }
-    // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
-    const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
-    if (utsBrowserSession !== null) {
-      const { auth, expires } = utsBrowserSession;
-      return includeVerifiedExpiry && auth.user && expires !== null
-        ? { ...auth, verifiedExpiresAt: expires }
-        : auth;
-    }
+    const scoped = await resolveScopedBrowserSession(opts, cookieHeader, false, {
+      freshIssuerRead,
+      authorityRead,
+    });
+    if (scoped !== null) return scoped;
+    const uts = await resolveUtsBrowserSession(opts, cookieHeader, undefined, { freshIssuerRead });
+    if (uts !== null) return uts;
 
-    if (includeVerifiedExpiry) {
-      const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
-      const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, fromDb);
-      return auth.user && legacy !== null ? { ...auth, verifiedExpiresAt: legacy.expires } : auth;
-    }
-
-    return resolveNextAuthSession(
-      await readSession(cookieHeader),
-      opts,
-      fromDb,
-      discoveryCookieHeader
-    );
+    const verified = includeVerifiedExpiry
+      ? await readSessionWithVerifiedExpiry(cookieHeader, requestHeaders)
+      : null;
+    const session = includeVerifiedExpiry
+      ? (verified?.session ?? null)
+      : await readSession(cookieHeader, undefined, requestHeaders);
+    if (session === null) return null;
+    return await resolveNextAuthSession(session, opts, verified?.expires ?? null);
   } catch (error) {
-    if (!(error instanceof SessionCheckUnavailableError)) throw error;
-    return browserSessionCheckUnavailable(error.retryAfterSeconds);
+    if (error instanceof SessionCheckUnavailableError) {
+      return browserAdmissionFailure(browserSessionCheckUnavailable(error.retryAfterSeconds));
+    }
+    const failure = findDatabaseQueryError(error);
+    if (failure === null) throw error;
+    reportAccountCheckFailure('browser_session', failure);
+    return browserAdmissionFailure(browserSessionCheckUnavailable(UTS_RETRY_AFTER_SECONDS));
   }
 }
 
 async function resolveNextAuthSession(
-  session: Session | null,
+  session: Session,
   opts: RequiredPermissions,
-  fromDb: typeof db,
-  discoveryCookieHeader?: string | null
-): Promise<GetAuthResponse> {
-  const maybeKiloUserId = session?.kiloUserId;
+  expires: string | null
+): Promise<BrowserSessionResolution> {
+  const maybeKiloUserId = session.kiloUserId;
+  // A decoded session without an account id was still presented; it cannot earn discovery.
+  if (!maybeKiloUserId) return browserSignedOut(authError(401, 'Unauthorized', '?'));
 
-  if (!maybeKiloUserId) {
-    const unauthorized = authError(401, 'Unauthorized', '?');
-    // A session without an account id was still presented: only no session at all is anonymous.
-    return session === null && discoveryCookieHeader !== undefined
-      ? withUtsDiscoveryChallenge(unauthorized, discoveryCookieHeader)
-      : unauthorized;
+  // Read the full account row once from the primary (replaces serial replica user + primary pepper
+  // lookups and replica-lag retry loops, keeping pepper and blocked status in one primary snapshot).
+  const user = await findUserById(maybeKiloUserId, db);
+  if (!user) {
+    return browserSignedOut(authError(401, 'Unauthorized (D)', maybeKiloUserId));
   }
 
-  const user = await findUserById(maybeKiloUserId, fromDb);
-  if (!user) return authError(401, 'Unauthorized (D)', maybeKiloUserId);
+  if (!isWebSessionCurrent(session.webSessionPepper, user))
+    return browserSignedOut(authError(401, 'Reauthentication required', maybeKiloUserId));
 
-  // `revokeWebSessions` commits the pepper on the primary and that write is the
-  // authoritative revocation. A replica cannot answer either way: after a
-  // revocation it still holds the previous pepper, and a pepper minted after a
-  // revocation reaches the session before the replica does. So the replica row
-  // supplies the payload only, and the verdict comes from the primary.
-  const pepperSource =
-    fromDb === db ? user : { web_session_pepper: await readWebSessionPepper(maybeKiloUserId) };
-  if (!isWebSessionCurrent(session.webSessionPepper, pepperSource))
-    return authError(401, 'Reauthentication required', maybeKiloUserId);
+  // A local sign-out revoked this exact legacy session: a copied JWT must not resolve again.
+  // Pre-claim tokens without a webSessionId name no session to revoke and skip the check.
+  if (session.webSessionId && (await isWebSessionRevoked(session.webSessionId))) {
+    return browserSignedOut(authError(401, 'Reauthentication required', maybeKiloUserId));
+  }
 
-  // NOTE: we currently do not thread organization id through here as its only used for extension-originated requests
-  return await validateUserAuthorization({
+  const auth = await validateUserAuthorization({
     kiloUserId: maybeKiloUserId,
     user,
     opts,
     isNewUser: session.isNewUser,
-    fromDb,
+    fromDb: db,
     webSession: {
       id: session.webSessionId,
       pepper: session.webSessionPepper,
       authenticatedAt: session.authenticatedAt,
       ssoSourceOrganizationId: session.ssoSourceOrganizationId,
+      legacy: true,
     },
   });
+  return auth.user
+    ? { status: 'signed_in', family: 'nextauth', auth, expires, authProvider: session.authProvider }
+    : browserAdmissionFailure(auth);
 }
 
 /**
@@ -2033,11 +3017,32 @@ async function resolveNextAuthSession(
  * callback-aware sign-in URL, or a blocked account to the blocked-account
  * page. This is the one place that answers both redirect cases.
  */
-async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: string): Promise<User> {
+export async function userOrRedirect(
+  auth: GetAuthResponse,
+  loggedOutRedirectUrl: string,
+  options?: { requestHeaders?: Headers }
+): Promise<User> {
   // An unchecked browser session is not a signed-out request: no sign-in redirect.
   throwIfSessionCheckUnavailable(auth);
   if (!auth.user) {
-    redirect(await appendCallbackPath(loggedOutRedirectUrl));
+    const headersList = options?.requestHeaders ?? (await headers());
+    const signInUrl = await appendCallbackPath(loggedOutRedirectUrl, headersList);
+    const pathname = headersList.get('x-pathname');
+    // A browser that holds only the retired NextAuth credential is never signed in with it; the
+    // Reconnect page offers the UTS sign-in and the next successful sign-in expires the cookie.
+    if (
+      pathname !== '/users/reconnect' &&
+      hasNextAuthSessionCookie(headersList.get('cookie')) &&
+      servesUtsBrowserSignIn()
+    ) {
+      const callbackPath = new URL(signInUrl, 'http://localhost').searchParams.get('callbackPath');
+      redirect(
+        callbackPath === null
+          ? '/users/reconnect'
+          : `/users/reconnect?${new URLSearchParams({ callbackPath })}`
+      );
+    }
+    redirect(signInUrl);
   }
   if (isBlockedAccount(auth.user)) {
     redirect('/account-blocked');
@@ -2048,9 +3053,15 @@ async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: strin
 export async function getUserFromAuthOrRedirect(
   loggedOutRedirectUrl = '/users/sign_in'
 ): Promise<User> {
+  const requestHeaders = await headers();
   return userOrRedirect(
-    await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true }),
-    loggedOutRedirectUrl
+    await getUserFromAuth({
+      adminOnly: false,
+      DANGEROUS_allowBlockedUsers: true,
+      requestHeaders,
+    }),
+    loggedOutRedirectUrl,
+    { requestHeaders }
   );
 }
 
@@ -2058,9 +3069,9 @@ export async function signInUrlWithCallbackPath(): Promise<string> {
   return appendCallbackPath('/users/sign_in');
 }
 
-async function appendCallbackPath(url: string): Promise<string> {
+async function appendCallbackPath(url: string, requestHeaders?: Headers): Promise<string> {
   if (url.includes('callbackPath')) return url;
-  const headersList = await headers();
+  const headersList = requestHeaders ?? (await headers());
   const pathname = headersList.get('x-pathname');
   if (pathname && pathname !== '/') {
     // Keep the request's query in the callback so a resume link does not lose
@@ -2081,6 +3092,7 @@ function authError(
     credentialsRejected?: boolean;
     authorizationRefused?: boolean;
     refusalReason?: AccountBlockedRefusalReason;
+    refusedAccount?: { id: string; email: string | null };
     rejectionReason?: 'empty_organization_context';
     internalApiUse?: boolean;
     tokenSource?: string;
@@ -2106,12 +3118,13 @@ function authError(
     credentialsRejected: options?.credentialsRejected ?? false,
     authorizationRefused: options?.authorizationRefused ?? false,
     refusalReason: options?.refusalReason,
+    ...(options?.refusedAccount && { refusedAccount: options.refusedAccount }),
     internalApiUse: options?.internalApiUse,
     tokenSource: options?.tokenSource,
     cloudAgentAuthority: options?.cloudAgentAuthority,
     ...(options?.rejectionReason && { rejectionReason: options.rejectionReason }),
     ...(options?.adminNetworkDenial && { adminNetworkDenial: options.adminNetworkDenial }),
-    ...(options?.stepUp && { stepUp: options.stepUp }),
+    ...(options?.stepUp && { stepUp: options.stepUp, stepUpUserId: kiloUserId }),
     ...(options?.sessionCheckUnavailable && {
       sessionCheckUnavailable: options.sessionCheckUnavailable,
     }),
@@ -2124,11 +3137,20 @@ type UserAuthorizationRequest = {
   opts: RequiredPermissions;
   isNewUser?: boolean;
   organizationId?: Organization['id'];
+  /**
+   * Verified organization context when `organizationId` is omitted to defer the route's membership
+   * read (`organizationMembership === 'route'`). Managed service accounts still validate active
+   * status against it.
+   */
+  serviceAccountOrganizationId?: Organization['id'];
   internalApiUse?: boolean;
   fromDb?: typeof db;
+  /** The admission read for the domain blacklist; the legacy bearer path pins it to the primary. */
+  blacklistDb?: typeof db;
   botId?: string;
   tokenSource?: string;
   deviceSessionId?: string;
+  deviceSessionCheck?: 'cached' | 'primary';
   cloudAgentAuthority?: CloudAgentAuthority;
   /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
   cloudAgentRuntimeProxied?: boolean;
@@ -2138,9 +3160,45 @@ type UserAuthorizationRequest = {
     id?: string;
     pepper?: string | null;
     authenticatedAt?: number;
+    authTimeFromStepUp?: boolean;
     ssoSourceOrganizationId?: string;
+    /** A legacy NextAuth credential (scoped bridge or bare cookie), not a UTS browser session. */
+    legacy?: boolean;
   };
 };
+
+async function readServiceAccountOrganizationAccess(
+  fromDb: typeof db,
+  { kiloUserId, organizationId }: { kiloUserId: string; organizationId: string }
+) {
+  const [row] = await fromDb
+    .select({
+      membershipId: organization_memberships.id,
+      status: organization_service_accounts.status,
+    })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.kilo_user_id, kiloUserId)
+      )
+    )
+    .leftJoin(
+      organization_service_accounts,
+      and(
+        eq(organization_service_accounts.organization_id, organizations.id),
+        eq(organization_service_accounts.kilo_user_id, kiloUserId),
+        isNull(organization_service_accounts.deleted_at)
+      )
+    )
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  return {
+    membershipId: row?.membershipId ?? null,
+    status: row?.status ?? null,
+  };
+}
 
 async function validateUserAuthorization({
   kiloUserId,
@@ -2148,11 +3206,14 @@ async function validateUserAuthorization({
   opts,
   isNewUser,
   organizationId,
+  serviceAccountOrganizationId,
   internalApiUse,
   fromDb = db,
+  blacklistDb,
   botId,
   tokenSource,
   deviceSessionId,
+  deviceSessionCheck,
   cloudAgentAuthority,
   cloudAgentRuntimeProxied,
   webSession,
@@ -2166,14 +3227,21 @@ async function validateUserAuthorization({
       cloudAgentAuthority,
     });
   }
+  const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
 
   // The self-cleanup admission covers only the account refusals below, so every
   // other gate — including `adminOnly` — still runs for a cleanup request.
   if (!opts.allowRefusedAccountSelfCleanup) {
-    if (await isUserBlacklistedByDomain(user, readDb)) {
+    if (
+      await isUserBlacklistedByDomain(
+        user,
+        blacklistDb ?? (webSession === undefined ? readDb : fromDb)
+      )
+    ) {
       return authError(403, 'Access denied (R0)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'email_domain_blocked',
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2184,6 +3252,7 @@ async function validateUserAuthorization({
       return authError(403, 'Access denied (R1)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'account_blocked',
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2191,9 +3260,48 @@ async function validateUserAuthorization({
     }
   }
 
+  // Legacy NextAuth sessions (scoped bridge and bare cookie) answer to the
+  // account domain's live SSO authority: a session minted before SSO was
+  // required, or through another authority, does not survive the policy
+  // change. Non-SSO domains admit every legacy session, and Gmail stays
+  // exempt as at sign-in. UTS browser sessions already pass this decision at
+  // admission and do not set `legacy`.
+  if (webSession?.legacy === true) {
+    const domain = getLowerDomainFromEmail(user.google_user_email);
+    if (domain && domain !== 'gmail.com') {
+      let authority: SsoDomainAuthority;
+      try {
+        authority = await resolveSsoAuthorityForDomain(domain);
+      } catch {
+        return authError(503, 'Access denied (sso_policy_unavailable)', loggedUserId, {
+          authorizationRefused: true,
+          refusedAccount,
+          sessionCheckUnavailable: { retryAfterSeconds: null },
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority,
+        });
+      }
+      if (
+        authority.status !== 'not_required' &&
+        (authority.status !== 'required' ||
+          webSession.ssoSourceOrganizationId !== authority.sourceOrganizationId)
+      ) {
+        return authError(403, 'Access denied (sso_required)', loggedUserId, {
+          authorizationRefused: true,
+          refusedAccount,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority,
+        });
+      }
+    }
+  }
+
   if (opts.adminOnly && !user.is_admin) {
     return authError(403, 'Access denied (nonadmin)', loggedUserId, {
       authorizationRefused: true,
+      refusedAccount,
       internalApiUse,
       tokenSource,
       cloudAgentAuthority,
@@ -2210,12 +3318,13 @@ async function validateUserAuthorization({
   // anonymous request.
   if (deviceSessionId !== undefined) {
     const session = await checkDeviceSession(deviceSessionId, kiloUserId, {
-      read: 'cached',
+      read: deviceSessionCheck ?? 'cached',
       refusal: 'rejected-credential',
     });
     if (!session.accepted) {
       return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, loggedUserId, {
         credentialsRejected: session.credentialsRejected,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2223,10 +3332,63 @@ async function validateUserAuthorization({
     }
   }
 
-  if (organizationId !== undefined) {
+  if (isServiceAccountUserId(kiloUserId)) {
+    if (!user.is_bot) {
+      return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
+        authorizationRefused: true,
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    const targetOrganizationId = organizationId ?? serviceAccountOrganizationId;
+    if (targetOrganizationId === undefined) {
+      return authError(403, 'Access denied (service_account_org_required)', loggedUserId, {
+        authorizationRefused: true,
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    const uuidResult = uuid.safeParse(targetOrganizationId);
+    if (!uuidResult.success) {
+      return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+        ...(targetOrganizationId === '' && { rejectionReason: 'empty_organization_context' }),
+      });
+    }
+    const saAccess = await readServiceAccountOrganizationAccess(fromDb, {
+      kiloUserId,
+      organizationId: targetOrganizationId,
+    });
+    if (saAccess.membershipId === null) {
+      return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
+        authorizationRefused: true,
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+    if (saAccess.status !== 'active') {
+      return authError(403, 'Access denied (service_account_suspended)', loggedUserId, {
+        authorizationRefused: true,
+        refusedAccount,
+        internalApiUse,
+        tokenSource,
+        cloudAgentAuthority,
+      });
+    }
+  } else if (organizationId !== undefined) {
     const uuidResult = uuid.safeParse(organizationId);
     if (!uuidResult.success) {
       return authError(400, 'Invalid organization ID format', loggedUserId, {
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2237,14 +3399,15 @@ async function validateUserAuthorization({
     // the caller holds a direct membership in the live organization, or a
     // permitted role (owner, admin, billing_manager) on its live parent
     // organization. The balance and member-allowance rules are separate and do
-    // not follow inheritance.
-    const hasAccess = await hasEffectiveOrganizationAccess(fromDb, {
-      kiloUserId,
-      organizationId,
-    });
-    if (!hasAccess) {
+    // not follow inheritance. A route that opts into `organizationMembership:
+    // 'route'` reads membership itself in the query that serves its data.
+    if (
+      opts.organizationMembership !== 'route' &&
+      !(await hasEffectiveOrganizationAccess(fromDb, { kiloUserId, organizationId }))
+    ) {
       return authError(403, 'Access denied (not a member of the organization)', loggedUserId, {
         authorizationRefused: true,
+        refusedAccount,
         internalApiUse,
         tokenSource,
         cloudAgentAuthority,
@@ -2266,6 +3429,7 @@ async function validateUserAuthorization({
     webSessionId: webSession?.id,
     webSessionPepper: webSession?.pepper,
     authenticatedAt: webSession?.authenticatedAt,
+    authTimeFromStepUp: webSession?.authTimeFromStepUp,
     ssoSourceOrganizationId: webSession?.ssoSourceOrganizationId,
   };
 }

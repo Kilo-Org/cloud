@@ -3,7 +3,12 @@ import {
   routingLookupFields,
   routingLookupId,
 } from '@kilocode/web-shared/lib/ai-gateway/routing-usage-lookups';
-import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
+import {
+  ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
+  RoutingUsageMetadataSchema,
+  type RoutingUsageMetadata,
+} from '@kilocode/usage-contracts';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
 import {
   isDelegatedBillingProvider,
@@ -12,18 +17,32 @@ import {
 import { db, isUSRegion } from '../drizzle';
 import { recordUsageInPrimaryRegion } from './usage-record-client';
 import { after } from 'next/server';
-import { enqueueUsage, type UsageEnqueueOutcome } from './usage-publisher';
+import {
+  enqueueUsage,
+  PUBLISHER_NOT_CONFIGURED_REASON,
+  type UsageEnqueueOutcome,
+} from './usage-publisher';
+import {
+  isNothingSentOutcome,
+  REGISTRATION_FAILED_REASON,
+  registrationFailedOutcome,
+  unexpectedRejection,
+} from './usage-publication-outcome';
 import {
   describeDatabaseError,
+  isDependencyUnavailableError,
   isUsageRowConflict,
   observeUsageRecordCompletion,
   type UsageRecordObservationContext,
   stackFramesUnderHeader,
 } from './usage-record-diagnostics';
 import { microdollar_usage } from '@kilocode/db/schema';
+import { microdollarUsageV2CTEs, usageMetadataReturning } from '@kilocode/db/microdollar-usage-v2';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { createTimer } from '@kilocode/web-shared/lib/timer';
+import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/sts-deployment';
 import { z } from 'zod';
 import type { EventSourceMessage } from 'eventsource-parser';
 import type {
@@ -34,22 +53,21 @@ import { fetchGeneration } from './providers/upstream-request';
 import { OPENROUTER } from './providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from './providers/definitions/vercel';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
-import { isStagingDeployment } from '@kilocode/web-shared/lib/constants';
 import { captureException, captureMessage, startSpan, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { hasPaymentMethod } from '@kilocode/web-shared/lib/admin-utils-serverside';
 import type { SQL } from 'drizzle-orm';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   mutateOrganizationUsage,
   scheduleOrganizationLowBalanceAlert,
   scheduleOrganizationUsageAutoTopUp,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { OrganizationUsageMutationResult } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
 import { usageMayAutoTopUp } from './usage-auto-topup-policy';
@@ -64,6 +82,7 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type {
   BalanceUpdateResult,
+  ChatCompletionsUsageTap,
   CoreUsage,
   CoreUsageWithMetaData,
   JustTheCostsUsageStats,
@@ -86,15 +105,21 @@ import {
   parseMessagesMicrodollarUsageFromStream,
   parseMessagesMicrodollarUsageFromString,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.messages';
+import {
+  parseGenerateContentMicrodollarUsageFromStream,
+  parseGenerateContentMicrodollarUsageFromString,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.generateContent';
 import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gateway/processUsage.constants';
 import {
   boundedMetadataValue,
   clientIpLiteral,
+  GATEWAY_HEADER_VALUE_MAX_LENGTH,
 } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
+import { isAnonymousUserId } from '@kilocode/web-shared/lib/anonymous/ip-rate-limiter';
 import {
   byokNonInferenceCost_mUsd,
-  computeOpenRouterCostFields,
+  selectUsageCostFields,
   providerReportsIsByok,
   drainSseStream,
   contentPartSchema,
@@ -102,8 +127,15 @@ import {
   nonEmptyStringSchema,
   extractVercelIsByok,
   parseUsageWithRecovery,
+  isJsonResponseBody,
   reportUpstreamStreamError,
   readResponseText,
+  appendResponseContent,
+  describeUsageReadError,
+  isResponseInterruptedError,
+  reportTimeToFirstToken,
+  responseTiming,
+  type ResponseTiming,
   REPORTED_MODEL_MAX_LENGTH,
   usageContextReportFields,
   openRouterUsageSchema,
@@ -111,7 +143,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { enqueueDailyUsageRollupRepair } from './usage-daily-rollup-repairs';
 import { recordOrganizationConsumption } from '@kilocode/web-shared/lib/kilo-pass-org/consumption';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import type { UserForBalance } from '@kilocode/web-shared/lib/user/balance-types';
@@ -149,18 +180,14 @@ export function extractSystemPromptText(body: OpenRouterChatCompletionRequest): 
 
 export function extractPromptInfo(body: OpenRouterChatCompletionRequest): PromptInfo {
   try {
-    const systemPrompt = extractSystemPromptText(body);
-    return {
-      system_prompt_length: systemPrompt.length,
-      system_prompt_kind: classifySystemPrompt(systemPrompt),
-    };
+    return { system_prompt_kind: classifySystemPrompt(extractSystemPromptText(body)) };
   } catch (e) {
     captureException(e, {
       level: 'warning',
       tags: { source: 'prompt_extraction' },
       extra: promptExtractionReportFields(body),
     });
-    return { system_prompt_length: -1, system_prompt_kind: null };
+    return { system_prompt_kind: null };
   }
 }
 
@@ -177,6 +204,9 @@ const extractMessageTextContent = (m: Message) =>
 export type UsageContextInfo = ReturnType<typeof extractUsageContextInfo>;
 
 export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
+  // An anonymous caller's project and session ids are arbitrary header values that no reader
+  // uses. The project would also add a `usage_hourly` row and a `usage_project` entry per value.
+  const anonymous = isAnonymousUserId(usageContext.kiloUserId);
   return {
     id: usageContext.usageId ?? createUsageId(),
     kilo_user_id: usageContext.kiloUserId,
@@ -187,9 +217,8 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     http_x_vercel_ja4_digest: usageContext.fraudHeaders.http_x_vercel_ja4_digest,
     http_user_agent: usageContext.fraudHeaders.http_user_agent,
     provider: usageContext.provider,
-    ...usageContext.promptInfo,
-    max_tokens: usageContext.max_tokens,
-    project_id: usageContext.project_id,
+    system_prompt_kind: usageContext.promptInfo.system_prompt_kind,
+    project_id: anonymous ? null : usageContext.project_id,
     requested_model: usageContext.requested_model,
     is_free: usageContext.is_free,
     status_code: usageContext.status_code,
@@ -199,12 +228,17 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     is_user_byok: usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider),
     has_tools: usageContext.has_tools,
     feature: usageContext.feature,
-    session_id: usageContext.session_id,
+    session_id: anonymous ? null : usageContext.session_id,
+    client_request_id: usageContext.clientRequestId ?? null,
     mode: usageContext.mode,
     auto_model: usageContext.auto_model,
     reasoning_setting: usageContext.reasoning_setting,
     inference_region: usageContext.inference_region,
     ttfb_ms: usageContext.ttfb_ms,
+    routing: {
+      ...usageContext.routing_usage,
+      parent_session_id: anonymous ? null : (usageContext.parent_session_id ?? null),
+    } satisfies Partial<RoutingUsageMetadata>,
   };
 }
 
@@ -238,12 +272,8 @@ export function stripNulBytesInPlace(obj: Record<string, unknown>, dirtyFields: 
 }
 
 type UnrecordableMetadataValue = {
-  field: 'max_tokens' | 'finish_reason';
-  /** A `typeof` result, or for numbers why the value is not a safe integer. */
+  field: 'finish_reason' | keyof RoutingUsageMetadata;
   received:
-    | 'fractional'
-    | 'non_finite'
-    | 'unsafe_integer'
     | 'string'
     | 'number'
     | 'bigint'
@@ -255,40 +285,72 @@ type UnrecordableMetadataValue = {
 };
 
 /**
- * `max_tokens` echoes the client request and `finish_reason` the upstream response, and
- * neither is validated at runtime. The usage contract types them as a safe integer
- * (PostgreSQL `bigint` read as a JS number) and a string, and ingress rejects the whole
- * record, billing fields included, when either is outside that type. A value the contract
- * cannot represent is therefore recorded as null, meaning not recorded: rounding would
- * invent a limit, and a number past the safe range already lost precision in `JSON.parse`.
- * Only the usage record changes; the request forwarded upstream and the billing fields do not.
+ * `finish_reason` feeds the `finish_reason` lookup table, whose unique index cannot hold a value
+ * over about 2.7 kB. An upstream the caller controls, such as an organization's private provider,
+ * can return any string, so it is bounded like the header-derived lookup values: a too-long value
+ * would otherwise fail the whole usage insert.
  */
-function recordableMaxTokens(
-  value: unknown,
-  unrecordable: UnrecordableMetadataValue[]
-): number | null {
-  if (value == null) return null;
-  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
-  const received =
-    typeof value !== 'number'
-      ? typeof value
-      : !Number.isFinite(value)
-        ? 'non_finite'
-        : Number.isInteger(value)
-          ? 'unsafe_integer'
-          : 'fractional';
-  unrecordable.push({ field: 'max_tokens', received });
-  return null;
-}
-
 function recordableFinishReason(
   value: unknown,
   unrecordable: UnrecordableMetadataValue[]
 ): string | null {
   if (value == null) return null;
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') return boundedMetadataValue(value);
   unrecordable.push({ field: 'finish_reason', received: typeof value });
   return null;
+}
+
+const ROUTING_USAGE_FIELDS = Object.keys(RoutingUsageMetadataSchema.shape) as Array<
+  keyof RoutingUsageMetadata
+>;
+
+/**
+ * Routing usage is optional analytics on a billing record, so each field is checked on its own
+ * against the usage contract: a value outside it is recorded as null (unknown) and named in the
+ * log, while the billing fields and the other routing fields are kept. Direct and queued writes
+ * both take the result.
+ */
+function recordableRoutingUsage(
+  routing: Partial<Record<keyof RoutingUsageMetadata, unknown>>,
+  unrecordable: UnrecordableMetadataValue[]
+): RoutingUsageMetadata {
+  const recorded: Partial<Record<keyof RoutingUsageMetadata, unknown>> = {};
+  for (const field of ROUTING_USAGE_FIELDS) {
+    const value = routing[field];
+    const parsed = RoutingUsageMetadataSchema.shape[field].safeParse(value);
+    recorded[field] = parsed.success && isFaithfulText(field, parsed.data) ? parsed.data : null;
+    if (value != null && recorded[field] == null) {
+      unrecordable.push({ field, received: typeof value });
+    }
+  }
+  // Every field above holds a value its own schema accepted, or null.
+  return recorded as RoutingUsageMetadata;
+}
+
+/**
+ * Opaque identifiers the contract leaves unbounded. Pick bounds match the fresh-pick and candidate
+ * identifiers; the parent session matches the gateway's header bound.
+ */
+const ROUTING_TEXT_MAX_LENGTH: Partial<Record<keyof RoutingUsageMetadata, number>> = {
+  picked_model: ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  picked_variant: ROUTING_CANDIDATE_VARIANT_MAX_LENGTH,
+  routing_table_version: ROUTING_CANDIDATE_MODEL_MAX_LENGTH,
+  parent_session_id: GATEWAY_HEADER_VALUE_MAX_LENGTH,
+};
+
+/**
+ * The record's NUL stripping would turn a malformed identifier into a different one, and an
+ * oversized identifier is not one the router or client produces, so routing text that cannot be
+ * stored as received is unknown instead.
+ */
+function isFaithfulText(field: keyof RoutingUsageMetadata, value: unknown): boolean {
+  if (typeof value !== 'string') return true;
+  const maxLength = ROUTING_TEXT_MAX_LENGTH[field];
+  return (
+    value.isWellFormed() &&
+    !value.includes('\0') &&
+    (maxLength === undefined || value.length <= maxLength)
+  );
 }
 
 export async function toInsertableDbUsageRecord(
@@ -304,6 +366,7 @@ export async function toInsertableDbUsageRecord(
     project_id,
     provider,
     ttfb_ms,
+    routing,
     ...metadataFromContext
   } = usageContextInfo;
 
@@ -327,12 +390,10 @@ export async function toInsertableDbUsageRecord(
 
   const unrecordable: UnrecordableMetadataValue[] = [];
   const metadata: UsageMetaData = {
-    ...RoutingUsageMetadataSchema.parse({}),
+    ...recordableRoutingUsage(routing, unrecordable),
     ...metadataFromContext,
     id,
     created_at,
-    message_id: usageStats.messageId ?? '<missing>',
-    max_tokens: recordableMaxTokens(metadataFromContext.max_tokens, unrecordable),
     finish_reason: recordableFinishReason(usageStats.finish_reason, unrecordable),
     latency: usageStats.latency ?? ttfb_ms,
     generation_time: usageStats.generation_time,
@@ -413,11 +474,11 @@ async function enqueueUsageWithinLifetime(
 ): Promise<UsageEnqueueOutcome> {
   const start = Promise.withResolvers<boolean>();
   const publication = start.promise.then(async (registered): Promise<UsageEnqueueOutcome> => {
-    if (!registered) return { kind: 'unavailable', reason: 'registration_failed' };
+    if (!registered) return registrationFailedOutcome();
     try {
       return await enqueueUsage(payload, { retryTransientFailures: true });
-    } catch {
-      return { kind: 'unavailable', reason: 'unexpected_rejection' };
+    } catch (error) {
+      return unexpectedRejection(error);
     }
   });
   try {
@@ -434,9 +495,7 @@ async function enqueueUsageWithinLifetime(
 type UsageAccountingTransport = 'queue' | 'direct';
 
 function usageAccountingTransport(): UsageAccountingTransport {
-  const production =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return isStagingDeployment() || production ? 'queue' : 'direct';
+  return isConfirmedVercelProduction(process.env) ? 'queue' : 'direct';
 }
 
 export async function logMicrodollarUsage(
@@ -473,35 +532,33 @@ async function logMicrodollarUsageWithTransport(
   if (transport === 'queue') {
     const outcome = await enqueueUsageWithinLifetime(payload);
     if (outcome.kind === 'accepted') {
-      console.info('usage accounting queued', {
+      console.debug('usage accounting queued', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),
       });
       return { status: 'queued', usageId: core.id, createdAt: core.created_at };
     }
-    if (outcome.reason === 'publisher_not_configured') {
-      // Nothing was attempted, so a direct write cannot duplicate the event.
-      reportPublisherNotConfigured(core.id);
-      console.warn('usage accounting queue publisher not configured', {
-        usageId: core.id,
-        execution_region: getVercelExecutionRegion(),
-        fallback: 'direct',
-      });
-      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
-    }
-    if (outcome.reason === 'registration_failed') {
-      // No request scope or `waitUntil`, so `after()` could not track the publication.
-      // Nothing was published, so the direct write cannot duplicate it.
-      console.warn('usage accounting queue unavailable without a request lifetime', {
-        usageId: core.id,
-        execution_region: getVercelExecutionRegion(),
-        reason: outcome.reason,
-        fallback: 'direct',
-      });
-      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
-    }
-    if (outcome.kind === 'not_sent') {
-      // STS gave no token before any request was launched, so the direct write cannot duplicate it.
+    // Do not add status-based fallback here. See packages/web-shared/AGENTS.md, “Usage transport”.
+    if (isNothingSentOutcome(outcome)) {
+      if (outcome.reason === PUBLISHER_NOT_CONFIGURED_REASON) {
+        reportPublisherNotConfigured(core.id);
+        console.warn('usage accounting queue publisher not configured', {
+          usageId: core.id,
+          execution_region: getVercelExecutionRegion(),
+          fallback: 'direct',
+        });
+        return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+      }
+      if (outcome.reason === REGISTRATION_FAILED_REASON) {
+        // No request scope or `waitUntil`, so `after()` could not track the publication.
+        console.warn('usage accounting queue unavailable without a request lifetime', {
+          usageId: core.id,
+          execution_region: getVercelExecutionRegion(),
+          reason: outcome.reason,
+          fallback: 'direct',
+        });
+        return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+      }
       console.warn('usage accounting queue sent nothing without an STS token', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),
@@ -547,28 +604,9 @@ async function recordUsageDirectly(
 }
 
 /**
- * Direct (unselected or safe before-send fallback) usage write dispatch.
- *
- * Selected usage normally goes through `enqueueUsage` and the configured queue
- * transport; the production Cloudflare consumer then calls the existing
- * Frankfurt `/api/internal/usage/record` writer. This path is for unselected
- * accounting, plus the pre-publication fallbacks where nothing was sent:
- * missing/unparseable publisher configuration, failed lifetime registration,
- * and `not_sent` (no STS token before any request was launched). It is not
- * used after any publication attempt, because the event may already be queued.
- *
- * SFO instances hand this write to Frankfurt through
- * `recordUsageInPrimaryRegion`; Frankfurt instances write locally.
- *
- * `kilocode-ai-gateway` executes in both Frankfurt and SFO while the primary is
- * Frankfurt-only. This write holds row locks on `kilocode_users`,
- * `organizations` and `organization_user_usage` across several sequential
- * statements, so from SFO the lock hold is dominated by transatlantic round
- * trips rather than by database work — which is what turns a contended counter
- * row into a lock backlog and, downstream, exhausts the connection pool.
- *
- * Frankfurt instances keep writing directly: a Frankfurt-to-Frankfurt HTTP hop
- * would be pure overhead and a pointless new failure mode.
+ * Direct writes only. Run multi-statement billing transactions near the primary so
+ * contended payer rows aren't locked across transatlantic round trips. In Frankfurt
+ * the HTTP handoff would only add a failure mode.
  */
 async function saveUsageRelatedData(
   coreUsageFields: CoreUsage,
@@ -591,14 +629,21 @@ async function saveUsageRelatedData(
     if (outcome.kind === 'ok') return outcome.result;
   }
 
-  return saveUsageRelatedDataLocally(
-    coreUsageFields,
-    metadataFields,
-    prior_microdollar_usage,
-    posthog_distinct_id,
-    bouncer_usage_event,
-    { entrypoint: 'gateway', writer_caller: 'unknown' }
-  );
+  try {
+    return await saveUsageRelatedDataLocally(
+      coreUsageFields,
+      metadataFields,
+      prior_microdollar_usage,
+      posthog_distinct_id,
+      bouncer_usage_event,
+      { entrypoint: 'gateway', writer_caller: 'unknown' }
+    );
+  } catch (error) {
+    // Gateway accounting keeps its existing best-effort null outcome; the HTTP
+    // writer endpoint surfaces the dependency failure as a retryable 503.
+    if (isDependencyUnavailableError(error)) return null;
+    throw error;
+  }
 }
 
 /**
@@ -614,59 +659,107 @@ export async function saveUsageRelatedDataLocally(
   observationContext: UsageRecordObservationContext = {
     entrypoint: 'unknown',
     writer_caller: 'unknown',
-  }
+  },
+  options: { onCommit?: () => void } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   return observeUsageRecordCompletion(
     coreUsageFields,
     async () => {
-      // `isFirst` must be evaluated before the insert — afterwards this record is
-      // itself prior usage — but the event it drives is only emitted once the insert
-      // has committed. A redelivery that arrives while the first delivery's
-      // transaction is still open cannot see the uncommitted row either, so it also
-      // computes `isFirst`; emitting here would double-count `first_usage`.
-      const isFirst = await isFirstUsage(coreUsageFields, prior_microdollar_usage);
+      // The insert statement itself decides `isFirstUsage`, so the events below are
+      // only emitted once the insert has committed, and only by the delivery that
+      // inserted the row: a redelivery no-ops on the primary key and reports false.
       const inserted = await insertUsageRecord(
         coreUsageFields,
         metadataFields,
-        bouncer_usage_event
+        bouncer_usage_event,
+        prior_microdollar_usage,
+        { throwOnDependencyUnavailable: true, onCommit: options.onCommit }
       );
       if (!inserted) return null;
-      if (posthog_distinct_id && !inserted.wasRedelivery) {
-        if (isFirst) await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id);
-        await sendFirstMicrodollarUsageEventIfNeeded(
-          inserted.newMicrodollarsUsed === null
-            ? null
-            : { newMicrodollarsUsed: inserted.newMicrodollarsUsed },
+      const hasFirstUsageEvent = inserted.isFirstUsage;
+      const hasFirstMicrodollarUsageEvent =
+        inserted.newMicrodollarsUsed !== null &&
+        Math.abs(inserted.newMicrodollarsUsed - coreUsageFields.cost) < 1;
+      if (
+        posthog_distinct_id &&
+        !inserted.wasRedelivery &&
+        (hasFirstUsageEvent || hasFirstMicrodollarUsageEvent)
+      ) {
+        await runOrDeferFirstUsageAnalytics(
           coreUsageFields,
           posthog_distinct_id,
-          isFirst
+          inserted.isFirstUsage,
+          inserted.newMicrodollarsUsed
         );
       }
       return inserted;
     },
-    observationContext
+    observationContext,
+    metadataFields
   );
 }
 
-async function isFirstUsage(usage: CoreUsage, prior_microdollar_usage: number): Promise<boolean> {
-  if (prior_microdollar_usage || usage.organization_id) return false;
-  //perf: we only pay the costs for querying prior microdollar usage for non-org users that have incurred zero cost so far.
-  return !(await db.query.microdollar_usage.findFirst({
-    where: eq(microdollar_usage.kilo_user_id, usage.kilo_user_id),
-    columns: { created_at: true },
-  }));
+async function runFirstUsageAnalytics(
+  usage: CoreUsage,
+  posthog_distinct_id: string,
+  isFirstUsage: boolean,
+  newMicrodollarsUsed: number | null
+): Promise<void> {
+  let paymentMethodPromise: Promise<boolean> | undefined;
+  const userHasPaymentMethod = () => {
+    paymentMethodPromise ??= hasPaymentMethod(usage.kilo_user_id);
+    return paymentMethodPromise;
+  };
+  if (isFirstUsage) await sendFirstUsageEvent(usage, posthog_distinct_id, userHasPaymentMethod);
+  await sendFirstMicrodollarUsageEventIfNeeded(
+    newMicrodollarsUsed === null ? null : { newMicrodollarsUsed },
+    usage,
+    posthog_distinct_id,
+    isFirstUsage,
+    userHasPaymentMethod
+  );
 }
 
-async function sendFirstUsageEvent(usage: CoreUsage, posthog_distinct_id: string) {
+/**
+ * Best-effort first-usage analytics belong after the billing response when a
+ * request lifetime can track them. Outside a request scope there is no after()
+ * lifetime, so they run inline rather than being dropped.
+ */
+async function runOrDeferFirstUsageAnalytics(
+  usage: CoreUsage,
+  posthog_distinct_id: string,
+  isFirstUsage: boolean,
+  newMicrodollarsUsed: number | null
+): Promise<void> {
+  const start = Promise.withResolvers<boolean>();
+  const analytics = start.promise.then(() =>
+    runFirstUsageAnalytics(usage, posthog_distinct_id, isFirstUsage, newMicrodollarsUsed)
+  );
+  let registered = false;
   try {
-    const userHasPaymentMethod = await hasPaymentMethod(usage.kilo_user_id);
+    after(analytics);
+    registered = true;
+  } catch {
+    // No request scope or `waitUntil`: fall back to awaiting inline below.
+  }
+  start.resolve(registered);
+  if (!registered) await analytics;
+}
+
+async function sendFirstUsageEvent(
+  usage: CoreUsage,
+  posthog_distinct_id: string,
+  userHasPaymentMethod: () => Promise<boolean>
+) {
+  try {
+    const hasPaymentMethod = await userHasPaymentMethod();
     posthogClient.capture({
       distinctId: posthog_distinct_id,
       event: 'first_usage',
       properties: {
         model: usage.model,
         cost_mUsd: usage.cost,
-        has_payment_method: userHasPaymentMethod,
+        has_payment_method: hasPaymentMethod,
       },
     });
     console.log('first_usage');
@@ -682,7 +775,8 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
   balanceUpdateResult: BalanceUpdateResult,
   usage: CoreUsage,
   posthog_distinct_id: string,
-  isFirst: boolean
+  isFirst: boolean,
+  userHasPaymentMethod: () => Promise<boolean>
 ) {
   if (!balanceUpdateResult) return;
   const prior_total_usage_at_request_end = Math.abs(
@@ -691,15 +785,14 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
   if (prior_total_usage_at_request_end >= 1) return; //already sent event.
 
   try {
-    // TODO: Once available on the user entity, remove extra db query
-    const userHasPaymentMethod = await hasPaymentMethod(usage.kilo_user_id);
+    const hasPaymentMethod = await userHasPaymentMethod();
     posthogClient.capture({
       distinctId: posthog_distinct_id,
       event: 'first_microdollar_usage',
       properties: {
         model: usage.model,
         cost_mUsd: usage.cost,
-        has_payment_method: userHasPaymentMethod,
+        has_payment_method: hasPaymentMethod,
         has_prior_free_usage: !isFirst,
       },
     });
@@ -714,19 +807,30 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
 /**
  * Creates CTE fragments for upserting a metadata value into a lookup table.
  *
- * Returns CTEs: `{name}_value`, `{name}_existing`, `{name}_ins`, `{name}_cte`
- * The final `{name}_cte` contains the ID of the (possibly newly inserted) row.
+ * For `value === null`, emits only a typed empty `{name}_cte` relation with no
+ * DML target. For non-null values (including empty and whitespace strings),
+ * emits `{name}_value`, `{name}_existing`, `{name}_ins`, and `{name}_cte`,
+ * where `{name}_cte` contains the ID of the (possibly newly inserted) row.
  *
  * Uses `WHERE NOT EXISTS` to skip the INSERT when the value already exists,
  * avoiding WAL writes in the common case. The `ON CONFLICT DO UPDATE` handles
  * rare concurrent insert races where two transactions both see no existing row
  * (due to CTE snapshot semantics) and both attempt to insert.
  */
-const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL => sql`
+const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL =>
+  // Strictly null only: empty and whitespace strings retain their dictionary row. A null
+  // needs no DML target, so emit only the final typed empty relation downstream reads.
+  value === null
+    ? sql`
+${metaDataKindName}_cte AS (
+  SELECT NULL::integer AS ${metaDataKindName}_id WHERE false
+)`
+    : sql`
 ${metaDataKindName}_value AS (
   SELECT value
   FROM (VALUES (${value})) v(value)
   WHERE value IS NOT NULL
+    AND EXISTS (SELECT 1 FROM microdollar_usage_ins)
 ),
 ${metaDataKindName}_existing AS (
   SELECT ${metaDataKindName}_id
@@ -746,19 +850,72 @@ ${metaDataKindName}_cte AS (
   SELECT ${metaDataKindName}_id FROM ${metaDataKindName}_ins
 )`;
 
-type UsageStatementExecutor = Pick<DrizzleTransaction, 'execute'>;
+/**
+ * Multi-row variant of `createUpsertCTE`: every distinct non-null value for one dictionary is
+ * inserted in C-collation order so concurrent transactions take the same dictionary locks. The
+ * resulting `{name}_cte` exposes `id` and `value` for the metadata insert to join against.
+ */
+const createBatchUpsertCTE = (metaDataKindName: SQL, rawValues: (string | null)[]): SQL => {
+  const values = [...new Set(rawValues.filter((value): value is string => value !== null))].sort();
+  if (values.length === 0) {
+    return sql`
+${metaDataKindName}_cte AS (
+  SELECT NULL::integer AS id, NULL::text AS value WHERE false
+)`;
+  }
+  const rows = sql.join(
+    values.map(value => sql`(${value}::text)`),
+    sql`, `
+  );
+  const idColumn = sql`${metaDataKindName}_id`;
+  return sql`
+${metaDataKindName}_value AS (
+  SELECT DISTINCT value FROM (VALUES ${rows}) v(value) WHERE value IS NOT NULL
+),
+${metaDataKindName}_existing AS (
+  SELECT ${idColumn} AS id, ${metaDataKindName} AS value
+  FROM ${metaDataKindName}
+  JOIN ${metaDataKindName}_value ON ${metaDataKindName}.${metaDataKindName} = ${metaDataKindName}_value.value
+),
+${metaDataKindName}_ins AS (
+  INSERT INTO ${metaDataKindName} (${metaDataKindName})
+  SELECT value FROM ${metaDataKindName}_value
+  WHERE NOT EXISTS (
+    SELECT 1 FROM ${metaDataKindName}_existing WHERE ${metaDataKindName}_existing.value = ${metaDataKindName}_value.value
+  )
+  ORDER BY value COLLATE "C"
+  ON CONFLICT (${metaDataKindName}) DO UPDATE SET ${metaDataKindName} = EXCLUDED.${metaDataKindName}
+  RETURNING ${idColumn} AS id, ${metaDataKindName} AS value
+),
+${metaDataKindName}_cte AS (
+  SELECT id, value FROM ${metaDataKindName}_existing
+  UNION ALL
+  SELECT id, value FROM ${metaDataKindName}_ins
+)`;
+};
+
+type UsageStatementExecutor = Pick<DrizzleConnection, 'execute'>;
 
 type UsageStatementResult = UsageRecordInsertResult & {
+  isFirstUsage: boolean;
   kiloPassThreshold: number | null;
   organizationUsage?: OrganizationUsageMutationResult;
   autoTopUpUser?: UserForBalance | null;
 };
 
-type UsageTransactionResult = {
-  inserted: UsageStatementResult;
-};
+type UsageStatementInsertOutcome =
+  | { kind: 'inserted'; inserted: UsageStatementResult }
+  | { kind: 'duplicate' };
 
 export const USAGE_TRANSACTION_IDLE_TIMEOUT_MS = 60_000;
+
+function usageTransactionIdleTimeoutExpression(): SQL {
+  return sql`pg_catalog.set_config(
+    'idle_in_transaction_session_timeout',
+    ${`${USAGE_TRANSACTION_IDLE_TIMEOUT_MS}ms`},
+    true
+  )`;
+}
 
 export function usageTransactionIdleTimeoutQuery(): SQL {
   return sql`
@@ -778,15 +935,42 @@ export async function setUsageTransactionIdleTimeout(tx: UsageStatementExecutor)
 async function insertUsageTransaction(
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData,
-  bouncerUsageEvent: BouncerUsageEventEnqueue | null
-): Promise<UsageTransactionResult> {
+  bouncerUsageEvent: BouncerUsageEventEnqueue | null,
+  priorMicrodollarUsage: number | null
+): Promise<UsageStatementInsertOutcome> {
+  const requiresTransaction =
+    bouncerUsageEvent !== null ||
+    (coreUsageFields.organization_id != null && coreUsageFields.cost !== 0);
+  if (!requiresTransaction) {
+    return insertUsageAndMetadataWithBalanceUpdate(
+      db,
+      coreUsageFields,
+      metadataFields,
+      priorMicrodollarUsage
+    );
+  }
   return db.transaction(async tx => {
-    await setUsageTransactionIdleTimeout(tx);
-    const inserted = await insertUsageAndMetadataWithBalanceUpdate(
+    const outcome = await insertUsageAndMetadataWithBalanceUpdate(
       tx,
       coreUsageFields,
-      metadataFields
+      metadataFields,
+      priorMicrodollarUsage,
+      true
     );
+    if (outcome.kind === 'duplicate') return outcome;
+    const { inserted } = outcome;
+    // A spend-watched request's usage event commits with its billing row, so a Bouncer outage
+    // cannot lose the spend it reports. A duplicate usage id inserts nothing, so this skips the
+    // Bouncer enqueue and organization charge.
+    if (bouncerUsageEvent) {
+      await enqueueBouncerUsageEvent(tx, {
+        requestId: bouncerUsageEvent.request_id,
+        userId: coreUsageFields.kilo_user_id,
+        payload: bouncerUsageEvent.payload,
+      });
+    }
+    // The organization rows are the contended locks of this write, so they are taken last. For
+    // an organization outside Kilo Pass, only their combined statement and COMMIT then run.
     if (coreUsageFields.organization_id) {
       if (coreUsageFields.cost > 0) {
         const consumption = await recordOrganizationConsumption(tx, {
@@ -802,24 +986,7 @@ async function insertUsageTransaction(
         inserted.organizationUsage = await mutateOrganizationUsage(tx, coreUsageFields);
       }
     }
-    if (coreUsageFields.cost !== 0) {
-      await enqueueDailyUsageRollupRepair(tx, {
-        usageId: coreUsageFields.id,
-        kiloUserId: coreUsageFields.kilo_user_id,
-        organizationId: coreUsageFields.organization_id,
-        createdAt: coreUsageFields.created_at,
-      });
-    }
-    // A spend-watched request's usage event commits with its billing row, so a Bouncer outage
-    // cannot lose the spend it reports. A PK collision rolls this back together with the usage.
-    if (bouncerUsageEvent) {
-      await enqueueBouncerUsageEvent(tx, {
-        requestId: bouncerUsageEvent.request_id,
-        userId: coreUsageFields.kilo_user_id,
-        payload: bouncerUsageEvent.payload,
-      });
-    }
-    return { inserted };
+    return outcome;
   });
 }
 
@@ -866,60 +1033,92 @@ function organizationUsageMutationTask(
   };
 }
 
-function scheduleUsageAutoTopUp(usage: CoreUsage, result: UsageStatementResult): void {
-  if (usage.cost <= 0) return;
+function scheduleUsageAutoTopUp(usage: CoreUsage, result: UsageStatementResult): boolean {
+  if (usage.cost <= 0) return false;
   // A benchmark case never initiates a purchase for its payer. The reserved project prefix is
   // stripped from a caller-supplied header (`extractFraudAndProjectHeaders`), so only the
   // authenticated benchmark assignment can produce a row under it.
-  if (!usageMayAutoTopUp(usage)) return;
+  if (!usageMayAutoTopUp(usage)) return false;
   try {
     if (result.organizationUsage) {
+      if (result.organizationUsage.autoTopUpOrganization == null) return false;
       scheduleOrganizationUsageAutoTopUp(result.organizationUsage);
-    } else if (result.autoTopUpUser) {
+      return true;
+    }
+    if (result.autoTopUpUser) {
       const user = result.autoTopUpUser;
       after(() => maybePerformAutoTopUp(user));
+      return true;
     }
+    return false;
   } catch {
     console.warn('usage auto-top-up unavailable', {
       usageId: usage.id,
       reason: 'registration_failed',
     });
+    return false;
+  }
+}
+
+function scheduleBouncerUsageEventDelivery(
+  usage: CoreUsage,
+  bouncerUsageEvent: BouncerUsageEventEnqueue
+): void {
+  const start = Promise.withResolvers<boolean>();
+  const delivery = start.promise.then(async registered => {
+    if (!registered) return;
+    try {
+      await deliverBouncerUsageEventNow(bouncerUsageEvent.request_id);
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit bouncer usage delivery failed',
+        error,
+        { source: 'postCommitBouncerUsageDelivery' },
+        usage.id
+      );
+    }
+  });
+  try {
+    // The committed outbox row is durable, so delivery belongs after the response. The gate keeps
+    // the work from starting when there is no request lifetime to track it.
+    after(delivery);
+    start.resolve(true);
+  } catch {
+    // No request scope or `waitUntil`: leave the row pending for the cron drainer.
+    start.resolve(false);
   }
 }
 
 async function runPostCommitUsageWork(
   usage: CoreUsage,
   result: UsageStatementResult,
-  bouncerUsageEvent: BouncerUsageEventEnqueue | null
+  bouncerUsageEvent: BouncerUsageEventEnqueue | null,
+  options: { onAutoTopUpCandidate?: (schedule: () => void) => void } = {}
 ): Promise<void> {
+  if (bouncerUsageEvent) scheduleBouncerUsageEventDelivery(usage, bouncerUsageEvent);
   const tasks = [organizationUsageMutationTask(usage, result)].filter(task => task !== null);
-  if (bouncerUsageEvent) {
-    tasks.push({
-      run: async () => {
-        await deliverBouncerUsageEventNow(bouncerUsageEvent.request_id);
-      },
-      reportError: error => {
-        reportPostCommitFailure(
-          'post-commit bouncer usage delivery failed',
-          error,
-          { source: 'postCommitBouncerUsageDelivery' },
-          usage.id
-        );
-      },
-    });
-  }
   await runBestEffortPostCommitTasks(tasks);
+  if (options.onAutoTopUpCandidate) {
+    const hasSnapshot =
+      result.organizationUsage?.autoTopUpOrganization != null || result.autoTopUpUser != null;
+    if (usage.cost > 0 && usageMayAutoTopUp(usage) && hasSnapshot) {
+      options.onAutoTopUpCandidate(() => {
+        scheduleUsageAutoTopUp(usage, result);
+      });
+    }
+    return;
+  }
   scheduleUsageAutoTopUp(usage, result);
 }
 
-function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementResult): void {
-  if (result.newMicrodollarsUsed === null) return;
+function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementResult): boolean {
+  if (result.newMicrodollarsUsed === null) return false;
   const effectiveKiloPassThreshold = getEffectiveKiloPassThreshold(result.kiloPassThreshold);
   if (
     effectiveKiloPassThreshold === null ||
     result.newMicrodollarsUsed < effectiveKiloPassThreshold
   ) {
-    return;
+    return false;
   }
 
   void maybeIssueKiloPassBonusFromUsageThreshold({
@@ -937,6 +1136,7 @@ function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementR
       },
     });
   });
+  return true;
 }
 
 /**
@@ -946,15 +1146,16 @@ function scheduleKiloPassBonusIfNeeded(usage: CoreUsage, result: UsageStatementR
  * no longer retries an attempt timeout — doing so was the dominant source of
  * collisions — but on timeout it falls back to writing locally with the same
  * `core.id` while the remote delivery may still be committing. The losing
- * transaction then collides on the `microdollar_usage` primary key and rolls back
- * in full, so the usage is billed exactly once. Reporting that as a failure would
- * make callers treat billed usage as unrecorded and skip dependent writes.
+ * statement inserts nothing (`ON CONFLICT (id) DO NOTHING`) and skips all
+ * downstream writes in the transaction, so the usage is billed exactly once. Reporting that as
+ * a failure would make callers treat billed usage as unrecorded and skip
+ * dependent writes.
  *
  * The row's presence under this user is the proof, not the PostgreSQL error code:
  * `id` is generated once per usage record, and the row can only be visible if a
- * delivery of this exact record committed its whole
- * transaction. A deadlock victim that is retried into the collision therefore
- * recovers the same way a plain primary-key violation does.
+ * delivery of this exact record committed its whole transaction. A metadata or
+ * v2 key violation still throws `23505` and recovers here, just as a primary-key
+ * collision that now resolves as a duplicate does.
  *
  * `newMicrodollarsUsed` is not reconstructable here and is only consumed by
  * best-effort PostHog attribution and the Kilo Pass threshold, both of which run
@@ -983,13 +1184,75 @@ async function findAlreadyRecordedUsage(
     createdAt: coreUsageFields.created_at,
     newMicrodollarsUsed: null,
     wasRedelivery: true,
+    isFirstUsage: false,
   };
 }
 
+async function findRedeliveredUsage(
+  coreUsageFields: CoreUsage,
+  { bestEffort }: { bestEffort: boolean }
+): Promise<UsageRecordWriteOutcome | null> {
+  // In the catch path the lookup is best-effort so it never masks the original
+  // insert failure. In the explicit duplicate path there is no prior error, so
+  // transient lookup failures propagate to the outer handler and honor
+  // `throwOnDependencyUnavailable`.
+  const alreadyRecorded = bestEffort
+    ? await findAlreadyRecordedUsage(coreUsageFields).catch(() => null)
+    : await findAlreadyRecordedUsage(coreUsageFields);
+  if (alreadyRecorded) {
+    // Not an exception: this is the designed outcome of a redelivered write.
+    warnExceptInTest('insertUsageRecord received a redelivery of an already-recorded usage id', {
+      source: 'insertUsageRecord',
+      usageId: coreUsageFields.id,
+    });
+  }
+  return alreadyRecorded;
+}
+
+function reportInsertUsageFailure(coreUsageFields: CoreUsage, error: unknown): void {
+  // Report the redacted description rather than `error`, whose message carries
+  // the interpolated statement and its parameters. Only the original stack's
+  // frames are carried over: `error.stack` begins with `name: message`, so
+  // copying it verbatim would put the message straight back into the event.
+  const described = describeDatabaseError(error);
+  console.error('insertUsageRecord failed', { usageId: coreUsageFields.id, error: described });
+  const summary = `insertUsageRecord failed (code=${described.code ?? 'unknown'} constraint=${described.constraint ?? 'none'})`;
+  const redacted = new Error(summary);
+  redacted.stack = stackFramesUnderHeader(error, `Error: ${summary}`);
+  captureException(redacted, {
+    tags: {
+      source: 'insertUsageRecord',
+      spendCategory: 'variable',
+      spendSource: 'ai_gateway',
+      ownerType: coreUsageFields.organization_id ? 'organization' : 'user',
+      databaseErrorCode: described.code ?? 'unknown',
+    },
+    extra: { sourceRecordId: coreUsageFields.id, databaseError: described },
+  });
+}
+
+function duplicateUsageRecordConflict(): Error {
+  return Object.assign(new Error('microdollar_usage primary key already exists'), {
+    code: '23505',
+    table: 'microdollar_usage',
+    constraint: 'PK_a71b90d910e7882358c3defe8e2',
+  });
+}
+
+/**
+ * `priorMicrodollarUsage` is the user's `microdollars_used` when the request started. Only when it
+ * is 0 does the write check whether this is the user's first usage; null skips the check.
+ */
 export async function insertUsageRecord(
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData,
-  bouncerUsageEvent: BouncerUsageEventEnqueue | null = null
+  bouncerUsageEvent: BouncerUsageEventEnqueue | null = null,
+  priorMicrodollarUsage: number | null = null,
+  options: {
+    throwOnDependencyUnavailable?: boolean;
+    onCommit?: () => void;
+    onAutoTopUpCandidate?: (schedule: () => void) => void;
+  } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
     const result = await startSpan(
@@ -1003,16 +1266,24 @@ export async function insertUsageRecord(
           try {
             // This can fail if new deduplicated values are inserted simultaneously.
             // Every retry opens a fresh transaction for the usage and balance write.
-            return await insertUsageTransaction(coreUsageFields, metadataFields, bouncerUsageEvent);
+            return await insertUsageTransaction(
+              coreUsageFields,
+              metadataFields,
+              bouncerUsageEvent,
+              priorMicrodollarUsage
+            );
           } catch (error) {
             // A collision on this record's own id can never be resolved by
             // retrying — `id` is fixed for the delivery — so stop immediately and
             // let the outer handler recover the committed row's identity. Retrying
             // it burned three attempts and rebuilt the statement each time.
-            if (attempt >= 2 || isUsageRowConflict(error)) throw error;
+            if (attempt >= 2 || isUsageRowConflict(error) || isDependencyUnavailableError(error)) {
+              throw error;
+            }
             // Never log the raw error: its message is the interpolated statement,
             // roughly 30KB including the client IP and user agent.
-            sentryLogger('insertUsageRecord', 'warning')('insertUsageRecord concurrency failure', {
+            warnExceptInTest('insertUsageRecord concurrency failure', {
+              source: 'insertUsageRecord',
               usageId: coreUsageFields.id,
               attempt,
               error: describeDatabaseError(error),
@@ -1024,67 +1295,1043 @@ export async function insertUsageRecord(
       }
     );
 
-    await runPostCommitUsageWork(coreUsageFields, result.inserted, bouncerUsageEvent);
-    scheduleKiloPassBonusIfNeeded(coreUsageFields, result.inserted);
+    if (result.kind === 'duplicate') {
+      const alreadyRecorded = await findRedeliveredUsage(coreUsageFields, { bestEffort: false });
+      if (alreadyRecorded) return alreadyRecorded;
+      reportInsertUsageFailure(coreUsageFields, duplicateUsageRecordConflict());
+      return null;
+    }
+    const { inserted } = result;
+    try {
+      options.onCommit?.();
+    } catch (error) {
+      // A committed write must stay committed; only the post-commit callback failed.
+      reportPostCommitFailure(
+        'post-commit onCommit callback failed',
+        error,
+        { source: 'postCommitOnCommit' },
+        coreUsageFields.id
+      );
+    }
+    await runPostCommitUsageWork(coreUsageFields, inserted, bouncerUsageEvent, {
+      onAutoTopUpCandidate: options.onAutoTopUpCandidate,
+    });
+    scheduleKiloPassBonusIfNeeded(coreUsageFields, inserted);
     return {
-      usageId: result.inserted.usageId,
-      createdAt: result.inserted.createdAt,
-      newMicrodollarsUsed: result.inserted.newMicrodollarsUsed,
+      usageId: inserted.usageId,
+      createdAt: inserted.createdAt,
+      newMicrodollarsUsed: inserted.newMicrodollarsUsed,
       wasRedelivery: false,
+      isFirstUsage: inserted.isFirstUsage,
     };
   } catch (error) {
-    // The lookup itself is best-effort: it must never mask the original failure,
-    // and it throws for a malformed `id`, which is a genuine failed write.
-    const alreadyRecorded = await findAlreadyRecordedUsage(coreUsageFields).catch(() => null);
-    if (alreadyRecorded) {
-      // Not an exception: this is the designed outcome of a redelivered write.
-      sentryLogger('insertUsageRecord', 'warning')(
-        'insertUsageRecord received a redelivery of an already-recorded usage id',
-        { usageId: coreUsageFields.id }
-      );
-      return alreadyRecorded;
+    const dependencyUnavailable = isDependencyUnavailableError(error);
+    if (!dependencyUnavailable) {
+      const alreadyRecorded = await findRedeliveredUsage(coreUsageFields, { bestEffort: true });
+      if (alreadyRecorded) return alreadyRecorded;
     }
-    // Report the redacted description rather than `error`, whose message carries
-    // the interpolated statement and its parameters. Only the original stack's
-    // frames are carried over: `error.stack` begins with `name: message`, so
-    // copying it verbatim would put the message straight back into the event.
+    reportInsertUsageFailure(coreUsageFields, error);
+    if (dependencyUnavailable && options.throwOnDependencyUnavailable) throw error;
+    return null;
+  }
+}
+
+export type UsageRecordBatchInput = {
+  core: CoreUsage;
+  metadata: UsageMetaData;
+  prior_microdollar_usage: number;
+  posthog_distinct_id: string | null;
+  bouncer_usage_event?: BouncerUsageEventEnqueue | null;
+};
+
+function batchArray(values: readonly unknown[], cast: string): SQL {
+  return sql`${sql.param(values)}::${sql.raw(cast)}[]`;
+}
+
+/** PostgreSQL stores UUIDs lowercased; keep JS-side keys and duplicate checks case-insensitive. */
+function batchItemId(item: UsageRecordBatchInput): string {
+  return item.core.id.toLowerCase();
+}
+
+function reportBatchIdConflict(usageId: string): void {
+  const message = 'insertUsageRecordBatch conflicted with another user id';
+  console.error(message, { usageId });
+  captureException(new Error(message), {
+    tags: {
+      source: 'insertUsageRecordBatch',
+      spendCategory: 'variable',
+      spendSource: 'ai-gateway',
+    },
+    extra: { sourceRecordId: usageId },
+  });
+}
+
+async function insertUsageBatchTransaction(items: UsageRecordBatchInput[]): Promise<{
+  inserted: Map<string, UsageStatementResult>;
+  conflictingIds: Set<string>;
+}> {
+  const routingKeys = items.map(item => routingLookupFields(item.metadata));
+  const column = <T>(pick: (item: UsageRecordBatchInput) => T, cast: string) =>
+    batchArray(
+      items.map(item => {
+        const value = pick(item);
+        return value === undefined ? null : value;
+      }),
+      cast
+    );
+  const textColumn = (pick: (item: UsageRecordBatchInput) => string | null | undefined) =>
+    column(pick, 'text');
+  const intColumn = (pick: (item: UsageRecordBatchInput) => number | null | undefined) =>
+    column(pick, 'integer');
+  const bigintColumn = (pick: (item: UsageRecordBatchInput) => number | null | undefined) =>
+    column(pick, 'bigint');
+  const boolColumn = (pick: (item: UsageRecordBatchInput) => boolean | null | undefined) =>
+    column(pick, 'boolean');
+  const realColumn = (pick: (item: UsageRecordBatchInput) => number | null | undefined) =>
+    column(pick, 'real');
+
+  const updateSets = await db.transaction(async tx => {
+    await setUsageTransactionIdleTimeout(tx);
+    const overallResult = await tx.execute<{
+      usage_id: string;
+      usage_created_at: string;
+      new_microdollars_used: string | null;
+      kilo_pass_threshold: string | null;
+      auto_top_up_user: UserForBalance | null;
+      is_first_usage: boolean;
+    }>(sql`
+      WITH input_usage AS (
+        SELECT * FROM unnest(
+          ${column(item => item.core.id, 'uuid')},
+          ${textColumn(item => item.core.kilo_user_id)},
+          ${column(item => item.core.organization_id, 'uuid')},
+          ${textColumn(item => item.core.provider)},
+          ${bigintColumn(item => item.core.cost)},
+          ${bigintColumn(item => item.core.input_tokens)},
+          ${bigintColumn(item => item.core.output_tokens)},
+          ${bigintColumn(item => item.core.cache_write_tokens)},
+          ${bigintColumn(item => item.core.cache_hit_tokens)},
+          ${column(item => item.core.created_at, 'timestamptz')},
+          ${textColumn(item => item.core.model)},
+          ${textColumn(item => item.core.requested_model)},
+          ${boolColumn(item => item.core.has_error)},
+          ${textColumn(item => item.core.inference_provider)},
+          ${textColumn(item => item.core.project_id)},
+          ${bigintColumn(item => item.prior_microdollar_usage)}
+        ) WITH ORDINALITY AS input_rows(
+          id, kilo_user_id, organization_id, provider, cost, input_tokens, output_tokens,
+          cache_write_tokens, cache_hit_tokens, created_at, model, requested_model,
+          has_error, inference_provider, project_id, prior_microdollar_usage, _ord
+        )
+      ),
+      microdollar_usage_ins AS (
+        INSERT INTO microdollar_usage (
+          id, kilo_user_id, organization_id, provider, cost,
+          input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+          created_at, model, requested_model, has_error, inference_provider, project_id
+        )
+        SELECT
+          id, kilo_user_id, organization_id, provider, cost,
+          input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+          created_at, model, requested_model, has_error, inference_provider, project_id
+        FROM input_usage
+        ORDER BY id
+        ON CONFLICT (id) DO NOTHING
+        RETURNING *
+      ),
+      late_arrival AS (
+        INSERT INTO usage_hourly_late_arrivals (hour)
+        SELECT date_trunc('hour', created_at, 'UTC')
+        FROM microdollar_usage_ins
+        WHERE created_at >= ${USAGE_HOURLY_START}::timestamptz
+          AND created_at < date_trunc('hour', clock_timestamp(), 'UTC')
+      ),
+      ${createBatchUpsertCTE(
+        sql`http_user_agent`,
+        items.map(item => item.metadata.http_user_agent)
+      )},
+      ${createBatchUpsertCTE(
+        sql`http_ip`,
+        items.map(item => item.metadata.http_x_forwarded_for)
+      )},
+      ${createBatchUpsertCTE(
+        sql`vercel_ip_country`,
+        items.map(item => item.metadata.http_x_vercel_ip_country)
+      )},
+      ${createBatchUpsertCTE(
+        sql`vercel_ip_city`,
+        items.map(item => item.metadata.http_x_vercel_ip_city)
+      )},
+      ${createBatchUpsertCTE(
+        sql`ja4_digest`,
+        items.map(item => item.metadata.http_x_vercel_ja4_digest)
+      )},
+      ${createBatchUpsertCTE(
+        sql`finish_reason`,
+        items.map(item => item.metadata.finish_reason)
+      )},
+      ${createBatchUpsertCTE(
+        sql`editor_name`,
+        items.map(item => item.metadata.editor_name)
+      )},
+      ${createBatchUpsertCTE(
+        sql`api_kind`,
+        items.map(item => item.metadata.api_kind)
+      )},
+      ${createBatchUpsertCTE(
+        sql`feature`,
+        items.map(item => item.metadata.feature)
+      )},
+      ${createBatchUpsertCTE(
+        sql`mode`,
+        items.map(item => item.metadata.mode)
+      )},
+      ${createBatchUpsertCTE(
+        sql`auto_model`,
+        items.map(item => item.metadata.auto_model)
+      )},
+      ${createBatchUpsertCTE(
+        sql`reasoning_setting`,
+        items.map(item => item.metadata.reasoning_setting)
+      )},
+      ${createBatchUpsertCTE(
+        sql`inference_region`,
+        items.map(item => item.metadata.inference_region)
+      )},
+      ${createBatchUpsertCTE(
+        sql`system_prompt_kind`,
+        items.map(item => item.metadata.system_prompt_kind)
+      )},
+      ${routingLookupCTEs(
+        sql`routing_model`,
+        routingKeys.flatMap(keys => [keys.picked_model, keys.fresh_pick_model])
+      )},
+      ${routingLookupCTEs(
+        sql`routing_variant`,
+        routingKeys.flatMap(keys => [keys.picked_variant, keys.fresh_pick_variant]),
+        [sql`routing_model`]
+      )},
+      ${routingLookupCTEs(
+        sql`routing_table_version`,
+        routingKeys.map(keys => keys.routing_table_version),
+        [sql`routing_model`, sql`routing_variant`]
+      )},
+      metadata_ins AS (
+        INSERT INTO microdollar_usage_metadata (
+          id,
+          created_at,
+          status_code,
+          latency,
+          generation_time,
+          is_byok,
+          is_user_byok,
+          streamed,
+          cancelled,
+          has_tools,
+          machine_id,
+          session_id,
+          client_request_id,
+          market_cost,
+          non_inference_cost,
+          is_free,
+          http_user_agent_id,
+          http_ip_id,
+          vercel_ip_country_id,
+          vercel_ip_city_id,
+          ja4_digest_id,
+          finish_reason_id,
+          editor_name_id,
+          api_kind_id,
+          feature_id,
+          mode_id,
+          auto_model_id,
+          reasoning_setting_id,
+          inference_region_id,
+          system_prompt_kind_id,
+          fresh_pick_mode,
+          routing_mode_setting,
+          routing_mode_source,
+          routing_mode_override,
+          fresh_pick_model_id,
+          fresh_pick_variant_id,
+          routing_candidates,
+          routing_candidate_count,
+          task_type,
+          subtask_type,
+          context_complexity,
+          reasoning_complexity,
+          risk_level,
+          execution_mode,
+          routing_outcome,
+          classification_source,
+          switch_reason,
+          model_switched,
+          requires_tools,
+          picked_model_id,
+          picked_variant_id,
+          routing_table_version_id,
+          parent_session_id
+        )
+        SELECT
+          r.id,
+          r.created_at,
+          r.status_code,
+          r.latency,
+          r.generation_time,
+          r.is_byok,
+          r.is_user_byok,
+          r.streamed,
+          r.cancelled,
+          r.has_tools,
+          r.machine_id,
+          r.session_id,
+          r.client_request_id,
+          r.market_cost,
+          r.non_inference_cost,
+          r.is_free,
+          (SELECT id FROM http_user_agent_cte WHERE value = r.http_user_agent),
+          (SELECT id FROM http_ip_cte WHERE value = r.http_ip),
+          (SELECT id FROM vercel_ip_country_cte WHERE value = r.vercel_ip_country),
+          (SELECT id FROM vercel_ip_city_cte WHERE value = r.vercel_ip_city),
+          (SELECT id FROM ja4_digest_cte WHERE value = r.ja4_digest),
+          (SELECT id FROM finish_reason_cte WHERE value = r.finish_reason),
+          (SELECT id FROM editor_name_cte WHERE value = r.editor_name),
+          (SELECT id FROM api_kind_cte WHERE value = r.api_kind),
+          (SELECT id FROM feature_cte WHERE value = r.feature),
+          (SELECT id FROM mode_cte WHERE value = r.mode),
+          (SELECT id FROM auto_model_cte WHERE value = r.auto_model),
+          (SELECT id FROM reasoning_setting_cte WHERE value = r.reasoning_setting),
+          (SELECT id FROM inference_region_cte WHERE value = r.inference_region),
+          (SELECT id FROM system_prompt_kind_cte WHERE value = r.system_prompt_kind),
+          r.fresh_pick_mode,
+          r.routing_mode_setting,
+          r.routing_mode_source,
+          r.routing_mode_override,
+          (SELECT id FROM routing_model_cte WHERE value = r.fresh_pick_model),
+          (SELECT id FROM routing_variant_cte WHERE value = r.fresh_pick_variant),
+          r.routing_candidates::jsonb,
+          r.routing_candidate_count,
+          r.task_type,
+          r.subtask_type,
+          r.context_complexity,
+          r.reasoning_complexity,
+          r.risk_level,
+          r.execution_mode,
+          r.routing_outcome,
+          r.classification_source,
+          r.switch_reason,
+          r.model_switched,
+          r.requires_tools,
+          (SELECT id FROM routing_model_cte WHERE value = r.picked_model),
+          (SELECT id FROM routing_variant_cte WHERE value = r.picked_variant),
+          (SELECT id FROM routing_table_version_cte WHERE value = r.routing_table_version),
+          r.parent_session_id
+        FROM unnest(
+          ${column(item => item.metadata.id, 'uuid')},
+          ${column(item => item.metadata.created_at, 'timestamptz')},
+          ${intColumn(item => item.metadata.status_code)},
+          ${realColumn(item => item.metadata.latency)},
+          ${realColumn(item => item.metadata.generation_time)},
+          ${boolColumn(item => item.metadata.is_byok)},
+          ${boolColumn(item => item.metadata.is_user_byok)},
+          ${boolColumn(item => item.metadata.streamed)},
+          ${boolColumn(item => item.metadata.cancelled)},
+          ${boolColumn(item => item.metadata.has_tools)},
+          ${textColumn(item => item.metadata.machine_id)},
+          ${textColumn(item => item.metadata.session_id)},
+          ${textColumn(item => item.metadata.client_request_id)},
+          ${bigintColumn(item => item.metadata.market_cost)},
+          ${bigintColumn(item => item.metadata.non_inference_cost)},
+          ${boolColumn(item => item.metadata.is_free)},
+          ${textColumn(item => item.metadata.http_user_agent)},
+          ${textColumn(item => item.metadata.http_x_forwarded_for)},
+          ${textColumn(item => item.metadata.http_x_vercel_ip_country)},
+          ${textColumn(item => item.metadata.http_x_vercel_ip_city)},
+          ${textColumn(item => item.metadata.http_x_vercel_ja4_digest)},
+          ${textColumn(item => item.metadata.finish_reason)},
+          ${textColumn(item => item.metadata.editor_name)},
+          ${textColumn(item => item.metadata.api_kind)},
+          ${textColumn(item => item.metadata.feature)},
+          ${textColumn(item => item.metadata.mode)},
+          ${textColumn(item => item.metadata.auto_model)},
+          ${textColumn(item => item.metadata.reasoning_setting)},
+          ${textColumn(item => item.metadata.inference_region)},
+          ${textColumn(item => item.metadata.system_prompt_kind)},
+          ${intColumn(item => item.metadata.fresh_pick_mode)},
+          ${intColumn(item => item.metadata.routing_mode_setting)},
+          ${intColumn(item => item.metadata.routing_mode_source)},
+          ${intColumn(item => item.metadata.routing_mode_override)},
+          ${textColumn(item =>
+            item.metadata.routing_candidates === null ||
+            item.metadata.routing_candidates === undefined
+              ? null
+              : JSON.stringify(item.metadata.routing_candidates)
+          )},
+          ${intColumn(item => item.metadata.routing_candidate_count)},
+          ${intColumn(item => item.metadata.task_type)},
+          ${intColumn(item => item.metadata.subtask_type)},
+          ${intColumn(item => item.metadata.context_complexity)},
+          ${intColumn(item => item.metadata.reasoning_complexity)},
+          ${intColumn(item => item.metadata.risk_level)},
+          ${intColumn(item => item.metadata.execution_mode)},
+          ${intColumn(item => item.metadata.routing_outcome)},
+          ${intColumn(item => item.metadata.classification_source)},
+          ${intColumn(item => item.metadata.switch_reason)},
+          ${boolColumn(item => item.metadata.model_switched)},
+          ${boolColumn(item => item.metadata.requires_tools)},
+          ${textColumn(item => item.metadata.parent_session_id)},
+          ${column(item => routingLookupFields(item.metadata).picked_model, 'text')},
+          ${column(item => routingLookupFields(item.metadata).fresh_pick_model, 'text')},
+          ${column(item => routingLookupFields(item.metadata).picked_variant, 'text')},
+          ${column(item => routingLookupFields(item.metadata).fresh_pick_variant, 'text')},
+          ${column(item => routingLookupFields(item.metadata).routing_table_version, 'text')}
+        ) WITH ORDINALITY AS r(
+          id, created_at, status_code, latency, generation_time, is_byok, is_user_byok,
+          streamed, cancelled, has_tools, machine_id, session_id, client_request_id,
+          market_cost, non_inference_cost, is_free,
+          http_user_agent, http_ip, vercel_ip_country, vercel_ip_city, ja4_digest,
+          finish_reason, editor_name, api_kind, feature, mode, auto_model,
+          reasoning_setting, inference_region, system_prompt_kind,
+          fresh_pick_mode, routing_mode_setting, routing_mode_source, routing_mode_override,
+          routing_candidates, routing_candidate_count, task_type, subtask_type,
+          context_complexity, reasoning_complexity, risk_level, execution_mode,
+          routing_outcome, classification_source, switch_reason, model_switched,
+          requires_tools, parent_session_id,
+          picked_model, fresh_pick_model, picked_variant, fresh_pick_variant,
+          routing_table_version, _ord
+        )
+        WHERE EXISTS (
+          SELECT 1 FROM microdollar_usage_ins u WHERE u.id = r.id
+        )
+        ORDER BY r.id
+        RETURNING ${usageMetadataReturning}
+      ),
+      ${microdollarUsageV2CTEs},
+      inserted_rows AS (
+        SELECT u.*, i._ord, i.prior_microdollar_usage
+        FROM microdollar_usage_ins u
+        JOIN input_usage i ON i.id = u.id
+      ),
+      user_charges AS (
+        SELECT
+          kilo_user_id,
+          COALESCE(SUM(CASE WHEN cost > 0 THEN cost ELSE 0 END), 0)::bigint AS charge,
+          bool_or(prior_microdollar_usage = 0) AS has_zero_prior
+        FROM inserted_rows
+        WHERE organization_id IS NULL
+        GROUP BY kilo_user_id
+        ORDER BY kilo_user_id COLLATE "C"
+      ),
+      balance_update AS (
+        UPDATE kilocode_users k
+        SET microdollars_used = k.microdollars_used + uc.charge,
+            has_usage = true
+        FROM user_charges uc
+        WHERE k.id = uc.kilo_user_id
+          AND (
+            uc.charge > 0
+            OR (uc.has_zero_prior AND NOT k.has_usage)
+          )
+        RETURNING
+          k.id AS kilo_user_id,
+          CASE WHEN uc.charge > 0 THEN k.microdollars_used END AS new_microdollars_used,
+          CASE WHEN uc.charge > 0 THEN k.kilo_pass_threshold END AS kilo_pass_threshold,
+          CASE WHEN uc.charge > 0 AND k.auto_top_up_enabled THEN jsonb_build_object(
+            'id', k.id,
+            'total_microdollars_acquired', k.total_microdollars_acquired,
+            'microdollars_used', k.microdollars_used,
+            'next_credit_expiration_at', k.next_credit_expiration_at,
+            'updated_at', k.updated_at,
+            'auto_top_up_enabled', k.auto_top_up_enabled
+          ) END AS auto_top_up_user
+      ),
+      first_usage AS (
+        SELECT
+          uc.kilo_user_id,
+          (
+            uc.has_zero_prior
+            AND NOT EXISTS (
+              SELECT 1 FROM microdollar_usage m WHERE m.kilo_user_id = uc.kilo_user_id
+            )
+            AND NOT k.has_usage
+          ) AS is_first_usage
+        FROM user_charges uc
+        JOIN kilocode_users k ON k.id = uc.kilo_user_id
+      ),
+      inserted_ranked AS (
+        SELECT
+          ir.*,
+          CASE
+            WHEN ir.organization_id IS NULL THEN row_number() OVER (
+              PARTITION BY ir.kilo_user_id, (ir.organization_id IS NULL) ORDER BY ir._ord
+            )
+          END AS user_row,
+          (
+            SUM(
+              CASE WHEN ir.organization_id IS NULL AND ir.cost > 0 THEN ir.cost ELSE 0 END
+            ) OVER (
+              PARTITION BY ir.kilo_user_id
+              ORDER BY ir._ord
+              ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+            )
+          )::bigint AS running_charge
+        FROM inserted_rows ir
+      )
+      SELECT
+        ir.id AS usage_id,
+        ir.created_at AS usage_created_at,
+        CASE
+          WHEN ir.organization_id IS NULL AND ir.cost > 0
+            AND bu.new_microdollars_used IS NOT NULL
+          THEN bu.new_microdollars_used - uc.charge + ir.running_charge
+        END AS new_microdollars_used,
+        CASE
+          WHEN ir.organization_id IS NULL AND ir.cost > 0
+          THEN bu.kilo_pass_threshold
+        END AS kilo_pass_threshold,
+        CASE
+          WHEN ir.organization_id IS NULL AND ir.cost > 0
+          THEN bu.auto_top_up_user
+        END AS auto_top_up_user,
+        (
+          ir.organization_id IS NULL
+          AND ir.user_row = 1
+          AND COALESCE(fu.is_first_usage, false)
+        ) AS is_first_usage
+      FROM inserted_ranked ir
+      LEFT JOIN user_charges uc
+        ON ir.organization_id IS NULL AND uc.kilo_user_id = ir.kilo_user_id
+      LEFT JOIN balance_update bu
+        ON ir.organization_id IS NULL AND bu.kilo_user_id = ir.kilo_user_id
+      LEFT JOIN first_usage fu
+        ON ir.organization_id IS NULL AND fu.kilo_user_id = ir.kilo_user_id
+      ORDER BY ir._ord
+    `);
+
+    const inserted = new Map<string, UsageStatementResult>();
+    const insertedById = new Map(items.map(item => [batchItemId(item), item] as const));
+    for (const row of overallResult.rows) {
+      const item = insertedById.get(row.usage_id.toLowerCase());
+      if (!item) continue;
+      inserted.set(batchItemId(item), {
+        usageId: row.usage_id,
+        createdAt: item.core.created_at,
+        newMicrodollarsUsed:
+          row.new_microdollars_used === null ? null : Number(row.new_microdollars_used),
+        isFirstUsage: row.is_first_usage,
+        kiloPassThreshold: row.kilo_pass_threshold == null ? null : Number(row.kilo_pass_threshold),
+        autoTopUpUser: row.auto_top_up_user,
+      });
+    }
+
+    const missing = items.filter(item => !inserted.has(batchItemId(item)));
+    const conflictingIds = new Set<string>();
+    if (missing.length > 0) {
+      const existingRows = await tx
+        .select({ id: microdollar_usage.id, kilo_user_id: microdollar_usage.kilo_user_id })
+        .from(microdollar_usage)
+        .where(
+          inArray(
+            microdollar_usage.id,
+            missing.map(item => item.core.id)
+          )
+        );
+      const ownerById = new Map(
+        existingRows.map(row => [row.id.toLowerCase(), row.kilo_user_id] as const)
+      );
+      for (const item of missing) {
+        const owner = ownerById.get(batchItemId(item));
+        if (owner !== item.core.kilo_user_id) conflictingIds.add(batchItemId(item));
+      }
+    }
+
+    for (const item of items) {
+      if (!inserted.has(batchItemId(item))) continue;
+      if (item.bouncer_usage_event) {
+        await enqueueBouncerUsageEvent(tx, {
+          requestId: item.bouncer_usage_event.request_id,
+          userId: item.core.kilo_user_id,
+          payload: item.bouncer_usage_event.payload,
+        });
+      }
+    }
+
+    const organizationItems = items
+      .filter(
+        item =>
+          inserted.has(batchItemId(item)) &&
+          item.core.organization_id != null &&
+          item.core.cost !== 0
+      )
+      .sort((left, right) => {
+        const leftOrg = (left.core.organization_id ?? '').toLowerCase();
+        const rightOrg = (right.core.organization_id ?? '').toLowerCase();
+        if (leftOrg !== rightOrg) return leftOrg < rightOrg ? -1 : 1;
+        if (left.core.kilo_user_id !== right.core.kilo_user_id) {
+          return left.core.kilo_user_id < right.core.kilo_user_id ? -1 : 1;
+        }
+        if (left.core.created_at !== right.core.created_at) {
+          return left.core.created_at < right.core.created_at ? -1 : 1;
+        }
+        return left.core.id < right.core.id ? -1 : left.core.id > right.core.id ? 1 : 0;
+      });
+    const seenOrganizationIds = new Set<string>();
+    for (const item of organizationItems) {
+      const organizationId = item.core.organization_id as string;
+      const organizationKey = organizationId.toLowerCase();
+      if (seenOrganizationIds.has(organizationKey)) {
+        throw new Error(
+          'insertUsageBatchTransaction requires at most one org-charged item per organization'
+        );
+      }
+      seenOrganizationIds.add(organizationKey);
+      const organizationUsage =
+        item.core.cost > 0
+          ? (
+              await recordOrganizationConsumption(tx, {
+                organizationId,
+                kiloUserId: item.core.kilo_user_id,
+                amountMicrodollars: item.core.cost,
+                occurredAt: item.core.created_at,
+                source: 'ai-gateway',
+                sourceId: item.core.id,
+              })
+            ).organizationUsage
+          : await mutateOrganizationUsage(tx, item.core);
+      const result = inserted.get(batchItemId(item));
+      if (result) result.organizationUsage = organizationUsage;
+    }
+    return { inserted, conflictingIds };
+  });
+
+  return updateSets;
+}
+
+/**
+ * Persists several usage records in one transaction. Within the batch, duplicate ids are written
+ * once and every later duplicate reports a redelivery, so no balance is debited twice.
+ */
+export async function insertUsageRecordBatch(
+  items: UsageRecordBatchInput[],
+  options: {
+    throwOnDependencyUnavailable?: boolean;
+    onCommit?: () => void;
+  } = {}
+): Promise<(UsageRecordWriteOutcome | null)[]> {
+  if (items.length === 0) return [];
+  const unique: UsageRecordBatchInput[] = [];
+  const ownerById = new Map<string, string>();
+  const ownerConflicts = new Set<number>();
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    const id = batchItemId(item);
+    const owner = ownerById.get(id);
+    if (owner !== undefined) {
+      if (owner !== item.core.kilo_user_id) ownerConflicts.add(index);
+      continue;
+    }
+    ownerById.set(id, item.core.kilo_user_id);
+    unique.push(item);
+  }
+  for (const index of ownerConflicts) reportBatchIdConflict(items[index].core.id);
+  const organizationChargedSorted = unique
+    .filter(item => item.core.organization_id != null && item.core.cost !== 0)
+    .sort((left, right) => {
+      const leftOrg = (left.core.organization_id ?? '').toLowerCase();
+      const rightOrg = (right.core.organization_id ?? '').toLowerCase();
+      if (leftOrg !== rightOrg) return leftOrg < rightOrg ? -1 : 1;
+      if (left.core.kilo_user_id !== right.core.kilo_user_id) {
+        return left.core.kilo_user_id < right.core.kilo_user_id ? -1 : 1;
+      }
+      if (left.core.created_at !== right.core.created_at) {
+        return left.core.created_at < right.core.created_at ? -1 : 1;
+      }
+      return left.core.id < right.core.id ? -1 : left.core.id > right.core.id ? 1 : 0;
+    });
+  const batchedOrganizationIds = new Set<string>();
+  const batchedOrganizationItemIds = new Set<string>();
+  for (const item of organizationChargedSorted) {
+    const organizationKey = (item.core.organization_id as string).toLowerCase();
+    if (batchedOrganizationIds.has(organizationKey)) continue;
+    batchedOrganizationIds.add(organizationKey);
+    batchedOrganizationItemIds.add(batchItemId(item));
+  }
+  const batched = unique.filter(
+    item =>
+      item.core.organization_id == null ||
+      item.core.cost === 0 ||
+      batchedOrganizationItemIds.has(batchItemId(item))
+  );
+  const deferred = organizationChargedSorted.filter(
+    item => !batchedOrganizationItemIds.has(batchItemId(item))
+  );
+  let result: {
+    inserted: Map<string, UsageStatementResult>;
+    conflictingIds: Set<string>;
+  };
+  try {
+    result = await startSpan(
+      { name: 'db.insert_microdollar_usage_batch_and_update_balance', op: 'db.query' },
+      async () => {
+        let attempt = 0;
+        while (true) {
+          try {
+            return await insertUsageBatchTransaction(batched);
+          } catch (error) {
+            if (attempt >= 2 || isDependencyUnavailableError(error) || isUsageRowConflict(error)) {
+              throw error;
+            }
+            warnExceptInTest('insertUsageRecordBatch concurrency failure', {
+              source: 'insertUsageRecordBatch',
+              usageIds: batched.map(item => item.core.id),
+              attempt,
+              error: describeDatabaseError(error),
+            });
+            await new Promise(resolve => setTimeout(resolve, Math.random() * 100));
+            attempt++;
+          }
+        }
+      }
+    );
+  } catch (error) {
+    const dependencyUnavailable = isDependencyUnavailableError(error);
     const described = describeDatabaseError(error);
-    console.error('insertUsageRecord failed', { usageId: coreUsageFields.id, error: described });
-    const summary = `insertUsageRecord failed (code=${described.code ?? 'unknown'} constraint=${described.constraint ?? 'none'})`;
+    console.error('insertUsageRecordBatch failed', {
+      usageIds: items.map(item => item.core.id),
+      error: described,
+    });
+    const summary = `insertUsageRecordBatch failed (code=${described.code ?? 'unknown'} constraint=${described.constraint ?? 'none'})`;
     const redacted = new Error(summary);
     redacted.stack = stackFramesUnderHeader(error, `Error: ${summary}`);
     captureException(redacted, {
       tags: {
-        source: 'insertUsageRecord',
+        source: 'insertUsageRecordBatch',
         spendCategory: 'variable',
-        spendSource: 'ai_gateway',
-        ownerType: coreUsageFields.organization_id ? 'organization' : 'user',
+        spendSource: 'ai-gateway',
         databaseErrorCode: described.code ?? 'unknown',
       },
-      extra: { sourceRecordId: coreUsageFields.id, databaseError: described },
+      extra: { sourceRecordIds: items.map(item => item.core.id), databaseError: described },
     });
-    return null;
+    if (dependencyUnavailable) {
+      if (options.throwOnDependencyUnavailable) throw error;
+      return items.map(() => null);
+    }
+    return fallbackBatchToSingleWrites(items, unique, ownerConflicts, options);
   }
+  if (deferred.length === 0) {
+    try {
+      options.onCommit?.();
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit onCommit callback failed',
+        error,
+        { source: 'postCommitOnCommitBatch' },
+        items[0].core.id
+      );
+    }
+  }
+  for (const item of batched) {
+    if (!result.conflictingIds.has(batchItemId(item))) continue;
+    reportBatchIdConflict(item.core.id);
+  }
+  const deferredOrgKeys = new Set(
+    deferred.map(item => `organization:${(item.core.organization_id as string).toLowerCase()}`)
+  );
+  const autoTopUpScheduled = new Set<string>();
+  const latestOrgAutoTopUpByKey = new Map<string, () => void>();
+  const kiloPassScheduled = new Set<string>();
+  for (const item of batched) {
+    const inserted = result.inserted.get(batchItemId(item));
+    if (!inserted) continue;
+    const core = item.core;
+    const autoTopUpKey = core.organization_id
+      ? `organization:${core.organization_id.toLowerCase()}`
+      : `user:${core.kilo_user_id}`;
+    const hasAutoTopUpSnapshot = core.organization_id
+      ? inserted.organizationUsage?.autoTopUpOrganization != null
+      : inserted.autoTopUpUser != null;
+    const eligibleForAutoTopUp =
+      core.cost > 0 &&
+      usageMayAutoTopUp(core) &&
+      hasAutoTopUpSnapshot &&
+      !autoTopUpScheduled.has(autoTopUpKey);
+    const deferAutoTopUpToLaterWrite = eligibleForAutoTopUp && deferredOrgKeys.has(autoTopUpKey);
+    if (deferAutoTopUpToLaterWrite) {
+      latestOrgAutoTopUpByKey.set(autoTopUpKey, () => {
+        scheduleUsageAutoTopUp(core, inserted);
+      });
+    }
+    const mayScheduleAutoTopUp = eligibleForAutoTopUp && !deferAutoTopUpToLaterWrite;
+    if (mayScheduleAutoTopUp) autoTopUpScheduled.add(autoTopUpKey);
+    let postCommitResult: UsageStatementResult = inserted;
+    if (!mayScheduleAutoTopUp) {
+      const organizationUsage = inserted.organizationUsage
+        ? { ...inserted.organizationUsage, autoTopUpOrganization: undefined }
+        : undefined;
+      postCommitResult = { ...inserted, autoTopUpUser: null, organizationUsage };
+    }
+    try {
+      await runPostCommitUsageWork(core, postCommitResult, item.bouncer_usage_event ?? null);
+      if (
+        !kiloPassScheduled.has(core.kilo_user_id) &&
+        scheduleKiloPassBonusIfNeeded(core, postCommitResult)
+      ) {
+        kiloPassScheduled.add(core.kilo_user_id);
+      }
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit batch usage work failed',
+        error,
+        { source: 'postCommitUsageBatch' },
+        core.id
+      );
+    }
+    if (
+      item.posthog_distinct_id &&
+      (inserted.isFirstUsage ||
+        (inserted.newMicrodollarsUsed !== null &&
+          Math.abs(inserted.newMicrodollarsUsed - core.cost) < 1))
+    ) {
+      try {
+        await runOrDeferFirstUsageAnalytics(
+          core,
+          item.posthog_distinct_id,
+          inserted.isFirstUsage,
+          inserted.newMicrodollarsUsed
+        );
+      } catch (error) {
+        reportPostCommitFailure(
+          'post-commit batch usage analytics failed',
+          error,
+          { source: 'postCommitUsageBatchAnalytics' },
+          core.id
+        );
+      }
+    }
+  }
+  const deferredOutcomes = new Map<string, UsageRecordWriteOutcome | null>();
+  let deferredOnCommitFired = false;
+  const fireDeferredOnCommit = () => {
+    if (deferredOnCommitFired) return;
+    deferredOnCommitFired = true;
+    options.onCommit?.();
+  };
+  try {
+    for (let index = 0; index < deferred.length; index++) {
+      const item = deferred[index];
+      const autoTopUpKey = `organization:${(item.core.organization_id as string).toLowerCase()}`;
+      const outcome = await writeSingleBatchUsageRecord(item, {
+        throwOnDependencyUnavailable: options.throwOnDependencyUnavailable,
+        onCommit: index === deferred.length - 1 ? fireDeferredOnCommit : undefined,
+        onAutoTopUpCandidate: schedule => {
+          latestOrgAutoTopUpByKey.set(autoTopUpKey, schedule);
+        },
+      });
+      deferredOutcomes.set(batchItemId(item), outcome);
+    }
+  } finally {
+    for (const schedule of latestOrgAutoTopUpByKey.values()) {
+      schedule();
+    }
+  }
+  if (deferred.length > 0 && !deferredOnCommitFired) {
+    try {
+      fireDeferredOnCommit();
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit onCommit callback failed',
+        error,
+        { source: 'postCommitOnCommitBatch' },
+        items[0].core.id
+      );
+    }
+  }
+  const reportedInserted = new Set<string>();
+  return items.map((item, index) => {
+    if (ownerConflicts.has(index)) return null;
+    const id = batchItemId(item);
+    if (result.conflictingIds.has(id)) return null;
+    if (deferredOutcomes.has(id)) {
+      const outcome = deferredOutcomes.get(id) ?? null;
+      if (!outcome) return null;
+      if (!reportedInserted.has(id)) {
+        reportedInserted.add(id);
+        return {
+          ...outcome,
+          usageId: item.core.id,
+          createdAt: item.core.created_at,
+        };
+      }
+      return {
+        usageId: item.core.id,
+        createdAt: item.core.created_at,
+        newMicrodollarsUsed: null,
+        wasRedelivery: true,
+        isFirstUsage: false,
+      };
+    }
+    const inserted = result.inserted.get(id);
+    if (inserted && !reportedInserted.has(id)) {
+      reportedInserted.add(id);
+      return {
+        usageId: item.core.id,
+        createdAt: item.core.created_at,
+        newMicrodollarsUsed: inserted.newMicrodollarsUsed,
+        wasRedelivery: false,
+        isFirstUsage: inserted.isFirstUsage,
+      };
+    }
+    return {
+      usageId: item.core.id,
+      createdAt: item.core.created_at,
+      newMicrodollarsUsed: null,
+      wasRedelivery: true,
+      isFirstUsage: false,
+    };
+  });
+}
+
+async function writeSingleBatchUsageRecord(
+  item: UsageRecordBatchInput,
+  options: {
+    throwOnDependencyUnavailable?: boolean;
+    onCommit?: () => void;
+    onAutoTopUpCandidate?: (schedule: () => void) => void;
+  }
+): Promise<UsageRecordWriteOutcome | null> {
+  const outcome = await insertUsageRecord(
+    item.core,
+    item.metadata,
+    item.bouncer_usage_event ?? null,
+    item.prior_microdollar_usage,
+    options
+  );
+  if (
+    outcome &&
+    item.posthog_distinct_id &&
+    (outcome.isFirstUsage ||
+      (outcome.newMicrodollarsUsed !== null &&
+        Math.abs(outcome.newMicrodollarsUsed - item.core.cost) < 1))
+  ) {
+    try {
+      await runOrDeferFirstUsageAnalytics(
+        item.core,
+        item.posthog_distinct_id,
+        outcome.isFirstUsage,
+        outcome.newMicrodollarsUsed
+      );
+    } catch (error) {
+      reportPostCommitFailure(
+        'post-commit batch usage analytics failed',
+        error,
+        { source: 'postCommitUsageBatchAnalytics' },
+        item.core.id
+      );
+    }
+  }
+  return outcome;
+}
+
+async function fallbackBatchToSingleWrites(
+  items: UsageRecordBatchInput[],
+  unique: UsageRecordBatchInput[],
+  ownerConflicts: ReadonlySet<number>,
+  options: { throwOnDependencyUnavailable?: boolean; onCommit?: () => void }
+): Promise<(UsageRecordWriteOutcome | null)[]> {
+  let onCommitFired = false;
+  const onCommit = options.onCommit
+    ? () => {
+        if (onCommitFired) return;
+        onCommitFired = true;
+        options.onCommit?.();
+      }
+    : undefined;
+  const outcomes = new Map<string, UsageRecordWriteOutcome | null>();
+  for (const item of unique) {
+    let outcome: UsageRecordWriteOutcome | null;
+    try {
+      outcome = await writeSingleBatchUsageRecord(item, {
+        throwOnDependencyUnavailable: options.throwOnDependencyUnavailable,
+        onCommit,
+      });
+    } catch (error) {
+      if (isDependencyUnavailableError(error) && options.throwOnDependencyUnavailable) throw error;
+      outcome = null;
+    }
+    outcomes.set(batchItemId(item), outcome);
+  }
+  const reported = new Set<string>();
+  return items.map((item, index) => {
+    if (ownerConflicts.has(index)) return null;
+    const id = batchItemId(item);
+    const outcome = outcomes.get(id);
+    if (!outcome) return null;
+    if (!reported.has(id)) {
+      reported.add(id);
+      return outcome;
+    }
+    return {
+      usageId: outcome.usageId,
+      createdAt: outcome.createdAt,
+      newMicrodollarsUsed: null,
+      wasRedelivery: true,
+      isFirstUsage: false,
+    };
+  });
+}
+
+export async function saveUsageRelatedDataBatchLocally(
+  items: UsageRecordBatchInput[],
+  observationContext: UsageRecordObservationContext = {
+    entrypoint: 'unknown',
+    writer_caller: 'unknown',
+  },
+  options: { onCommit?: () => void } = {}
+): Promise<(UsageRecordWriteOutcome | null)[]> {
+  if (items.length === 0) return [];
+  const write = insertUsageRecordBatch(items, {
+    throwOnDependencyUnavailable: true,
+    onCommit: options.onCommit,
+  });
+  return Promise.all(
+    items.map((item, index) =>
+      observeUsageRecordCompletion(
+        item.core,
+        async () => (await write)[index] ?? null,
+        observationContext,
+        item.metadata
+      )
+    )
+  );
 }
 
 async function insertUsageAndMetadataWithBalanceUpdate(
   executor: UsageStatementExecutor,
   coreUsageFields: CoreUsage,
-  metadataFields: UsageMetaData
-): Promise<UsageStatementResult> {
+  metadataFields: UsageMetaData,
+  priorMicrodollarUsage: number | null,
+  setTransactionIdleTimeout = false
+): Promise<UsageStatementInsertOutcome> {
   const routingKeys = routingLookupFields(metadataFields);
   const routingCandidates = RoutingUsageMetadataSchema.shape.routing_candidates.parse(
     metadataFields.routing_candidates
   );
+  const transactionIdleTimeoutColumn = setTransactionIdleTimeout
+    ? sql`,
+            ${usageTransactionIdleTimeoutExpression()} AS transaction_idle_timeout`
+    : sql``;
+  const insertedUsageGate = sql`EXISTS (SELECT 1 FROM microdollar_usage_ins)`;
   // Use a single SQL statement with CTEs to insert usage, upsert all lookup values, metadata, and update user balance in one roundtrip.
-  // The contended daily rollup is deliberately maintained after this transaction commits.
-  // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together
+  // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together.
+  // A duplicate usage id no-ops the microdollar_usage insert and gates every downstream write on
+  // its RETURNING row, so the statement commits nothing and reports the duplicate to the caller.
   const result = await executor.execute<{
     usage_id: string;
     usage_created_at: string;
     new_microdollars_used: string | null;
     kilo_pass_threshold: string | null;
     auto_top_up_user: UserForBalance | null;
+    is_first_usage: boolean;
   }>(sql`
           WITH microdollar_usage_ins AS (
             INSERT INTO microdollar_usage (
@@ -1108,7 +2355,16 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${coreUsageFields.inference_provider},
               ${coreUsageFields.project_id}
             )
-            RETURNING id, created_at
+            ON CONFLICT (id) DO NOTHING
+            RETURNING *
+          )
+          -- Append rather than locking a shared hour during a burst of redeliveries.
+          , late_arrival AS (
+            INSERT INTO usage_hourly_late_arrivals (hour)
+            SELECT date_trunc('hour', created_at, 'UTC')
+            FROM microdollar_usage_ins
+            WHERE created_at >= ${USAGE_HOURLY_START}::timestamptz
+              AND created_at < date_trunc('hour', clock_timestamp(), 'UTC')
           )
           , ${createUpsertCTE(sql`http_user_agent`, metadataFields.http_user_agent)}
           , ${createUpsertCTE(sql`http_ip`, metadataFields.http_x_forwarded_for)}
@@ -1124,16 +2380,13 @@ async function insertUsageAndMetadataWithBalanceUpdate(
           , ${createUpsertCTE(sql`reasoning_setting`, metadataFields.reasoning_setting)}
           , ${createUpsertCTE(sql`inference_region`, metadataFields.inference_region)}
           , ${createUpsertCTE(sql`system_prompt_kind`, metadataFields.system_prompt_kind)}
-          , ${routingLookupCTEs(sql`routing_model`, [routingKeys.picked_model, routingKeys.fresh_pick_model])}
-          , ${routingLookupCTEs(sql`routing_variant`, [routingKeys.picked_variant, routingKeys.fresh_pick_variant], [sql`routing_model`])}
-          , ${routingLookupCTEs(sql`routing_table_version`, [routingKeys.routing_table_version], [sql`routing_model`, sql`routing_variant`])}
+          , ${routingLookupCTEs(sql`routing_model`, [routingKeys.picked_model, routingKeys.fresh_pick_model], [], insertedUsageGate)}
+          , ${routingLookupCTEs(sql`routing_variant`, [routingKeys.picked_variant, routingKeys.fresh_pick_variant], [sql`routing_model`], insertedUsageGate)}
+          , ${routingLookupCTEs(sql`routing_table_version`, [routingKeys.routing_table_version], [sql`routing_model`, sql`routing_variant`], insertedUsageGate)}
           , metadata_ins AS (
             INSERT INTO microdollar_usage_metadata (
               id,
-              message_id,
               created_at,
-              system_prompt_length,
-              max_tokens,
               status_code,
               latency,
               generation_time,
@@ -1144,6 +2397,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               has_tools,
               machine_id,
               session_id,
+              client_request_id,
               market_cost,
               non_inference_cost,
               is_free,
@@ -1188,10 +2442,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             )
             SELECT
               ${metadataFields.id},
-              ${metadataFields.message_id ?? '<missing>'},
               ${metadataFields.created_at},
-              ${metadataFields.system_prompt_length},
-              ${metadataFields.max_tokens},
               ${metadataFields.status_code},
               ${metadataFields.latency},
               ${metadataFields.generation_time},
@@ -1202,6 +2453,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${metadataFields.has_tools},
               ${metadataFields.machine_id},
               ${metadataFields.session_id},
+              ${metadataFields.client_request_id},
               ${metadataFields.market_cost},
               ${metadataFields.non_inference_cost},
               ${metadataFields.is_free},
@@ -1243,15 +2495,45 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${routingLookupId(sql`routing_variant`, routingKeys.picked_variant)},
               ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
               ${metadataFields.parent_session_id ?? null}
+            WHERE EXISTS (SELECT 1 FROM microdollar_usage_ins)
+            RETURNING ${usageMetadataReturning}
           )
-          , balance_update AS (
-            UPDATE kilocode_users
-            SET microdollars_used = microdollars_used + ${coreUsageFields.cost}
+          , ${microdollarUsageV2CTEs}
+          -- Probes for earlier usage only until the user's flag is set. The NOT EXISTS reads the
+          -- statement's snapshot, so this sees neither this insert nor the flag that balance_update
+          -- sets below. Concurrent first writes with different usage ids can both report a first
+          -- usage, as the separate pre-insert query could.
+          , first_usage AS (
+            SELECT NOT EXISTS (
+              SELECT 1 FROM microdollar_usage WHERE kilo_user_id = ${coreUsageFields.kilo_user_id}
+            ) AS is_first_usage
+            FROM kilocode_users
             WHERE id = ${coreUsageFields.kilo_user_id}
               AND ${coreUsageFields.organization_id}::uuid IS NULL
-              AND ${coreUsageFields.cost} > 0
-            RETURNING microdollars_used AS new_microdollars_used, kilo_pass_threshold,
-              CASE WHEN auto_top_up_enabled THEN jsonb_build_object(
+              AND ${priorMicrodollarUsage}::bigint = 0
+              AND NOT has_usage
+              AND EXISTS (SELECT 1 FROM microdollar_usage_ins)
+          )
+          -- Also sets the first-usage flag: a row can only be updated once per statement, so the
+          -- balance and the flag share one UPDATE. Its results stay null for zero-cost usage.
+          , balance_update AS (
+            UPDATE kilocode_users
+            SET microdollars_used = microdollars_used
+                  + CASE WHEN ${coreUsageFields.cost}::bigint > 0 THEN ${coreUsageFields.cost}::bigint ELSE 0 END,
+                has_usage = true
+            WHERE id = ${coreUsageFields.kilo_user_id}
+              AND ${coreUsageFields.organization_id}::uuid IS NULL
+              AND EXISTS (SELECT 1 FROM microdollar_usage_ins)
+              AND (
+                ${coreUsageFields.cost}::bigint > 0
+                OR (${priorMicrodollarUsage}::bigint = 0 AND NOT has_usage)
+              )
+            RETURNING
+              CASE WHEN ${coreUsageFields.cost}::bigint > 0 THEN microdollars_used END
+                AS new_microdollars_used,
+              CASE WHEN ${coreUsageFields.cost}::bigint > 0 THEN kilo_pass_threshold END
+                AS kilo_pass_threshold,
+              CASE WHEN ${coreUsageFields.cost}::bigint > 0 AND auto_top_up_enabled THEN jsonb_build_object(
                 'id', id,
                 'total_microdollars_acquired', total_microdollars_acquired,
                 'microdollars_used', microdollars_used,
@@ -1265,15 +2547,16 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             microdollar_usage_ins.created_at AS usage_created_at,
             balance_update.new_microdollars_used,
             balance_update.kilo_pass_threshold,
-            balance_update.auto_top_up_user
+            balance_update.auto_top_up_user,
+            COALESCE(first_usage.is_first_usage, false) AS is_first_usage
+            ${transactionIdleTimeoutColumn}
           FROM microdollar_usage_ins
           LEFT JOIN balance_update ON true
+          LEFT JOIN first_usage ON true
         `);
 
   const inserted = result.rows[0];
-  if (!inserted) {
-    throw new Error('microdollar_usage insert returned no identity');
-  }
+  if (!inserted) return { kind: 'duplicate' };
 
   // Missing balance update is expected for org usage and zero-cost rows, but
   // suspicious for positive-cost personal usage.
@@ -1296,11 +2579,15 @@ async function insertUsageAndMetadataWithBalanceUpdate(
     inserted.kilo_pass_threshold == null ? null : Number(inserted.kilo_pass_threshold);
 
   return {
-    usageId: inserted.usage_id,
-    createdAt: inserted.usage_created_at,
-    newMicrodollarsUsed,
-    kiloPassThreshold,
-    autoTopUpUser: inserted.auto_top_up_user,
+    kind: 'inserted',
+    inserted: {
+      usageId: inserted.usage_id,
+      createdAt: inserted.usage_created_at,
+      newMicrodollarsUsed,
+      isFirstUsage: inserted.is_first_usage,
+      kiloPassThreshold,
+      autoTopUpUser: inserted.auto_top_up_user,
+    },
   };
 }
 
@@ -1315,9 +2602,7 @@ export function countAndStoreUsage(
   const metadataCapture =
     usageContext.provider === 'vercel' ? usageContext.providerMetadataCapture : undefined;
   const contentType = clonedReponse.headers.get('content-type');
-  const isStreaming = contentType?.includes('application/json')
-    ? false
-    : contentType?.includes('text/event-stream') || usageContext.isStreaming;
+  const isStreaming = !isJsonResponseBody(contentType, usageContext.isStreaming);
 
   const parseResponseText = async (
     body: ReadableStream<Uint8Array>,
@@ -1374,6 +2659,27 @@ export function countAndStoreUsage(
             )
           );
     }
+    if (usageContext.api_kind === 'generate_content') {
+      usageStatsPromise = isStreaming
+        ? parseGenerateContentMicrodollarUsageFromStream(
+            clonedReponse.body,
+            usageContext.kiloUserId,
+            openrouterRequestSpan,
+            usageContext.provider,
+            clonedReponse.status,
+            usesUserCredentials,
+            requestStartedAt,
+            metadataCapture
+          )
+        : parseResponseText(clonedReponse.body, content =>
+            parseGenerateContentMicrodollarUsageFromString(
+              content,
+              clonedReponse.status,
+              usageContext.provider,
+              metadataCapture
+            )
+          );
+    }
     if (usageContext.api_kind === 'messages') {
       usageStatsPromise = isStreaming
         ? parseMessagesMicrodollarUsageFromStream(
@@ -1421,14 +2727,8 @@ export function processOpenRouterUsage(
   provider: ProviderType,
   vercelProviderMetadata?: VercelProviderMetaData | null
 ): JustTheCostsUsageStats {
-  // usage may be null when there's no response (e.g. error), so default to empty object
-  const { cost_mUsd, nonInferenceCost_mUsd, is_byok } = computeOpenRouterCostFields(
-    usage ?? {},
-    coreProps,
-    'sse_processing',
-    providerReportsIsByok(provider),
-    provider
-  );
+  // Chat Completions reports cost on usage, not in the routing metadata.
+  const costs = selectUsageCostFields(usage, undefined, coreProps, 'sse_processing', provider);
 
   return {
     inputTokens: usage?.prompt_tokens ?? 0,
@@ -1437,10 +2737,10 @@ export function processOpenRouterUsage(
       usage?.prompt_tokens_details?.cache_write_tokens ??
       usage?.prompt_tokens_details?.cache_creation_input_tokens ??
       0,
+    reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? undefined,
     outputTokens: usage?.completion_tokens ?? 0,
-    cost_mUsd,
-    nonInferenceCost_mUsd,
-    is_byok: is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
+    ...costs,
+    is_byok: costs.is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
   };
 }
 
@@ -1526,6 +2826,155 @@ const chatUsageResponseSchema = chatUsageFieldsSchema.extend({
     .nullish(),
 });
 
+/** Upstream codes are unvalidated, and `status_code` is stored in a Postgres smallint. */
+function fitsSmallint(value: number): boolean {
+  return Number.isInteger(value) && value >= -32768 && value <= 32767;
+}
+
+type ChatCompletionsStreamUsageState = {
+  messageId: string | null;
+  model: string | null;
+  responseContent: string;
+  reportedError: boolean;
+  effectiveStatusCode: number;
+  usage: z.infer<typeof openRouterUsageSchema> | null;
+  inference_provider: string | null;
+  finish_reason: unknown;
+  vercelProviderMetadata: VercelProviderMetaData | null;
+};
+
+type ChatCompletionsUsageEventContext = {
+  kiloUserId: string;
+  provider: ProviderType;
+  usesUserCredentials: boolean;
+  metadataCapture?: AiProviderMetadataCapture;
+};
+
+function createChatCompletionsStreamUsageState(
+  statusCode: number
+): ChatCompletionsStreamUsageState {
+  return {
+    messageId: null,
+    model: null,
+    responseContent: '',
+    reportedError: statusCode >= 400,
+    effectiveStatusCode: statusCode,
+    usage: null,
+    inference_provider: null,
+    finish_reason: null,
+    vercelProviderMetadata: null,
+  };
+}
+
+/** Applies one parsed chat completion SSE event; returns whether it carried generated output. */
+function consumeChatCompletionsStreamUsageEvent(
+  state: ChatCompletionsStreamUsageState,
+  rawJson: unknown,
+  context: ChatCompletionsUsageEventContext
+): boolean {
+  const { kiloUserId, provider, usesUserCredentials } = context;
+  context.metadataCapture?.captureVercelMetadata(rawJson);
+  const json = chatUsageChunkSchema.parse(rawJson);
+
+  const choice = json.choices?.[0];
+  const chunkProviderMetadata = choice?.delta?.provider_metadata;
+
+  if (json.error != null) {
+    const error = json.error;
+    state.reportedError = true;
+    if (typeof error.code === 'number' && fitsSmallint(error.code)) {
+      state.effectiveStatusCode = error.code;
+    }
+    reportUpstreamStreamError({
+      label: 'OpenRouter error',
+      source: 'sse_processing',
+      error,
+      usesUserCredentials,
+      logContext: {
+        provider,
+        inference_provider: json.provider ?? state.inference_provider,
+        messageId: json.id ?? state.messageId,
+        model: json.model ?? state.model,
+      },
+      sentryExtra: {
+        kiloUserId,
+        provider,
+        messageId: json.id ?? state.messageId,
+        model: json.model ?? state.model,
+      },
+    });
+  }
+
+  state.model = json.model ?? state.model;
+  state.messageId = json.id ?? state.messageId;
+  state.usage = json.usage ?? state.usage;
+  if (chunkProviderMetadata) {
+    state.vercelProviderMetadata = chunkProviderMetadata;
+  }
+  state.inference_provider =
+    json.provider ??
+    chunkProviderMetadata?.gateway?.routing?.finalProvider ??
+    state.inference_provider;
+  state.finish_reason = choice?.finish_reason ?? state.finish_reason;
+
+  state.responseContent = appendResponseContent(
+    state.responseContent,
+    chatContentText(choice?.delta?.content)
+  );
+
+  return json.choices?.some(c => generatedOutputDeltaSchema.safeParse(c.delta).success) ?? false;
+}
+
+function finishChatCompletionsStreamUsage(
+  state: ChatCompletionsStreamUsageState,
+  params: {
+    kiloUserId: string;
+    provider: ProviderType;
+    wasAborted: boolean;
+    malformedEventCount: number;
+    timing: ResponseTiming;
+  }
+): MicrodollarUsageStats {
+  if (!state.reportedError && !state.usage) {
+    warnExceptInTest('SUSPICIOUS: No usage chunk in stream', {
+      source: 'usage_processing',
+      kiloUserId: params.kiloUserId,
+      provider: params.provider,
+      messageId: state.messageId,
+      model: state.model,
+    });
+  }
+
+  const coreProps = {
+    kiloUserId: params.kiloUserId,
+    messageId: state.messageId,
+    hasError:
+      state.reportedError ||
+      params.wasAborted ||
+      params.malformedEventCount > 0 ||
+      isErrorFinishReason(state.finish_reason),
+    model: state.model,
+    responseContent: state.responseContent,
+    inference_provider: state.inference_provider,
+    finish_reason: state.finish_reason,
+    latency: params.timing.latency,
+    generation_time: params.timing.generation_time,
+    streamed: true,
+    cancelled: null,
+    wasAborted: params.wasAborted,
+    status_code: state.effectiveStatusCode,
+  };
+
+  const costs = processOpenRouterUsage(
+    state.usage,
+    coreProps,
+    params.provider,
+    state.vercelProviderMetadata
+  );
+
+  return { ...coreProps, ...costs };
+}
+
 export async function parseMicrodollarUsageFromStream(
   stream: ReadableStream<Uint8Array>,
   kiloUserId: string,
@@ -1542,15 +2991,13 @@ export async function parseMicrodollarUsageFromStream(
     name: 'openrouter-stream-processing',
     op: 'performance',
   });
-  let messageId: string | null = null;
-  let model: string | null = null;
-  let responseContent = ''; // for abuse investigation
-  let reportedError = statusCode >= 400;
-  let effectiveStatusCode = statusCode;
-  let usage: z.infer<typeof openRouterUsageSchema> | null = null;
-  let inference_provider: string | null = null;
-  let finish_reason: unknown = null;
-  let vercelProviderMetadata: VercelProviderMetaData | null = null;
+  const state = createChatCompletionsStreamUsageState(statusCode);
+  const eventContext: ChatCompletionsUsageEventContext = {
+    kiloUserId,
+    provider,
+    usesUserCredentials,
+    metadataCapture,
+  };
 
   const onEvent = (event: EventSourceMessage) => {
     if (event.data === '[DONE]') {
@@ -1559,51 +3006,7 @@ export async function parseMicrodollarUsageFromStream(
     }
 
     const rawJson: unknown = JSON.parse(event.data);
-    metadataCapture?.captureVercelMetadata(rawJson);
-    const json = chatUsageChunkSchema.parse(rawJson);
-
-    const choice = json.choices?.[0];
-    const chunkProviderMetadata = choice?.delta?.provider_metadata;
-
-    if (json.error != null) {
-      const error = json.error;
-      reportedError = true;
-      if (typeof error.code === 'number') {
-        effectiveStatusCode = error.code;
-      }
-      reportUpstreamStreamError({
-        label: 'OpenRouter error',
-        source: 'sse_processing',
-        error,
-        usesUserCredentials,
-        logContext: {
-          provider,
-          inference_provider: json.provider ?? inference_provider,
-          messageId: json.id ?? messageId,
-          model: json.model ?? model,
-        },
-        sentryExtra: {
-          kiloUserId,
-          provider,
-          messageId: json.id ?? messageId,
-          model: json.model ?? model,
-        },
-      });
-    }
-
-    model = json.model ?? model;
-    messageId = json.id ?? messageId;
-    usage = json.usage ?? usage;
-    if (chunkProviderMetadata) {
-      vercelProviderMetadata = chunkProviderMetadata;
-    }
-    inference_provider =
-      json.provider ?? chunkProviderMetadata?.gateway?.routing?.finalProvider ?? inference_provider;
-    finish_reason = choice?.finish_reason ?? finish_reason;
-
-    responseContent += chatContentText(choice?.delta?.content);
-
-    return json.choices?.some(c => generatedOutputDeltaSchema.safeParse(c.delta).success) ?? false;
+    return consumeChatCompletionsStreamUsageEvent(state, rawJson, eventContext);
   };
 
   const { wasAborted, malformedEventCount, timing } = await drainSseStream(
@@ -1612,46 +3015,25 @@ export async function parseMicrodollarUsageFromStream(
     streamProcessingSpan,
     requestStartedAt,
     'openrouter.time_to_first_token_ms',
-    () => ({ kiloUserId, provider, messageId, model })
+    () => ({ kiloUserId, provider, messageId: state.messageId, model: state.model })
   );
 
-  if (!reportedError && !usage) {
-    captureMessage('SUSPICIOUS: No usage chunk in stream', {
-      level: 'warning',
-      tags: { source: 'usage_processing' },
-      extra: { kiloUserId, provider, messageId, model },
-    });
-  }
-
-  const coreProps = {
+  return finishChatCompletionsStreamUsage(state, {
     kiloUserId,
-    messageId,
-    hasError:
-      reportedError || wasAborted || malformedEventCount > 0 || isErrorFinishReason(finish_reason),
-    model,
-    responseContent,
-    inference_provider,
-    finish_reason,
-    latency: timing.latency,
-    generation_time: timing.generation_time,
-    streamed: true,
-    cancelled: null,
-    status_code: effectiveStatusCode,
-  };
-
-  const costs = processOpenRouterUsage(usage, coreProps, provider, vercelProviderMetadata);
-
-  return { ...coreProps, ...costs };
+    provider,
+    wasAborted,
+    malformedEventCount,
+    timing,
+  });
 }
 
-export function parseMicrodollarUsageFromString(
-  fullResponse: string,
+function parseChatCompletionsUsageFromJson(
+  rawJson: unknown,
   kiloUserId: string,
   statusCode: number,
   provider: ProviderType,
   metadataCapture?: AiProviderMetadataCapture
 ): MicrodollarUsageStats {
-  const rawJson: unknown = JSON.parse(fullResponse);
   metadataCapture?.captureVercelMetadata(rawJson);
   const responseJson = chatUsageResponseSchema.parse(rawJson);
   const choice = responseJson.choices?.[0];
@@ -1698,16 +3080,299 @@ export function parseMicrodollarUsageFromString(
   return { ...coreProps, ...costs };
 }
 
+export function parseMicrodollarUsageFromString(
+  fullResponse: string,
+  kiloUserId: string,
+  statusCode: number,
+  provider: ProviderType,
+  metadataCapture?: AiProviderMetadataCapture
+): MicrodollarUsageStats {
+  return parseChatCompletionsUsageFromJson(
+    JSON.parse(fullResponse),
+    kiloUserId,
+    statusCode,
+    provider,
+    metadataCapture
+  );
+}
+
+type ChatCompletionsUsageTapResult = {
+  tap: ChatCompletionsUsageTap;
+  stats: Promise<MicrodollarUsageStats>;
+};
+
+export function createChatCompletionsUsageStreamTap(params: {
+  kiloUserId: string;
+  provider: ProviderType;
+  statusCode: number;
+  usesUserCredentials: boolean;
+  requestStartedAt?: number;
+  metadataCapture?: AiProviderMetadataCapture;
+  openrouterRequestSpan?: Span;
+}): ChatCompletionsUsageTapResult {
+  const {
+    kiloUserId,
+    provider,
+    statusCode,
+    usesUserCredentials,
+    requestStartedAt,
+    metadataCapture,
+    openrouterRequestSpan,
+  } = params;
+  openrouterRequestSpan?.end();
+  const streamProcessingSpan = startInactiveSpan({
+    name: 'openrouter-stream-processing',
+    op: 'performance',
+  });
+  const state = createChatCompletionsStreamUsageState(statusCode);
+  const eventContext: ChatCompletionsUsageEventContext = {
+    kiloUserId,
+    provider,
+    usesUserCredentials,
+    metadataCapture,
+  };
+  let firstOutputAt: number | null = null;
+  let finalEventAt: number | null = null;
+  let malformedEventCount = 0;
+  let firstMalformedEventError: unknown;
+  let settled = false;
+  let resolveStats!: (stats: MicrodollarUsageStats) => void;
+  let rejectStats!: (error: unknown) => void;
+  const stats = new Promise<MicrodollarUsageStats>((resolve, reject) => {
+    resolveStats = resolve;
+    rejectStats = reject;
+  });
+  const getIds = () => ({
+    kiloUserId,
+    provider,
+    messageId: state.messageId,
+    model: state.model,
+  });
+  const recordMalformed = (error: unknown) => {
+    if (malformedEventCount === 0) firstMalformedEventError = error;
+    malformedEventCount += 1;
+  };
+  const recordEventAt = () => {
+    const now = performance.now();
+    finalEventAt = now;
+    return now;
+  };
+  const reportFirstOutput = (generatedOutput: boolean, at: number) => {
+    if (!generatedOutput || firstOutputAt !== null) return;
+    firstOutputAt = at;
+    try {
+      reportTimeToFirstToken('openrouter.time_to_first_token_ms', requestStartedAt, at);
+    } catch (error) {
+      errorExceptInTest('[processUsage] unable to report time to first token', error);
+    }
+  };
+  const finish = (wasAborted: boolean, error?: unknown) => {
+    if (settled) return;
+    settled = true;
+    if (error !== undefined) {
+      errorExceptInTest('[processUsage] treating stream processing error as aborted', error);
+      if (!isResponseInterruptedError(error)) {
+        captureException(new Error('Unable to read upstream usage stream'), {
+          tags: { source: 'usage_stream_parsing' },
+          extra: { ...getIds(), ...describeUsageReadError(error) },
+        });
+      }
+    }
+    streamProcessingSpan.end();
+    if (malformedEventCount > 0) {
+      captureMessage('Malformed upstream usage SSE events', {
+        level: 'error',
+        tags: { source: 'usage_stream_parsing' },
+        extra: {
+          ...getIds(),
+          malformedEventCount,
+          ...describeUsageReadError(firstMalformedEventError),
+        },
+      });
+    }
+    try {
+      resolveStats(
+        finishChatCompletionsStreamUsage(state, {
+          kiloUserId,
+          provider,
+          wasAborted,
+          malformedEventCount,
+          timing: responseTiming(firstOutputAt, finalEventAt, requestStartedAt),
+        })
+      );
+    } catch (finishError) {
+      rejectStats(finishError);
+    }
+  };
+
+  return {
+    tap: {
+      onStreamEvent(rawJson) {
+        if (settled) return;
+        const at = recordEventAt();
+        let generatedOutput = false;
+        try {
+          generatedOutput = consumeChatCompletionsStreamUsageEvent(state, rawJson, eventContext);
+        } catch (error) {
+          recordMalformed(error);
+        }
+        reportFirstOutput(generatedOutput, at);
+      },
+      onStreamDone() {
+        if (settled) return;
+        recordEventAt();
+        try {
+          metadataCapture?.captureVercelMetadata('[DONE]');
+        } catch (error) {
+          recordMalformed(error);
+        }
+      },
+      onMalformedStreamEvent(error) {
+        if (settled) return;
+        recordEventAt();
+        recordMalformed(error);
+      },
+      finishStream(wasAborted, error) {
+        finish(wasAborted, error);
+      },
+      onJsonResponse() {
+        finish(true, new Error('Unexpected JSON response body in streamed chat completions'));
+      },
+      fail(error) {
+        if (settled) return;
+        settled = true;
+        streamProcessingSpan.end();
+        rejectStats(error);
+      },
+    },
+    stats,
+  };
+}
+
+export function createChatCompletionsUsageJsonTap(params: {
+  kiloUserId: string;
+  provider: ProviderType;
+  statusCode: number;
+  metadataCapture?: AiProviderMetadataCapture;
+}): ChatCompletionsUsageTapResult {
+  const { kiloUserId, provider, statusCode, metadataCapture } = params;
+  let settled = false;
+  let resolveStats!: (stats: MicrodollarUsageStats) => void;
+  let rejectStats!: (error: unknown) => void;
+  const stats = new Promise<MicrodollarUsageStats>((resolve, reject) => {
+    resolveStats = resolve;
+    rejectStats = reject;
+  });
+  const settleError = (error: unknown) => {
+    if (settled) return;
+    settled = true;
+    rejectStats(error);
+  };
+  const settleOk = (result: MicrodollarUsageStats) => {
+    if (settled) return;
+    settled = true;
+    resolveStats(result);
+  };
+
+  return {
+    tap: {
+      onStreamEvent() {
+        settleError(new Error('Unexpected streamed chat completions event in JSON response'));
+      },
+      onStreamDone() {
+        settleError(new Error('Unexpected streamed chat completions event in JSON response'));
+      },
+      onMalformedStreamEvent(error) {
+        settleError(error);
+      },
+      finishStream(_wasAborted, error) {
+        settleError(error ?? new Error('Missing usage response body'));
+      },
+      onJsonResponse(parsed, timing) {
+        if (settled) return;
+        if ('error' in parsed) {
+          settleError(parsed.error);
+          return;
+        }
+        try {
+          const result = parseChatCompletionsUsageFromJson(
+            parsed.value,
+            kiloUserId,
+            statusCode,
+            provider,
+            metadataCapture
+          );
+          settleOk({ ...result, ...timing });
+        } catch (error) {
+          settleError(error);
+        }
+      },
+      fail(error) {
+        settleError(error);
+      },
+    },
+    stats,
+  };
+}
+
+export function countAndStoreChatCompletionsUsage(
+  response: Response,
+  usageContext: MicrodollarUsageContext,
+  openrouterRequestSpan: Span | undefined,
+  servingProvider?: Provider
+) {
+  const { requestStartedAt } = usageContext;
+  const metadataCapture =
+    usageContext.provider === 'vercel' ? usageContext.providerMetadataCapture : undefined;
+  const contentType = response.headers.get('content-type');
+  const isStreaming = !isJsonResponseBody(contentType, usageContext.isStreaming);
+  const usesUserCredentials =
+    usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider);
+  const { tap, stats } = isStreaming
+    ? createChatCompletionsUsageStreamTap({
+        kiloUserId: usageContext.kiloUserId,
+        provider: usageContext.provider,
+        statusCode: response.status,
+        usesUserCredentials,
+        requestStartedAt,
+        metadataCapture,
+        openrouterRequestSpan,
+      })
+    : createChatCompletionsUsageJsonTap({
+        kiloUserId: usageContext.kiloUserId,
+        provider: usageContext.provider,
+        statusCode: response.status,
+        metadataCapture,
+      });
+
+  const recoveredUsageStats = parseUsageWithRecovery(response, usageContext, () => stats);
+  metadataCapture?.waitFor(recoveredUsageStats);
+  const statsPromise = recoveredUsageStats.then(usageStats => {
+    usageStats.inference_provider ??= servingProvider?.inferenceProviderId ?? null;
+    return usageStats;
+  });
+  return {
+    statsPromise,
+    usagePromise: statsPromise.then(usageStats =>
+      processTokenData(usageStats, usageContext, servingProvider)
+    ),
+    usageTap: tap,
+  };
+}
+
 /**
  * `servingProvider` is the provider that served the request. Its key looks up
  * the generation, so a request made with a user's own gateway key is looked up
  * in that user's account.
+ *
+ * Resolves the final usage stats and applies the billed pricing without recording the usage.
+ * Callers that report the billed cost in the response resolve once and then record the same stats.
  */
-export async function processTokenData(
+export async function prepareTokenData(
   usageStats: MicrodollarUsageStats | null,
   usageContext: MicrodollarUsageContext,
   servingProvider?: Provider
-): Promise<UsageAccountingResult | null> {
+): Promise<MicrodollarUsageStats | null> {
   if (!usageStats) {
     captureMessage('SUSPICIOUS: No usage information', {
       level: 'error',
@@ -1742,6 +3407,7 @@ export async function processTokenData(
       // we keep the response usage data if we have it.
       genStats.inputTokens = usageStats.inputTokens;
       genStats.outputTokens = usageStats.outputTokens;
+      genStats.reasoningTokens = usageStats.reasoningTokens ?? genStats.reasoningTokens;
       genStats.cacheHitTokens = usageStats.cacheHitTokens;
       genStats.cacheWriteTokens = usageStats.cacheWriteTokens;
     }
@@ -1801,13 +3467,25 @@ export async function processTokenData(
 
   applyUsagePricing(usageStats, usageContext);
 
-  return logMicrodollarUsageAndReportToBouncer(usageStats, usageContext);
+  return usageStats;
+}
+
+/**
+ * Resolves usage stats against the provider's generation lookup and records them in the ledger.
+ */
+export async function processTokenData(
+  usageStats: MicrodollarUsageStats | null,
+  usageContext: MicrodollarUsageContext,
+  servingProvider?: Provider
+): Promise<UsageAccountingResult | null> {
+  const prepared = await prepareTokenData(usageStats, usageContext, servingProvider);
+  return prepared ? logMicrodollarUsageAndReportToBouncer(prepared, usageContext) : null;
 }
 
 /**
  * Records or queues usage and reports the same request to bouncer's usage ledger, after the billing
- * cost is final. Chat and transcription reach it through `processTokenData`; FIM,
- * embeddings, and SystemOne call it directly.
+ * cost is final. Chat and transcription reach it through `processTokenData`;
+ * embeddings and SystemOne call it directly.
  *
  * When the request's decide verdict said `spendWatch`, the writer enqueues the usage event in its
  * transaction and attempts delivery right after commit; the cron drainer retries a failure.
@@ -1935,14 +3613,19 @@ export const mapToUsageStats = (
   let nonInferenceCost_mUsd: number | undefined;
   if (!data.is_byok) {
     llmCostUsd = data.total_cost;
-  } else if (data.upstream_inference_cost == undefined) {
-    captureMessage('SUSPICIOUS: openrouter missing upstream_inference_cost', {
+  } else if (data.upstream_inference_cost == null) {
+    captureMessage('SUSPICIOUS: gateway generation missing upstream_inference_cost', {
       level: 'error',
       tags: { source: 'openrouter-generation-processing' },
-      extra: { ...data, kiloUserId },
+      extra: { ...data, kiloUserId, provider },
     });
-    llmCostUsd = data.total_cost * OPENROUTER_BYOK_COST_MULTIPLIER; // this is the cost we charge for BYOK, so we multiply by 20 to get the actual cost
-    // openrouter bug, see
+    // Only OpenRouter's reported fee can be used to approximate a missing inference price.
+    if (provider === 'openrouter') {
+      llmCostUsd = data.total_cost * OPENROUTER_BYOK_COST_MULTIPLIER;
+    } else {
+      llmCostUsd = 0;
+      nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(provider, data.total_cost, 0);
+    }
   } else {
     llmCostUsd = data.upstream_inference_cost;
     nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(
@@ -1965,6 +3648,7 @@ export const mapToUsageStats = (
         : (data.native_tokens_prompt ?? 0),
     cacheHitTokens: data.native_tokens_cached ?? 0,
     cacheWriteTokens: data.native_tokens_cache_creation ?? 0,
+    reasoningTokens: data.native_tokens_reasoning || undefined,
     outputTokens:
       provider === 'vercel'
         ? (data.native_tokens_completion ?? 0) + (data.native_tokens_reasoning ?? 0)

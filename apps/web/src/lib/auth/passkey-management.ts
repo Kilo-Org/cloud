@@ -1,17 +1,42 @@
 import 'server-only';
 
 import { createHash, randomBytes } from 'node:crypto';
-import { and, eq, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
+import { NextResponse } from 'next/server';
+import { and, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
+import {
+  PASSKEY_MANAGEMENT_ERROR_CODES,
+  type PasskeyManagementOperation,
+} from '@kilocode/app-shared/auth';
 import {
   device_sessions,
   kilocode_users,
   passkey_management_authorizations,
+  type User,
 } from '@kilocode/db/schema';
-import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
-/** The one passkey-management action a grant authorizes. */
-export type PasskeyManagementOperation = 'enroll' | 'rename' | 'remove';
+export type { PasskeyManagementOperation };
+
+export async function resolvePasskeyManagementSsoAuthority(email: string) {
+  const domain = getLowerDomainFromEmail(email);
+  return domain ? resolveSsoAuthorityForDomain(domain) : ({ status: 'not_required' } as const);
+}
+
+export async function resolveRequiredPasskeyManagementSsoOrganization(
+  email: string,
+  expectedOrganizationId: string | null | undefined
+) {
+  if (!expectedOrganizationId) return null;
+  const source = await resolvePasskeyManagementSsoAuthority(email);
+  return source.status === 'required' && source.sourceOrganizationId === expectedOrganizationId
+    ? source.sourceOrganizationId
+    : null;
+}
 
 /**
  * A management grant is redeemed within minutes of the primary proof that
@@ -77,10 +102,50 @@ function pepperMatchesAccount(userId: string): SQL {
  * a record of that sign-in rather than a client kind. The authority here is the
  * grant, which only a fresh primary proof for this account and session mints.
  */
+
+/**
+ * The session a management grant is bound to: a legacy device session row, or
+ * the UTS grant (`sid`) behind a verified UTS bearer. Exactly one column of
+ * the row names it, so a grant minted for one session family can never be
+ * redeemed by the other.
+ */
+export type PasskeyManagementBinding =
+  | { kind: 'device-session'; deviceSessionId: string }
+  | { kind: 'uts-grant'; utsSid: string };
+
+/** The binding an authenticated caller presents, or null when it may not manage passkeys. */
+export function passkeyManagementBindingOf(auth: {
+  credential?: string;
+  deviceSessionId?: string;
+  utsGrant?: { sid: string };
+}): PasskeyManagementBinding | null {
+  if (auth.utsGrant !== undefined) {
+    return { kind: 'uts-grant', utsSid: auth.utsGrant.sid };
+  }
+  if (auth.credential === 'human_bearer' && auth.deviceSessionId) {
+    return { kind: 'device-session', deviceSessionId: auth.deviceSessionId };
+  }
+  return null;
+}
+
+/** The row columns that store `binding`. */
+function bindingColumns(binding: PasskeyManagementBinding) {
+  return binding.kind === 'device-session'
+    ? { device_session_id: binding.deviceSessionId, uts_sid: null }
+    : { device_session_id: null, uts_sid: binding.utsSid };
+}
+
+/** The predicate that scopes a grant row to `binding`. */
+function bindingCondition(binding: PasskeyManagementBinding) {
+  return binding.kind === 'device-session'
+    ? eq(passkey_management_authorizations.device_session_id, binding.deviceSessionId)
+    : eq(passkey_management_authorizations.uts_sid, binding.utsSid);
+}
+
 function authorizationMatches(params: {
   tokenHash: string;
   userId: string;
-  deviceSessionId: string;
+  binding: PasskeyManagementBinding;
   operation: PasskeyManagementOperation;
   challengeId?: string;
 }) {
@@ -88,7 +153,7 @@ function authorizationMatches(params: {
     eq(passkey_management_authorizations.token_hash, params.tokenHash),
     eq(passkey_management_authorizations.state, 'issued'),
     eq(passkey_management_authorizations.kilo_user_id, params.userId),
-    eq(passkey_management_authorizations.device_session_id, params.deviceSessionId),
+    bindingCondition(params.binding),
     eq(passkey_management_authorizations.operation, params.operation),
     isNull(passkey_management_authorizations.consumed_at),
     sql`${passkey_management_authorizations.expires_at} > NOW()`,
@@ -96,10 +161,17 @@ function authorizationMatches(params: {
       ? []
       : [eq(passkey_management_authorizations.passkey_challenge_id, params.challengeId)]),
     pepperMatchesAccount(params.userId),
-    sql`EXISTS (
+    // A legacy grant dies with its device session. A UTS grant has no such
+    // row here: the caller presents the verified bearer of that same grant on
+    // every step, and the grant itself expires in minutes.
+    ...(params.binding.kind === 'device-session'
+      ? [
+          sql`EXISTS (
       SELECT 1 FROM ${device_sessions}
-      WHERE ${liveDeviceSessionCondition({ deviceSessionId: params.deviceSessionId, userId: params.userId })}
-    )`
+      WHERE ${liveDeviceSessionCondition({ deviceSessionId: params.binding.deviceSessionId, userId: params.userId })}
+    )`,
+        ]
+      : [])
   );
 }
 
@@ -112,7 +184,7 @@ function authorizationMatchParams(check: PasskeyManagementAuthorizationCheck) {
   return {
     tokenHash: hashAuthorizationToken(check.token),
     userId: check.userId,
-    deviceSessionId: check.deviceSessionId,
+    binding: check.binding,
     operation: check.operation,
     challengeId: check.challengeId,
   };
@@ -132,7 +204,7 @@ export type MintedPasskeyManagementAuthorization = {
  */
 export async function mintPasskeyManagementAuthorization(params: {
   userId: string;
-  deviceSessionId: string;
+  binding: PasskeyManagementBinding;
   operation: PasskeyManagementOperation;
 }): Promise<MintedPasskeyManagementAuthorization> {
   const grant = createPasskeyManagementGrantToken();
@@ -142,7 +214,7 @@ export async function mintPasskeyManagementAuthorization(params: {
     .values({
       token_hash: grant.tokenHash,
       kilo_user_id: params.userId,
-      device_session_id: params.deviceSessionId,
+      ...bindingColumns(params.binding),
       operation: params.operation,
       state: 'issued',
       web_session_pepper: accountWebSessionPepper(params.userId),
@@ -193,7 +265,7 @@ export type PasskeyManagementSsoRequest = {
  */
 export async function createPasskeyManagementSsoRequest(params: {
   userId: string;
-  deviceSessionId: string;
+  binding: PasskeyManagementBinding;
   operation: PasskeyManagementOperation;
   ssoOrganizationId: string;
 }): Promise<PasskeyManagementSsoRequest> {
@@ -201,7 +273,7 @@ export async function createPasskeyManagementSsoRequest(params: {
     .insert(passkey_management_authorizations)
     .values({
       kilo_user_id: params.userId,
-      device_session_id: params.deviceSessionId,
+      ...bindingColumns(params.binding),
       operation: params.operation,
       state: 'pending',
       sso_organization_id: params.ssoOrganizationId,
@@ -239,7 +311,7 @@ export type PendingPasskeyManagementSsoRequest = {
 export async function readPasskeyManagementSsoRequest(params: {
   requestId: string;
   userId: string;
-  deviceSessionId: string;
+  binding: PasskeyManagementBinding;
 }): Promise<PendingPasskeyManagementSsoRequest | null> {
   const [row] = await db
     .select({
@@ -252,7 +324,7 @@ export async function readPasskeyManagementSsoRequest(params: {
       and(
         eq(passkey_management_authorizations.id, params.requestId),
         eq(passkey_management_authorizations.kilo_user_id, params.userId),
-        eq(passkey_management_authorizations.device_session_id, params.deviceSessionId),
+        bindingCondition(params.binding),
         ne(passkey_management_authorizations.state, 'issued'),
         sql`${passkey_management_authorizations.expires_at} > NOW()`
       )
@@ -350,12 +422,18 @@ async function lockLiveDeviceSession(
 export async function collectPasskeyManagementSsoGrant(params: {
   requestId: string;
   userId: string;
-  deviceSessionId: string;
+  binding: PasskeyManagementBinding;
 }): Promise<CollectedPasskeyManagementGrant | null> {
   const grant = createPasskeyManagementGrantToken();
 
   const collected = await db.transaction(async tx => {
-    if (!(await lockLiveDeviceSession(tx, params))) {
+    if (
+      params.binding.kind === 'device-session' &&
+      !(await lockLiveDeviceSession(tx, {
+        deviceSessionId: params.binding.deviceSessionId,
+        userId: params.userId,
+      }))
+    ) {
       return null;
     }
 
@@ -370,7 +448,7 @@ export async function collectPasskeyManagementSsoGrant(params: {
         and(
           eq(passkey_management_authorizations.id, params.requestId),
           eq(passkey_management_authorizations.kilo_user_id, params.userId),
-          eq(passkey_management_authorizations.device_session_id, params.deviceSessionId),
+          bindingCondition(params.binding),
           eq(passkey_management_authorizations.state, 'approved'),
           sql`${passkey_management_authorizations.expires_at} > NOW()`,
           pepperMatchesAccount(params.userId)
@@ -401,6 +479,9 @@ export type PasskeyManagementSsoApprovalRequest = {
   webSessionPepper: string | null;
   /** The stored phase, so a page reports an approval that actually happened. */
   state: 'pending' | 'approved' | 'issued';
+  /** The owning account's current email and pepper, joined in the same read. */
+  ownerEmail: string;
+  ownerWebSessionPepper: string | null;
 };
 
 /**
@@ -408,7 +489,8 @@ export type PasskeyManagementSsoApprovalRequest = {
  * public, so this returns what the approval surface needs to name the account
  * and the operation, and nothing that could authorize a change on its own. The
  * stored phase is included so a page can report an approval that happened
- * instead of trusting a query flag.
+ * instead of trusting a query flag. The owning account row is joined so a
+ * missing owner yields no request and never needs a second query.
  */
 export async function readPasskeyManagementSsoRequestForApproval(
   requestId: string
@@ -420,8 +502,14 @@ export async function readPasskeyManagementSsoRequestForApproval(
       ssoOrganizationId: passkey_management_authorizations.sso_organization_id,
       webSessionPepper: passkey_management_authorizations.web_session_pepper,
       state: passkey_management_authorizations.state,
+      ownerEmail: kilocode_users.google_user_email,
+      ownerWebSessionPepper: kilocode_users.web_session_pepper,
     })
     .from(passkey_management_authorizations)
+    .innerJoin(
+      kilocode_users,
+      eq(kilocode_users.id, passkey_management_authorizations.kilo_user_id)
+    )
     .where(
       and(
         eq(passkey_management_authorizations.id, requestId),
@@ -448,6 +536,59 @@ export async function hasActiveNativeDeviceSession(params: {
   return row !== undefined;
 }
 
+export type PasskeyManagementCallerAdmission =
+  | { ok: true; user: User; binding: PasskeyManagementBinding }
+  | { ok: false; response: NextResponse };
+
+/**
+ * Authenticate a native app session that asks to manage the account's
+ * passkeys, and name the session its grants bind to.
+ *
+ * A cookie session is the browser's own path and a bearer without a device
+ * session (legacy or UTS) is an ordinary API key: neither may manage passkeys.
+ * A legacy session is read on the primary: a revocation written elsewhere must
+ * refuse this request, and a CLI device-auth session may not manage passkeys.
+ * A UTS bearer's grant was verified live for this request already.
+ */
+export async function admitPasskeyManagementCaller(
+  request: Request,
+  requestPathname: string
+): Promise<PasskeyManagementCallerAdmission> {
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    requestHeaders: request.headers,
+    requestPathname,
+    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
+  });
+  if (auth.authFailedResponse) {
+    return { ok: false, response: auth.authFailedResponse };
+  }
+  if (!auth.user) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 }),
+    };
+  }
+  const binding = passkeyManagementBindingOf(auth);
+  if (
+    binding === null ||
+    (binding.kind === 'device-session' &&
+      !(await hasActiveNativeDeviceSession({
+        deviceSessionId: binding.deviceSessionId,
+        userId: auth.user.id,
+      })))
+  ) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported },
+        { status: 403 }
+      ),
+    };
+  }
+  return { ok: true, user: auth.user, binding };
+}
+
 /**
  * Bind the enrollment options challenge to its grant. The challenge is minted
  * by the options step, and the verify step must present the same pair, so a
@@ -456,7 +597,7 @@ export async function hasActiveNativeDeviceSession(params: {
 export async function bindPasskeyManagementChallenge(params: {
   token: string;
   userId: string;
-  deviceSessionId: string;
+  binding: PasskeyManagementBinding;
   challengeId: string;
 }): Promise<boolean> {
   const bound = await db
@@ -466,7 +607,7 @@ export async function bindPasskeyManagementChallenge(params: {
       authorizationMatches({
         tokenHash: hashAuthorizationToken(params.token),
         userId: params.userId,
-        deviceSessionId: params.deviceSessionId,
+        binding: params.binding,
         operation: 'enroll',
       })
     )
@@ -478,7 +619,7 @@ export async function bindPasskeyManagementChallenge(params: {
 export type PasskeyManagementAuthorizationCheck = {
   token: string;
   userId: string;
-  deviceSessionId: string;
+  binding: PasskeyManagementBinding;
   operation: PasskeyManagementOperation;
   /** Required for enrollment: the challenge the options step minted. */
   challengeId?: string;
@@ -519,7 +660,13 @@ export async function consumePasskeyManagementAuthorization(
 ): Promise<boolean> {
   const executor = params.fromDb ?? db;
 
-  if (!(await lockLiveDeviceSession(executor, params))) {
+  if (
+    params.binding.kind === 'device-session' &&
+    !(await lockLiveDeviceSession(executor, {
+      deviceSessionId: params.binding.deviceSessionId,
+      userId: params.userId,
+    }))
+  ) {
     return false;
   }
 
@@ -532,13 +679,30 @@ export async function consumePasskeyManagementAuthorization(
   return consumed.length > 0;
 }
 
+/** Rows one expired grant delete statement removes at most. */
+export const PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE = 1_000;
+/** Delete statements one expired-grant cleanup run issues at most. */
+export const PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_MAX_BATCHES = 10;
+
 /** Grants that can no longer authorize anything, for the passkey cron. */
 export async function deleteExpiredPasskeyManagementAuthorizations(
   cutoff: string
 ): Promise<number> {
-  const deleted = await db
-    .delete(passkey_management_authorizations)
-    .where(lt(passkey_management_authorizations.expires_at, cutoff))
-    .returning({ id: passkey_management_authorizations.id });
-  return deleted.length;
+  let deleted = 0;
+  for (let batch = 0; batch < PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_MAX_BATCHES; batch += 1) {
+    const result = await db.execute(sql`
+      DELETE FROM ${passkey_management_authorizations}
+      WHERE id = ANY (ARRAY(
+        SELECT id FROM ${passkey_management_authorizations}
+        WHERE expires_at < ${cutoff}::timestamptz
+        ORDER BY expires_at ASC
+        LIMIT ${PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE}
+        FOR UPDATE SKIP LOCKED
+      ))
+    `);
+    const batchDeleted = result.rowCount ?? 0;
+    deleted += batchDeleted;
+    if (batchDeleted < PASSKEY_MANAGEMENT_AUTHORIZATION_CLEANUP_BATCH_SIZE) break;
+  }
+  return deleted;
 }

@@ -1,6 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+  exportLocalTargetVars,
+  loadManifest,
+  quoteEnvValue,
+} from '../../packages/env-config/src/index';
 import { detectLanIp, isUsableDevHost, isUsableIpv4 } from './lan-ip';
 import { services } from './services';
 
@@ -84,10 +88,6 @@ function applyEnvValues(content: string, values: MobileEnvValues): string {
   return `${lines.join('\n').replace(/\n*$/, '')}\n`;
 }
 
-function quoteEnvValue(value: string): string {
-  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
-}
-
 function upsertRootEnv(content: string, values: MobileEnvValues): string {
   const quotedValues = new Map(
     [...values.entries()].map(([key, value]) => [key, quoteEnvValue(value)] as const)
@@ -95,15 +95,34 @@ function upsertRootEnv(content: string, values: MobileEnvValues): string {
   return applyEnvValues(content, quotedValues);
 }
 
+function loadManifestMobileDefaults(repoRoot: string): Map<string, string> {
+  const manifestDir = path.join(repoRoot, 'config/env');
+  if (!fs.existsSync(manifestDir)) {
+    return new Map();
+  }
+  const manifest = loadManifest(manifestDir);
+  if (!manifest.targets.has('local:mobile')) {
+    return new Map();
+  }
+  return new Map(
+    exportLocalTargetVars(manifest, 'local:mobile').map(entry => [entry.key, entry.value])
+  );
+}
+
 function writeMobileEnv(repoRoot: string, host: string): void {
   const examplePath = path.join(repoRoot, MOBILE_ENV_EXAMPLE_REL_PATH);
   const envPath = path.join(repoRoot, MOBILE_ENV_REL_PATH);
-  if (!fs.existsSync(examplePath)) {
+  const manifestDefaults = loadManifestMobileDefaults(repoRoot);
+  if (manifestDefaults.size === 0 && !fs.existsSync(examplePath)) {
     throw new Error(`Missing ${MOBILE_ENV_EXAMPLE_REL_PATH}`);
   }
 
-  const content = fs.readFileSync(examplePath, 'utf-8');
-  fs.writeFileSync(envPath, applyEnvValues(content, buildMobileEnvValues(host)), 'utf-8');
+  const merged = new Map<string, string>(manifestDefaults);
+  for (const [key, value] of buildMobileEnvValues(host)) {
+    merged.set(key, value);
+  }
+  const baseContent = fs.existsSync(examplePath) ? fs.readFileSync(examplePath, 'utf-8') : '';
+  fs.writeFileSync(envPath, applyEnvValues(baseContent, merged), 'utf-8');
 }
 
 function writeRootEnv(repoRoot: string, host: string): void {
@@ -121,36 +140,10 @@ function writeRootEnv(repoRoot: string, host: string): void {
   fs.writeFileSync(envPath, upsertRootEnv(content, values), 'utf-8');
 }
 
-function getWorktreePaths(repoRoot: string): string[] {
-  const output = execFileSync('git', ['worktree', 'list', '--porcelain'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-  return output
-    .split('\n')
-    .filter(line => line.startsWith('worktree '))
-    .map(line => line.slice('worktree '.length));
-}
-
-function ensureRootEnv(repoRoot: string, worktreePaths?: string[]): void {
-  const envPath = path.join(repoRoot, ROOT_ENV_REL_PATH);
-  if (fs.existsSync(envPath)) return;
-
-  const primaryWorktree = (worktreePaths ?? getWorktreePaths(repoRoot))[0];
-  const sourcePath = primaryWorktree && path.join(primaryWorktree, ROOT_ENV_REL_PATH);
-  if (
-    sourcePath &&
-    path.resolve(primaryWorktree) !== path.resolve(repoRoot) &&
-    fs.existsSync(sourcePath)
-  ) {
-    fs.copyFileSync(sourcePath, envPath);
-    console.log(`Copied ${ROOT_ENV_REL_PATH} from primary worktree`);
-    return;
+function ensureRootEnv(repoRoot: string): void {
+  if (!fs.existsSync(path.join(repoRoot, ROOT_ENV_REL_PATH))) {
+    throw new Error(`Missing ${ROOT_ENV_REL_PATH} in this worktree. Run pnpm dev:setup-env.`);
   }
-
-  throw new Error(
-    `Missing ${ROOT_ENV_REL_PATH} in this worktree and the primary worktree. Run pnpm dev:worktree:prepare.`
-  );
 }
 
 function prepareMobileEnvironment(repoRoot: string, host: string): PreparedMobileEnvironment {

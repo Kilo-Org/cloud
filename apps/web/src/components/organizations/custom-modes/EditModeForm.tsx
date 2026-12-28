@@ -13,7 +13,10 @@ import { ErrorCard } from '@/components/ErrorCard';
 import { toast } from 'sonner';
 import { DEFAULT_MODES } from './default-modes';
 import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
-import { hasActiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
+import {
+  getOrganizationAutoRoute,
+  hasActiveOrganizationModelPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 
 type EditModeFormProps = {
   organizationId: string;
@@ -76,16 +79,16 @@ export function EditModeForm({
   onSuccess,
   onCancel,
 }: EditModeFormProps) {
-  const { data, isLoading, error } = useOrganizationModeById(organizationId, modeId);
+  const { data, isLoading, error, refetch } = useOrganizationModeById(organizationId, modeId);
   const { data: modesData } = useOrganizationModes(organizationId);
   const updateMutation = useUpdateOrganizationMode();
   const deleteMutation = useDeleteOrganizationMode();
   const { data: organizationData, isLoading: isOrganizationLoading } =
     useOrganizationWithMembers(organizationId);
   const currentRouteModel = defaultModeSlug
-    ? organizationData?.settings.org_auto_model?.routes[defaultModeSlug]
+    ? getOrganizationAutoRoute(organizationData?.settings, defaultModeSlug)
     : data?.mode
-      ? organizationData?.settings.org_auto_model?.routes[data.mode.slug]
+      ? getOrganizationAutoRoute(organizationData?.settings, data.mode.slug)
       : undefined;
   const isOrganizationAutoDefaultActive =
     organizationData?.settings.default_model === ORG_AUTO_MODEL.id;
@@ -119,7 +122,7 @@ export function EditModeForm({
           roleDefinition: formData.roleDefinition,
           description: formData.description,
           whenToUse: formData.whenToUse,
-          groups: formData.groups as ('read' | 'edit' | 'browser' | 'command' | 'mcp')[],
+          groups: formData.groups,
           customInstructions: formData.customInstructions,
         },
         ...(nextRouteModel === currentRouteModel ? {} : { route_model: nextRouteModel ?? null }),
@@ -143,7 +146,7 @@ export function EditModeForm({
         title="Error Loading Mode"
         description="Failed to load mode details"
         error={error instanceof Error ? error : new Error('Mode not found')}
-        onRetry={() => {}}
+        onRetry={() => void refetch()}
       />
     );
   }

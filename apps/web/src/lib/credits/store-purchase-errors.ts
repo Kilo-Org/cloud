@@ -1,3 +1,5 @@
+import { STORE_PURCHASE_PENDING_MESSAGE } from '@kilocode/app-shared/commerce';
+
 /**
  * Typed outcomes of the one-off credit-pack purchase flow.
  *
@@ -23,15 +25,6 @@ export class StoreVerificationError extends Error {
     this.name = 'StoreVerificationError';
   }
 }
-
-/**
- * The backend contract string for a Play purchase the store has accepted but not
- * finished (`purchaseState` 2, e.g. a cash payment awaiting approval). Nothing is
- * wrong with the receipt: the same token becomes purchased (`purchaseState` 0)
- * once the store completes the charge, so the client must keep it queued instead
- * of forgetting it. The mobile error mapping matches this exact message.
- */
-export const STORE_PURCHASE_PENDING_MESSAGE = 'This Google Play purchase is still pending.';
 
 /**
  * A purchase that is not done yet, and not wrong: Play reports `purchaseState`

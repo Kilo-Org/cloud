@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
-import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import Link from 'next/link';
 import {
   Command,
@@ -19,7 +19,7 @@ import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { useKilospeedShortcut } from './useKilospeedShortcut';
 import { createActionRegistry, filterRegistry } from './action-registry';
 import type { OmniboxContext, OmniboxActionGroup } from './types';
-import { Shield, User, MapPin, ExternalLink, Info, Zap, Building2 } from 'lucide-react';
+import { Shield, User, MapPin, Info, Zap } from 'lucide-react';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
 // Build version - using a constant for now, could be injected at build time
@@ -48,14 +48,9 @@ function extractOrganizationId(pathname: string): string | null {
 export function AdminOmnibox() {
   const [open, setOpen] = useState(false);
   const viewer = useBrowserViewer();
-  const uts = useUtsBrowserStatus();
-  const { data: user } = useUser(uts === null ? undefined : null);
-
-  const isAuthenticated = viewer.status === 'authenticated';
-  const isAdmin = viewer.isAdmin || (uts === null && user?.is_admin === true);
 
   // Only render for authenticated admins
-  if (!isAuthenticated || !isAdmin) {
+  if (viewer.status !== 'authenticated' || !viewer.isAdmin) {
     return null;
   }
 
@@ -69,8 +64,7 @@ type AdminOmniboxInnerProps = {
 
 function AdminOmniboxInner({ open, setOpen }: AdminOmniboxInnerProps) {
   const pathname = usePathname();
-  const uts = useUtsBrowserStatus();
-  const { data: user } = useUser(uts === null ? undefined : uts.viewerAttempt);
+  const { data: user } = useUser();
   const { setAssumedRole, assumedRole, originalRole } = useRoleTesting();
 
   const organizationId = extractOrganizationId(pathname);
@@ -175,26 +169,24 @@ function AdminOmniboxInner({ open, setOpen }: AdminOmniboxInnerProps) {
             )}
 
             {/* Admin Links */}
-            <div className="mt-1 flex flex-wrap gap-2">
-              <Link
-                href="/admin/organizations"
-                className="inline-flex items-center gap-1 rounded bg-zinc-700 px-2 py-1 text-xs text-zinc-300 transition-colors hover:bg-zinc-600 hover:text-white"
-                onClick={() => setOpen(false)}
-              >
-                <Building2 className="h-3 w-3" />
-                Admin Panel
-              </Link>
-              {organizationId && (
-                <Link
-                  href={`/admin/organizations/${organizationId}`}
-                  className="inline-flex items-center gap-1 rounded bg-zinc-700 px-2 py-1 text-xs text-zinc-300 transition-colors hover:bg-zinc-600 hover:text-white"
-                  onClick={() => setOpen(false)}
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  Org Admin
-                </Link>
-              )}
-            </div>
+            {filteredRegistry.adminLinks.length > 0 && (
+              <div className="mt-1 flex flex-wrap gap-2">
+                {filteredRegistry.adminLinks.map(link => {
+                  const Icon = link.icon;
+                  return (
+                    <Link
+                      key={`${link.label}-${link.href}`}
+                      href={link.href}
+                      className="inline-flex items-center gap-1 rounded bg-zinc-700 px-2 py-1 text-xs text-zinc-300 transition-colors hover:bg-zinc-600 hover:text-white"
+                      onClick={() => setOpen(false)}
+                    >
+                      {Icon && <Icon className="h-3 w-3" />}
+                      {link.label}
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 

@@ -49,9 +49,8 @@ const upstreamOf = (details: unknown): unknown =>
     : undefined;
 
 /**
- * What the call cost in US dollars. A call OpenRouter served on a provider key
- * (`is_byok`) reports only OpenRouter's fee in `cost`; the inference itself is
- * `cost_details.upstream_inference_cost`, which is what the gateway bills.
+ * Report the upstream inference cost for BYOK when supplied. The gateway's
+ * `cost` can be zero even when the caller pays the provider directly.
  */
 const costOf = (usage: CostFields): { readonly cost?: number } => {
   const cost = usage.is_byok === true ? upstreamOf(usage.cost_details) : usage.cost;

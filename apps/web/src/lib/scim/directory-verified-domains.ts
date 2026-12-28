@@ -1,19 +1,25 @@
 import { getWorkOsClient } from '@/lib/workos';
 import type { Organization } from '@workos-inc/node';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import 'server-only';
+
+function canonicalVerifiedDomain(domain: string): string {
+  return normalizeSsoDomain(domain) ?? domain.trim().toLowerCase();
+}
 
 /**
  * The domains a WorkOS organization has proven it owns.
  *
  * Directory sync binds a Kilo account to a directory user's address, which for
  * a pre-existing account means taking that account over. The organization's
- * single `sso_domain` is too narrow for that: an enterprise routinely runs
- * several mail domains through one directory, and only one of them can be the
- * SSO authority (Policy Resolution rules 4 and 6). So the bind is also allowed
- * for any other domain the organization owns, and WorkOS's `verified` state is
- * the bar — whichever route reached it, a DNS TXT record or a dashboard tick.
- * Both are set through the WorkOS organization that the directory is bound to,
- * so the verified state is the organization's claim to the domain.
+ * SSO domains are too narrow for that: an enterprise routinely runs several
+ * mail domains through one directory, and an organization may claim several of
+ * them, but the identity provider can verify domains the SSO policy does not
+ * list. So the bind is also allowed for any other domain the organization
+ * owns, and WorkOS's `verified` state is the bar — whichever route reached it,
+ * a DNS TXT record or a dashboard tick. Both are set through the WorkOS
+ * organization that the directory is bound to, so the verified state is the
+ * organization's claim to the domain.
  *
  * This is deliberately not read from the `dsync.activated` payload. That
  * event's domain objects are `{object, id, domain}` only — no `state` — so the
@@ -36,12 +42,42 @@ export class VerifiedDomainLookupError extends Error {}
  *
  * Distinct from `VerifiedDomainLookupError` because it is a *completed*
  * answer. Retrying cannot produce an organization that does not exist, so the
- * caller turns this into a terminal conflict and the event parks — rather than
- * a 500, which the Worker classifies `unavailable` and never parks, holding
- * the one shared cursor and stalling every other directory behind it
- * (`.specs/organization-sso.md`, Directory Sync rule 7).
+ * caller turns this into a terminal conflict and the event parks immediately —
+ * rather than a 500, which the Worker classifies `unavailable` and retries
+ * across its backoff budget before parking, stalling every other directory
+ * behind it (`.specs/organization-sso.md`, Directory Sync rule 7).
  */
 export class VerifiedDomainOwnerMissingError extends Error {}
+
+/**
+ * Lowercased domains the WorkOS organization verified specifically through DNS.
+ *
+ * Adoption takes over a whole pre-existing organization, not one account, so it
+ * holds a stronger bar than rule 13's verified state: a dashboard assertion is
+ * evidence of access to the WorkOS dashboard, while DNS is evidence the
+ * customer controls the domain. Reads an organization the caller already
+ * fetched, so adoption does not ask WorkOS twice.
+ */
+export function dnsVerifiedDomains(organization: Organization): string[] {
+  return (organization.domains ?? [])
+    .filter(domain => domain.state === 'verified' && domain.verificationStrategy === 'dns')
+    .map(domain => canonicalVerifiedDomain(domain.domain))
+    .filter(domain => domain !== '');
+}
+
+/**
+ * Lowercased domains the WorkOS organization has verified, from an
+ * organization object the caller already fetched.
+ *
+ * `?? []` because the SDK types `domains` as present but other readers in this
+ * repo do not trust that (`organization-sso-router.ts:150,158,182`).
+ */
+export function verifiedDomainsOf(organization: Organization): string[] {
+  return (organization.domains ?? [])
+    .filter(domain => domain.state === 'verified')
+    .map(domain => canonicalVerifiedDomain(domain.domain))
+    .filter(domain => domain !== '');
+}
 
 /**
  * Lowercased domains the organization has verified.
@@ -58,9 +94,9 @@ export async function listVerifiedDomains(workOSOrganizationId: string): Promise
   } catch (error) {
     // A 404 is a completed answer, not an outage. The organization is gone, or
     // the binding is stale, and no retry changes that — so it must not become
-    // a lookup failure: the caller turns those into a 500, the Worker reads a
-    // 5xx as `unavailable`, and that class never parks, which would hold the
-    // single shared cursor forever and stall every other directory
+    // a lookup failure: the caller turns those into a 500, which the Worker
+    // classifies `unavailable` and retries across its backoff budget before
+    // parking, stalling every other directory behind it
     // (`.specs/organization-sso.md`, Directory Sync rule 7).
     if (isNotFound(error)) {
       throw new VerifiedDomainOwnerMissingError(
@@ -79,14 +115,7 @@ export async function listVerifiedDomains(workOSOrganizationId: string): Promise
     );
   }
 
-  // `?? []` because the SDK types `domains` as present but other readers in
-  // this repo do not trust that (`organization-sso-router.ts:150,158,182`).
-  // Without it an omitted field throws a TypeError, which the caller wraps as
-  // a lookup failure and turns into the same un-parkable 500.
-  return (organization.domains ?? [])
-    .filter(domain => domain.state === 'verified')
-    .map(domain => domain.domain.trim().toLowerCase())
-    .filter(domain => domain !== '');
+  return verifiedDomainsOf(organization);
 }
 
 /**

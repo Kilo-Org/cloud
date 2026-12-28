@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 vi.mock('../db/queries.js', () => ({
   getWorkerDb: vi.fn(() => ({})),
+  findCreatorExecutionAuthorization: vi.fn(),
   findUserForToken: vi.fn(async () => ({
     id: 'user-1',
     api_token_pepper: 'current-pepper',
@@ -50,6 +51,7 @@ function service(
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
   const storeGet = vi.fn(async () => STORE_SECRET);
   const minting = new TokenMintingService({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     NEXTAUTH_SECRET: { get: storeGet },
     ENVIRONMENT: environment,

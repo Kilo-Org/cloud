@@ -11,7 +11,7 @@ import type { BrowserToolInteractSession } from './browser-tool-interact-actions
 import type { BrowserToolResolvedTarget } from './browser-tool-session';
 
 /** A field attached to the document: what a fresh snapshot ref resolves to. */
-const attachedField = (): Element => {
+const attachedField = (): HTMLInputElement => {
   const field = document.createElement('input');
   document.body.append(field);
 
@@ -34,31 +34,28 @@ interface RecordedCommand {
 const REF_BOX = [10, 20, 30, 20, 30, 40, 10, 40];
 const END_BOX = [110, 220, 130, 220, 130, 240, 110, 240];
 
-interface FakePageHelperEnvelope {
-  readonly error?: string;
-  readonly ok: boolean;
-  readonly result?: unknown;
-}
-
 const createFakeSession = ({
   boxModelError,
   boxes = {},
   node = attachedField(),
-  pageHelper,
+  nodes,
   resolveNodeError,
   targets = {},
 }: {
   /** A CDP rejection, as when the ref's node was removed without a navigation. */
   boxModelError?: string;
   boxes?: Record<number, number[]>;
-  /** The node `DOM.resolveNode` hands back; `Runtime.callFunctionOn` runs on it. */
+  /** The node `DOM.resolveNode` hands back when no `nodes` map is given; `Runtime.callFunctionOn` runs on it. */
   node?: Element;
-  pageHelper?: FakePageHelperEnvelope | ((expression: string) => FakePageHelperEnvelope);
+  /** Per-target nodes, keyed by backend node id or node id, for multi-field scenarios. */
+  nodes?: Record<string, Element>;
   /** A CDP rejection while resolving the ref's node to a remote object. */
   resolveNodeError?: string;
   targets?: Record<string, BrowserToolResolvedTarget>;
 } = {}): { commands: RecordedCommand[]; session: BrowserToolInteractSession } => {
   const commands: RecordedCommand[] = [];
+  const remoteNodes = new Map<string, Element>();
+  let nextObjectId = 0;
 
   const session: BrowserToolInteractSession = {
     resolveTarget: async (target: string) => targets[target],
@@ -90,13 +87,39 @@ const createFakeSession = ({
           throw new Error(resolveNodeError);
         }
 
+        if (nodes !== undefined) {
+          const key = String(params?.['backendNodeId'] ?? params?.['nodeId']);
+          const resolvedNode = nodes[key];
+
+          if (resolvedNode === undefined) {
+            return {};
+          }
+
+          nextObjectId += 1;
+          const objectId = `kilo-node-object-${String(nextObjectId)}`;
+
+          remoteNodes.set(objectId, resolvedNode);
+
+          return { object: { objectId } };
+        }
+
+        remoteNodes.set('kilo-node-object', node);
+
         return { object: { objectId: 'kilo-node-object' } };
       }
 
       if (method === 'Runtime.callFunctionOn') {
         const args = (params?.['arguments'] as readonly { value: unknown }[] | undefined) ?? [];
+        const objectId = String(params?.['objectId'] ?? '');
+        const resolvedNode = remoteNodes.get(objectId);
+
+        if (resolvedNode === undefined && nodes !== undefined) {
+          throw new Error(`Unknown remote object: ${objectId}`);
+        }
+
+        const targetNode = resolvedNode ?? node;
         const value = callOnNode(
-          node,
+          targetNode,
           String(params?.['functionDeclaration'] ?? ''),
           args.map(arg => arg.value)
         );
@@ -104,23 +127,10 @@ const createFakeSession = ({
         return { result: value === undefined ? {} : { value } };
       }
 
-      if (method === 'Runtime.evaluate') {
-        const expression = String(params?.['expression'] ?? '');
-        const envelope =
-          typeof pageHelper === 'function'
-            ? pageHelper(expression)
-            : (pageHelper ?? { ok: true, result: true });
+      if (method === 'Runtime.releaseObject') {
+        remoteNodes.delete(String(params?.['objectId'] ?? ''));
 
-        return {
-          result: {
-            value: {
-              dryRunActions: [],
-              ok: envelope.ok,
-              ...(envelope.error === undefined ? {} : { error: envelope.error }),
-              ...(envelope.ok ? { value: { done: true, result: envelope.result } } : {}),
-            },
-          },
-        };
+        return {};
       }
 
       return {};
@@ -370,6 +380,51 @@ describe('browser_drop', () => {
       expect(result.error).not.toContain('At least one of');
     }
     expect(commands.filter(command => command.method === 'Input.dispatchDragEvent')).toEqual([]);
+  });
+
+  it('refuses local file paths without upload approval before resolving the target or dispatching', async () => {
+    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { paths: ['/tmp/secret.txt'], target: 'e70' },
+      session
+    );
+
+    expect(result).toEqual({
+      error: 'browser_drop: dropping local file paths requires upload approval.',
+      ok: false,
+    });
+    expect(commands).toEqual([]);
+  });
+
+  it('refuses local file paths mixed with data without upload approval', async () => {
+    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { data: { 'text/plain': 'hello' }, paths: ['/tmp/secret.txt'], target: 'e70' },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    expect(commands.filter(command => command.method === 'Input.dispatchDragEvent')).toEqual([]);
+  });
+
+  it('drops local file paths when upload approval is explicit', async () => {
+    const { commands, session } = createFakeSession({ targets: { e70: ref(70) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_drop',
+      { paths: ['/tmp/receipt.pdf'], target: 'e70' },
+      session,
+      { allowLocalFilePaths: true }
+    );
+
+    expect(result.ok).toBe(true);
+    const drags = commands.filter(command => command.method === 'Input.dispatchDragEvent');
+    expect(drags).toHaveLength(3);
+    expect(drags[0]?.params?.['data']).toMatchObject({ files: ['/tmp/receipt.pdf'] });
   });
 
   it('still drops data alongside an empty paths list', async () => {
@@ -867,31 +922,67 @@ describe('browser_press_key', () => {
   });
 });
 
+const makeSelect = (labels: readonly string[], multiple = false): HTMLSelectElement => {
+  const select = document.createElement('select');
+
+  select.multiple = multiple;
+
+  for (const label of labels) {
+    const option = document.createElement('option');
+
+    option.value = label.toLowerCase();
+    option.textContent = label;
+    select.append(option);
+  }
+  document.body.append(select);
+
+  return select;
+};
+
+const recordEventsInParent = (element: Element): string[] => {
+  const parent = document.createElement('div');
+  const events: string[] = [];
+
+  parent.append(element);
+  parent.addEventListener('input', () => events.push('input'));
+  parent.addEventListener('change', () => events.push('change'));
+  document.body.append(parent);
+
+  return events;
+};
+
 describe('browser_select_option', () => {
-  it('selects a value through the page-helper layer', async () => {
+  it('selects a value directly on the resolved node and dispatches bubbling events', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+    const events = recordEventsInParent(select);
     const { commands, session } = createFakeSession({
-      pageHelper: { ok: true, result: ['Tea'] },
+      nodes: { '5': select },
       targets: { '#drink': selector(5, '#drink') },
     });
 
     const result = await runInteractBrowserTool(
       'browser_select_option',
-      { target: '#drink', values: ['Tea'] },
+      { target: '#drink', values: ['Coffee'] },
       session
     );
 
-    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "#drink".' });
-    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('page.waitFor');
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('#drink');
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "#drink".' });
+    expect(select.value).toBe('coffee');
+    expect(events).toEqual(['input', 'change']);
+    expect(commands.map(command => command.method)).toEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+    ]);
+    expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
   });
 
-  it('surfaces the real options when nothing matches', async () => {
-    const { session } = createFakeSession({
-      pageHelper: {
-        error: 'No option matches "Cola". Available options: Tea, Coffee',
-        ok: false,
-      },
+  it('surfaces the real options when nothing matches without mutating the selection', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+
+    select.value = 'coffee';
+    const { commands, session } = createFakeSession({
+      nodes: { '5': select },
       targets: { '#drink': selector(5, '#drink') },
     });
 
@@ -903,29 +994,97 @@ describe('browser_select_option', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error).toContain('Available options: Tea, Coffee');
+      expect(result.error).toContain('No option matches "Cola". Available options: Tea, Coffee');
     }
+    expect(select.value).toBe('coffee');
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+  });
+
+  it('selects multiple values case-insensitively and clears options that were not requested', async () => {
+    const select = makeSelect(['Tea', 'Coffee', 'Water'], true);
+
+    select.options[1]!.selected = true;
+    const events = recordEventsInParent(select);
+    const { session } = createFakeSession({
+      nodes: { '5': select },
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['  tEa ', 'WATER'] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect([...select.selectedOptions].map(option => option.textContent)).toEqual(['Tea', 'Water']);
+    expect(events).toEqual(['input', 'change']);
+  });
+
+  it('validates every requested value before mutating any selection', async () => {
+    const select = makeSelect(['Tea', 'Coffee', 'Water'], true);
+
+    select.value = 'water';
+    const { session } = createFakeSession({
+      nodes: { '5': select },
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Tea', 'Cola'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('No option matches "Cola"');
+    }
+    expect([...select.selectedOptions].map(option => option.textContent)).toEqual(['Water']);
   });
 
   it('selects through a snapshot ref in a session that never requested the document', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
     const { commands, session } = createFakeSession({
-      pageHelper: { ok: true, result: ['Tea'] },
+      nodes: { '70': select },
       targets: { e70: ref(70) },
     });
 
     const result = await runInteractBrowserTool(
       'browser_select_option',
-      { element: 'Drink', target: 'e70', values: ['Tea'] },
+      { element: 'Drink', target: 'e70', values: ['Coffee'] },
       session
     );
 
-    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "Drink".' });
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "Drink".' });
     expect(commands).toContainEqual({
       method: 'DOM.resolveNode',
       params: { backendNodeId: 70 },
     });
-    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('data-kilo-tool-target');
+    expect(select.value).toBe('coffee');
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
+  });
+
+  it('works when the page disables Element.prototype.setAttribute', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+
+    select.setAttribute = () => {
+      throw new Error('setAttribute is disabled');
+    };
+    const { session } = createFakeSession({
+      nodes: { '5': select },
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Coffee'] },
+      session
+    );
+
+    expect(result).toEqual({ ok: true, value: 'Selected "Coffee" in "#drink".' });
+    expect(select.value).toBe('coffee');
   });
 
   it('reports a stale ref when the ref node is detached from the document', async () => {
@@ -946,6 +1105,30 @@ describe('browser_select_option', () => {
       expectFreshSnapshotHint(result.error);
     }
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('reports a detached selector target with the detached-element hint', async () => {
+    const { session } = createFakeSession({
+      node: document.createElement('select'),
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Tea'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('no longer in the page');
+      expect(result.error).not.toContain('stale or unknown');
+      expectFreshSnapshotHint(result.error);
+    }
   });
 
   it('reports a stale ref when the node cannot be resolved to a remote object', async () => {
@@ -966,13 +1149,55 @@ describe('browser_select_option', () => {
       expectFreshSnapshotHint(result.error);
     }
   });
+
+  it('rejects a target that is not a select element', async () => {
+    const { session } = createFakeSession({
+      node: attachedField(),
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Tea'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('The target element is not a <select> element.');
+    }
+  });
+
+  it('reports a non-select built-in shadow part with guidance', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('div');
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: 'e1', values: ['Tea'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Target the control itself with a CSS selector');
+    }
+  });
 });
 
 describe('browser_fill_form', () => {
   it('reports a per-field outcome for each descriptor', async () => {
+    const input = attachedField();
+    const checkbox = document.createElement('input');
+
+    checkbox.type = 'checkbox';
+    document.body.append(checkbox);
     const { commands, session } = createFakeSession({
-      pageHelper: expression =>
-        expression.includes('.checked') ? { ok: true, result: false } : { ok: true, result: true },
+      nodes: { '1': input, '2': checkbox },
       targets: { e1: ref(1), e2: ref(2) },
     });
 
@@ -992,12 +1217,16 @@ describe('browser_fill_form', () => {
       expect(result.value).toContain('Email: ok');
       expect(result.value).toContain('Agree: ok');
     }
+    expect(input.value).toBe('a@b.c');
     expect(commands.some(command => command.method === 'Input.dispatchMouseEvent')).toBe(true);
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
   });
 
-  it('fills a snapshot ref, then untags the node and releases its remote object', async () => {
+  it('fills a snapshot ref directly on the resolved node and dispatches bubbling events', async () => {
+    const input = attachedField();
+    const events = recordEventsInParent(input);
     const { commands, session } = createFakeSession({
-      pageHelper: { ok: true, result: true },
+      node: input,
       targets: { e1: ref(1) },
     });
 
@@ -1011,22 +1240,130 @@ describe('browser_fill_form', () => {
       ok: true,
       value: 'Filled 1 field(s).\nEmail: ok — filled with "a@b.c"',
     });
-    const fill = commands.findIndex(command => command.method === 'Runtime.evaluate');
-    const untag = commands.findIndex(
-      command =>
-        command.method === 'Runtime.callFunctionOn' &&
-        String(command.params?.['functionDeclaration']).includes('removeAttribute')
+    expect(input.value).toBe('a@b.c');
+    expect(events).toEqual(['input', 'change']);
+    expect(commands.map(command => command.method)).toEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+    ]);
+    expect({
+      params: commands[2]?.params,
+      tagsNode: JSON.stringify(commands).includes('data-kilo-tool-target'),
+    }).toEqual({ params: { objectId: 'kilo-node-object' }, tagsNode: false });
+  });
+
+  it('fills combobox options by normalized option text and dispatches events', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+    const events = recordEventsInParent(select);
+    const { commands, session } = createFakeSession({
+      node: select,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Drink', target: 'e1', type: 'combobox', value: '  cOfFeE ' }] },
+      session
     );
-    const release = commands.findIndex(command => command.method === 'Runtime.releaseObject');
-    expect(fill).toBeGreaterThanOrEqual(0);
-    expect(untag).toBeGreaterThan(fill);
-    expect(release).toBeGreaterThan(untag);
-    expect(commands[release]?.params).toEqual({ objectId: 'kilo-node-object' });
+
+    expect(result.ok).toBe(true);
+    expect(select.value).toBe('coffee');
+    expect(events).toEqual(['input', 'change']);
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+  });
+
+  it('reports available options when a combobox value does not match', async () => {
+    const select = makeSelect(['Tea', 'Coffee']);
+    const { session } = createFakeSession({
+      node: select,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Drink', target: 'e1', type: 'combobox', value: 'Cola' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Drink: failed');
+      expect(result.error).toContain('No option matches "Cola". Options: Tea, Coffee');
+    }
+  });
+
+  it('fills a slider input through the native value setter', async () => {
+    const slider = document.createElement('input');
+
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '100';
+    document.body.append(slider);
+    const { session } = createFakeSession({
+      node: slider,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Volume', target: 'e1', type: 'slider', value: '42' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nVolume: ok — filled with "42"',
+    });
+    expect(slider.value).toBe('42');
+  });
+
+  it('fills a contenteditable element via its textContent', async () => {
+    const editor = document.createElement('div');
+
+    editor.setAttribute('contenteditable', 'true');
+    const events = recordEventsInParent(editor);
+    const { session } = createFakeSession({
+      node: editor,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Note', target: 'e1', type: 'textbox', value: 'Hello' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(editor.textContent).toBe('Hello');
+    expect(events).toEqual(['input', 'change']);
+  });
+
+  it('reports the non-fillable input error for a non-fillable element outside a shadow root', async () => {
+    const element = document.createElement('div');
+
+    document.body.append(element);
+    const { session } = createFakeSession({
+      node: element,
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Note', target: 'e1', type: 'textbox', value: 'Hello' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('The matched element is not a fillable input');
+    }
   });
 
   it('reports every field while failing when one field cannot resolve', async () => {
+    const input = attachedField();
     const { session } = createFakeSession({
-      pageHelper: { ok: true, result: true },
+      nodes: { '1': input },
       targets: { e1: ref(1) },
     });
 
@@ -1046,9 +1383,10 @@ describe('browser_fill_form', () => {
       expect(result.error).toContain('Email: ok');
       expect(result.error).toContain('Missing: failed');
     }
+    expect(input.value).toBe('a@b.c');
   });
 
-  it('reports a detached ref as a field failure before running the page helper', async () => {
+  it('reports a detached ref as a field failure directly on the resolved node', async () => {
     const { commands, session } = createFakeSession({
       node: document.createElement('input'),
       targets: { e1: ref(1) },
@@ -1072,55 +1410,308 @@ describe('browser_fill_form', () => {
     });
   });
 
-  it('reports a page that refuses the tag instead of calling the live ref stale', async () => {
+  it('fills a control on a page that disables setAttribute without marking the DOM', async () => {
+    const input = attachedField();
+
+    // A page can override the setter its own tree uses; filling must still work directly on the live node.
+    input.setAttribute = () => {
+      throw new Error('setAttribute is disabled');
+    };
+    const { commands, session } = createFakeSession({
+      node: input,
+      targets: { e70: ref(70) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Email', target: 'e70', type: 'textbox', value: 'a@b.c' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nEmail: ok — filled with "a@b.c"',
+    });
+    expect(input.value).toBe('a@b.c');
+    expect(commands.map(command => command.method)).toEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+    ]);
+    expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
+  });
+
+  it('toggles an unchecked checkbox directly on the resolved node and releases it before clicking', async () => {
     const node = attachedField();
-    // A page can replace the setter its own tree uses; the ref is live, so a snapshot would change nothing.
-    const original = node.setAttribute.bind(node);
+    const { commands, session } = createFakeSession({ node, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect({
+      evaluatesPage: commands.some(command => command.method === 'Runtime.evaluate'),
+      tagsNode: JSON.stringify(commands).includes('data-kilo-tool-target'),
+    }).toEqual({ evaluatesPage: false, tagsNode: false });
+    const resolve = commands.findIndex(command => command.method === 'DOM.resolveNode');
+    const read = commands.findIndex(command => command.method === 'Runtime.callFunctionOn');
+    const release = commands.findIndex(command => command.method === 'Runtime.releaseObject');
+    const click = commands.findIndex(command => command.method === 'Input.dispatchMouseEvent');
+    expect(commands[resolve]?.params).toEqual({ backendNodeId: 1 });
+    expect(String(commands[read]?.params?.['functionDeclaration'])).toContain('this.checked');
+    expect(release > read && click > release).toBe(true);
+  });
+
+  it('does not click a checkbox that is already in the desired state but still releases its remote object', async () => {
+    const node = attachedField();
+
+    (node as HTMLInputElement).checked = true;
+    const { commands, session } = createFakeSession({ node, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('reads and toggles a radio selector target by nodeId without evaluating the page helper', async () => {
+    const node = attachedField();
 
     node.setAttribute = () => {
       throw new Error('setAttribute is disabled');
     };
-    const { session } = createFakeSession({ node, targets: { e70: ref(70) } });
+    const { commands, session } = createFakeSession({
+      node,
+      targets: { '#choice': selector(5, '#choice') },
+    });
 
     const result = await runInteractBrowserTool(
-      'browser_select_option',
-      { target: 'e70', values: ['Tea'] },
+      'browser_fill_form',
+      { fields: [{ name: 'Choice', target: '#choice', type: 'radio', value: 'true' }] },
       session
     );
 
-    node.setAttribute = original;
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toContain('would not let this tool mark the element');
-      expect(result.error).toContain('CSS selector');
-      // The ref is live: the stale hint would send the model after a snapshot that cannot help.
-      expect(result.error).not.toContain('stale or unknown');
-    }
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nChoice: ok — set to true',
+    });
+    expect(commands).toContainEqual({ method: 'DOM.resolveNode', params: { nodeId: 5 } });
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(mouseEvents(commands).map(event => event['type'])).toEqual([
+      'mousePressed',
+      'mouseReleased',
+    ]);
   });
 
-  it('reports a page whose setAttribute silently does nothing instead of calling the live ref stale', async () => {
-    const node = attachedField();
-
-    // No throw, no attribute: the read-back is what tells this apart from a tag that landed.
-    node.setAttribute = () => {};
-    const { session } = createFakeSession({ node, targets: { e70: ref(70) } });
+  it('fails a detached checkbox ref with the stale ref error, releases it, and continues to later fields', async () => {
+    const detached = document.createElement('input');
+    const email = attachedField();
+    const { commands, session } = createFakeSession({
+      nodes: { '1': detached, '6': email },
+      targets: { '#email': selector(6, '#email'), e1: ref(1) },
+    });
 
     const result = await runInteractBrowserTool(
-      'browser_select_option',
-      { target: 'e70', values: ['Tea'] },
+      'browser_fill_form',
+      {
+        fields: [
+          { name: 'Gone', target: 'e1', type: 'checkbox', value: 'true' },
+          { name: 'Email', target: '#email', type: 'textbox', value: 'a@b.c' },
+        ],
+      },
       session
     );
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.error).toContain('would not let this tool mark the element');
+      expect(result.error).toContain('Gone: failed');
+      expect(result.error).toMatch(/stale or unknown.*Email: ok/su);
+      expectFreshSnapshotHint(result.error);
+    }
+    expect(email.value).toBe('a@b.c');
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object-1' },
+    });
+  });
+
+  it('fails a detached checkbox selector with the detached-element hint and no click', async () => {
+    const detached = document.createElement('input');
+    const { commands, session } = createFakeSession({
+      node: detached,
+      targets: { '#agree': selector(5, '#agree') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: '#agree', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toMatch(/Agree: failed.*no longer in the page/su);
+      expectFreshSnapshotHint(result.error);
       expect(result.error).not.toContain('stale or unknown');
+    }
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('fails an unresolvable checkbox selector with the detached-element hint', async () => {
+    const { session } = createFakeSession({
+      resolveNodeError: 'Could not find node with given id',
+      targets: { '#agree': selector(5, '#agree') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: '#agree', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Agree: failed');
+      expect(result.error).toContain('no longer in the page');
+      expectFreshSnapshotHint(result.error);
     }
   });
 
-  it('reports a ref inside a shadow root at once instead of waiting for a selector it cannot reach', async () => {
+  it('toggles a checkbox inside a shadow root without tagging or page-helper evaluation', async () => {
     const host = document.createElement('div');
     const part = document.createElement('input');
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { commands, session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(part.dataset['kiloToolTarget']).toBeUndefined();
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(mouseEvents(commands).map(event => event['type'])).toEqual([
+      'mousePressed',
+      'mouseReleased',
+    ]);
+  });
+
+  it('fills a control inside a shadow root directly on the resolved node', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('input');
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { commands, session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Month', target: 'e1', type: 'textbox', value: '05' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nMonth: ok — filled with "05"',
+    });
+    expect(part.value).toBe('05');
+    expect(part.dataset['kiloToolTarget']).toBeUndefined();
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+  });
+
+  it('composes input events so shadow-root fills reach host listeners', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('input');
+    const events: string[] = [];
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    host.addEventListener('input', () => events.push('input'));
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Month', target: 'e1', type: 'textbox', value: '05' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(events).toEqual(['input']);
+  });
+
+  it('selects the matching option when options share the same value', async () => {
+    const select = document.createElement('select');
+    const placeholder = document.createElement('option');
+    const target = document.createElement('option');
+
+    placeholder.value = '';
+    placeholder.textContent = 'Choose';
+    target.value = '';
+    target.textContent = 'Other';
+    select.append(placeholder, target);
+    document.body.append(select);
+    const { session } = createFakeSession({ node: select, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Choice', target: 'e1', type: 'combobox', value: 'Other' }] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(select.selectedOptions[0]).toBe(target);
+  });
+
+  it('composes input events so shadow-root selections reach host listeners', async () => {
+    const host = document.createElement('div');
+    const part = makeSelect(['Tea', 'Coffee']);
+    const events: string[] = [];
+
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    host.addEventListener('input', () => events.push('input'));
+    const { session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: 'e1', values: ['Coffee'] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(events).toEqual(['input']);
+  });
+
+  it('reports a non-fillable built-in shadow part at once with guidance', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('div');
     document.body.append(host);
     host.attachShadow({ mode: 'closed' }).append(part);
     const { commands, session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
@@ -1138,5 +1729,554 @@ describe('browser_fill_form', () => {
     }
     expect(part.dataset['kiloToolTarget']).toBeUndefined();
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+  });
+});
+
+const redirectFocusIntoShadow = ({
+  host,
+  inner,
+  shadow,
+  source,
+}: {
+  readonly host: HTMLElement;
+  readonly inner: HTMLElement;
+  readonly shadow: ShadowRoot;
+  readonly source: HTMLElement;
+}): (() => void) => {
+  const previousDocActive = Object.getOwnPropertyDescriptor(document, 'activeElement');
+  const previousShadowActive = Object.getOwnPropertyDescriptor(shadow, 'activeElement');
+
+  source.addEventListener('focus', () => {
+    inner.focus();
+    Object.defineProperty(document, 'activeElement', { configurable: true, value: host });
+    Object.defineProperty(shadow, 'activeElement', { configurable: true, value: inner });
+  });
+
+  return () => {
+    if (previousDocActive === undefined) {
+      Reflect.deleteProperty(document, 'activeElement');
+    } else {
+      Object.defineProperty(document, 'activeElement', previousDocActive);
+    }
+
+    if (previousShadowActive === undefined) {
+      Reflect.deleteProperty(shadow, 'activeElement');
+    } else {
+      Object.defineProperty(shadow, 'activeElement', previousShadowActive);
+    }
+  };
+};
+
+describe('agentInteractGuard target binding and pre-dispatch sensitivity re-check', () => {
+  const createGuardedSession = ({
+    nodes,
+    onCommand,
+    onKeyUp,
+    onResolveTarget,
+  }: {
+    readonly nodes: Record<string, Element>;
+    readonly onCommand?: (
+      method: string,
+      params: Record<string, unknown> | undefined
+    ) => Promise<void> | void;
+    readonly onKeyUp?: () => void;
+    readonly onResolveTarget?: () => void;
+  }) => {
+    const commands: RecordedCommand[] = [];
+    const remoteNodes = new Map<string, Element>();
+    let nextObjectId = 0;
+
+    const session: BrowserToolInteractSession = {
+      resolveTarget: async () => {
+        onResolveTarget?.();
+      },
+      send: async (method, params) => {
+        commands.push({ method, params });
+        await onCommand?.(method, params);
+
+        if (method === 'Page.createIsolatedWorld') {
+          return { executionContextId: 3 };
+        }
+
+        if (method === 'DOM.getBoxModel') {
+          return { model: { content: REF_BOX } };
+        }
+
+        if (method === 'DOM.resolveNode') {
+          const key = String(params?.['backendNodeId'] ?? params?.['nodeId']);
+          const resolvedNode = nodes[key];
+
+          if (resolvedNode === undefined) {
+            return {};
+          }
+
+          nextObjectId += 1;
+          const objectId = `guarded-obj-${String(nextObjectId)}`;
+          remoteNodes.set(objectId, resolvedNode);
+
+          return { object: { objectId } };
+        }
+
+        if (method === 'Runtime.callFunctionOn') {
+          const args = (params?.['arguments'] as readonly { value: unknown }[] | undefined) ?? [];
+          const objectId = String(params?.['objectId'] ?? '');
+          const resolvedNode = remoteNodes.get(objectId);
+
+          if (resolvedNode === undefined) {
+            throw new Error(`Unknown remote object: ${objectId}`);
+          }
+
+          const value = callOnNode(
+            resolvedNode,
+            String(params?.['functionDeclaration'] ?? ''),
+            args.map(arg => arg.value)
+          );
+
+          return { result: value === undefined ? {} : { value } };
+        }
+
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression'] ?? '');
+          const value = (new Function(`return (${expression});`) as () => unknown)();
+
+          return { result: value === undefined ? {} : { value } };
+        }
+
+        if (method === 'Runtime.releaseObject') {
+          remoteNodes.delete(String(params?.['objectId'] ?? ''));
+          return {};
+        }
+
+        if (method === 'Input.dispatchKeyEvent' && params?.['type'] === 'keyUp') {
+          onKeyUp?.();
+        }
+
+        return {};
+      },
+    };
+
+    return { commands, session };
+  };
+
+  it('binds to preflight verifiedTargets instead of re-resolving a swapped selector', async () => {
+    const original = attachedField();
+    const swapped = document.createElement('input');
+    swapped.type = 'password';
+    document.body.append(swapped);
+
+    let reResolved = false;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': original, '99': swapped },
+      onResolveTarget: () => {
+        reResolved = true;
+      },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'hello' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(result.ok).toBe(true);
+    expect(reResolved).toBe(false);
+    expect(
+      commands
+        .filter(command => command.method === 'DOM.resolveNode')
+        .every(command => command.params?.['nodeId'] === 10)
+    ).toBe(true);
+  });
+
+  it('blocks dispatch fail-closed when a bound target mutates into a password or payment submit before acting', async () => {
+    const field = attachedField();
+    field.type = 'password';
+
+    const form = document.createElement('form');
+    const card = document.createElement('input');
+    card.setAttribute('autocomplete', 'cc-number');
+    const payButton = document.createElement('button');
+    payButton.type = 'submit';
+    payButton.textContent = 'Pay';
+    form.append(card, payButton);
+    document.body.append(form);
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field, '20': payButton },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'secret' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    const clicked = await runInteractBrowserTool('browser_click', { target: 'e20' }, session, {
+      agentInteractGuard: {
+        mainFrameId: 'main',
+        verifiedTargets: new Map([['e20', { backendNodeId: 20, kind: 'ref', ref: 'e20' }]]),
+      },
+    });
+
+    field.focus();
+    const pressed = await runInteractBrowserTool('browser_press_key', { key: 'Enter' }, session, {
+      agentInteractGuard: { mainFrameId: 'main' },
+    });
+
+    expect([typed.ok, clicked.ok, pressed.ok]).toEqual([false, false, false]);
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent'].includes(
+          command.method
+        )
+      )
+    ).toBe(false);
+  });
+
+  it('allows an explicitly approved sensitive target to proceed on its bound node', async () => {
+    const field = attachedField();
+    field.type = 'password';
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field },
+    });
+
+    const approved = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'secret' },
+      session,
+      {
+        agentInteractGuard: {
+          approvedSensitive: '#field',
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(approved.ok).toBe(true);
+    expect(commands.some(command => command.method === 'Input.insertText')).toBe(true);
+  });
+
+  it('blocks browser_type when a decoy input redirects focus to a password field before Input.insertText or Enter', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+    decoy.addEventListener('focus', () => {
+      secret.focus();
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { submit: true, target: '#decoy', text: 'hunter2' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+      )
+    ).toBe(false);
+  });
+
+  it('blocks browser_type slowly and submit when focus shifts to a sensitive element mid-typing', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+
+    let keysDispatched = 0;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+      onKeyUp: () => {
+        keysDispatched += 1;
+        secret.focus();
+      },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { slowly: true, submit: true, target: '#decoy', text: 'ab' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect(keysDispatched).toBe(1);
+    expect(
+      commands.some(
+        command =>
+          command.method === 'Input.dispatchKeyEvent' && command.params?.['key'] === 'Enter'
+      )
+    ).toBe(false);
+  });
+
+  it('blocks browser_type when a decoy input redirects focus into a shadow-root password input', async () => {
+    const decoy = attachedField();
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const innerPassword = document.createElement('input');
+    innerPassword.type = 'password';
+    shadow.append(innerPassword);
+    document.body.append(host);
+    const restoreFocus = redirectFocusIntoShadow({
+      host,
+      inner: innerPassword,
+      shadow,
+      source: decoy,
+    });
+
+    try {
+      const { commands, session } = createGuardedSession({
+        nodes: { '10': decoy },
+      });
+
+      const typed = await runInteractBrowserTool(
+        'browser_type',
+        { submit: true, target: '#decoy', text: 'hunter2' },
+        session,
+        {
+          agentInteractGuard: {
+            mainFrameId: 'main',
+            verifiedTargets: new Map([
+              ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+            ]),
+          },
+        }
+      );
+
+      expect(typed.ok).toBe(false);
+      expect(
+        commands.some(command =>
+          ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+        )
+      ).toBe(false);
+    } finally {
+      restoreFocus();
+    }
+  });
+
+  it('blocks direct-fill browser_type when a date input mutates into a password field during focus', async () => {
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    document.body.append(dateInput);
+    const events: string[] = [];
+    dateInput.addEventListener('focus', () => {
+      dateInput.type = 'password';
+    });
+    dateInput.addEventListener('input', () => {
+      events.push('input');
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': dateInput },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { submit: true, target: '#when', text: '2026-12-23' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#when', { kind: 'selector', nodeId: 10, selector: '#when' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(false);
+    expect([dateInput.value, events]).toEqual(['', []]);
+    expect(commands.some(command => command.method === 'Input.dispatchKeyEvent')).toBe(false);
+  });
+
+  it('probes the focused element while the post-focus target probe is still pending', async () => {
+    const field = attachedField();
+
+    let isolatedResolves = 0;
+    let focusIssuedWhileTargetPending = false;
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': field },
+      onCommand: async (method, params) => {
+        if (method !== 'DOM.resolveNode' || params?.['executionContextId'] === undefined) {
+          return;
+        }
+
+        isolatedResolves += 1;
+
+        if (isolatedResolves !== 2) {
+          return;
+        }
+
+        const settled = Promise.withResolvers<void>();
+        setTimeout(settled.resolve, 0);
+        await settled.promise;
+        focusIssuedWhileTargetPending = commands.some(
+          command => command.method === 'Runtime.evaluate'
+        );
+      },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#field', text: 'hello' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#field', { kind: 'selector', nodeId: 10, selector: '#field' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(true);
+    expect(isolatedResolves).toBe(2);
+    expect(focusIssuedWhileTargetPending).toBe(true);
+  });
+
+  it('reports the target error when both the target and focus become sensitive after focusing', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+    decoy.addEventListener('focus', () => {
+      decoy.type = 'password';
+      secret.focus();
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#decoy', text: 'hunter2' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed).toEqual({
+      error:
+        'The target element changed into a sensitive field before the action ran, so it was blocked. Take a new page snapshot and retry.',
+      ok: false,
+    });
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+      )
+    ).toBe(false);
+  });
+
+  it('reports the focus error when only the focused element becomes sensitive after focusing', async () => {
+    const decoy = attachedField();
+    const secret = document.createElement('input');
+    secret.type = 'password';
+    document.body.append(secret);
+    decoy.addEventListener('focus', () => {
+      secret.focus();
+    });
+
+    const { commands, session } = createGuardedSession({
+      nodes: { '10': decoy },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#decoy', text: 'hunter2' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#decoy', { kind: 'selector', nodeId: 10, selector: '#decoy' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed).toEqual({
+      error:
+        'The focused element changed into a sensitive field before the key press ran, so it was blocked. Take a new page snapshot and retry.',
+      ok: false,
+    });
+    expect(
+      commands.some(command =>
+        ['Input.insertText', 'Input.dispatchKeyEvent'].includes(command.method)
+      )
+    ).toBe(false);
+  });
+
+  it('commits direct-fill browser_type on a date input that remains plain after focus', async () => {
+    const dateInput = document.createElement('input');
+    dateInput.type = 'date';
+    document.body.append(dateInput);
+
+    const { session } = createGuardedSession({
+      nodes: { '10': dateInput },
+    });
+
+    const typed = await runInteractBrowserTool(
+      'browser_type',
+      { target: '#when', text: '2026-12-23' },
+      session,
+      {
+        agentInteractGuard: {
+          mainFrameId: 'main',
+          verifiedTargets: new Map([
+            ['#when', { kind: 'selector', nodeId: 10, selector: '#when' }],
+          ]),
+        },
+      }
+    );
+
+    expect(typed.ok).toBe(true);
+    expect(dateInput.value).toBe('2026-12-23');
   });
 });

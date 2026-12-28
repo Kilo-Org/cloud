@@ -1,20 +1,15 @@
 import { AdmitExportSchema, DownloadRequestSchema } from './contracts';
+import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
+import { clientGeoHashKey } from './secrets';
 import type { ExportEnv } from './worker';
 import type { ExportQueueMessage } from './contracts';
 import { dispatchExport } from './dispatch';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import { verifyKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { extractBearerToken } from '@kilocode/worker-utils';
-import {
-  INTERNAL_CALLER_HEADER,
-  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   createInternalServiceReceiver,
-  internalCredentialAcceptance,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 import {
@@ -22,46 +17,49 @@ import {
   STS_USER_DATA_EXPORT_DOWNLOAD,
 } from '@kilocode/sts-contracts';
 import {
-  USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
+  withinExportAssertionBounds,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   EXPORT_DISPATCH_TARGET_HEADER,
   verifyExportDispatchTarget,
 } from '@kilocode/worker-utils/export-dispatch-target';
-import { logExportEvent, safeError } from './observability';
-import { readUserDataExportSecret } from './secrets';
+import { logExportEvent, safeError } from './logging';
+import { readOptionalUserDataExportSecret, readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
-  userBearerAcceptance,
+  stsFeedAuthFromEnv,
+  USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
   type UserBearerEnv,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
 import {
+  USER_DATA_EXPORT_UTS_ROUTES,
   userDataExportGate,
   userDataExportUtsRouteName,
-  withinExportAssertionBounds,
   type UserDataExportUtsRouteName,
 } from './uts-route';
 
 const DOWNLOAD_EXPIRES_SECONDS = 300;
-const DOWNLOAD_CONTENT_DISPOSITION = 'attachment; filename="kilo-data-export.jsonl.gz"';
 const MAX_INTERNAL_REQUEST_BYTES = 16_384;
-const LEGACY_SERVICE_HEADER = 'x-internal-api-key';
 
+/**
+ * Both routes accept only scoped STS tokens. `legacyHeader` is rejection-only: the receiver never
+ * admits the retired shared key, it refuses a request that carries both credentials.
+ */
 const SERVICE_ROUTES = {
   dispatch: {
     label: 'dispatch',
     scope: STS_USER_DATA_EXPORT_DISPATCH.scope,
     workloads: ['web'],
-    legacyHeader: LEGACY_SERVICE_HEADER,
+    legacyHeader: 'x-internal-api-key',
   },
   download: {
     label: 'download',
     scope: STS_USER_DATA_EXPORT_DOWNLOAD.scope,
     workloads: ['web'],
-    legacyHeader: LEGACY_SERVICE_HEADER,
+    legacyHeader: 'x-internal-api-key',
   },
 } satisfies Record<UserDataExportUtsRouteName, InternalRouteContract>;
 
@@ -103,7 +101,38 @@ type Authentication =
   | { status: 'refused'; response: Response };
 
 function userBearerEnv(env: ExportEnv): UserBearerEnv {
-  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'user-data-export'),
+  };
+}
+
+/**
+ * The RFC 9110 challenge for a user-proof refusal, with a `no-store` cache policy. A missing
+ * credential gets a bare `Bearer` challenge (RFC 6750 §3.1); a rejected one names
+ * `invalid_token`. The metadata URL is advertised only while the deployment serves it.
+ */
+async function userProofUnauthorizedResponse(
+  env: ExportEnv,
+  invalidToken: boolean
+): Promise<Response> {
+  const params = invalidToken ? ['error="invalid_token"'] : [];
+  const metadata = userDataExportGate.metadata(userBearerEnv(env));
+  if (metadata.status === 200) {
+    const { resource } = (await metadata.json()) as { resource: string };
+    params.push(`resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`);
+  }
+  return Response.json(
+    { error: 'Unauthorized' },
+    {
+      status: 401,
+      headers: {
+        'cache-control': 'no-store',
+        'www-authenticate': params.length === 0 ? 'Bearer' : `Bearer ${params.join(', ')}`,
+      },
+    }
+  );
 }
 
 /** The legacy assertion's user, held to its 5-minute bound; null when it does not verify. */
@@ -120,8 +149,7 @@ async function legacyUserId(token: string, nextAuthSecret: string): Promise<stri
   if (
     payload.iat === undefined ||
     payload.exp === undefined ||
-    payload.iat > now + 30 ||
-    payload.exp - payload.iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
+    !withinExportAssertionBounds({ iat: payload.iat, exp: payload.exp }, now)
   ) {
     return null;
   }
@@ -136,75 +164,36 @@ async function authenticatedUserId(
   gate: UtsUserGate<UserDataExportUtsRouteName> = userDataExportGate
 ): Promise<Authentication> {
   const route = userDataExportUtsRouteName(request.method, new URL(request.url).pathname);
-  let internalApiSecret: string | undefined;
-  let nextAuthSecret: string | undefined;
-  async function checkLegacy(): Promise<Response | null> {
-    // Read both secrets before judging the shared key; a user-assertion dependency failure must
-    // not distinguish a valid shared key from a wrong one.
-    internalApiSecret = await readUserDataExportSecret(env, 'INTERNAL_API_SECRET', ctx);
-    nextAuthSecret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
-    const provided = request.headers.get(LEGACY_SERVICE_HEADER);
-    return provided && timingSafeEqual(provided, internalApiSecret)
-      ? null
-      : Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
+  if (route === null) return { status: 'refused', response: new Response(null, { status: 404 }) };
   try {
-    if (route === null) {
-      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
-      if (acceptance?.legacy !== true || acceptance.sts) {
-        return { status: 'refused', response: new Response(null, { status: 404 }) };
-      }
-      if ((await checkLegacy()) !== null) return { status: 'unauthorized' };
-    } else {
-      const refusal = await serviceReceiver.admit(
-        request,
-        env,
-        SERVICE_ROUTES[route],
-        checkLegacy,
-        {
-          waitUntil: promise => ctx?.waitUntil(promise),
-        }
-      );
-      if (refusal !== null) {
-        return internalApiSecret === undefined
-          ? { status: 'refused', response: refusal }
-          : { status: 'unauthorized' };
-      }
-    }
+    const refusal = await serviceReceiver.admitSts(request, env, SERVICE_ROUTES[route], {
+      waitUntil: promise => ctx?.waitUntil(promise),
+    });
+    if (refusal !== null) return { status: 'refused', response: refusal };
   } catch {
     return { status: 'unavailable' };
   }
   const token = extractBearerToken(request.headers.get('authorization'));
 
-  let userId: string | null;
-  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
-  const legacyOnly = acceptance?.legacy === true && !acceptance.uts;
-  const decision =
-    legacyOnly || route === null
-      ? ({ kind: 'legacy' } as const)
-      : await gate.decide(token, userBearerEnv(env), route, promise => ctx?.waitUntil(promise));
+  const decision = await gate.decide(token, userBearerEnv(env), route, promise =>
+    ctx?.waitUntil(promise)
+  );
   if (decision.kind === 'refused') return { status: 'refused', response: decision.response };
+  let userId: string;
   if (decision.kind === 'uts') {
     if (!withinExportAssertionBounds(decision.claims)) return { status: 'unauthorized' };
     userId = decision.caller.userId;
   } else {
     if (!token) return { status: 'unauthorized' };
+    let nextAuthSecret: string;
     try {
-      nextAuthSecret ??= await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
+      nextAuthSecret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
     } catch {
       return { status: 'unavailable' };
     }
-    userId = await legacyUserId(token, nextAuthSecret);
-    if (userId === null) return { status: 'unauthorized' };
-  }
-  if (internalApiSecret !== undefined) {
-    observeInternalAuth(
-      'user-data-export',
-      'internal',
-      'legacy_shared_secret',
-      callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-    );
+    const legacyUserIdOfToken = await legacyUserId(token, nextAuthSecret);
+    if (legacyUserIdOfToken === null) return { status: 'unauthorized' };
+    userId = legacyUserIdOfToken;
   }
   return decision.kind === 'uts' && route === 'dispatch'
     ? { status: 'authenticated', userId, utsDispatchJti: decision.claims.jti }
@@ -230,9 +219,15 @@ async function admitDispatchTarget(
   } catch {
     return 'unavailable';
   }
+  const dispatchSecret = await readOptionalUserDataExportSecret(
+    env,
+    'USER_DATA_EXPORT_DISPATCH_SECRET',
+    ctx
+  );
   const matched = await verifyExportDispatchTarget({
     token: request.headers.get(EXPORT_DISPATCH_TARGET_HEADER),
-    secret,
+    secret: dispatchSecret ?? secret,
+    ...(dispatchSecret === undefined ? {} : { fallbackSecret: secret }),
     kiloUserId,
     utsJti,
     exportId: message.exportId,
@@ -241,10 +236,23 @@ async function admitDispatchTarget(
   return matched ? 'match' : 'mismatch';
 }
 
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super('Request body is too large');
+    this.name = 'RequestBodyTooLargeError';
+  }
+}
+
+class InvalidJsonBodyError extends Error {
+  constructor() {
+    super('Invalid JSON request body');
+    this.name = 'InvalidJsonBodyError';
+  }
+}
+
 async function readJson(request: Request): Promise<unknown> {
   const length = request.headers.get('content-length');
-  if (length && Number(length) > MAX_INTERNAL_REQUEST_BYTES)
-    throw new Error('Request body is too large');
+  if (length && Number(length) > MAX_INTERNAL_REQUEST_BYTES) throw new RequestBodyTooLargeError();
   if (!request.body) return null;
   const bodyStream = request.body as ReadableStream<Uint8Array>;
   const reader = bodyStream.getReader();
@@ -256,7 +264,7 @@ async function readJson(request: Request): Promise<unknown> {
     size += result.value.byteLength;
     if (size > MAX_INTERNAL_REQUEST_BYTES) {
       await reader.cancel('Request body is too large');
-      throw new Error('Request body is too large');
+      throw new RequestBodyTooLargeError();
     }
     chunks.push(result.value);
   }
@@ -266,7 +274,11 @@ async function readJson(request: Request): Promise<unknown> {
     body.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  try {
+    return JSON.parse(new TextDecoder().decode(body)) as unknown;
+  } catch {
+    throw new InvalidJsonBodyError();
+  }
 }
 
 export default {
@@ -275,16 +287,13 @@ export default {
     if (request.method === 'GET' && url.pathname === '/health') {
       return Response.json({ ok: true, service: 'user-data-export' });
     }
-    // RFC 9728 metadata, named by every UTS 401 challenge; absent while the Worker admits no UTS.
-    if (
-      request.method === 'GET' &&
-      url.pathname === RESOURCE_METADATA_PATH &&
-      userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true
-    ) {
+    // RFC 9728 metadata, named by every UTS 401 challenge.
+    if (request.method === 'GET' && url.pathname === RESOURCE_METADATA_PATH) {
       return userDataExportGate.metadata(userBearerEnv(env));
     }
     if (request.method === 'GET' && url.pathname === serviceReceiver.metadataPath) {
-      const metadata = serviceReceiver.protectedResourceMetadata(env);
+      // The challenge every production 401 sends must resolve against the same pinned profile.
+      const metadata = serviceReceiver.stsProtectedResourceMetadata(env);
       if (metadata !== null) return metadata;
     }
     const authentication = await authenticatedUserId(request, env, ctx);
@@ -299,17 +308,30 @@ export default {
       );
     }
     if (authentication.status !== 'authenticated') {
-      logExportEvent('warn', 'export_http_unauthorized', {
-        method: request.method,
-        path: url.pathname,
-      });
+      // The refusal is already decided. The line is scheduled, never awaited: a cold STS bundle
+      // must not delay it.
+      const log = (async () => {
+        const hashKey = request.headers.has('x-internal-api-key')
+          ? undefined
+          : await clientGeoHashKey(env, ctx);
+        logExportEvent('warn', 'export_http_unauthorized', {
+          method: request.method,
+          path: url.pathname,
+          ...(await clientGeoContext(request, { hashKey })),
+        });
+      })();
+      if (ctx !== undefined) ctx.waitUntil(log);
+      else void log;
       return authentication.status === 'refused'
         ? authentication.response
-        : Response.json({ error: 'Unauthorized' }, { status: 401 });
+        : await userProofUnauthorizedResponse(
+            env,
+            extractBearerToken(request.headers.get('authorization')) !== null
+          );
     }
     const kiloUserId = authentication.userId;
     try {
-      if (request.method === 'POST' && url.pathname === '/internal/exports/dispatch') {
+      if (request.method === 'POST' && url.pathname === USER_DATA_EXPORT_UTS_ROUTES.dispatch.path) {
         const parsed = AdmitExportSchema.safeParse(await readJson(request));
         if (!parsed.success) {
           logExportEvent('warn', 'export_http_invalid_request', {
@@ -335,7 +357,7 @@ export default {
                 { error: 'Authentication unavailable' },
                 { status: 503, headers: { 'Retry-After': '30' } }
               )
-            : Response.json({ error: 'Unauthorized' }, { status: 401 });
+            : await userProofUnauthorizedResponse(env, true);
         }
         const { createStateDb } = await import('./databases');
         const state = createStateDb(env.PRIMARY_STATE_DB);
@@ -370,7 +392,7 @@ export default {
         });
         return Response.json({ accepted: true }, { status: 202 });
       }
-      if (request.method === 'POST' && url.pathname === '/internal/exports/download') {
+      if (request.method === 'POST' && url.pathname === USER_DATA_EXPORT_UTS_ROUTES.download.path) {
         const parsed = DownloadRequestSchema.safeParse(await readJson(request));
         if (!parsed.success) {
           logExportEvent('warn', 'export_http_invalid_request', {
@@ -380,10 +402,22 @@ export default {
           return Response.json({ error: 'Invalid download request' }, { status: 400 });
         }
         const { createStateDb } = await import('./databases');
-        const object = await createStateDb(env.PRIMARY_STATE_DB).readyObject(
-          parsed.data.exportId,
-          kiloUserId
-        );
+        let object;
+        try {
+          object = await createStateDb(env.PRIMARY_STATE_DB).readyObject(
+            parsed.data.exportId,
+            kiloUserId
+          );
+        } catch (error) {
+          logExportEvent('error', 'export_download_state_unavailable', {
+            exportId: parsed.data.exportId,
+            ...safeError(error),
+          });
+          return Response.json(
+            { error: 'Export unavailable' },
+            { status: 503, headers: { 'Retry-After': '30' } }
+          );
+        }
         if (!object) {
           logExportEvent('warn', 'export_download_not_found', { exportId: parsed.data.exportId });
           return Response.json({ error: 'Export not found' }, { status: 404 });
@@ -426,7 +460,7 @@ export default {
           object.r2_object_key,
           expiration.expiresIn,
           {
-            responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION,
+            responseContentDisposition: USER_DATA_EXPORT_ARCHIVE_CONTENT_DISPOSITION,
             signingTime: expiration.signedAt,
           }
         );
@@ -446,7 +480,13 @@ export default {
         path: url.pathname,
         ...safeError(error),
       });
-      return Response.json({ error: 'Invalid request' }, { status: 400 });
+      if (error instanceof RequestBodyTooLargeError) {
+        return Response.json({ error: 'Request body is too large' }, { status: 413 });
+      }
+      if (error instanceof InvalidJsonBodyError) {
+        return Response.json({ error: 'Invalid request' }, { status: 400 });
+      }
+      return Response.json({ error: 'Internal server error' }, { status: 500 });
     }
   },
   async queue(batch: MessageBatch<unknown>, env: ExportEnv): Promise<void> {

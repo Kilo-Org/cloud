@@ -6,12 +6,41 @@ import {
   setBreadcrumbSink,
   setTelemetrySink,
   type TelemetryBreadcrumb,
+  TelemetryDescriptionSchema,
   type TelemetryEvent,
 } from '@/lib/telemetry/error-sink';
 
 afterEach(() => {
   setTelemetrySink(null);
   setBreadcrumbSink(null);
+});
+
+describe('TelemetryDescriptionSchema', () => {
+  it('accepts a complete telemetry description and keeps every field', () => {
+    const description: unknown = {
+      fingerprint: ['session-history-page', 'network'],
+      level: 'warning',
+      report: 'none',
+      tags: { 'error.subsystem': 'session-history' },
+      contexts: { subsystem: { page: 1 } },
+      extra: { retryable: true },
+    };
+
+    const parsed = TelemetryDescriptionSchema.safeParse(description);
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.success ? parsed.data : undefined).toEqual(description);
+  });
+
+  it.each(['info', 'fatal'])('rejects an invalid level %s', level => {
+    expect(
+      TelemetryDescriptionSchema.safeParse({ fingerprint: ['expected-outage'], level }).success
+    ).toBe(false);
+  });
+
+  it('rejects an empty fingerprint', () => {
+    expect(TelemetryDescriptionSchema.safeParse({ fingerprint: [] }).success).toBe(false);
+  });
 });
 
 describe('captureTelemetry', () => {

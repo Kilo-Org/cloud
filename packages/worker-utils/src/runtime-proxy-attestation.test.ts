@@ -2,6 +2,7 @@ import { decodeJwt, SignJWT } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import {
   issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
   RUNTIME_PROXY_ATTESTATION_ISSUER,
   RUNTIME_PROXY_ATTESTATION_MAX_VALUE_LENGTH,
   verifyRuntimeProxyAttestation,
@@ -27,6 +28,10 @@ const input = {
 };
 
 describe('runtime proxy attestation', () => {
+  it('keeps the wire header name stable', () => {
+    expect(RUNTIME_PROXY_ATTESTATION_HEADER).toBe('X-Kilo-Runtime-Proxy-Attestation');
+  });
+
   it('binds a short-lived proof to the exact bearer and runtime identity', async () => {
     const proof = await issueRuntimeProxyAttestation(input);
     await expect(verifyRuntimeProxyAttestation({ ...input, value: proof, now })).resolves.toBe(
@@ -90,7 +95,10 @@ describe('runtime proxy attestation', () => {
       .setIssuedAt(Math.floor(now.getTime() / 1000))
       .setExpirationTime(Math.floor(now.getTime() / 1000) + 30)
       .sign(new TextEncoder().encode('wrong-secret'));
-    const proof = await issueRuntimeProxyAttestation(input);
+    const proof = await issueRuntimeProxyAttestation({
+      ...input,
+      now: new Date(now.getTime() - 90_000),
+    });
     await expect(verifyRuntimeProxyAttestation({ ...input, value: forged, now })).resolves.toBe(
       false
     );
@@ -135,7 +143,7 @@ describe('runtime proxy attestation', () => {
   it('accepts signed lifetimes up to 120 seconds without extending expiration', async () => {
     const claims = decodeJwt(await issueRuntimeProxyAttestation(input));
     const issuedAt = Math.floor(now.getTime() / 1000);
-    expect(claims.exp).toBe(issuedAt + 30);
+    expect(claims.exp).toBe(issuedAt + 120);
 
     const signWithLifetime = (seconds: number) =>
       new SignJWT(claims)

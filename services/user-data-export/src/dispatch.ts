@@ -1,6 +1,6 @@
 import type { ExportQueueMessage } from './contracts';
 import type { DispatchCaller, StateDb } from './databases';
-import { logExportEvent, safeError } from './observability';
+import { logExportEvent, safeError } from './logging';
 
 export async function dispatchExport(
   message: ExportQueueMessage,

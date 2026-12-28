@@ -1,61 +1,49 @@
 import {
-  UTS_ACCESS_TOKEN_TOKEN_TYPE,
+  KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
-  UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_GRANT_TYPES,
-  UTS_JWT_TOKEN_TYPE,
+  firstPartyClient,
   isPersonalRuntimeControlScope,
 } from '@kilocode/uts-contracts';
 import { failureResponse, oauthError } from '../oauth/errors';
-import { type Params, targetMismatch } from '../oauth/params';
+import type { Params } from '../oauth/params';
 import { CodeVerifierSchema, s256Challenge } from '../oauth/pkce';
 import {
   grantError,
+  multipleClientAuthentication,
   required,
   signMinted,
-  tokenEndpointUrl,
   tokenSelection,
 } from '../oauth/token-endpoint';
 import { jsonResponse } from '../responses';
-import { needsStepUp, orgScopeRefusal } from '../scopes/policy';
-import {
-  browserSessionHandleOfExchange,
-  isRandomCredential,
-  randomCredential,
-  sha256,
-} from '../token/credentials';
+import { needsPerSessionMint } from '../scopes/policy';
+import { browserSessionHandleOfExchange, isRandomCredential, sha256 } from '../token/credentials';
 import { tokenResponseBody } from '../token/mint';
 import {
-  type JtiUse,
   type ClientAuthentication,
   type ClientKeys,
-  type LegacySessionClaims,
   authenticateWebClient,
   browserRecoveryCodeChallenge,
   verifyBrowserRecoveryRequest,
-  verifyLegacySessionToken,
 } from './client-auth';
 import type { Minted } from '../grants/store';
 import { WEB_MINT_CLIENT as WEB_CLIENT, type WebClientDeps } from './deps';
-import { invalidClient, invalidSession, sessionFields, webClientUnavailable } from './responses';
+import { accountHeld, invalidSession, sessionFields, webClientUnavailable } from './responses';
 import type { WebSession } from './store';
 
 /**
  * The token endpoint for `kilo-web` (design 5.1, 5.3): a request that carries a client assertion.
- * Two grants serve it:
+ * `authorization_code` serves it: the code the browser brought back to the BFF's callback, with its
+ * PKCE verifier and no DPoP proof (browser grants are not DPoP-bound). `UTS_BROWSER_RECOVERY_GRANT_TYPE`
+ * serves the browser recovery exchange with the same code, PKCE verifier, and no DPoP proof, plus the
+ * signed recovery request whose proof must match the authenticated recovery assertion. The answer
+ * names the browser session and its handle, derived from the code and the verifier, so a retry inside
+ * the code's lifetime gets the same session and handle with new access tokens.
  *
- * * `authorization_code`: the code the browser brought back to the BFF's callback, with its PKCE
- *   verifier and no DPoP proof (browser grants are not DPoP-bound). The answer names the browser
- *   session and its handle, derived from the code and the verifier, so a retry inside the code's
- *   lifetime gets the same session and handle with new access tokens.
- * * the RFC 8693 legacy bridge (`LEGACY_BRIDGE_ENABLED`): a subject token for an existing web
- *   session, signed under the bridge's own key set (`KILO_WEB_BRIDGE_JWKS`, never a client key),
- *   becomes a browser session with `amr` `legacy_session` and the legacy sign-in time, never a
- *   fresh sign-in or a step-up.
- *
- * Every other grant is `unauthorized_client`: the BFF holds no refresh token.
+ * Every other grant is `unauthorized_client`: the BFF uses only the code and browser recovery
+ * exchanges and holds no refresh token.
  */
 
 /** Browser grants are not DPoP-bound, so a DPoP proof is refused rather than ignored. */
@@ -67,12 +55,14 @@ function refuseDpop(request: Request): Response | null {
 
 /** Scopes restricted to a per-session mint are not accepted by browser exchanges. */
 function stepUpRefusal(scopes: readonly string[], deps: WebClientDeps): Response | null {
-  if (scopes.some(isPersonalRuntimeControlScope)) {
-    return oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session');
-  }
-  return needsStepUp(scopes, deps.scopes)
-    ? oauthError('invalid_scope', 400, 'a scope that needs a step-up is minted only per session')
-    : null;
+  if (!needsPerSessionMint(scopes, deps.scopes)) return null;
+  return scopes.some(isPersonalRuntimeControlScope)
+    ? oauthError('invalid_scope', 400, 'runtime control scopes are minted only per session')
+    : oauthError(
+        'invalid_scope',
+        400,
+        'a staff or step-up scope is minted only per browser session'
+      );
 }
 
 /** Signs the session's tokens with the session id as `sid`, then answers with the session. */
@@ -122,8 +112,21 @@ async function exchangeWebCode(
 ): Promise<Response> {
   const code = required(params, 'code');
   if (code instanceof Response) return code;
-  const redirectUri = required(params, 'redirect_uri');
-  if (redirectUri instanceof Response) return redirectUri;
+  const redirectParam = params.one('redirect_uri');
+  let redirectUri: string;
+  if (redirectParam.status === 'present') {
+    redirectUri = redirectParam.value;
+  } else if (redirectParam.status === 'absent') {
+    const webClient = firstPartyClient(KILO_WEB_CLIENT_ID);
+    const uris =
+      webClient?.kind === 'confidential_web' ? webClient.redirectUris[deps.config.environment] : [];
+    if (uris.length !== 1) {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
+    redirectUri = uris[0];
+  } else {
+    return oauthError('invalid_request', 400, 'redirect_uri is required once');
+  }
   const verifier = required(params, 'code_verifier');
   if (verifier instanceof Response) return verifier;
   if (!CodeVerifierSchema.safeParse(verifier).success) {
@@ -175,104 +178,16 @@ async function exchangeWebCode(
       ...selection,
     })
   );
-  if (result.outcome === 'assertion_replay') return invalidClient();
+  if (result.outcome === 'assertion_replay') {
+    return oauthError('invalid_client', 400, 'client authentication failed');
+  }
+  // A prepared hold masks the account of a valid code: the same callback can complete once it
+  // aborts, and the code was not consumed, so the browser keeps its transaction and retries.
+  if (result.outcome === 'account_held') {
+    return accountHeld();
+  }
   if (result.outcome !== 'issued') return grantError(result.outcome);
   return await sessionGrant(deps, result, result.session, handle, {});
-}
-
-/** The `token_type` values RFC 8693 names for the bridge's subject token and its result. */
-function bridgeTypesError(params: Params): Response | null {
-  const subjectType = params.one('subject_token_type');
-  const requestedType = params.one('requested_token_type');
-  if (subjectType.status !== 'present' || subjectType.value !== UTS_JWT_TOKEN_TYPE) {
-    return oauthError('invalid_request', 400, `subject_token_type must be ${UTS_JWT_TOKEN_TYPE}`);
-  }
-  if (
-    requestedType.status === 'repeated' ||
-    (requestedType.status === 'present' && requestedType.value !== UTS_ACCESS_TOKEN_TOKEN_TYPE)
-  ) {
-    return oauthError('invalid_request', 400, 'requested_token_type must be an access token');
-  }
-  if (params.one('actor_token').status !== 'absent' || params.all('audience').length > 0) {
-    return oauthError('invalid_request', 400, 'the legacy bridge takes no actor or audience');
-  }
-  return null;
-}
-
-async function bridgeLegacySession(
-  request: Request,
-  params: Params,
-  deps: WebClientDeps,
-  assertion: JtiUse
-): Promise<Response> {
-  if (deps.bridge.status === 'off') return oauthError('unsupported_grant_type', 400);
-  const typesError = bridgeTypesError(params);
-  if (typesError !== null) return typesError;
-  const subjectToken = required(params, 'subject_token');
-  if (subjectToken instanceof Response) return subjectToken;
-  const refused = refuseDpop(request);
-  if (refused !== null) return refused;
-  const selection = tokenSelection(params, deps, WEB_CLIENT);
-  if (selection instanceof Response) return selection;
-  const scopes = [...(selection.scopes ?? [UTS_BROWSER_SESSION_READ_SCOPE])].sort();
-  // A legacy session is never a step-up.
-  const stepUp = stepUpRefusal(scopes, deps);
-  if (stepUp !== null) return stepUp;
-  if (selection.resources !== null && targetMismatch(scopes, selection.resources)) {
-    return grantError('invalid_target');
-  }
-  // A bridged session names no organization, so no scope that needs one can be minted from it.
-  if (orgScopeRefusal(scopes, null, null, deps.scopes) !== null) {
-    return oauthError('invalid_scope', 400, 'a requested scope needs an organization');
-  }
-
-  const bridgeKeys = await deps.bridge.keys();
-  if (bridgeKeys.status !== 'ready') return webClientUnavailable();
-  const nowSeconds = Math.floor(deps.now() / 1000);
-  const legacy = await verifyLegacySessionToken(
-    subjectToken,
-    bridgeKeys.keys,
-    tokenEndpointUrl(deps.config),
-    nowSeconds
-  );
-  if (legacy === null) return grantError('invalid_grant');
-  let sso: LegacySessionClaims['sso'] = null;
-  if (legacy.sso !== null) {
-    try {
-      const verdict = await deps.bridge.authority({ subject: legacy.subject, ...legacy.sso });
-      sso = verdict === 'verified' ? legacy.sso : null;
-    } catch (error) {
-      // Fails closed to no SSO provenance: the bridge still works, org-bound access does not.
-      console.error(
-        JSON.stringify({
-          event: 'uts.bridge.authority_failed',
-          error: error instanceof Error ? error.name : 'unknown',
-        })
-      );
-    }
-  }
-
-  const handle = randomCredential();
-  const result = await deps.sessions(async sessions =>
-    sessions.bridge({
-      environment: deps.config.environment,
-      accountId: legacy.subject,
-      authTime: new Date(legacy.authTime * 1000),
-      sso,
-      assertion,
-      subjectToken: legacy.use,
-      handleHash: await sha256(handle),
-      scopes,
-    })
-  );
-  if (result.outcome === 'assertion_replay') return invalidClient();
-  if (result.outcome === 'invalid_scope') {
-    return oauthError('invalid_scope', 400, 'a requested scope needs an organization role');
-  }
-  if (result.outcome !== 'issued') return grantError(result.outcome);
-  return await sessionGrant(deps, result, result.session, handle, {
-    issued_token_type: UTS_ACCESS_TOKEN_TOKEN_TYPE,
-  });
 }
 
 /**
@@ -283,19 +198,30 @@ export async function handleWebClientToken(
   request: Request,
   grantType: string,
   params: Params,
-  deps: WebClientDeps
+  deps: WebClientDeps,
+  authenticated: () => void = () => undefined
 ): Promise<Response | null> {
   try {
     const keys = await deps.keys();
     const auth = await authenticateWebClient(
       params,
       keys,
-      tokenEndpointUrl(deps.config),
+      deps.config.endpoints.issuer,
       Math.floor(deps.now() / 1000)
     );
     if (auth.status === 'absent') return null;
+    // The assertion is the one client authentication method: an `Authorization` header or a
+    // `client_secret` beside it is a second (RFC 7521 section 4.2.1).
+    const authorization = request.headers.get('Authorization');
+    if (authorization !== null || params.all('client_secret').length > 0) {
+      return multipleClientAuthentication(authorization);
+    }
+
     if (auth.status === 'unavailable' || keys.status !== 'ready') return webClientUnavailable();
-    if (auth.status === 'refused') return invalidClient();
+    if (auth.status === 'refused') {
+      return oauthError('invalid_client', 400, 'client authentication failed');
+    }
+    authenticated();
     switch (grantType) {
       case UTS_GRANT_TYPES.authorizationCode:
         if (
@@ -307,18 +233,11 @@ export async function handleWebClientToken(
       case UTS_BROWSER_RECOVERY_GRANT_TYPE:
         if (auth.recovery === undefined) return grantError('invalid_grant');
         return await exchangeWebCode(request, params, deps, auth, keys.keys);
-      case UTS_GRANT_TYPES.tokenExchange:
-        if (
-          auth.recovery !== undefined ||
-          params.one(UTS_BROWSER_RECOVERY_REQUEST_PARAM).status !== 'absent'
-        )
-          return invalidClient();
-        return await bridgeLegacySession(request, params, deps, auth.assertion);
       default:
         return oauthError(
           'unauthorized_client',
           400,
-          'the web client uses the code, browser recovery and legacy-session exchanges only'
+          'the web client uses the code and browser recovery exchanges only'
         );
     }
   } catch (error) {

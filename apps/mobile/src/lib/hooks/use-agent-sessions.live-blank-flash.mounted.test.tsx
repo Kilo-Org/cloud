@@ -51,7 +51,9 @@ const state = vi.hoisted(() => ({
   scheduleNotificationAsync: vi.fn<(request: { identifier: string }) => Promise<void>>(),
   dismissNotificationAsync: vi.fn<(identifier: string) => Promise<void>>(),
 }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => state.auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...state.auth, hasSession: state.auth.token != null }),
+}));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => state.organization }));
 function key(input: unknown) {
   return [['activeSessions', 'list'], { input, type: 'query' }];

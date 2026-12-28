@@ -25,7 +25,8 @@ function isTRPCError(error: unknown): error is TRPCError {
     typeof error === 'object' &&
     error !== null &&
     'message' in error &&
-    typeof (error as Record<string, unknown>).message === 'string'
+    typeof (error as Record<string, unknown>).message === 'string' &&
+    'data' in error
   );
 }
 
@@ -73,10 +74,12 @@ export function ErrorCard({ title, description, error, onRetry }: ErrorCardProps
       }
     } else {
       // TRPC error without zodError
-      errorMessages = [error.message];
+      errorMessages = [error.message || 'An unexpected error occurred'];
     }
   } else if (error instanceof Error) {
-    errorMessages = [error.message];
+    errorMessages = [error.message || 'An unexpected error occurred'];
+  } else if (typeof error === 'string' && error.trim().length > 0) {
+    errorMessages = [error];
   } else {
     errorMessages = ['An unexpected error occurred'];
   }

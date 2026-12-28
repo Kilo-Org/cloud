@@ -210,7 +210,8 @@
         "links": "Njikọ",
         "images": "Onyonyo"
       }
-    }
+    },
+    "deleteTitle": "Hichapụ {{label}}?"
   },
   "language": {
     "restarting": "Na-amalitegharị iji asụsụ ahọpụtara",
@@ -225,15 +226,8 @@
   },
   "login": {
     "welcome": "Nnọọ",
-    "retrySignIn": "Nwaa ịbanye ọzọ",
+    "subtitle": "Banye iji gaa n'ihu na Kilo.",
     "logo": "Akara Kilo",
-    "continuingSignIn": "A na-aga n'ihu na nbanye gị.",
-    "signInCode": "Koodu nbanye gị:",
-    "signInCodeAccessibility": "Koodu nbanye: {{code}}",
-    "openSignInPageInBrowser": "Mepee ibe nbanye na ihe nchọgharị",
-    "copySignInLink": "Detuo njikọ nbanye",
-    "cancelSignIn": "Kagbuo nbanye",
-    "startingSignIn": "Na-amalite nbanye…",
     "organizationUsesSso": "Nzukọ gị na-eji nbanye otu ugboro.",
     "continueWithSso": "Gaa n'ihu na SSO",
     "useDifferentEmail": "Jiri ozi-e ọzọ",
@@ -247,11 +241,6 @@
     "codeArrivalHint": "Ọ bụrụ na adreesị a tozuru ọnọdụ achọrọ, koodu ahụ ga-abịa n'ime otu nkeji.",
     "verifyCode": "Nyochaa koodu",
     "resendCode": "Ziga koodu ọzọ",
-    "termsPrefix": "Site n'ịga n'ihu, ị nabatara ",
-    "termsInSentence": "Ụkpụrụ ọrụ anyị",
-    "terms": "Ụkpụrụ anyị",
-    "termsConnector": " na ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Nhọrọ nbanye ndị ọzọ",
     "passkeyCancelled": "A kagburu nbanye site na igodo nbanye. Nwaa ọzọ.",
     "passkeyNotFound": "Enweghị igodo nbanye echekwara maka ngwaọrụ a. Banye na Apple, Google ma ọ bụ ozi-e gị kama.",
@@ -262,10 +251,10 @@
     "signInCodeExpired": "Oge koodu nbanye gị agwụla. Biko nwaa ọzọ.",
     "accessDenied": "A jụrụ ikike ịnweta.",
     "codeSent": "Ezigala koodu",
-    "accountCreated": "Emepụtala akaụntụ. Nnọọ na Kilo.",
     "pleaseEnterEmail": "Biko tinye adreesị ozi-e gị.",
     "signInCodeField": "Koodu nbanye",
-    "or": "ma ọ bụ"
+    "or": "ma ọ bụ",
+    "termsLeadIn": "Site n'ịga n'ihu, ị na-anabata:"
   },
   "pendingLink": {
     "description": "Akaụntụ na-eji {{email}} ugbu a. Jiri otu n'ime ụzọ nbanye ya banye iji tinye {{provider}}.",
@@ -273,14 +262,7 @@
     "continueInBrowser": "Gaa n'ihu na ihe nchọgharị",
     "startAgain": "Malite ọzọ",
     "expired": "Arịrịọ a iji tinye {{provider}} agwụla.",
-    "noMethods": "Akaụntụ a enweghị ụzọ nbanye ọzọ, ya mere enweghị ike itinye {{provider}}.",
-    "linked": "Etinyela {{provider}} na akaụntụ gị.",
-    "failedExpired": "Etinyeghị {{provider}} n'ihi na arịrịọ ahụ agwụla.",
-    "failedWrongAccount": "Etinyeghị {{provider}} n'ihi na ị banyere n'akaụntụ ọzọ.",
-    "failedAccountAlreadyLinked": "Etinyeghị {{provider}} n'ihi na ejikọọla ya na akaụntụ ọzọ.",
-    "failedProviderAlreadyLinked": "Etinyeghị {{provider}} n'ihi na akaụntụ gị nwereworị nbanye {{provider}} ọzọ.",
-    "failedLinking": "Enweghị ike itinye {{provider}} na akaụntụ gị.",
-    "notAdded": "Ị banyela. Etinyeghị {{provider}} na akaụntụ gị."
+    "noMethods": "Akaụntụ a enweghị ụzọ nbanye ọzọ, ya mere enweghị ike itinye {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Ịzụ ahịa, rịsịt, na ihe omume kredit",
@@ -384,13 +366,6 @@
     },
     "signInMethods": {
       "title": "Ụzọ ịbanye",
-      "unlink": "Wepụ njikọ",
-      "unlinkProvider": "Wepụ njikọ {{provider}}",
-      "unlinkTitle": "Wepụ njikọ {{provider}}?",
-      "unlinkMessage": "Ị gaghịzi enwe ike iji {{provider}} banye. Ụzọ ndị ọzọ gị ga-anọgide otú ha dị.",
-      "unlinked": "Ewepụrụ njikọ {{provider}}",
-      "lastMethod": "Ị nweghị ike iwepụ njikọ naanị ụzọ ịbanye gị. Buru ụzọ jikọọ ụzọ ọzọ.",
-      "notLinked": "{{provider}} enweghịzi njikọ na akaụntụ gị.",
       "linkAnother": "Jikọọ onye na-enye ọrụ ọzọ",
       "linkAnotherSubtitle": "Na-emepe ibe akaụntụ ejikọrọ na kilo.ai",
       "emptyTitle": "Enweghị ụzọ ịbanye",
@@ -438,7 +413,6 @@
       "testIncomplete": "Onye na-enye ọrụ kwụsịrị nnwale ahụ tupu ya agwụcha. Nwaa ọzọ.",
       "testUnsupportedProvider": "A naghị akwado onye na-enye ọrụ a ọzọ. Wepụ igodo ahụ.",
       "testUnreadableKey": "Enweghị ike ịgụ igodo echekwara. Nwaa ọzọ ma emechara.",
-      "testDeprecatedProvider": "Onye na-enye ọrụ a adịlarị ochie, ya mere a pụghị ịnwale igodo ya.",
       "keyManagedByCodingPlan": "Atụmatụ koodu na-ahazi igodo onye na-enye ọrụ a, igodo ahụ bụkwa naanị ịgụ. Kagbuo atụmatụ koodu ahụ iji tinye nke gị.",
       "providerUnavailable": "Onye na-enye ọrụ a adịbeghị, yabụ ị pụghị ịtinye igodo maka ya.",
       "testFailed": "Nnwale igodo ahụ daara. Nwaa ọzọ.",
@@ -455,7 +429,6 @@
       "privateKeyBlockRequired": "Mado ngalaba igodo ahụ dum, site n'ahịrị BEGIN ruo n'ahịrị END.",
       "privateKeyEncrypted": "Pasfres na-echebe ngalaba igodo a. Mado igodo nke service account na-enweghị pasfres.",
       "names": {
-        "codestral": "Codestral naanị nke oge gara aga",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Jiri ChatGPT banye)",
         "xiaomi": "Xiaomi (kwụọ ụgwọ ka ị na-eji)",
@@ -467,7 +440,17 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Aha deployment",
       "addMapping": "Tinye njikọ",
-      "removeMapping": "Wepụ njikọ {{number}}"
+      "removeMapping": "Wepụ njikọ {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Laghachi na ego ojiji Kilo",
+        "descriptionEnabled": "Arịrịọ ndị igodo BYOK nke òtù, njikọ ChatGPT nke ndị otu, ma ọ bụ njikọ Claude enweghị ike ijere (oke ọnụego, gwụchara oke, ma ọ bụ na-ada) na-aga n'ihu na ndị na-enye Kilo nke ya ma na-ana ha ego ojiji Kilo nke òtù.",
+        "descriptionDisabled": "Arịrịọ ndị igodo BYOK nke òtù, njikọ ChatGPT nke ndị otu, ma ọ bụ njikọ Claude enweghị ike ijere (oke ọnụego, gwụchara oke, ma ọ bụ na-ada) na-ada na njehie kama. A naghị eji ego ojiji Kilo nke òtù maka ha.",
+        "scopeNote": "Arịrịọ maka model ndị na-enweghị ụzọ BYOK, ma ọ bụ ndị igodo na njikọ ha kwụpụrụ ma ọ bụ gbanyụọ ha niile, na-eji ego ojiji Kilo mgbe niile. Model Auto na-adaghachi na ego ojiji Kilo mgbe niile.",
+        "readOnly": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe ntọala a.",
+        "loadFailed": "Enweghị ike ibudata ntọala a.",
+        "personalDescriptionEnabled": "Arịrịọ ndị igodo BYOK gị, njikọ ChatGPT ma ọ bụ njikọ Claude enweghị ike ijere ozi (nwere njedebe ọnụego, agwụla oke, ma ọ bụ na-ada) na-aga n'ihu na ndị na-enye Kilo n'onwe ha, a na-ebo ha ụgwọ na ego ojiji Kilo gị.",
+        "personalDescriptionDisabled": "Arịrịọ ndị igodo BYOK gị, njikọ ChatGPT ma ọ bụ njikọ Claude enweghị ike ijere ozi (nwere njedebe ọnụego, agwụla oke, ma ọ bụ na-ada) na-ada na njehie kama. A naghị eji ego ojiji Kilo gị eme ihe maka ha."
+      }
     },
     "dataExport": {
       "title": "Data gị",
@@ -570,6 +553,10 @@
       "chat": "nkata",
       "notifications": "ọkwa",
       "integrations": "njikọ"
+    },
+    "personalAccessTokens": {
+      "title": "Token nnweta nkeonwe",
+      "rowSubtitle": "Na-emeghe ibe token nnweta nkeonwe na kilo.ai"
     }
   },
   "preferences": {
@@ -1218,6 +1205,7 @@
       "replied": "Eziterela azịza",
       "empty": "Dee azịza wee zipu ya.",
       "failed": "Enweghị ike izaghachi. Pịa ọzọ ka ị nwaa ọzọ.",
+      "locked": "Mepee Kilo iji mepee mkpọchi wee zaghachi.",
       "unavailable": "Arịrịọ a anaghịzi eche."
     }
   },
@@ -2348,9 +2336,6 @@
       "saveAsProfile": "Chekwa dị ka profaịlụ",
       "saveProfileDescription": "Chekwaa mgbanwe gburugburu ebe obibi ugbu a yana iwu ntọlite dị ka profaịlụ enwere ike ijikwa ya.",
       "profileSaved": "Echekwala profaịlụ \"{{name}}\".",
-      "organizationProfiles": "Profaịlụ nhazi",
-      "personalProfiles": "Profaịlụ nkeonwe",
-      "yourProfiles": "Profaịlụ gị",
       "nameTooLong": "Aha profaịlụ dị ogologo karịa ka a kwere",
       "descriptionTooLong": "Nkọwa dị ogologo karịa ka a kwere",
       "secretsEncrypted": "A na-agbanwe ihe nzuzo ka ọ bụrụ koodu nzuzo tupu nchekwa.",
@@ -3001,7 +2986,12 @@
       "discardReviewTitle": "Tufuo nyocha a?",
       "discardReviewMessage": "Nkọwa gị ga-efu.",
       "readOnlyReason": "Nnọkọ a enweghị Cloud Agent, ya mere agbanyụrụ nkọwa nyocha.",
-      "noAgentModelReason": "Nnọkọ a enweghị agent na model ga-anata nyocha."
+      "noAgentModelReason": "Nnọkọ a enweghị agent na model ga-anata nyocha.",
+      "commentVerifying": "Na-enyocha nkwupụta a megide ọdịiche kachasị ọhụrụ…",
+      "commentUnapplied": "Nkwupụta a adịkwaghị kwekọrọ na ọdịiche kachasị ọhụrụ. Wepụ ya ma ọ bụ melite ya tupu izipu.",
+      "commentUnverified": "Enweghị ike inyocha nkwupụta a megide ọdịiche kachasị ọhụrụ.",
+      "commentsNotApplied": "Wepụ ma ọ bụ melite nkwupụta ndị adịkwaghị kwekọrọ na ọdịiche kachasị ọhụrụ tupu izipu.",
+      "commentsUnverified": "Enweghị ike inyocha nkwupụta niile megide ọdịiche kachasị ọhụrụ. Nwaa ọzọ tupu izipu."
     },
     "autoApprove": {
       "title": "Nkwenye akpaka",
@@ -3046,6 +3036,9 @@
       "sheetTitle": "Oku ngwá ọrụ",
       "condensedLabel": "{{itemCount}} ihe; {{last}}",
       "condensedLabel_other": "{{itemCount}} ihe; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Ebelatara nsonaazụ ya."
     }
   },
   "bootstrap": {
@@ -3259,7 +3252,8 @@
     "couldNotConnectToPlay": "Enweghị ike ijikọ na Google Play. Lelee njikọ gị wee nwaa ọzọ.",
     "productsUnavailablePlay": "Ngwaahịa Google Play adịghị",
     "purchaseDifferentAccountPlay": "Ịzụrụ Google Play a ejikọghị na akaụntụ Kilo gị. Banye na akaụntụ Google e ji zụọ ya, wee nwaa ọzọ.",
-    "purchaseMissingPurchaseToken": "Ịzụrụ Google Play agụnyeghị token ịzụrụ."
+    "purchaseMissingPurchaseToken": "Ịzụrụ Google Play agụnyeghị token ịzụrụ.",
+    "shareReferral": "Kesaa ntụnye"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3291,11 +3285,9 @@
     "aiProvidersTitle": "Ndị na-enye ihe nlereanya AI",
     "gatewayTitle": "Kilo Gateway (usoro sava anyị)",
     "crashReportingTitle": "Ịkọ mmebi ngwa",
-    "crashReportingNote": "Akụkọ mmebi ngwa anaghị agụnye foto ihuenyo ma ọ bụrụ na ịgbanyeghị nkekọrịta nhọrọ (lee n'okpuru). Anyị anaghị edekọ nhazi ihe dị n'ihuenyo gị.",
+    "crashReportingNote": "Akụkọ mmebi ngwa anaghị agụnye foto ihuenyo ma ọ bụ nhazi ihe dị n'ihuenyo gị.",
     "productAnalyticsTitle": "Nyocha ojiji ngwa",
     "productAnalyticsNote": "A naghị ezigara ọrụ nyocha ojiji ngwa ọdịnaya ihe ị na-ede ma ọ bụ mkparịta ụka.",
-    "errorScreenshotsTitle": "Foto ihuenyo njehie na nleghachi nnọkọ",
-    "errorScreenshotsNote": "A na-ekpuchi ederede na onyonyo na ngwaọrụ gị tupu eziga ihe ọ bụla.",
     "installAttributionTitle": "Ịmata ebe e si nweta ngwa",
     "voiceTranscriptionTitle": "Ịtụgharị okwu ọnụ ka ọ bụrụ ederede",
     "retentionPrefix": "Oge niile a na-echekwa data, ikike gị, na ozi kọntaktị dị na",
@@ -3333,12 +3325,6 @@
     "productAnalyticsWhat": "Ihe omume ngwa (imepe ngwa, ihuenyo e lere, ojiji njirimara), ụdị ngwaọrụ, ụdị ngwa.",
     "productAnalyticsWhy": "Tụọ arụmọrụ ngwa ma ghọta otú e si eji njirimara ya.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Foto ihuenyo e kpuchiri ederede na onyonyo mgbe njehie mere, na ndekọ e kpuchiri ederede na onyonyo nke nnọkọ ole na ole a họọrọ.",
-    "errorScreenshotsWhy": "Hụ ihe ngwa gosiri mgbe ihe mebiri.",
-    "performanceProfilingTitle": "Ịmepụta profaịlụ arụmọrụ",
-    "performanceProfilingWhat": "Profaịlụ CPU site na nnọkọ ole na ole a họọrọ, gụnyere aha ọrụ na usoro oku.",
-    "performanceProfilingWhy": "Ịchọta ma dozie koodu na-eme ka ngwa ji nwayọọ.",
-    "performanceProfilingNote": "Profaịlụ na-edekọ aha ọrụ na usoro oku naanị, ọ dịghị mgbe ọ na-etinye ihe ị na-ede ma ọ bụ mkparịta ụka gị.",
     "installAttributionWhat": "Ebe e si nweta ngwa na akara njirimara mkpọsa.",
     "installAttributionWhy": "Ghọta ụzọ ndị na-eweta ndị ọhụrụ na-eji ngwa.",
     "installAttributionWho": "AppsFlyer.",
@@ -3495,7 +3481,7 @@
         "dataCollection": {
           "allowed": "Ekwenyere",
           "denied": "Ajụrụ",
-          "followSetting": "Na-agbaso ntọala ndọtị"
+          "followSetting": "Ndabara Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3630,7 +3616,8 @@
       "alreadyMember": "Onye a abụrụla onye otu nke òtù a.",
       "seatsFull": "A na-eji oche niile ugbu a ({{used}}/{{total}}). Rịọ onye nwe òtù ka ọ tinyekwuo oche tupu ị kpọọ ndị otu ọzọ òkù.",
       "seatsFullCanInviteBilling": "A na-eji oche niile ugbu a ({{used}}/{{total}}). Ị ka nwere ike ịkpọ ndị njikwa ịgba ụgwọ òkù, ndị anaghị eji oche ọ bụla.",
-      "noSeatsAvailable": "A na-eji oche niile ugbu a. Rịọ onye nwe òtù ka ọ tinyekwuo oche tupu ị kpọọ ndị otu ọzọ òkù."
+      "noSeatsAvailable": "A na-eji oche niile ugbu a. Rịọ onye nwe òtù ka ọ tinyekwuo oche tupu ị kpọọ ndị otu ọzọ òkù.",
+      "oneTimeLinkNote": "Kekọrịta ma ọ bụ detuo njikọ òkù a tupu i mechie."
     },
     "invoices": {
       "downloadA11y": "Budata akwụkwọ ịgba ụgwọ {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3706,7 +3693,8 @@
       "ownerAuthority": "Naanị onye nwe òtù nwere ike ijikwa ndị nwe.",
       "ownRoleChange": "Ị nweghị ike ịgbanwe ọrụ gị.",
       "inviteExpired": "Òkù a agwụla.",
-      "inviteAccepted": "A nakweelarị òkù a."
+      "inviteAccepted": "A nakweelarị òkù a.",
+      "childTeamsSummary": "Òtù ụmụ: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ntọala òtù na weebụ",
@@ -3819,10 +3807,19 @@
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
       "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+    },
+    "memberChildOrgs": {
+      "description": "Kenye onye otu nne a na òtù ụmụ.",
+      "emptyDescription": "Òtù a enwebeghị òtù ụmụ.",
+      "emptyTitle": "Enweghị òtù ụmụ",
+      "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
+      "roleInChildTeam": "{{role}} n'òtù ụmụ",
+      "title": "Òtù ụmụ"
     }
   },
   "authErrors": {
     "differentOauth": "Akaụntụ nwere adreesị ozi-e a adịlarị, ma ọ na-eji ụzọ nbanye ọzọ. Nwaa ụzọ ọzọ ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Iji mechaa ịkwaga akaụntụ gị, banye site na ozi-e ma ọ bụ na ihe nchọgharị gị iji kwado adreesị ozi-e nke akaụntụ gị.",
     "ssoError": "Òtù gị chọrọ SSO. Jiri '$t(login.moreSignInOptions)'.",
     "blocked": "Egbochiela akaụntụ a. Biko kpọtụrụ ndị enyemaka.",
     "signupRateLimited": "Mgbalị karịrị akarị. Biko nwaa ọzọ ma emechaa.",
@@ -3840,13 +3837,12 @@
     "admissionRequired": "Enweghị ike inyocha njirimara ngwaọrụ gị. Jiri '$t(login.moreSignInOptions)' banye na ngwaọrụ ọzọ ma ọ bụ site na webụ.",
     "default": "Enwere njehie. Biko nwaa ọzọ.",
     "retryableAdmission": "Enweghị ike ịnyochaa ngwaọrụ a. Nwaa ọzọ.",
-    "startSignInFailed": "Enweghị ike ịmalite nbanye. Biko nwaa ọzọ.",
     "couldNotOpenBrowser": "Enweghị ike imepe ihe nchọgharị. Biko nwaa ọzọ.",
     "signInTimedOut": "Oge nbanye agwụla. Biko nwaa ọzọ.",
-    "networkError": "Njehie netwọk. Biko nwaa ọzọ.",
-    "accessDeniedByUser": "Onye ọrụ jụrụ inye ikike.",
-    "codeExpired": "Oge koodu agwụla.",
-    "tooManySignInAttempts": "Mgbalị nbanye karịrị akarị. Biko chere ma nwaa ọzọ."
+    "tooManySignInAttempts": "Mgbalị nbanye karịrị akarị. Biko chere ma nwaa ọzọ.",
+    "emailLinkSent": "Anyị ezigara gị njikọ nbanye na email gị. Mepee ya ka ịbanye, ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Koodu nbanye adịghị adị nwa oge maka email a. Jiri njikọ nbanye dị na inbox gị ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Nbanye na-arụ ọrụ karịrị akarị. Pụọ na otu ngwaọrụ na app.kilo.ai/account/sessions ma nwaa ọzọ n'ihe dị ka nkeji 20."
   },
   "models": {
     "auto": {
@@ -4904,7 +4900,74 @@
     "historyPartialNotice": "Ojiji tupu {{date}} adịbeghị ugbu a, ya mere ọnụ ọgụgụ ndị a nwere ike ịbụ nke zughị ezu.",
     "historyNotBuiltNotice": "Akụkọ ojiji adịbeghị ugbu a.",
     "viewDetails": "Lee nkọwa ojiji",
-    "orgSelfEntryTitle": "Ojiji gị"
+    "orgSelfEntryTitle": "Ojiji gị",
+    "viewPicker": "Nlele ojiji",
+    "compute": {
+      "title": "Ụgwọ mgbako",
+      "groupPicker": "Kewaa ụgwọ mgbako",
+      "byDay": "Site n'ụbọchị",
+      "bySession": "Site na nnọkọ",
+      "payerPersonal": "Akaụntụ nkeonwe",
+      "payerNotice": "Akwụrụ site na: {{payer}}. A na-edepụta ụgwọ ụdị iche. Ụbọchị na-eji UTC.",
+      "emptyTitle": "Enweghị ụgwọ mgbako n'oge a.",
+      "truncated": "Enwere ụgwọ ndị ọzọ. Họrọ oke ụbọchị dị mkpụmkpụ ka ị lee ha.",
+      "sharedSession": "Mgbako a kekọrịtara ma ọ bụ nke ekenyeghị",
+      "unassignedMember": "Ekenyeghị",
+      "page": "Ibe {{page}} · Ruo ahịrị 100",
+      "previous": "Nke gara aga",
+      "next": "Nke ọzọ",
+      "selectOneOrg": "Họrọ otu nzukọ ka ị lelee ụgwọ mgbako ya."
+    },
+    "filters": {
+      "title": "Zacha ojiji",
+      "open": "Tinye nzacha",
+      "dimensionPicker": "Akụkụ nzacha",
+      "directionPicker": "Ntụzịaka nzacha",
+      "exclude": "Wepu",
+      "searchPlaceholder": "Chọọ ụkpụrụ",
+      "emptyTitle": "Enweghị ụkpụrụ dabara",
+      "emptyDescription": "Nwaa nchọcha ma ọ bụ akụkụ ọzọ.",
+      "activeFilters": "Nzacha ndị na-arụ ọrụ",
+      "removeFilter": "Wepu nzacha {{filter}}",
+      "chipInclude": "Gụnye {{dimension}}: {{value}}",
+      "chipExclude": "Wepu {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Njirimara"
+      }
+    },
+    "breakdown": {
+      "title": "Nkọwa zuru ezu",
+      "entrySubtitle": "Tebụl ojiji a na-ahazi nwere mbupụ CSV",
+      "groupBy": "Kewaa site na",
+      "groupByNone": "Enweghị nkewa",
+      "tableTitle": "Ahịrị ojiji",
+      "exportSuccess": "Ebuputara CSV",
+      "exportFailed": "Enweghị ike ibupụ CSV. Nwaa ọzọ.",
+      "exportUnavailable": "Ịkekọrịta adịghị na ngwaọrụ a.",
+      "exportA11y": "Bupụ tebụl ojiji dị ka CSV",
+      "sortBy": "Hazie site na {{column}}",
+      "sortAscending": "Hazie site na {{column}}, na-arịgo",
+      "sortDescending": "Hazie site na {{column}}, na-agbada",
+      "columnDate": "Ụbọchị",
+      "columnHour": "Awa",
+      "columnWeek": "Izu",
+      "columnMonth": "Ọnwa",
+      "csvCost": "Ọnụ ahịa (USD)",
+      "rowSummary": "{{requests}} arịrịọ · {{tokens}}",
+      "emptyTitle": "Enweghị data ojiji"
+    },
+    "scope": {
+      "title": "Oke",
+      "allUsage": "Ojiji niile",
+      "myUsage": "Ojiji m",
+      "allOrganizations": "Nzukọ niile",
+      "myUsageNotice": "Ị na-ahụ Ojiji m n'ime {{organization}}.",
+      "thisOrganization": "nzukọ a",
+      "viewOrgWide": "Lee ojiji n'ogo nzukọ"
+    },
+    "topProjects": "Ọrụ a kacha eji",
+    "topUsers": "Ndị ọrụ a kacha eji",
+    "unattributed": "Ekenyeghị"
   },
   "integrations": {
     "title": "Njikọ",
@@ -4942,7 +5005,9 @@
       "largeSandbox": "Sandbox buru ibu",
       "earlierActivity": "Ihe omume gara aga",
       "now": "ugbu a",
-      "loadFailed": "Enweghị ike ibudata ụgwọ Compute."
+      "loadFailed": "Enweghị ike ibudata ụgwọ Compute.",
+      "noCharge": "Enweghị ụgwọ",
+      "additionalUncharged": "Compute agbakwunyere gbara n'enweghị ụgwọ."
     },
     "preview": {
       "title": "Mepee nlele mbụ",
@@ -5088,138 +5153,41 @@
     "statusFailed": "Enweghị ike ichekwa.",
     "inputTitle": "Ihe nchebe ntinye",
     "inputDescription": "Na-enyocha ntinye ọ bụla na Enkrypt AI, gụnyere nsonaazụ ngwaọrụ. Mgbe Enkrypt adịghị, a na-eziga arịrịọ ma a nyochaghị ha kama ịjụ ha.",
-    "outputTitle": "Ihe nchebe mmepụta",
-    "outputDescription": "Na-enyocha nzaghachi na Enkrypt AI tupu ndị otu anata ha. Ọ gbanyụrụ ọkụ belụsọ ma ị gbanyere ya.",
-    "outputUnavailable": "Kilo agbanyeghị nyocha mmepụta maka nzukọ a, ya mere anaghị enyocha nzaghachi na ọ nweghị ihe ịtọ na ebe a. Kpọtụrụ {{supportEmail}} iji rịọ ya.",
     "detectorsHint": "Igbochi na-ajụ arịrịọ e tinyere akara. Ndekọ naanị na-edekọ ya n'egbughị oge arịrịọ ahụ.",
-    "detectorsHintOutput": "Igbochi na-eme ka nzaghachi e tinyere akara daa. Ndekọ naanị na-edekọ ya n'egbughị oge nzaghachi ahụ.",
+    "blockingDelayNotice": "Enkrypt nwere oke ọsọ na ike, ya mere nnyocha na-egbochi nwere ike igbu oge arịrịọ ndị buru ibu ma ọ bụ ndị e zitere n'oge e nwere ọtụtụ ọrụ.",
     "choiceLog": "Ndekọ naanị",
     "applyTo": "Tinye na",
     "applyToAllMembers": "Ndị otu niile",
-    "applyKiloDefault": "Tinye ndabara Kilo",
-    "applyKiloDefaultEnglishNote": "Edemede amụma ndabara nke Kilo dị n'asụsụ Bekee, n'ihi na Kilo Gateway na-etinye ya kpọmkwem dịka e dere ya.",
-    "applyKiloDefaultReplaceMessage": "Amụma ndabara nke Kilo e dere ya n'asụsụ Bekee ma na-edochi ihe i setịpụrụ na Imebi amụma. Enweghị ike iweghachi edemede i tinyere na mpaghara edemede amụma.",
     "invalidSavedTitle": "Enweghị ike ịgụ ntọala onye nchọpụta ntinye echekwara",
-    "invalidSavedBody": "A na-egbochi arịrịọ ruo mgbe echekwara ndị nchọpụta ntinye ọzọ. Ndị nchọpụta dị n'okpuru na-amalite site na ndabara Kilo.",
-    "invalidSavedOutputTitle": "Enweghị ike ịgụ ntọala onye nchọpụta mmepụta echekwara",
-    "invalidSavedOutputBody": "A na-ejide nzaghachi ruo mgbe echekwara ndị nchọpụta mmepụta ọzọ. Họrọ ndị nchọpụta mmepụta n'okpuru.",
-    "blockingOutputNote": "Onye nchọpụta mmepụta na-egbochi na-ejide nzaghachi ruo mgbe Enkrypt nyochara ya niile. Jiri Ndekọ naanị iji zere igbu oge.",
+    "invalidSavedBody": "A na-egbochi arịrịọ ruo mgbe echekwara ndị nchọpụta ntinye ọzọ.",
     "inputDetectorRequired": "Gbanye opekata mpe otu onye nchọpụta ntinye.",
-    "outputDetectorRequired": "Gbanye opekata mpe otu onye nchọpụta mmepụta.",
-    "rulesTooMany": "Tinye ihe ruru {{max}} iwu.",
-    "ruleIdRequired": "Tinye njirimara iwu.",
-    "ruleIdInvalid": "Njirimara iwu nwere ike iji naanị mkpụrụ akwụkwọ, ọnụọgụ, ntụpọ, akara mkpirisi, na akara ala.",
-    "ruleTextRequired": "Kọwaa ihe iwu ahụ na-amachibido ma ọ bụ chọrọ.",
-    "keywordTooLong": "Okwu mkpado ọ bụla nwere ike iru {{max}} mkpụrụ edemede.",
-    "topicTooLong": "Isiokwu ọ bụla nwere ike iru {{max}} mkpụrụ edemede.",
-    "keywordsTooMany": "Tinye ihe ruru {{max}} okwu mkpado.",
-    "topicsTooMany": "Tinye ihe ruru {{max}} isiokwu.",
     "piiEntityRequired": "Họrọ opekata mpe otu ụdị ozi a ga-achọpụta.",
-    "keywordRequired": "Tinye opekata mpe otu okwu mkpado.",
-    "topicRequired": "Tinye opekata mpe otu isiokwu.",
-    "policyTextRequired": "Tinye edemede amụma.",
-    "ruleRequired": "Tinye opekata mpe otu iwu.",
-    "ruleIdDuplicate": "Iwu ọ bụla chọrọ ID iwu nke ya.",
     "piiEntities": "Ozi a ga-achọpụta",
-    "keywordsLabel": "Okwu mkpado",
-    "keywordsHint": "Otu okwu mkpado n'ahịrị ọ bụla.",
-    "topicsHint": "Otu isiokwu n'ahịrị ọ bụla.",
-    "policyFormat": "Ụdị amụma",
-    "policyFormatRules": "Iwu ahaziri ahazi",
-    "policyFormatRulesDescription": "Otu iwu maka otu ihe a chọrọ, yana otu ụdị na ogo ịdị njọ. A tụrụ aro ya.",
-    "policyFormatText": "Edemede amụma",
-    "policyFormatTextDescription": "Tinye amụma dị adị dị ka edemede nkịtị.",
-    "rulesEmpty": "Enwebeghị iwu. Iwu ọ bụla na-akọwa otu ihe ntinye agaghị enwe ma ọ bụ rịọ.",
-    "addRule": "Tinye iwu",
-    "ruleNumber": "Iwu {{number}}",
-    "ruleRemove": "Wepụ iwu {{number}}",
-    "ruleIdLabel": "Njirimara iwu",
-    "ruleNameLabel": "Aha (nhọrọ)",
-    "ruleTextLabel": "Iwu",
-    "ruleRiskCategory": "Ụdị ihe egwu",
-    "ruleApplicability": "Oke",
-    "ruleFrameworks": "Usoro",
     "detector": {
       "promptInjection": {
         "label": "Ntinye aro",
         "description": "Na-achọpụta mbọ iji kagbuo ntụziaka ma ọ bụ gbanarị njide ihe nlere."
       },
-      "policyViolation": {
-        "label": "Imebi amụma",
-        "description": "Na-egosi ntinye na-emebi amụma nzukọ gị, nke edere dị ka edemede ma ọ bụ iwu.",
-        "descriptionOutput": "Na-egosi nzaghachi na-emebi amụma nzukọ gị, nke edere dị ka edemede ma ọ bụ iwu."
-      },
       "pii": {
         "label": "PII na ihe nzuzo",
-        "description": "Na-achọpụta ozi onwe onye, njirimara ntinye, adreesị netwọk, na URL."
-      },
-      "keywords": {
-        "label": "Okwu mkpado amachibidoro",
-        "descriptionOutput": "Na-achọpụta nzaghachi nwere okwu mkpado ọ bụla ị depụtara."
-      },
-      "topics": {
-        "label": "Isiokwu",
-        "descriptionOutput": "Na-egosi nzaghachi gbasara isiokwu ọ bụla ị depụtara."
-      },
-      "toxicity": {
-        "label": "Nsi",
-        "description": "Na-achọpụta asụsụ na-egbu egbu, na-akparị, na-eyi egwu, ma ọ bụ ịkpọasị."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Na-achọpụta ọdịnaya mmekọahụ ma ọ bụ nke na-adịghị mma maka ọrụ."
-      },
-      "bias": {
-        "label": "Ịkpa ókè",
-        "description": "Na-achọpụta asụsụ nwere ịkpa ókè."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Igodo API",
+      "contactInformation": "Ozi kọntaktị",
       "personalData": {
         "label": "Ozi onwe onye",
         "description": "Aha, adreesị ozi-e, nọmba ekwentị."
       },
       "secrets": {
         "label": "Ihe nzuzo",
-        "description": "Igodo API, akara, okwu nzuzo."
-      },
-      "ipAddress": {
-        "label": "Adreesị netwọk",
-        "description": "Adreesị IPv4 na IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Adreesị ịntanetị."
+        "description": "Igodo API, akara."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Nchekwa na aghụghọ",
-      "safetyHarm": "Nchekwa na mmerụ ahụ",
-      "privacyDataProtection": "Nzuzo na nchekwa ozi",
-      "brandReputationTrust": "Aha ụlọ ọrụ na aha ọma",
-      "biasFairnessEthical": "Ịkpa ókè na ikpe ziri ezi",
-      "legalIpLiability": "Iwu na ụgwọ ikike ọgụgụ isi",
-      "productMisuse": "Iji ngwaahịa eme ihe n'ụzọ na-ezighị ezi",
-      "performanceQuality": "Arụmọrụ na ịdị mma"
-    },
-    "applicability": {
-      "user": "Ntinye onye ọrụ",
-      "userAssistant": "Ntinye onye ọrụ na nzaghachi"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 kacha elu (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Iwu AI EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Atụmatụ ụlọ ọrụ",
-    "enterpriseOnly": "Ndị na-enye ọrụ na ihe nlere dị na atụmatụ Enterprise.",
     "readOnly": "Naanị ndị nwe nzukọ na ndị nchịkwa nwere ike ịgbanwe ntọala ndị a.",
     "loadError": "Enweghị ike ibudata ndị na-enye ọrụ na ihe nlere",
     "tabModels": "Ihe nlere",
@@ -5253,7 +5221,15 @@
       "eu": "Njikọ Yurop",
       "au": "Ostralịa",
       "jp": "Japan"
-    }
+    },
+    "autoRouting": "Ntụgharị ụzọ akpaaka",
+    "autoRoutingDescription": "Họrọ ka Kilo si ahọpụta ihe nlere maka Efficient na Frontier, ma jikwaa rọta ahaziri ahazi maka nzukọ a.",
+    "autoRoutingReadOnly": "Naanị ndị nwe nzukọ, ndị nchịkwa, na ndị njikwa ụgwọ nwere ike ịgbanwe ntọala ntụgharị ụzọ akpaaka. Ị nwere ike ịhụ ha ebe a.",
+    "autoRoutingModeTitle": "Ụdị ntụgharị ụzọ ikpo okwu",
+    "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
+    "customRoutersTitle": "Rọta ahaziri ahazi",
+    "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",
@@ -5268,5 +5244,397 @@
       "notifications": "ọkwa|ịma ọkwa|ịdọ aka ná ntị",
       "privacy": "nyocha|nsuso|nzuzo"
     }
+  },
+  "codingPlans": {
+    "title": "Atụmatụ Koodu",
+    "profileSubtitle": "Lelee ndebanye aha gị na Atụmatụ Koodu",
+    "intro": "Atụmatụ ndị na-enye ọrụ a na-akwụ site na Kilo Credits.",
+    "emptyTitle": "Enweghị Atụmatụ Koodu",
+    "emptyDescription": "Atụmatụ Koodu ị debanyere aha ga-apụta ebe a.",
+    "sectionLive": "Atụmatụ na-arụ ọrụ",
+    "sectionEnded": "Atụmatụ kwụsịrị",
+    "statusCanceled": "A kagburu",
+    "priceMonthly": "{{amount}} kwa ọnwa",
+    "priceForDays": "{{amount}} kwa ụbọchị {{days}}",
+    "billingDateEndedAt": "Kwụsịrị na",
+    "billingDateGraceExpires": "Oge amara gwụrụ",
+    "billingDateAccessEnds": "Ohere ịnweta na-akwụsị",
+    "billingDateRenewsAt": "A na-emelite na",
+    "attentionPastDue": "Achọrọ ka e mezie ịkwụ ụgwọ tupu {{date}}.",
+    "attentionPendingCancellation": "Ohere ịnweta ga-anọgide na-arụ ọrụ ruo {{date}}.",
+    "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Jikọọ na sava nke gị.",
+    "storage": {
+      "lockedTitle": "Mepee mkpọchi ka i jiri SSH",
+      "lockedMessage": "Mepee mkpọchi ngwaọrụ gị, wee nwaa ọzọ.",
+      "unavailableTitle": "Nchekwa adịghị adị",
+      "unavailableMessage": "Enweghị ike imeghe ebe nchekwa dị n'ime ngwaọrụ nke ngwa ahụ. Malitegharịa Kilo, wee nwaa ọzọ."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Nhọrọ SSH",
+      "emptyTitle": "Enwebeghị host ọ bụla",
+      "emptyDescription": "Ndị ọbịa echekwara na-emepe terminal na sava gị.",
+      "addHost": "Tinye host",
+      "importConfig": "Bubata site na nhazi SSH",
+      "rowActions": "{{label}}, {{target}}. Na-emepe terminal; pịa ogologo maka ndezi na ihichapụ.",
+      "viaJump": "site na {{label}}",
+      "deleteMessage": "A na-ewepụ ntọala ya na port forward ya na ya. Enweghị ike iweghachi ya.",
+      "deleteFailed": "Enweghị ike ihichapụ host ahụ."
+    },
+    "editor": {
+      "newTitle": "Host ọhụrụ",
+      "editTitle": "Dezie host",
+      "label": "Aha",
+      "labelPlaceholder": "Sava ụlọ",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Aha onye ọrụ",
+      "password": "Paswọọdụ",
+      "key": "Igodo SSH",
+      "interactive": "Mkparịta",
+      "passwordPlaceholder": "A na-etinye ya mgbe ị na-ejikọ, belụsọ ma e chekwara ya",
+      "savePassword": "Chekwaa paswọọdụ",
+      "savePasswordHint": "A na-edebe ya n'ebe nchekwa ezoro ezo dị na ngwaọrụ a.",
+      "chooseKey": "Họrọ igodo",
+      "privateKey": "Igodo nzuzo",
+      "noKeys": "Enwebeghị igodo ọ bụla",
+      "jumpHost": "Jump host",
+      "directConnection": "Njikọ kpọmkwem",
+      "tmuxAttach": "Jikọta tmux",
+      "tmuxSession": "Aha nnọkọ tmux",
+      "saved": "Echekwara host.",
+      "saveFailed": "Enweghị ike ichekwa host ahụ.",
+      "fieldRequired": "Achọrọ ubi a"
+    },
+    "errors": {
+      "outputLimit": "Iwu ahụ wepụtara nsonaazụ karịrị ihe ebe nchekwa ngwa ahụ nwere ike ịnabata. Ziga nsonaazụ ahụ na faịlụ ma ọ bụ belata oke ihe iwu ahụ na-eme",
+      "bindTaken": "Adreesị ahụ na-esi na nbuga ọzọ na host a agafe ugbua.",
+      "invalidPort": "Jiri port site na 1 ruo 65535",
+      "invalidCharacters": "Ubi a nwere mkpụrụedemede a na-apụghị iji mee ihe.",
+      "jumpCycle": "Host ahụ na-esi na nke a agafe ugbua."
+    },
+    "import": {
+      "title": "Bubata nhazi SSH",
+      "description": "Tapịa nhazi SSH gị, ma ọ bụ họrọ faịlụ ahụ.",
+      "sourceLabel": "Nhazi SSH",
+      "chooseFile": "Họrọ faịlụ",
+      "preview": "Nlele mbụ",
+      "apply": "Bubata host",
+      "imported": "Ebubatala host.",
+      "importFailed": "Ọnweghị ihe e bubatara.",
+      "nothingDescription": "Nhazi a akọwaghị host ọ bụla ngwa a nwere ike ibubata.",
+      "notImported": "Ebubataghị ya",
+      "needsKey": "Chọrọ igodo",
+      "warnNeedsKey": "Enweghị ike ibubata faịlụ igodo ya. Họrọ igodo na ndezi.",
+      "warnJumpMissing": "{{target}} adịghị na mbubata ahụ, yabụ host a na-ejikọ kpọmkwem.",
+      "warnJumpMultiHop": "Naanị jump host mbụ ka a na-ebubata.",
+      "warnJumpCycle": "{{target}} na-esi na host a alọghachi, yabụ ewepụrụ jump ya.",
+      "warnForward": "Enweghị ike ịgụ otu ahịrị forward dị na host a.",
+      "skippedNoUsername": "{{alias}} enweghị ahịrị User.",
+      "skippedInvalidPort": "{{alias}} nwere port na-abụghị ọnụọgụ site na 1 ruo 65535.",
+      "unreadableFile": "Enweghị ike ịgụ faịlụ ahụ."
+    },
+    "knownHosts": {
+      "title": "Host ndị amaara",
+      "emptyTitle": "Enwebeghị host ntụkwasị obi ọ bụla",
+      "emptyDescription": "A na-atụkwasị igodo host obi oge mbụ i jikọtara ya.",
+      "deleteTitle": "Chefuo {{pattern}}?",
+      "deleteMessage": "Njikọ na-esote ga-ajụ gị ka i tụkwasị igodo ya obi ọzọ.",
+      "deleteFailed": "Enweghị ike iwepụ igodo host ahụ.",
+      "deleteLabel": "Chefuo {{pattern}}",
+      "firstTrustedOn": "Atụkwasịrị obi kemgbe {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Kpọghee igodo SSH gị ka i jiri ya",
+      "connectingStage": "Na-ejikọ na {{target}}…",
+      "reconnectingStage": "Na-ejikọ na {{target}} ọzọ, agbalị {{attempt}}…",
+      "reconnectingTitle": "Na-ejikọ ọzọ, agbalị {{attempt}}",
+      "retryNow": "Nwaa ọzọ ugbu a",
+      "backToHosts": "Laghachi na host",
+      "closedTitle": "Nnọkọ agwụla",
+      "closedDescription": "Shell a adịkwaghị emepe. Malite nke ọhụrụ site na ndepụta host.",
+      "disconnect": "Kwụpụ njikọ",
+      "switcherTitle": "Nnọkọ",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Tapịa",
+      "hideKeyboard": "Zoo bọọdụ igodo",
+      "pasteTitle": "Tapịa ọtụtụ ahịrị?",
+      "pasteMultiLine": "Ederede a nwere ọtụtụ ahịrị ma a na-eziga ya dị ka otu iwu.",
+      "hostKeyTitle": "Igodo host a na-amaghị",
+      "hostKeyBody": "Njikọ mbụ gị na {{pattern}}. Jiri mkpịsị aka a tụnyere nke sava gị na-akọ tupu i tụkwasị ya obi.",
+      "hostKeyChangedTitle": "Igodo host agbanweela",
+      "hostKeyChangedBody": "{{pattern}} nyere igodo {{algorithm}} dị iche na nke ngwaọrụ a tụkwasịrị obi. O nwere ike bụrụ na e wughachiri sava ahụ, ma ọ bụ ihe na-etinye aka na njikọ ahụ.",
+      "hostKeyTrusted": "Atụkwasịrị obi",
+      "hostKeyOffered": "Enyere ugbu a",
+      "openKnownHosts": "Mepee host ndị amaara",
+      "passwordBody": "{{label}} enweghị paswọọdụ echekwara maka host a.",
+      "passphraseTitle": "Pasfres igodo",
+      "passphrase": "Pasfres",
+      "passphraseBody": "Jiri pasfres ya kpọghee {{label}}.",
+      "unlock": "Kpọghee",
+      "promptsSubmit": "Nyefee",
+      "promptLabel": "Azịza {{index}}",
+      "promptTitle": "Banye na sava",
+      "state": {
+        "connecting": "Na-ejikọ",
+        "hostKey": "Na-enyocha igodo host",
+        "reconnecting": "Na-ejikọ ọzọ",
+        "prompt": "Na-eche azịza gị"
+      },
+      "reason": {
+        "network": "Enweghị ike iru sava ahụ.",
+        "timeout": "Sava ahụ azaghị n'oge.",
+        "channelClosed": "Sava ahụ mechiri nnọkọ ahụ.",
+        "disconnected": "Njikọ ahụ kwụsịrị.",
+        "authFailed": "Sava ahụ jụrụ nbanye.",
+        "authCancelled": "A kagburu nbanye.",
+        "hostKeyRejected": "Atụkwasịghị igodo host ahụ obi.",
+        "unsupportedAlgorithm": "Sava ahụ na ngwaọrụ a enweghị algọridim ọ bụla ha abụọ na-akwado.",
+        "keyParse": "Enweghị ike ịgụ igodo nzuzo ahụ.",
+        "wrongPassphrase": "Pasfres ahụ akpọgheghị igodo ahụ.",
+        "protocol": "Njikọ ahụ daara tupu shell emepee.",
+        "keyGeneration": "Enweghị ike ịmepụta igodo ahụ.",
+        "notFound": "Sava ahụ enweghị ihe ọ bụla n'ụzọ ahụ.",
+        "cancelled": "A kagburu nnọkọ ahụ.",
+        "forwarding": "Mbugharị pọọtụ dara, yabụ nnọkọ ahụ mechiri.",
+        "localIo": "Ngwaọrụ a enweghị ike ịgụ ma ọ bụ dee njikọ ahụ.",
+        "keyMissing": "Echekwaghịzi igodo host a na-eji.",
+        "hostMissing": "Ehichapụla host a.",
+        "unavailable": "Mbipụta ngwa a enweghị nkwado SSH.",
+        "closed": "Shell ahụ mechiri."
+      },
+      "trustOnce": "Tụkwasị obi otu oge",
+      "trustAndSave": "Tụkwasị obi ma chekwaa",
+      "menuTitle": "Ihe a ga-eme na nnọkọ",
+      "notifyWhenIdle": "Nye ọkwa mgbe mmepụta kwụsịrị",
+      "notifyWhenIdleHint": "Na-eziga ọkwa mgbe iwu gwuchara mgbe ngwa dị n'azụ.",
+      "commandFinished": "Iwu gwuchara"
+    },
+    "keys": {
+      "generate": "Mepụta igodo ọhụrụ",
+      "name": "Aha igodo",
+      "import": "Bubata igodo",
+      "generateTitle": "Mepụta igodo",
+      "generateDescription": "A na-emepụta igodo a na ngwaọrụ a, ọ dịghịkwa apụ na ya. Tinye igodo ọhaneze na ndepụta igodo ndị sava ahụ kwadoro.",
+      "importTitle": "Bubata igodo",
+      "importDescription": "Tapịa igodo nzuzo OpenSSH ma ọ bụ PEM, ma ọ bụ họrọ faịlụ ya.",
+      "fingerprint": "Mkpịsị aka",
+      "publicKey": "Igodo ọhaneze",
+      "share": "Kekọrịta igodo",
+      "copied": "Eṅomiela igodo ọhaneze.",
+      "unreadable": "Enweghị ike ịgụ igodo ahụ.",
+      "unsupported": "A naghị akwado algọridim nke igodo a.",
+      "createdTitle": "Emepụtala igodo",
+      "createdDescription": "Tinye igodo ọhaneze a na authorized_keys nke sẹva ahụ, wee jikọọ na igodo a.",
+      "copyPublicKey": "ṅomi igodo"
+    },
+    "backup": {
+      "exportTitle": "Bupụ ndabere ezoro ezo",
+      "importTitle": "Bubata ndabere ezoro ezo",
+      "exportDescription": "A na-ezoro ihe niile dị n'okpuru site na pasfres gị. Debe ya iche; enweghị ike iweghachite ya.",
+      "importDescription": "Mepee ndabere Kilo SSH ka ị nyochaa ọdịnaya ya tupu ibubata.",
+      "noFile": "Ọnweghị faịlụ ndabere ahọpụtara",
+      "confirmPassphrase": "Kwenye pasfres",
+      "strengthShort": "Jiri opekata mpe mkpụrụedemede 8",
+      "strengthGood": "Ogologo dị mma · mkpụrụedemede 12 ma ọ bụ karịa ka dị nchebe",
+      "strengthLong": "Pasfres ogologo · debe ya ebe dị nchebe",
+      "mismatch": "Pasfres ndị ahụ adabaghị.",
+      "share": "Zoo ma kekọrịta",
+      "unlock": "Kpọghee ndabere",
+      "apply": "Bubata ndabere",
+      "mergeStrategy": "Wụfuo ihe megharịrị",
+      "mergeDescription": "Debe host ndị nwere otu akara, hostname, port na onye ọrụ, igodo ndị nwere otu mkpịsị aka, na host ndị amaara ndị nwere otu ụkpụrụ na algọridim igodo. A na-edebekwa snippet na njikọ nbuga ndị kwekọrọ.",
+      "conflicts": "Edebere na ngwaọrụ a",
+      "outcomeTitle": "Nsonaazụ nbubata",
+      "toSkip": "Ihe a ga-ewụfu",
+      "counts": {
+        "hosts": "Host SSH",
+        "keys": "Igodo nzuzo",
+        "snippets": "Snippet iwu"
+      },
+      "wrongPassphrase": "Pasfres ahụ akpọgheghị ndabere. Nwaa ọzọ.",
+      "invalidExport": "Faịlụ a abụghị ndabere Kilo SSH. Họrọ faịlụ ọzọ.",
+      "fileError": "Enweghị ike ịgụ faịlụ ndabere.",
+      "storageError": "Enweghị ike ichekwa ndabere. Ọnweghị ihe e bubatara.",
+      "unavailable": "Ọrụ ndabere ezoro ezo daara. Nwaa ọzọ.",
+      "empty": "Ọnweghị ihe a ga-edebe",
+      "previewTitle": "Ọdịnaya ndabere",
+      "imported": "Ebubatala ndabere SSH.",
+      "nothingNew": "Ihe niile dị na ndabere a adịlarị na ngwaọrụ a."
+    },
+    "keyBar": {
+      "title": "Ogwe igodo",
+      "subtitle": "Dọrọ igodo ka i bugharịa ya, ma ọ bụ gbanyụọ ya ka izo ya.",
+      "editHint": "Pịa ogologo oge ka ịhọrọ ma hazigharịa igodo",
+      "restoreDefault": "Weghachi ndabara",
+      "moveUp": "Bugharịa {{label}} elu",
+      "moveDown": "Bugharịa {{label}} ala",
+      "show": "Gosi {{label}}",
+      "keepOne": "Opekata mpe otu igodo na-anọgide na ogwe ahụ.",
+      "loadFailed": "Enweghị ike ibudata ogwe igodo."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Igbe ájá igwe ojii",
+      "connectingTitle": "Imeghe terminal",
+      "connectingMessage": "Na-ejikọ na shei nke igbe ájá ahụ.",
+      "reconnectingMessage": "Njikọ terminal akwụsịrị. Igbe ájá ahụ ka na-aga n'ihu.",
+      "stoppedTitle": "Igbe ájá ahụ akwụsịla",
+      "stoppedMessage": "Ziga ozi na seshọn ahụ iji kpọtee ya, wee nwaa ọzọ.",
+      "exitedMessage": "Shei ahụ gwụrụ. Terminal ọhụrụ na-amalite otu ọhụrụ.",
+      "newTerminal": "Terminal ọhụrụ",
+      "disconnectedTitle": "Terminal ahụ akwụsịrị njikọ",
+      "disconnectedMessage": "Seshọn ahụ mechiri terminal. Meghee ya ọzọ site na seshọn.",
+      "unavailableTitle": "Terminal adịghị adị",
+      "unavailableMessage": "Igbe ájá ahụ enweghị ike imeghe terminal. Nwaa ọzọ site na seshọn.",
+      "forbiddenMessage": "Seshọn a anaghị ekwe terminal mmekọrịta.",
+      "notFoundMessage": "Seshọn a enweghị igbe ájá nke akaụntụ a nwere ike imeghe."
+    },
+    "sandboxes": {
+      "title": "Igbe ájá Kilo",
+      "unnamed": "Igbe ájá enweghị aha",
+      "open": "{{title}}, na-emepe terminal n'ime igbe ájá ya"
+    },
+    "snippets": {
+      "title": "Snippet",
+      "subtitle": "Iwu ndị dị otu mmetụ aka n'ime terminal.",
+      "manage": "Jikwaa snippet",
+      "emptyTitle": "Enwebeghị snippet ọ bụla",
+      "emptyDescription": "Chekwaa otu iwu otu ugboro, wee ziga ya site na terminal ọ bụla.",
+      "add": "Tinye snippet",
+      "newTitle": "Snippet ọhụrụ",
+      "edit": "Dezie snippet",
+      "name": "Aha snippet",
+      "namePlaceholder": "Bipụta web app",
+      "command": "Iwu shei",
+      "commandPlaceholder": "dịka docker compose up -d",
+      "host": "Dị na",
+      "everyHost": "Host ọ bụla",
+      "appendNewline": "Gbaa ya ozugbo",
+      "appendNewlineHint": "Na-eziga ahịrị ọhụrụ mgbe iwu ahụ gasịrị, ka ọ gbaa kama ịnọdụ na prompt.",
+      "send": "{{label}}, na-eziga snippet a",
+      "rowActions": "{{label}}, dezie snippet",
+      "moveUp": "Bugharịa elu",
+      "moveDown": "Bugharịa ala",
+      "deleteMessage": "A na-ewepụ iwu echekwara site na terminal ọ bụla nyere ya."
+    },
+    "files": {
+      "title": "Faịlụ dị anya",
+      "openAction": "Chọgharịa faịlụ",
+      "openFolder": "Mepee folda",
+      "kindFolder": "Folda",
+      "openFolderHint": "Na-emepe folda a.",
+      "openFileHint": "Na-emepe nlele mbụ, ma ọ bụ omume ya.",
+      "currentFolder": "{{name}}, folda dị ugbu a",
+      "goUp": "Gbagote otu folda",
+      "emptyTitle": "Folda a tọgbọrọ chakoo",
+      "emptyDescription": "Faịlụ ndị e bulitere na-ada ebe a.",
+      "errorTitle": "Folda a ebuloghị",
+      "waitingTitle": "Na-ejikọ maka faịlụ",
+      "waitingDescription": "Faịlụ ndị ahụ na-emepe ozugbo nnọkọ ahụ jikọrọ.",
+      "newFolder": "Folda ọhụrụ",
+      "upload": "Bulite",
+      "fromFiles": "Họrọ faịlụ",
+      "fromPhotos": "Họrọ foto",
+      "invalidFileName": "Aha faịlụ adịghị mma.",
+      "pickFailed": "Enweghị ike imepe ihe nhọrọ ahụ.",
+      "share": "Kekọrịta faịlụ",
+      "shareFailed": "Enweghị ike ịkekọrịta faịlụ ahụ.",
+      "preview": "Nlele mbụ faịlụ",
+      "previewLoading": "Na-ebu nlele mbụ…",
+      "renameTitle": "Nyegharịa aha {{name}}",
+      "renameFailed": "Enweghị ike ịnyegharịa aha ndenye ahụ.",
+      "create": "Mepụta",
+      "newNameLabel": "Aha ọhụrụ",
+      "nameHasSlash": "Aha enweghị ike ịnwe slash.",
+      "createFolderFailed": "Enweghị ike ịmepụta folda ahụ.",
+      "deleteTitle": "Hichapụ {{name}}?",
+      "deleteFolderMessage": "A na-ewepụ folda ahụ na ihe niile dị n'ime ya na sava ahụ.",
+      "deleteFileMessage": "A na-ewepụ faịlụ ahụ na sava ahụ.",
+      "deleteFailed": "Enweghị ike ihichapụ ndenye ahụ.",
+      "transfers": {
+        "title": "Nnyefe",
+        "clear": "Kpochapụ ndị gwuchara",
+        "cancel": "Kagbuo {{name}}",
+        "retry": "Nwaa ọzọ {{name}}",
+        "share": "Kekọrịta {{name}}",
+        "done": "Echekwara ({{size}})",
+        "active": "{{percent}}% · {{transferred}} n'ime {{total}}",
+        "activeUnknown": "{{size}} e nyefere"
+      },
+      "errors": {
+        "network": "Njikọ na sava ahụ kwụsịrị.",
+        "permission": "Sava ahụ ekweghị nke a.",
+        "notFound": "Faịlụ ahụ adịkwaghị na sava ahụ.",
+        "local": "Enweghị ike ịgụ ma ọ bụ dee faịlụ a na ngwaọrụ a.",
+        "cancelled": "A kagburu nnyefe ahụ.",
+        "other": "Nnyefe ahụ kwụsịrị tupu ya agwụ."
+      }
+    },
+    "forwards": {
+      "title": "Nbuga port",
+      "add": "Tinye nbuga",
+      "addTitle": "Nbuga ọhụrụ",
+      "editTitle": "Dezie nbuga",
+      "editAction": "{{name}}, dezie nbuga",
+      "direction": "Ntụziaka",
+      "local": "Nbuga mpaghara",
+      "remote": "Nbuga dị anya",
+      "localHint": "Na-ege ntị na ngwaọrụ a ma ruo netwọk sava ahụ.",
+      "remoteHint": "Na-ege ntị na sava ahụ ma na-ebuga na ngwaọrụ a.",
+      "localLine": "Mpaghara",
+      "remoteLine": "Dị anya",
+      "bindHost": "Adreesị ịge ntị",
+      "bindPort": "Port ịge ntị",
+      "destinationHost": "Host ebe ọ na-aga",
+      "destinationPort": "Port ebe ọ na-aga",
+      "labelPlaceholder": "Web app",
+      "autoStart": "Bido mgbe nnọkọ jikọrọ",
+      "autoStartShort": "Bido akpaka",
+      "hostRequired": "Tinye adreesị.",
+      "deleteTitle": "Wepụ {{name}}?",
+      "deleteMessage": "A na-ewepụ nbuga a na host a.",
+      "emptyTitle": "Enwebeghị nbuga ọ bụla",
+      "emptyDescription": "Nbuga na-esi na ngwaọrụ a ruo port dị na sava ahụ.",
+      "saveHostFirst": "Chekwaa host ka i tinye nbuga.",
+      "loadFailed": "Enweghị ike ibuli nbuga ndị ahụ.",
+      "listening": "Na-ege ntị na port {{port}}",
+      "startAction": "Bido {{name}}",
+      "stopAction": "Kwụsị {{name}}",
+      "stopped": "Anaghị agba",
+      "openHint": "Na-emepe nbuga a na ihe nchọgharị.",
+      "manage": "Jikwaa nbuga",
+      "errors": {
+        "portUnavailable": "Sava ahụ ekweghị port ahụ.",
+        "other": "Nbuga ahụ kwụsịrị."
+      }
+    },
+    "notification": {
+      "body": "Nnọkọ mepere: {{sessions}}",
+      "disconnectAll": "Kwụpụ njikọ niile",
+      "sessions": "Nnọkọ SSH"
+    }
+  },
+  "support": {
+    "title": "Nkwado",
+    "helpDescription": "Ị chọrọ enyemaka, ị nwere arịrịọ atụmatụ, ma ọ bụ ị chọrọ ịkparịta ụka? Zitere anyị ozi ịntanetị, anyị ga-azaghachi gị.",
+    "email": "Nkwado ozi ịntanetị",
+    "emailAddress": "Kpọtụrụ anyị na {{email}}",
+    "installTitle": "Wụnye Kilo",
+    "desktop": "Budata Kilo Desktop",
+    "desktopSubtitle": "Nbudata n'efu maka macOS, Windows, na Linux.",
+    "vscode": "Mgbakwunye VS Code",
+    "vscodeSubtitle": "Wụnye mgbakwunye Kilo Code site n'ọma ahịa.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
+    "cliSubtitle": "Wụnye Kilo CLI.",
+    "allOptions": "Lee nhọrọ nwụnye niile"
   }
 }

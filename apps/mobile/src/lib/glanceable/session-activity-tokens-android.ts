@@ -1,4 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -12,7 +13,11 @@ import {
   rememberSessionTokenIdentity,
 } from './session-token-identity';
 import { enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import {
+  deleteActivityTokens,
+  noteObservedRegistration,
+  readUnregisterAuthToken,
+} from './unregister-session';
 
 /**
  * The push-token rows of the followed sessions on Android
@@ -52,6 +57,18 @@ const tokensBySession = new Map<string, string>();
 
 /** One pending follow, with the auth epoch it was made in. */
 type PendingRegistration = AndroidSessionScope & { authEpoch: number };
+
+/**
+ * The device token and logout reconciliation shared by one retry batch. The
+ * scopes set keeps the prefetched context from leaking into a newer follow
+ * that replaced an entry after the lookup started.
+ */
+type RetryBatch = {
+  token: string | null;
+  reconciledUserId: string | null;
+  hasPendingUnregister: boolean;
+  scopes: ReadonlySet<PendingRegistration>;
+};
 
 /** Every follow whose registration has not landed yet, by session id. */
 const pending = new Map<string, PendingRegistration>();
@@ -104,7 +121,8 @@ function isCurrent(scope: PendingRegistration): boolean {
     registeredScope !== null &&
     registeredScope.userId === scope.userId &&
     registeredScope.organizationId === scope.organizationId &&
-    isCurrentAuthEpoch(scope.authEpoch)
+    isCurrentAuthEpoch(scope.authEpoch) &&
+    !isSignOutActive()
   );
 }
 
@@ -134,18 +152,27 @@ async function getDevicePushToken(): Promise<string | null> {
 }
 
 /** One registration attempt. Resolves true when the server holds the row. */
-async function attemptRegistration(scope: PendingRegistration): Promise<boolean> {
-  const token = await getDevicePushToken();
+async function attemptRegistration(
+  scope: PendingRegistration,
+  batch?: RetryBatch
+): Promise<boolean> {
+  const token = batch !== undefined ? batch.token : await getDevicePushToken();
   if (token === null || token.length === 0 || !isCurrent(scope)) {
     return false;
   }
   if (tokensBySession.get(scope.sessionId) === token) {
     return true;
   }
-  void attemptLogoutReconciliation(scope.userId);
-  await awaitLogoutReconciliationSettled();
-  if (!isCurrent(scope) || (await hasPendingActivityUnregister(scope.userId))) {
-    return false;
+  if (batch !== undefined && batch.reconciledUserId === scope.userId) {
+    if (!isCurrent(scope) || batch.hasPendingUnregister) {
+      return false;
+    }
+  } else {
+    void attemptLogoutReconciliation(scope.userId);
+    await awaitLogoutReconciliationSettled();
+    if (!isCurrent(scope) || (await hasPendingActivityUnregister(scope.userId))) {
+      return false;
+    }
   }
   await enqueueTokenMutation(async () => {
     // An unfollow queued its delete after this attempt started: registering now
@@ -166,25 +193,26 @@ async function attemptRegistration(scope: PendingRegistration): Promise<boolean>
       { userId: scope.userId, organizationId: scope.organizationId },
       token
     );
-    await trpcClient.user.registerActivityToken.mutate({
+    const answer = await trpcClient.user.registerActivityToken.mutate({
       token,
       kind: 'android_session_ongoing',
       platform: 'android',
       organizationId: scope.organizationId,
       sessionId: scope.sessionId,
     });
+    noteObservedRegistration(token, scope.sessionId, answer.registration);
     // A release during the call already queued the row's delete behind this
     // upsert; claiming the row now would make a later re-follow skip its own
     // upsert and leave the session with no row.
     if (pending.get(scope.sessionId) === scope) {
       tokensBySession.set(scope.sessionId, token);
     }
-  });
+  }, `android-session:${scope.sessionId}`);
   return tokensBySession.get(scope.sessionId) === token;
 }
 
 /** Run the pending registration of one session once, unless one already runs. */
-async function runRegistration(sessionId: string): Promise<void> {
+async function runRegistration(sessionId: string, batch?: RetryBatch): Promise<void> {
   const scope = pending.get(sessionId);
   if (scope === undefined || inFlight.has(sessionId)) {
     return;
@@ -198,7 +226,8 @@ async function runRegistration(sessionId: string): Promise<void> {
     }
     // Only the registration this attempt ran for is settled: a newer follow of
     // the same session replaced the entry and stays pending.
-    if ((await attemptRegistration(scope)) && pending.get(sessionId) === scope) {
+    const context = batch?.scopes.has(scope) ? batch : undefined;
+    if ((await attemptRegistration(scope, context)) && pending.get(sessionId) === scope) {
       pending.delete(sessionId);
     }
   } catch {
@@ -221,6 +250,9 @@ async function runRegistration(sessionId: string): Promise<void> {
  * stays pending until the server accepts it.
  */
 export async function registerAndroidSessionToken(scope: AndroidSessionScope): Promise<void> {
+  if (isSignOutActive()) {
+    return;
+  }
   nextGeneration(scope.sessionId);
   pending.set(scope.sessionId, { ...scope, authEpoch: currentAuthEpoch() });
   await runRegistration(scope.sessionId);
@@ -231,10 +263,54 @@ export async function registerAndroidSessionToken(scope: AndroidSessionScope): P
  * the next foreground and the next publish.
  */
 export async function retryAndroidSessionTokens(): Promise<void> {
-  const sessions = [...pending.keys()];
+  const eligible: PendingRegistration[] = [];
+  // Drop stale follows first: when none remain, no native or reconciliation
+  // lookup runs for the batch at all.
+  for (const [sessionId, scope] of pending) {
+    // A running attempt settles the follow, or retries it if it was replaced.
+    if (!inFlight.has(sessionId)) {
+      if (isCurrent(scope)) {
+        eligible.push(scope);
+      } else {
+        pending.delete(sessionId);
+        pruneGeneration(sessionId);
+      }
+    }
+  }
+  if (eligible.length === 0) {
+    return;
+  }
+
+  let token: string | null = null;
+  let reconciledUserId: string | null = null;
+  let hasPendingUnregister = false;
+  try {
+    token = await getDevicePushToken();
+    // A follow can leave the scope or land while the token is read: only one
+    // that still needs an upsert decides whether reconciliation runs.
+    const firstScope =
+      token !== null && token.length > 0
+        ? eligible.find(scope => isCurrent(scope) && tokensBySession.get(scope.sessionId) !== token)
+        : undefined;
+    reconciledUserId = firstScope?.userId ?? null;
+    if (reconciledUserId !== null) {
+      void attemptLogoutReconciliation(reconciledUserId);
+      await awaitLogoutReconciliationSettled();
+      hasPendingUnregister = await hasPendingActivityUnregister(reconciledUserId);
+    }
+  } catch {
+    // The follows stay pending; the next foreground or publish retries them.
+    return;
+  }
+  const batch: RetryBatch = {
+    token,
+    reconciledUserId,
+    hasPendingUnregister,
+    scopes: new Set(eligible),
+  };
   await Promise.all(
-    sessions.map(async sessionId => {
-      await runRegistration(sessionId);
+    eligible.map(async scope => {
+      await runRegistration(scope.sessionId, batch);
     })
   );
 }
@@ -275,7 +351,7 @@ async function deleteSessionRow(
       [androidSessionActivityTokens],
       sessionId
     );
-  });
+  }, `android-session:${sessionId}`);
   return remaining;
 }
 
@@ -342,6 +418,22 @@ export function setAndroidSessionScope(scope: {
   organizationId: string | null;
 }): void {
   registeredScope = scope;
+}
+
+/**
+ * Leave the current scope when glanceable delivery tears it down: clear the
+ * tracked scope, its pending follows, and its accepted-token claims so an old
+ * follow cannot register and a fresh follow cannot skip its upsert. Tokens that
+ * may name server rows stay in `androidSessionActivityTokens` until the
+ * teardown's delete succeeds.
+ */
+export function releaseAndroidSessionScope(): void {
+  registeredScope = null;
+  pending.clear();
+  tokensBySession.clear();
+  for (const sessionId of generations.keys()) {
+    pruneGeneration(sessionId);
+  }
 }
 
 /** Test-only: drop the recorded scope, tokens, and pending registrations. */

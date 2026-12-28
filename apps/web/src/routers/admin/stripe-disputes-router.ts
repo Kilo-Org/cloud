@@ -18,28 +18,17 @@ import {
 } from '@/lib/stripe/disputes';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
+  DISPUTE_OWNER_FILTER_VALUES,
+  DISPUTE_STATUS_FILTER_VALUES,
+} from '@/lib/stripe/dispute-policy';
+import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
-const DisputeQueueStatusSchema = z.enum([
-  'all',
-  'needs_action',
-  'processing',
-  'accepted',
-  'acceptance_failed',
-  'enforcement_failed',
-  'review_required',
-  'closed',
-]);
+const DisputeQueueStatusSchema = z.enum(DISPUTE_STATUS_FILTER_VALUES);
 
-const DisputeOwnerClassificationSchema = z.enum([
-  'all',
-  'personal',
-  'organization',
-  'ambiguous',
-  'unmatched',
-]);
+const DisputeOwnerClassificationSchema = z.enum(DISPUTE_OWNER_FILTER_VALUES);
 
 const DisputesListInputSchema = z.object({
   page: z.number().int().positive().default(1),

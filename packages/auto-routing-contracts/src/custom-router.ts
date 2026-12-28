@@ -4,18 +4,41 @@ import { OwnerIdentityShape, OwnerTypeSchema, type OwnerType } from './owner';
 import { ClassifierSubtaskTypeSchema, ClassifierTaskTypeSchema } from './taxonomy';
 import { VariantSchema } from './reasoning';
 import { addDuplicateKeyIssues } from './duplicate-keys';
-import { KILO_AUTO_MODEL_NAMESPACE_PREFIX, isVirtualAutoModelId } from './virtual-auto-model';
+import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_USER_CUSTOM_ROUTER_SLUG,
+} from '@kilocode/app-shared/organizations/model-access';
+import { isDirectByokModelId } from '@kilocode/app-shared/organizations/model-access-providers';
+import {
+  ALIAS_MODEL_PREFIX,
+  CLIENT_CANDIDATE_PREFIX,
+  isConcreteModelId,
+  isVirtualAutoModelId,
+} from './virtual-auto-model';
+import {
+  AllowedClassifiersSchema,
+  ClassifierProviderSchema,
+  RegionalClassifiersSchema,
+} from './classifier-policy';
 import { BenchmarkProfileFailureClassSchema, BenchmarkProfileFailureSchema } from './benchmark';
+import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
 
 // ADR 0005: docs/adr/0005-custom-auto-routers.md
 
-export const RESERVED_USER_CUSTOM_ROUTER_SLUG = 'org';
-export const CUSTOM_ROUTER_MODEL_PREFIX = `${KILO_AUTO_MODEL_NAMESPACE_PREFIX}custom/`;
-export const ORG_CUSTOM_ROUTER_MODEL_PREFIX = `${CUSTOM_ROUTER_MODEL_PREFIX}${RESERVED_USER_CUSTOM_ROUTER_SLUG}/`;
+export {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+  RESERVED_USER_CUSTOM_ROUTER_SLUG,
+};
 export const MAX_CUSTOM_ROUTERS_PER_OWNER = 10;
 export const MAX_CUSTOM_ROUTER_ENTRIES = 20;
 export const MAX_CUSTOM_ROUTER_NAME_LENGTH = 100;
 export const CUSTOM_ROUTER_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+
+// Shares the gateway's client header cap; bounded fields keep serialized classifier usage
+// records compact for Durable Object storage.
+export const MAX_DECIDE_METADATA_LENGTH = GATEWAY_HEADER_VALUE_MAX_LENGTH;
 
 // Entry fields are client-supplied and stored verbatim, so each one carries an explicit bound.
 // Every limit sits far above the real catalogs: gateway and CLI provider/model IDs are well under
@@ -70,7 +93,7 @@ function addReservedSlugIssue(scope: OwnerType, slug: string, ctx: z.RefinementC
 }
 
 const ModelIdSchema = z.string().trim().min(1);
-export const CLIENT_CANDIDATE_PREFIX = 'client:';
+export { ALIAS_MODEL_PREFIX, CLIENT_CANDIDATE_PREFIX } from './virtual-auto-model';
 // Provider IDs must not contain '/': the entry key splits at the first '/'.
 const ClientProviderIdSchema = z
   .string()
@@ -201,7 +224,11 @@ export function customRouterCandidateModel(entry: CustomRouterEntryRef): string 
  * because the gateway decision schema still accepts a decision without one.
  */
 export function refineEntryModelMatch(
-  decision: { model: string; entry?: CustomRouterEntryRef; servingPin?: CustomRouterServingPin },
+  decision: {
+    model: string;
+    entry?: CustomRouterEntryRef | undefined;
+    servingPin?: CustomRouterServingPin | undefined;
+  },
   ctx: z.RefinementCtx
 ): void {
   if (decision.entry == null) return;
@@ -350,18 +377,12 @@ function stripServingPin(entry: CustomRouterEntry): CustomRouterEntry {
 
 /**
  * An alias is a `~` model id whose target moves. A stored target is concrete: it is neither
- * another alias nor a reserved `kilo-auto/` model. `storedAliasTarget` in the gateway and the
- * benchmark's catalog resolution apply the same rule, so both sides of a dispatch agree on when a
- * target is unproven.
+ * another alias, a client candidate, nor a reserved `kilo-auto/` model. `storedAliasTarget` in the
+ * gateway and the benchmark's catalog resolution apply the same rule, so both sides of a dispatch
+ * agree on when a target is unproven.
  */
-export const ALIAS_MODEL_PREFIX = '~';
-
 export function isConcreteAliasTarget(target: string): boolean {
-  return (
-    !target.startsWith(ALIAS_MODEL_PREFIX) &&
-    !target.startsWith(CLIENT_CANDIDATE_PREFIX) &&
-    !isVirtualAutoModelId(target)
-  );
+  return isConcreteModelId(target);
 }
 
 /**
@@ -495,7 +516,13 @@ export const CustomRouterErrorResponseSchema = z.object({
 });
 export type CustomRouterErrorResponse = z.infer<typeof CustomRouterErrorResponseSchema>;
 
-const OptionalIdSchema = z.string().trim().min(1).nullable().optional();
+const OptionalIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(MAX_DECIDE_METADATA_LENGTH)
+  .nullable()
+  .optional();
 
 export const CustomRouterDecideRequestSchema = z.object({
   model: z
@@ -503,7 +530,7 @@ export const CustomRouterDecideRequestSchema = z.object({
     .refine(model => parseCustomRouterModelId(model) !== null, 'Not a custom router model ID'),
   messages: z.array(z.unknown()),
   tools: z.array(z.unknown()).optional(),
-  sessionId: z.string().trim().min(1).nullable(),
+  sessionId: z.string().trim().min(1).max(MAX_DECIDE_METADATA_LENGTH).nullable(),
   machineId: OptionalIdSchema,
   clientRequestId: OptionalIdSchema,
   // CLI session mode, mirrored from the gateway payload. It never overrides the router's mode.
@@ -655,6 +682,9 @@ export async function verifyAutoDecision(
     return { ok: false, reason: 'malformed' };
   }
   const [version, encodedPayload, encodedSignature] = parts;
+  if (version === undefined || encodedPayload === undefined || encodedSignature === undefined) {
+    return { ok: false, reason: 'malformed' };
+  }
   const payloadBytes = base64UrlDecode(encodedPayload);
   const signature = base64UrlDecode(encodedSignature);
   if (payloadBytes === null || signature === null) return { ok: false, reason: 'malformed' };
@@ -925,6 +955,12 @@ export const CustomRouterListEntrySchema = z.object({
 });
 export type CustomRouterListEntry = z.infer<typeof CustomRouterListEntrySchema>;
 
+export const CustomRouterPausedBenchmarkSchema = z.object({
+  reason: z.string().nullable(),
+  pausedModels: z.array(ModelIdSchema),
+});
+export type CustomRouterPausedBenchmark = z.infer<typeof CustomRouterPausedBenchmarkSchema>;
+
 export const CustomRouterSummarySchema = z.object({
   id: RouterIdSchema,
   scope: OwnerTypeSchema,
@@ -936,6 +972,8 @@ export const CustomRouterSummarySchema = z.object({
   defaultEntryKey: EntryKeySchema,
   canEdit: z.boolean(),
   entries: z.array(CustomRouterListEntrySchema),
+  // Present only when the status service answered with a paused-benchmark summary.
+  pausedBenchmark: CustomRouterPausedBenchmarkSchema.nullable().optional(),
 });
 export type CustomRouterSummary = z.infer<typeof CustomRouterSummarySchema>;
 
@@ -1006,6 +1044,9 @@ export type RegisterClientEntryRequest = z.infer<typeof RegisterClientEntryReque
 
 export const CUSTOM_ROUTER_TABLE_PATH = '/admin/custom-router-table';
 export const CUSTOM_ROUTER_STATUS_PATH = '/admin/custom-router-status';
+export const CUSTOM_ROUTER_STATUS_BATCH_PATH = '/admin/custom-router-status-batch';
+/** Bounds the number of router contexts one status batch request may carry. */
+export const MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE = 20;
 // POST with a CustomRouterBenchmarkContext; answers a cheap readiness fingerprint. It reads one
 // indexed profile read per entry, never builds a table, and lets the serving Worker notice a newly
 // ready measurement without waiting for the table cache to expire. It is not the table's own
@@ -1108,11 +1149,42 @@ export const CustomRouterBenchmarkContextSchema = z
   .superRefine(addClientEvalEntryKeyIssues);
 export type CustomRouterBenchmarkContext = z.infer<typeof CustomRouterBenchmarkContextSchema>;
 
+/** ADR 0005: the owner's CLI evaluates every entry the platform key cannot serve. */
+export function requiresClientEval(entry: CustomRouterEntryRef): boolean {
+  return entry.kind === 'client' || isDirectByokModelId(entry.model);
+}
+
+/**
+ * The immutable pool a benchmark request measures, validated through the shared context schema.
+ * Both the auto-routing Worker and the web app resolve routers and forward this context.
+ */
+export function customRouterBenchmarkContext(
+  router: Pick<CustomRouterDefinition, 'ownerType' | 'ownerId' | 'baseRouter' | 'entries'>
+): CustomRouterBenchmarkContext {
+  const entries = CustomRouterEntriesSchema.parse(router.entries);
+  return CustomRouterBenchmarkContextSchema.parse({
+    ownerType: router.ownerType,
+    ownerId: router.ownerId,
+    baseRouter: router.baseRouter,
+    entries,
+    clientEvalEntryKeys: entries.filter(requiresClientEval).map(customRouterEntryKey),
+  });
+}
+
 // CUSTOM_ROUTER_TABLE_PATH takes CustomRouterBenchmarkContextSchema and answers with
 // CustomRoutingTableResponseSchema: client candidates use customRouterCandidateModel, and rows
 // measured under an older engine identity carry `stale: true`.
 
+export const CustomRouterStatusRequestSchema = z
+  .object({
+    ...customRouterBenchmarkContextShape,
+    routerId: RouterIdSchema.optional(),
+  })
+  .superRefine(addClientEvalEntryKeyIssues);
+export type CustomRouterStatusRequest = z.infer<typeof CustomRouterStatusRequestSchema>;
+
 export const CustomRouterStatusResponseSchema = z.object({
+  pausedBenchmark: CustomRouterPausedBenchmarkSchema.nullable().optional(),
   entries: z.array(
     z.object({
       key: EntryKeySchema,
@@ -1132,6 +1204,25 @@ export const CustomRouterStatusResponseSchema = z.object({
   ),
 });
 export type CustomRouterStatusResponse = z.infer<typeof CustomRouterStatusResponseSchema>;
+
+export const CustomRouterStatusBatchRequestSchema = z.object({
+  requests: z
+    .array(CustomRouterStatusRequestSchema)
+    .min(1)
+    .max(MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE),
+});
+export type CustomRouterStatusBatchRequest = z.infer<typeof CustomRouterStatusBatchRequestSchema>;
+
+export const CustomRouterStatusBatchItemSchema = z.discriminatedUnion('ok', [
+  CustomRouterStatusResponseSchema.extend({ ok: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
+export type CustomRouterStatusBatchItem = z.infer<typeof CustomRouterStatusBatchItemSchema>;
+
+export const CustomRouterStatusBatchResponseSchema = z.object({
+  results: z.array(CustomRouterStatusBatchItemSchema),
+});
+export type CustomRouterStatusBatchResponse = z.infer<typeof CustomRouterStatusBatchResponseSchema>;
 
 export const InternalClientEvalPlanRequestSchema = ClientEvalPlanRequestSchema.extend(
   customRouterBenchmarkContextShape
@@ -1236,6 +1327,26 @@ export type CustomRouterPoolPinsSkippedReason = z.infer<
   typeof CustomRouterPoolPinsSkippedReasonSchema
 >;
 
+const CUSTOM_ROUTER_POOL_PINS_SKIPPED_REASON_IS_ADOPTION = {
+  pool_changed: false,
+  entry_missing: false,
+  not_a_gateway_entry: false,
+  link_applies: false,
+  unchanged: true,
+  superseded: true,
+} as const satisfies Record<CustomRouterPoolPinsSkippedReason, boolean>;
+
+/**
+ * Whether a skipped alias still counts as adopting the confirmed pin: `unchanged` was already
+ * pinned by this request, and `superseded` lost to a newer confirmation. Every other reason means
+ * the alias will never pin. Exhaustive over the shared enum so a new reason needs a classification.
+ */
+export function isCustomRouterPoolPinsSkippedReasonAdoption(
+  reason: CustomRouterPoolPinsSkippedReason
+): boolean {
+  return CUSTOM_ROUTER_POOL_PINS_SKIPPED_REASON_IS_ADOPTION[reason];
+}
+
 export const CustomRouterPoolPinsResponseSchema = z.object({
   routerId: z.uuid(),
   /** False when the saved pool changed since the confirmation: nothing was pinned. */
@@ -1260,5 +1371,10 @@ export type AutoRoutingDeniedModelsRequest = z.infer<typeof AutoRoutingDeniedMod
 
 export const AutoRoutingDeniedModelsResponseSchema = z.object({
   deniedModelIds: z.array(z.string()),
+  classifierProvider: ClassifierProviderSchema.optional(),
+  // Null when no policy restricts the classifier; missing only from an older gateway, which leaves
+  // the policy unknown.
+  allowedClassifiers: AllowedClassifiersSchema.nullable().optional(),
+  regionalClassifiers: RegionalClassifiersSchema.optional(),
 });
 export type AutoRoutingDeniedModelsResponse = z.infer<typeof AutoRoutingDeniedModelsResponseSchema>;

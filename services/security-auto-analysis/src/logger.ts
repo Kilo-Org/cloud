@@ -1,4 +1,7 @@
+import { sanitizedExceptionName } from '@kilocode/worker-utils/scheduled-job-observability';
 import { WorkersLogger } from 'workers-tagged-logger';
+
+export { sanitizedExceptionName };
 
 export type DispatcherStage =
   | 'stale_analysis_queue_reconciliation'
@@ -46,11 +49,6 @@ export type SecurityAutoAnalysisLogTags = {
   age_ms?: number | null;
   repo_full_name?: string | null;
 };
-
-export function sanitizedExceptionName(error: unknown): string {
-  if (!(error instanceof Error)) return 'UnknownError';
-  return /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(error.name) ? error.name : 'Error';
-}
 
 function getLogLevel(): 'debug' | 'info' | 'warn' | 'error' {
   if (typeof process !== 'undefined' && process.env?.VITEST) {

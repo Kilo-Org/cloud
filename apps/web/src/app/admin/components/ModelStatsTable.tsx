@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
-import { Plus, Search, Check, X, RefreshCw } from 'lucide-react';
+import { Plus, Check, X, RefreshCw } from 'lucide-react';
 import {
   useModelStatsList,
   useUpdateModel,
@@ -23,6 +23,7 @@ import {
   useBustModelStatsCache,
 } from '@/app/admin/api/model-stats/hooks';
 import AdminPage from '@/app/admin/components/AdminPage';
+import { UserSearchInput } from './UserSearchInput';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import {
   Dialog,
@@ -34,22 +35,37 @@ import {
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { toast } from 'sonner';
+import { parsePageNumber, parsePageSize } from '@kilocode/web-shared/types/pagination';
+
+type EditableField = 'aaSlug' | 'isActive' | 'isFeatured' | 'isStealth';
+
+type ModelUpdatePatch = {
+  aaSlug?: string | null;
+  isActive?: boolean;
+  isFeatured?: boolean;
+  isStealth?: boolean;
+};
+
+type IsActiveFilter = '' | 'true' | 'false';
+
+function parseIsActiveFilter(value: string | null): IsActiveFilter {
+  return value === 'true' || value === 'false' ? value : '';
+}
 
 export function ModelStatsTable() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
-  const [editingField, setEditingField] = useState<{
+  const [editingAaSlug, setEditingAaSlug] = useState<{ id: string; value: string } | null>(null);
+  const [updatingField, setUpdatingField] = useState<{
     id: string;
-    field: 'aaSlug' | 'isActive' | 'isFeatured' | 'isStealth';
+    field: EditableField;
   } | null>(null);
-  const [editValue, setEditValue] = useState('');
-  const [updatingModelId, setUpdatingModelId] = useState<string | null>(null);
 
-  const currentPage = parseInt(searchParams.get('page') || '1');
-  const currentPageSize = parseInt(searchParams.get('limit') || '25');
+  const currentPage = parsePageNumber(searchParams.get('page'));
+  const currentPageSize = parsePageSize(searchParams.get('limit'));
   const currentSearch = searchParams.get('search') || '';
-  const currentIsActive = (searchParams.get('isActive') || '') as '' | 'true' | 'false';
+  const currentIsActive = parseIsActiveFilter(searchParams.get('isActive'));
 
   const { data, isLoading } = useModelStatsList({
     page: currentPage,
@@ -82,13 +98,14 @@ export function ModelStatsTable() {
 
   const handleSearchChange = useCallback(
     (searchTerm: string) => {
+      if (searchTerm === currentSearch) return;
       updateUrl({
         search: searchTerm,
         page: '1',
         limit: currentPageSize.toString(),
       });
     },
-    [currentPageSize, updateUrl]
+    [currentPageSize, currentSearch, updateUrl]
   );
 
   const handlePageChange = useCallback(
@@ -102,60 +119,28 @@ export function ModelStatsTable() {
     [currentSearch, currentPageSize, updateUrl]
   );
 
-  const startEdit = (
-    modelId: string,
-    aaSlug: string | null,
-    field: 'aaSlug' | 'isActive' | 'isFeatured' | 'isStealth'
-  ) => {
-    setEditingField({ id: modelId, field });
-    setEditValue(field === 'aaSlug' ? aaSlug || '' : '');
+  const startAaSlugEdit = (modelId: string, aaSlug: string | null) => {
+    setEditingAaSlug({ id: modelId, value: aaSlug || '' });
   };
 
-  const cancelEdit = () => {
-    setEditingField(null);
-    setEditValue('');
+  const cancelAaSlugEdit = () => {
+    setEditingAaSlug(null);
   };
 
-  const saveEdit = async (
-    modelId: string,
-    currentIsActiveValue: boolean | null,
-    currentIsFeaturedValue?: boolean | null,
-    currentIsStealthValue?: boolean | null
-  ) => {
-    if (!editingField) return;
+  const saveEdit = async (modelId: string, field: EditableField, patch: ModelUpdatePatch) => {
+    if (updatingField) return;
 
-    if (updatingModelId) return;
-
-    setUpdatingModelId(modelId);
+    setUpdatingField({ id: modelId, field });
     try {
-      if (editingField.field === 'aaSlug') {
-        await updateModel.mutateAsync({
-          id: modelId,
-          aaSlug: editValue || null,
-        });
-      } else if (editingField.field === 'isActive') {
-        await updateModel.mutateAsync({
-          id: modelId,
-          isActive: !currentIsActiveValue,
-        });
-      } else if (editingField.field === 'isFeatured') {
-        await updateModel.mutateAsync({
-          id: modelId,
-          isFeatured: !currentIsFeaturedValue,
-        });
-      } else if (editingField.field === 'isStealth') {
-        await updateModel.mutateAsync({
-          id: modelId,
-          isStealth: !currentIsStealthValue,
-        });
-      }
+      await updateModel.mutateAsync({ id: modelId, ...patch });
       toast.success('Model updated successfully');
-      setEditingField(null);
-      setEditValue('');
+      if (field === 'aaSlug') {
+        setEditingAaSlug(current => (current?.id === modelId ? null : current));
+      }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to update model');
     } finally {
-      setUpdatingModelId(null);
+      setUpdatingField(null);
     }
   };
 
@@ -180,11 +165,7 @@ export function ModelStatsTable() {
 
   const handleTriggerUpdate = async () => {
     try {
-      const result = (await triggerStatsUpdate.mutateAsync()) as {
-        newModels?: number;
-        updatedModels?: number;
-        duration?: string;
-      };
+      const result = await triggerStatsUpdate.mutateAsync();
       toast.success(
         `Stats updated successfully! ${result.newModels ?? 0} new, ${result.updatedModels ?? 0} updated (${result.duration ?? 'unknown'})`
       );
@@ -292,13 +273,12 @@ export function ModelStatsTable() {
           </div>
         )}
         <div className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <Search className="text-muted-foreground absolute top-2.5 left-2 h-4 w-4" />
-            <Input
+          <div className="flex-1">
+            <UserSearchInput
               placeholder="Search by name, OpenRouter ID, or slug..."
               value={currentSearch}
-              onChange={e => handleSearchChange(e.target.value)}
-              className="pl-8"
+              onChange={handleSearchChange}
+              isLoading={isLoading}
             />
           </div>
         </div>
@@ -372,26 +352,36 @@ export function ModelStatsTable() {
                 </TableRow>
               ) : (
                 data?.models.map(model => {
-                  const isUpdating = updatingModelId === model.id;
+                  const isUpdating = updatingField !== null;
                   return (
                     <TableRow key={model.id} className={isUpdating ? 'opacity-50' : ''}>
                       <TableCell className="font-medium">{model.name}</TableCell>
                       <TableCell className="font-mono text-sm">{model.openrouterId}</TableCell>
                       <TableCell className="font-mono text-sm">{model.slug || '-'}</TableCell>
                       <TableCell>
-                        {editingField?.id === model.id && editingField.field === 'aaSlug' ? (
+                        {editingAaSlug?.id === model.id ? (
                           <div className="flex items-center gap-1">
                             <Input
-                              value={editValue}
-                              onChange={e => setEditValue(e.target.value)}
+                              value={editingAaSlug.value}
+                              onChange={e =>
+                                setEditingAaSlug(current =>
+                                  current ? { ...current, value: e.target.value } : current
+                                )
+                              }
                               className="h-8 w-32"
                               autoFocus
                               disabled={isUpdating}
+                              aria-label="AA slug"
                             />
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => saveEdit(model.id, model.isActive)}
+                              aria-label="Save AA slug"
+                              onClick={() =>
+                                void saveEdit(model.id, 'aaSlug', {
+                                  aaSlug: editingAaSlug.value || null,
+                                })
+                              }
                               disabled={isUpdating}
                             >
                               <Check className="h-4 w-4" />
@@ -399,7 +389,8 @@ export function ModelStatsTable() {
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={cancelEdit}
+                              aria-label="Cancel AA slug edit"
+                              onClick={cancelAaSlugEdit}
                               disabled={isUpdating}
                             >
                               <X className="h-4 w-4" />
@@ -407,7 +398,7 @@ export function ModelStatsTable() {
                           </div>
                         ) : (
                           <button
-                            onClick={() => startEdit(model.id, model.aaSlug, 'aaSlug')}
+                            onClick={() => startAaSlugEdit(model.id, model.aaSlug)}
                             className="cursor-pointer font-mono text-sm hover:underline"
                             disabled={isUpdating}
                           >
@@ -428,17 +419,13 @@ export function ModelStatsTable() {
                           className="cursor-pointer"
                           onClick={() => {
                             if (!isUpdating) {
-                              setEditingField({ id: model.id, field: 'isActive' });
-                              void saveEdit(
-                                model.id,
-                                model.isActive,
-                                model.isFeatured,
-                                model.isStealth
-                              );
+                              void saveEdit(model.id, 'isActive', {
+                                isActive: !model.isActive,
+                              });
                             }
                           }}
                         >
-                          {isUpdating && editingField?.field === 'isActive'
+                          {updatingField?.id === model.id && updatingField.field === 'isActive'
                             ? 'Updating...'
                             : model.isActive
                               ? 'Active'
@@ -452,13 +439,9 @@ export function ModelStatsTable() {
                             disabled={isUpdating}
                             onCheckedChange={() => {
                               if (!isUpdating) {
-                                setEditingField({ id: model.id, field: 'isFeatured' });
-                                void saveEdit(
-                                  model.id,
-                                  model.isActive,
-                                  model.isFeatured,
-                                  model.isStealth
-                                );
+                                void saveEdit(model.id, 'isFeatured', {
+                                  isFeatured: !model.isFeatured,
+                                });
                               }
                             }}
                           />
@@ -466,17 +449,13 @@ export function ModelStatsTable() {
                             className="cursor-pointer text-sm"
                             onClick={() => {
                               if (!isUpdating) {
-                                setEditingField({ id: model.id, field: 'isFeatured' });
-                                void saveEdit(
-                                  model.id,
-                                  model.isActive,
-                                  model.isFeatured,
-                                  model.isStealth
-                                );
+                                void saveEdit(model.id, 'isFeatured', {
+                                  isFeatured: !model.isFeatured,
+                                });
                               }
                             }}
                           >
-                            {isUpdating && editingField?.field === 'isFeatured'
+                            {updatingField?.id === model.id && updatingField.field === 'isFeatured'
                               ? 'Updating...'
                               : 'Featured'}
                           </Label>
@@ -489,13 +468,9 @@ export function ModelStatsTable() {
                             disabled={isUpdating}
                             onCheckedChange={() => {
                               if (!isUpdating) {
-                                setEditingField({ id: model.id, field: 'isStealth' });
-                                void saveEdit(
-                                  model.id,
-                                  model.isActive,
-                                  model.isFeatured,
-                                  model.isStealth
-                                );
+                                void saveEdit(model.id, 'isStealth', {
+                                  isStealth: !model.isStealth,
+                                });
                               }
                             }}
                           />
@@ -503,17 +478,13 @@ export function ModelStatsTable() {
                             className="cursor-pointer text-sm"
                             onClick={() => {
                               if (!isUpdating) {
-                                setEditingField({ id: model.id, field: 'isStealth' });
-                                void saveEdit(
-                                  model.id,
-                                  model.isActive,
-                                  model.isFeatured,
-                                  model.isStealth
-                                );
+                                void saveEdit(model.id, 'isStealth', {
+                                  isStealth: !model.isStealth,
+                                });
                               }
                             }}
                           >
-                            {isUpdating && editingField?.field === 'isStealth'
+                            {updatingField?.id === model.id && updatingField.field === 'isStealth'
                               ? 'Updating...'
                               : 'Stealth'}
                           </Label>

@@ -6,6 +6,10 @@ import {
   ROUTING_CANDIDATES_MAX_LENGTH,
   RoutingUsageMetadataSchema,
 } from '@kilocode/usage-contracts';
+import {
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FRONTIER_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 
 const decision = {
@@ -203,6 +207,25 @@ describe('routing usage metadata projection', () => {
     'excludes out-of-scope selection %s',
     id => expect(toRoutingUsageMetadata(id, response())).toEqual(empty())
   );
+  test('follows the catalog ids rather than duplicated literal aliases', () => {
+    const efficientId = KILO_AUTO_EFFICIENT_MODEL.id;
+    const frontierId = KILO_AUTO_FRONTIER_MODEL.id;
+    try {
+      KILO_AUTO_EFFICIENT_MODEL.id = 'kilo-auto/efficient-drifted';
+      KILO_AUTO_FRONTIER_MODEL.id = 'kilo-auto/frontier-drifted';
+      expect(toRoutingUsageMetadata('kilo-auto/efficient-drifted', response()).picked_model).toBe(
+        'vendor/picked'
+      );
+      expect(toRoutingUsageMetadata('kilo-auto/frontier-drifted', response()).picked_model).toBe(
+        'vendor/picked'
+      );
+      expect(toRoutingUsageMetadata(efficientId, response()).picked_model).toBeNull();
+      expect(toRoutingUsageMetadata(frontierId, response()).picked_model).toBeNull();
+    } finally {
+      KILO_AUTO_EFFICIENT_MODEL.id = efficientId;
+      KILO_AUTO_FRONTIER_MODEL.id = frontierId;
+    }
+  });
   test('excludes custom pool entries even under a mislabeled platform selection', () => {
     expect(
       toRoutingUsageMetadata(
@@ -277,6 +300,59 @@ describe('fresh ranking projection from real T1 responses', () => {
       model_switched: false,
       classification_source: 1,
       context_complexity: 3,
+    });
+  });
+  const invalidCandidate = { ...candidates[0], accuracy: 2 };
+  test.each(['avgCostUsd', 'estimatedRequestCostUsd'] as const)(
+    'drops only the candidate with a non-finite %s at the usage boundary',
+    field => {
+      const parsed = response({ decision: { ...decision, routing: ranking } });
+      const candidate = parsed.decision?.routing?.candidates?.[0];
+      if (!candidate) throw new Error('Expected a parsed ranking candidate');
+      candidate[field] = Infinity;
+
+      expect(toRoutingUsageMetadata('kilo-auto/efficient', parsed)).toEqual({
+        ...map(ranking),
+        routing_candidates: [candidates[1]],
+      });
+    }
+  );
+  test.each([
+    { input: [candidates[0], invalidCandidate], expected: [candidates[0]] },
+    {
+      input: [candidates[1], invalidCandidate, candidates[0]],
+      expected: [candidates[1], candidates[0]],
+    },
+  ])(
+    'retains valid candidates in engine order when an entry fails storage validation ($#)',
+    ({ input, expected }) => {
+      const candidateCount = input.length;
+      const parsed = response({
+        decision: { ...decision, routing: { ...ranking, candidates: input, candidateCount } },
+      });
+      expect(parsed.decision?.routing?.candidates).toEqual(input);
+      expect(toRoutingUsageMetadata('kilo-auto/efficient', parsed)).toEqual({
+        ...map(ranking),
+        routing_candidates: expected,
+        routing_candidate_count: candidateCount,
+      });
+    }
+  );
+  test.each([
+    { name: 'explicitly empty', input: [], expected: [] },
+    { name: 'all invalid', input: [invalidCandidate], expected: null },
+    {
+      name: 'over the reporting cap',
+      input: [
+        ...candidates,
+        ...Array.from({ length: ROUTING_CANDIDATES_MAX_LENGTH - 1 }, () => invalidCandidate),
+      ],
+      expected: null,
+    },
+  ])('keeps other usage fields when candidates are $name', ({ input, expected }) => {
+    expect(map({ ...ranking, candidates: input })).toEqual({
+      ...map(ranking),
+      routing_candidates: expected,
     });
   });
   test.each([

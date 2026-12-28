@@ -9,7 +9,8 @@ import {
   realpathSync,
   statSync,
 } from 'node:fs';
-import { userInfo } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir, userInfo } from 'node:os';
 import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
@@ -17,8 +18,10 @@ import pg from 'pg';
 import { z } from 'zod';
 import { operatorClientConfig } from './connection.ts';
 import {
+  type Migration,
   applyMigrations,
   loadMigrations,
+  migrationName,
   MigrationLockTimeoutError,
   readAppliedPrefixLength,
 } from './migrator.ts';
@@ -32,18 +35,58 @@ const deadlineSchema = z
   .transform(value => Date.parse(value))
   .pipe(z.number().int());
 
-/** `--main-url`: the repository whose `main` must still be this checkout's commit. */
+/** `--main-url`: the repository whose `main` must carry the checkout's migration files. */
 const mainUrlSchema = z.string().regex(/^(https:\/\/|\/)[^\s]+$/);
 
-/** Whether `main` at `url` is this checkout's commit. */
-async function mainIsCheckout(url: string, timeout: number): Promise<boolean> {
+/** Automatic runs may apply an unchanged prefix when main has added later migrations. */
+async function mainMigrationsMatch(
+  url: string,
+  timeout: number,
+  local: readonly Migration[]
+): Promise<boolean> {
+  const dir = await mkdtemp(join(tmpdir(), 'uts-main-'));
+  const repo = join(dir, 'git');
   const git = promisify(execFile);
-  const [remote, head] = await Promise.all([
-    git('git', ['ls-remote', url, 'refs/heads/main'], { timeout }),
-    git('git', ['-C', checkout, 'rev-parse', 'HEAD'], { timeout }),
-  ]);
-  const main = remote.stdout.split('\t')[0];
-  return main !== undefined && main !== '' && main === head.stdout.trim();
+  const end = Date.now() + timeout;
+  const run = (args: string[]) =>
+    git('git', args, {
+      timeout: Math.max(1, end - Date.now()),
+      env: { PATH: process.env.PATH },
+    });
+  try {
+    await run([
+      'clone',
+      '--quiet',
+      '--bare',
+      '--depth=1',
+      '--filter=blob:none',
+      '--no-local',
+      '--single-branch',
+      '--branch=main',
+      '--',
+      url,
+      repo,
+    ]);
+    const args = [`--git-dir=${repo}`, `--work-tree=${dir}`];
+    const migrations = 'services/uts/migrations';
+    const drizzle = 'services/uts/drizzle';
+    const trees = await run([...args, 'ls-tree', '-d', '--name-only', 'HEAD', '--', drizzle]);
+    await run([
+      ...args,
+      'restore',
+      '--source=HEAD',
+      '--worktree',
+      '--',
+      migrations,
+      ...(trees.stdout.trim() === drizzle ? [drizzle] : []),
+    ]);
+    const main = await loadMigrations(join(dir, migrations), join(dir, drizzle));
+    return local.every(
+      (entry, index) => entry.name === main[index]?.name && entry.checksum === main[index].checksum
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 const targetSchema = z.strictObject({
@@ -83,14 +126,22 @@ function readTarget(): z.infer<typeof targetSchema> {
   }
 }
 
+const LEASE_LOGIN_PATTERN = /^kilo_mig_[0-9]{1,20}_[a-z0-9]{12}$/;
+
 function pinnedConnection(url: URL): pg.ClientConfig {
   const target = readTarget();
+  const isAllowedDirectUser = url.username === 'postgres' || LEASE_LOGIN_PATTERN.test(url.username);
+  const poolerSuffix = `.${target.projectRef}`;
+  const poolerBaseUser = url.username.endsWith(poolerSuffix)
+    ? url.username.slice(0, -poolerSuffix.length)
+    : null;
+  const isAllowedPoolerUser =
+    poolerBaseUser !== null &&
+    (poolerBaseUser === 'postgres' || LEASE_LOGIN_PATTERN.test(poolerBaseUser));
   const endpointMatches =
     url.hostname === `db.${target.projectRef}.supabase.co`
-      ? (url.port === '' || url.port === '5432') && url.username === 'postgres'
-      : url.hostname === target.poolerHost &&
-        url.port === '5432' &&
-        url.username === `postgres.${target.projectRef}`;
+      ? (url.port === '' || url.port === '5432') && isAllowedDirectUser
+      : url.hostname === target.poolerHost && url.port === '5432' && isAllowedPoolerUser;
   if (
     !endpointMatches ||
     url.pathname !== '/postgres' ||
@@ -126,9 +177,9 @@ try {
     throw new Error('Use --status alone or supply --expect with optional --apply');
   }
   if (!values.apply && (values.deadline !== undefined || values['main-url'] !== undefined)) {
-    throw new Error('--deadline and --main-url bound an apply');
+    throw new Error('Invalid migration approval options');
   }
-  const expected = values.expect ? values.expect.split(',') : [];
+  const expected = values.expect ? z.array(migrationName).parse(values.expect.split(',')) : [];
   const deadline =
     values.deadline === undefined ? undefined : deadlineSchema.parse(values.deadline);
   const mainUrl =
@@ -142,8 +193,8 @@ try {
   const client = new pg.Client({
     ...config,
     options: values.apply
-      ? '-c search_path=public'
-      : '-c search_path=public -c default_transaction_read_only=on',
+      ? '-c search_path=public -c lock_timeout=5s'
+      : '-c search_path=public -c default_transaction_read_only=on -c lock_timeout=5s',
     connectionTimeoutMillis: 10_000,
   });
   client.on('error', () => {
@@ -152,6 +203,25 @@ try {
   });
   try {
     await client.connect();
+    failure = 'Could not pin the migration lock_timeout.';
+    // The session pooler drops startup options, so pin lock_timeout in the session and check it.
+    await client.query(`SET lock_timeout = '5s'`);
+    const { rows: lockTimeoutRows } = await client.query<{ lock_timeout: string }>(
+      'SHOW lock_timeout'
+    );
+    if (lockTimeoutRows[0]?.lock_timeout !== '5s') {
+      throw new Error('The session lock_timeout is not pinned to 5s');
+    }
+    if (values.apply) {
+      failure = 'Could not pin the database session search path.';
+      // The session pooler drops startup options, so pin the path in the session and check it,
+      // mirroring the read-only branch: reviewed DDL must never run on a pooler-default path.
+      await client.query('SET search_path = public');
+      const { rows } = await client.query<{ search_path: string }>('SHOW search_path');
+      if (rows[0]?.search_path !== 'public') {
+        throw new Error('The session search path is not pinned to public');
+      }
+    }
     if (!values.apply) {
       failure = 'Could not make the database session read-only.';
       // The session pooler drops startup options, so set read-only in the session and check it.
@@ -204,9 +274,11 @@ try {
         if (!matchesExpected(pending)) return false;
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');
         if (mainUrl !== undefined) {
-          const timeout = deadline === undefined ? 30_000 : deadline - Date.now();
-          if (!(await mainIsCheckout(mainUrl, timeout).catch(() => false))) {
-            return refuse('main has moved since this dispatch; nothing was applied.');
+          const timeout = deadline === undefined ? 30_000 : Math.max(1, deadline - Date.now());
+          if (!(await mainMigrationsMatch(mainUrl, timeout, migrations).catch(() => false))) {
+            return refuse(
+              'main has changed the migrations since this commit; nothing was applied.'
+            );
           }
         }
         if (windowOver()) return refuse('The migration window has ended; nothing was applied.');

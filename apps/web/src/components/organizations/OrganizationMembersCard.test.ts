@@ -115,7 +115,7 @@ const mockOrganization = {
   require_seats: false,
   created_by_kilo_user_id: null,
   deleted_at: null,
-  sso_domain: null,
+  sso_domains: [],
   parent_organization_id: null,
   plan: 'teams',
   free_trial_end_at: null,
@@ -126,7 +126,7 @@ const mockOrganization = {
     ...mockMemberships.map(({ id, name }) => ({ id, name })),
     { id: 'unassigned-team', name: 'Unassigned team' },
   ],
-  effectiveSsoPolicy: { required: false, source: null, domain: null, configurationError: false },
+  effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
 } satisfies OrganizationWithMembersResponse;
 
 type LinkedomModule = {

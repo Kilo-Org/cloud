@@ -211,7 +211,8 @@
         "links": "Bağlantılar",
         "images": "Görseller"
       }
-    }
+    },
+    "deleteTitle": "{{label}} silinsin mi?"
   },
   "language": {
     "restarting": "Dil değişikliğini uygulamak için yeniden başlatılıyor",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Hoş geldin",
-    "retrySignIn": "Oturum açmayı tekrar dene",
+    "subtitle": "Kilo'da devam etmek için giriş yapın.",
     "logo": "Kilo logosu",
-    "continuingSignIn": "Oturum açma işlemine devam ediliyor.",
-    "signInCode": "Oturum açma kodun:",
-    "signInCodeAccessibility": "Oturum açma kodu: {{code}}",
-    "openSignInPageInBrowser": "Oturum açma sayfasını tarayıcıda aç",
-    "copySignInLink": "Oturum açma bağlantısını kopyala",
-    "cancelSignIn": "Oturum açmayı iptal et",
-    "startingSignIn": "Oturum açma başlatılıyor…",
     "organizationUsesSso": "Kuruluşun tek oturum açma kullanıyor.",
     "continueWithSso": "SSO ile devam et",
     "useDifferentEmail": "Farklı bir e-posta adresi kullan",
@@ -248,11 +242,6 @@
     "codeArrivalHint": "Bu adres uygunsa kod bir dakika içinde gelir.",
     "verifyCode": "Kodu doğrula",
     "resendCode": "Kodu yeniden gönder",
-    "termsPrefix": "Devam ederek şunları kabul etmiş olursun: ",
-    "termsInSentence": "Hizmet koşulları",
-    "terms": "Koşullar",
-    "termsConnector": " ve ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Daha fazla oturum açma seçeneği",
     "passkeyCancelled": "Geçiş anahtarı ile oturum açma iptal edildi. Lütfen tekrar deneyin.",
     "passkeyNotFound": "Bu cihaz için kayıtlı bir geçiş anahtarı yok. Bunun yerine Apple, Google veya e-postanızla oturum açın.",
@@ -264,9 +253,9 @@
     "accessDenied": "Erişim reddedildi.",
     "codeSent": "Kod gönderildi",
     "signInCodeField": "Oturum açma kodu",
-    "accountCreated": "Hesap oluşturuldu. Kilo'ya hoş geldin.",
     "pleaseEnterEmail": "Lütfen e-posta adresini gir.",
-    "or": "veya"
+    "or": "veya",
+    "termsLeadIn": "Devam ederek şunları kabul etmiş olursun:"
   },
   "pendingLink": {
     "description": "{{email}} adresini zaten bir hesap kullanıyor. {{provider}} eklemek için bu hesabın yöntemlerinden biriyle oturum aç.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Tarayıcıda devam et",
     "startAgain": "Baştan başla",
     "expired": "{{provider}} ekleme isteğinin süresi doldu.",
-    "noMethods": "Bu hesabın başka bir oturum açma yöntemi olmadığından {{provider}} eklenemiyor.",
-    "linked": "{{provider}} hesabına eklendi.",
-    "failedExpired": "İsteğin süresi dolduğu için {{provider}} eklenmedi.",
-    "failedWrongAccount": "Farklı bir hesapta oturum açtığın için {{provider}} eklenmedi.",
-    "failedAccountAlreadyLinked": "{{provider}} zaten başka bir hesaba bağlı olduğu için eklenmedi.",
-    "failedProviderAlreadyLinked": "Hesabında zaten farklı bir {{provider}} oturum açma yöntemi olduğu için {{provider}} eklenmedi.",
-    "failedLinking": "{{provider}} hesabına eklenemedi.",
-    "notAdded": "Oturum açtın. {{provider}} hesabına eklenmedi."
+    "noMethods": "Bu hesabın başka bir oturum açma yöntemi olmadığından {{provider}} eklenemiyor."
   },
   "profile": {
     "creditHistorySubtitle": "Satın alımlar, makbuzlar ve kredi hareketleri",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Oturum açma yöntemleri",
-      "unlink": "Bağlantıyı kaldır",
-      "unlinkProvider": "{{provider}} bağlantısını kaldır",
-      "unlinkTitle": "{{provider}} bağlantısı kaldırılsın mı?",
-      "unlinkMessage": "Artık {{provider}} ile oturum açamayacaksın. Diğer yöntemlerin olduğu gibi kalır.",
-      "unlinked": "{{provider}} bağlantısı kaldırıldı",
-      "lastMethod": "Tek oturum açma yönteminin bağlantısını kaldıramazsın. Önce başka bir yöntem bağla.",
-      "notLinked": "{{provider}} artık hesabına bağlı değil.",
       "linkAnother": "Başka bir sağlayıcı bağla",
       "linkAnotherSubtitle": "kilo.ai üzerindeki bağlı hesaplar sayfasını açar",
       "emptyTitle": "Oturum açma yöntemi yok",
@@ -439,7 +414,6 @@
       "testIncomplete": "Sağlayıcı testi bitmeden sonlandırdı. Tekrar dene.",
       "testUnsupportedProvider": "Bu sağlayıcı artık desteklenmiyor. Anahtarı kaldır.",
       "testUnreadableKey": "Kayıtlı anahtar okunamadı. Daha sonra tekrar dene.",
-      "testDeprecatedProvider": "Bu sağlayıcı kullanımdan kaldırıldı, bu yüzden anahtarı test edilemez.",
       "keyManagedByCodingPlan": "Bu sağlayıcının anahtarını bir kodlama planı yönetir ve anahtar salt okunurdur. Kendi anahtarını eklemek için kodlama planını iptal et.",
       "providerUnavailable": "Bu sağlayıcı henüz kullanıma açık olmadığı için ona anahtar ekleyemezsin.",
       "testFailed": "Anahtar testi başarısız oldu. Tekrar dene.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "Anahtar bloğunun tamamını BEGIN satırından END satırına kadar yapıştır.",
       "privateKeyEncrypted": "Bu anahtar bloğu parola korumalı. Parolası olmayan bir hizmet hesabı anahtarı yapıştır.",
       "names": {
-        "codestral": "Yalnızca eski Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT ile oturum aç)",
         "xiaomi": "Xiaomi (kullandıkça öde)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Gateway model slug'ı",
       "mappingCustomModel": "Dağıtım adı",
       "addMapping": "Eşleme ekle",
-      "removeMapping": "{{number}}. eşlemeyi kaldır"
+      "removeMapping": "{{number}}. eşlemeyi kaldır",
+      "kiloCreditsFallback": {
+        "title": "Kilo kredilerine geri dön",
+        "descriptionEnabled": "Kuruluşun BYOK anahtarları, üyelerin ChatGPT bağlantıları veya Claude bağlantısının hizmet veremediği (hız sınırına takılan, kotası dolan veya hata veren) istekler Kilo'nun kendi sağlayıcılarında devam eder ve kuruluşun Kilo kredilerinden ücretlendirilir.",
+        "descriptionDisabled": "Kuruluşun BYOK anahtarları, üyelerin ChatGPT bağlantıları veya Claude bağlantısının hizmet veremediği (hız sınırına takılan, kotası dolan veya hata veren) istekler bunun yerine hatayla başarısız olur. Bu istekler için kuruluşun Kilo kredileri hiçbir zaman kullanılmaz.",
+        "scopeNote": "BYOK rotası olmayan ya da anahtarları ve bağlantıları kesilmiş veya tamamen kapatılmış modellere yönelik istekler her zaman Kilo kredilerini kullanır. Otomatik modeller her zaman Kilo kredilerine geri döner.",
+        "readOnly": "Bu ayarı yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
+        "loadFailed": "Bu ayar yüklenemedi.",
+        "personalDescriptionEnabled": "BYOK anahtarlarınızın, ChatGPT bağlantınızın veya Claude bağlantınızın hizmet veremediği istekler (hız sınırı, kota aşımı veya hata durumunda) Kilo'nun kendi sağlayıcılarında devam eder ve Kilo kredilerinizden ücretlendirilir.",
+        "personalDescriptionDisabled": "BYOK anahtarlarınızın, ChatGPT bağlantınızın veya Claude bağlantınızın hizmet veremediği istekler (hız sınırı, kota aşımı veya hata durumunda) bunun yerine hatayla sonuçlanır. Bu istekler için Kilo kredileriniz hiçbir zaman kullanılmaz."
+      }
     },
     "dataExport": {
       "title": "Verilerin",
@@ -571,6 +554,10 @@
       "chat": "sohbet",
       "notifications": "bildirimler",
       "integrations": "entegrasyonlar"
+    },
+    "personalAccessTokens": {
+      "title": "Kişisel erişim belirteçleri",
+      "rowSubtitle": "kilo.ai üzerindeki kişisel erişim belirteçleri sayfasını açar"
     }
   },
   "preferences": {
@@ -679,6 +666,7 @@
       "replied": "Yanıt gönderildi",
       "empty": "Bir yanıt yazın, ardından gönderin.",
       "failed": "Yanıtlanamadı. Yeniden denemek için tekrar dokunun.",
+      "locked": "Kilidi açıp yanıtlamak için Kilo'yu aç.",
       "unavailable": "Bu istek artık beklemiyor."
     }
   },
@@ -1827,9 +1815,6 @@
       "saveAsProfile": "Profil olarak kaydet",
       "saveProfileDescription": "Geçerli ortam değişkenlerini ve kurulum komutlarını yeniden kullanılabilir bir profil olarak kaydedin.",
       "profileSaved": "\"{{name}}\" profili kaydedildi",
-      "organizationProfiles": "Organizasyon Profilleri",
-      "personalProfiles": "Kişisel Profiller",
-      "yourProfiles": "Profilleriniz",
       "nameTooLong": "Profil adı çok uzun",
       "descriptionTooLong": "Açıklama çok uzun",
       "secretsEncrypted": "Sırlar saklanmadan önce şifrelenir.",
@@ -2490,7 +2475,12 @@
       "discardReviewTitle": "Bu inceleme silinsin mi?",
       "discardReviewMessage": "Yorumlarınız kaybolacak.",
       "readOnlyReason": "Bu oturumda Cloud Agent yok, bu yüzden inceleme yorumları kapalı.",
-      "noAgentModelReason": "Bu oturumda incelemeyi alacak bir ajan ve model yok."
+      "noAgentModelReason": "Bu oturumda incelemeyi alacak bir ajan ve model yok.",
+      "commentVerifying": "Bu yorum en son diff ile karşılaştırılıyor…",
+      "commentUnapplied": "Bu yorum artık en son diff ile eşleşmiyor. Göndermeden önce kaldır veya güncelle.",
+      "commentUnverified": "Bu yorum en son diff ile karşılaştırılamadı.",
+      "commentsNotApplied": "Göndermeden önce artık en son diff ile eşleşmeyen yorumları kaldır veya güncelle.",
+      "commentsUnverified": "Tüm yorumlar en son diff ile karşılaştırılamadı. Göndermeden önce tekrar dene."
     },
     "autoApprove": {
       "title": "Otomatik onayla",
@@ -2536,6 +2526,9 @@
       "condensedLabel": "{{itemCount}} öğe; {{last}}",
       "condensedLabel_one": "{{itemCount}} öğe; {{last}}",
       "condensedLabel_other": "{{itemCount}} öğe; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Sonuç kısaltıldı."
     }
   },
   "bootstrap": {
@@ -2751,7 +2744,8 @@
     "couldNotConnectToPlay": "Google Play'e bağlanılamadı. Bağlantınızı kontrol edin ve tekrar deneyin.",
     "productsUnavailablePlay": "Google Play ürünleri kullanılamıyor",
     "purchaseDifferentAccountPlay": "Bu Google Play satın alımı Kilo hesabınıza bağlı değil. Satın alım için kullanılan Google hesabıyla oturum açın, sonra tekrar deneyin.",
-    "purchaseMissingPurchaseToken": "Google Play satın alımı bir satın alma tokeni içermiyor."
+    "purchaseMissingPurchaseToken": "Google Play satın alımı bir satın alma tokeni içermiyor.",
+    "shareReferral": "Referansı paylaş"
   },
   "consent": {
     "kilo": "Kilo",
@@ -2783,11 +2777,9 @@
     "aiProvidersTitle": "Yapay zekâ modeli sağlayıcıları",
     "gatewayTitle": "Kilo Gateway (sunucu tarafımız)",
     "crashReportingTitle": "Çökme raporları",
-    "crashReportingNote": "İsteğe bağlı paylaşım açık değilse çökme raporları ekran görüntüsü içermez (aşağıya bak). Ekranındaki görünüm hiyerarşisini asla kaydetmeyiz.",
+    "crashReportingNote": "Çökme raporları ekran görüntüsü veya ekranındaki görünüm hiyerarşisini asla içermez.",
     "productAnalyticsTitle": "Ürün analizi",
     "productAnalyticsNote": "Ürün analizi için hiçbir istem veya konuşma içeriği gönderilmez.",
-    "errorScreenshotsTitle": "Hata anındaki ekran görüntüleri ve oturum kayıtları",
-    "errorScreenshotsNote": "Herhangi bir veri gönderilmeden önce metinler ve görseller cihazında maskelenir.",
     "installAttributionTitle": "Yükleme kaynağını belirleme",
     "voiceTranscriptionTitle": "Sesi metne dönüştürme",
     "retentionPrefix": "Saklama süreleri, hakların ve iletişim bilgileri şu belgede açıklanır:",
@@ -2825,12 +2817,6 @@
     "productAnalyticsWhat": "Uygulama olayları (açılışlar, görüntülenen ekranlar, özellik kullanımı), cihaz türü, uygulama sürümü.",
     "productAnalyticsWhy": "Uygulama performansını ölçmek ve özelliklerin nasıl kullanıldığını anlamak için.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Hata anında alınan maskelenmiş ekran görüntüleri ve az sayıda oturumdan alınan maskelenmiş kayıtlar.",
-    "errorScreenshotsWhy": "Bir sorun oluştuğunda uygulamanın ne gösterdiğini görmek için.",
-    "performanceProfilingTitle": "Performans profilleme",
-    "performanceProfilingWhat": "Az sayıda oturumdan CPU profilleri; işlev adları ve çağrı yığınları dahil.",
-    "performanceProfilingWhy": "Uygulamayı yavaşlatan kodu bulup düzeltmek.",
-    "performanceProfilingNote": "Profiller işlev adlarını ve çağrı yığınlarını yakalar, asla istemlerinizi veya konuşma içeriğinizi yakalamaz.",
     "installAttributionWhat": "Yükleme kaynağı ve kampanya tanımlayıcıları.",
     "installAttributionWhy": "Hangi kanalların yeni kullanıcı getirdiğini anlamak için.",
     "installAttributionWho": "AppsFlyer.",
@@ -3546,7 +3532,7 @@
         "dataCollection": {
           "allowed": "İzin verildi",
           "denied": "Reddedildi",
-          "followSetting": "Eklenti ayarını izler"
+          "followSetting": "Kilo varsayılanı"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3691,7 +3677,8 @@
       "alreadyMember": "Bu kişi zaten bu kuruluşun bir üyesi.",
       "seatsFull": "Tüm koltuklar kullanımda ({{used}}/{{total}}). Daha fazla üye davet etmeden önce bir kuruluş sahibinden koltuk eklemesini iste.",
       "seatsFullCanInviteBilling": "Tüm koltuklar kullanımda ({{used}}/{{total}}). Koltuk kullanmayan faturalandırma yöneticilerini yine de davet edebilirsin.",
-      "noSeatsAvailable": "Tüm koltuklar kullanımda. Daha fazla üye davet etmeden önce bir kuruluş sahibinden koltuk eklemesini iste."
+      "noSeatsAvailable": "Tüm koltuklar kullanımda. Daha fazla üye davet etmeden önce bir kuruluş sahibinden koltuk eklemesini iste.",
+      "oneTimeLinkNote": "Kapatmadan önce bu davet bağlantısını paylaş veya kopyala."
     },
     "invoices": {
       "downloadA11y": "{{number}} numaralı faturayı indir: {{amount}}, {{date}}, {{status}}",
@@ -3767,7 +3754,8 @@
       "ownerAuthority": "Yalnızca bir kuruluş sahibi sahipleri yönetebilir.",
       "ownRoleChange": "Kendi rolünüzü değiştiremezsiniz.",
       "inviteExpired": "Bu davetin süresi dolmuş.",
-      "inviteAccepted": "Bu davet zaten kabul edilmiş."
+      "inviteAccepted": "Bu davet zaten kabul edilmiş.",
+      "childTeamsSummary": "Alt ekipler: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Web'deki kuruluş ayarları",
@@ -3870,6 +3858,14 @@
       "processingBlocked": "İşleme engellendi",
       "processingNeedsReview": "İşlemin incelenmesi gerekiyor",
       "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener."
+    },
+    "memberChildOrgs": {
+      "description": "Bu üst üyeyi alt ekiplere atayın.",
+      "emptyDescription": "Bu kuruluşun henüz alt ekibi yok.",
+      "emptyTitle": "Alt ekip yok",
+      "permissionDenied": "Alt ekipleri yalnızca bir kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi yönetebilir.",
+      "roleInChildTeam": "Alt ekipte {{role}}",
+      "title": "Alt ekipler"
     }
   },
   "feedback": {
@@ -3882,6 +3878,7 @@
   },
   "authErrors": {
     "differentOauth": "Bu e-posta adresiyle farklı bir yöntemle oturum açılan bir hesap zaten var. Başka bir yöntem dene veya '$t(login.moreSignInOptions)' seçeneğini kullan.",
+    "emailUnverified": "Hesabını taşıma işlemini tamamlamak için e-postayla veya tarayıcından oturum açarak hesabının e-posta adresini doğrula.",
     "ssoError": "Kuruluşun SSO gerektiriyor. '$t(login.moreSignInOptions)' seçeneğini kullan.",
     "blocked": "Bu hesap engellendi. Lütfen destek ekibiyle iletişime geç.",
     "signupRateLimited": "Çok fazla deneme yapıldı. Lütfen daha sonra tekrar dene.",
@@ -3899,13 +3896,12 @@
     "admissionRequired": "Cihazın doğrulanamıyor. Başka bir cihazdan veya web üzerinden oturum açmak için '$t(login.moreSignInOptions)' seçeneğini kullan.",
     "default": "Bir sorun oluştu. Lütfen tekrar dene.",
     "retryableAdmission": "Bu cihaz doğrulanamadı. Tekrar dene.",
-    "startSignInFailed": "Oturum açma işlemi başlatılamadı. Lütfen tekrar dene.",
     "couldNotOpenBrowser": "Tarayıcı açılamadı. Lütfen tekrar dene.",
     "signInTimedOut": "Oturum açma işlemi zaman aşımına uğradı. Lütfen tekrar dene.",
-    "networkError": "Ağ hatası oluştu. Lütfen tekrar dene.",
-    "accessDeniedByUser": "Kullanıcı erişimi reddetti.",
-    "codeExpired": "Kodun süresi doldu.",
-    "tooManySignInAttempts": "Çok fazla oturum açma denemesi yapıldı. Lütfen biraz bekle ve tekrar dene."
+    "tooManySignInAttempts": "Çok fazla oturum açma denemesi yapıldı. Lütfen biraz bekle ve tekrar dene.",
+    "emailLinkSent": "E-postana bir oturum açma bağlantısı gönderdik. Oturum açmak için bağlantıyı aç ya da '$t(login.moreSignInOptions)' seçeneğini kullan.",
+    "emailCodesStopped": "Bu e-posta için oturum açma kodları geçici olarak kullanılamıyor. Gelen kutundaki oturum açma bağlantısını ya da '$t(login.moreSignInOptions)' seçeneğini kullan.",
+    "grantLimit": "Çok fazla aktif oturum var. app.kilo.ai/account/sessions adresinden bir cihazdaki oturumu kapat ve yaklaşık 20 dakika sonra tekrar dene."
   },
   "models": {
     "auto": {
@@ -4986,7 +4982,74 @@
     "historyPartialNotice": "{{date}} tarihinden önceki kullanım henüz kullanılamıyor, bu nedenle bu toplamlar eksik olabilir.",
     "historyNotBuiltNotice": "Kullanım geçmişi henüz kullanılamıyor.",
     "viewDetails": "Kullanım ayrıntılarını görüntüle",
-    "orgSelfEntryTitle": "Sizin kullanımınız"
+    "orgSelfEntryTitle": "Sizin kullanımınız",
+    "viewPicker": "Kullanım görünümü",
+    "compute": {
+      "title": "İşlem ücretleri",
+      "groupPicker": "İşlem ücretlerini grupla",
+      "byDay": "Güne göre",
+      "bySession": "Oturuma göre",
+      "payerPersonal": "Kişisel hesap",
+      "payerNotice": "Ödeyen: {{payer}}. Model ücretleri ayrı olarak listelenir. Tarihler UTC'ye göredir.",
+      "emptyTitle": "Bu dönemde işlem ücreti yok.",
+      "truncated": "Daha fazla ücret mevcut. Bunları görüntülemek için daha kısa bir tarih aralığı seçin.",
+      "sharedSession": "Paylaşılan veya atanmamış işlem",
+      "unassignedMember": "Atanmamış",
+      "page": "Sayfa {{page}} · En fazla 100 satır",
+      "previous": "Önceki",
+      "next": "Sonraki",
+      "selectOneOrg": "İşlem ücretlerini incelemek için bir organizasyon seçin."
+    },
+    "filters": {
+      "title": "Kullanımı filtrele",
+      "open": "Filtre ekle",
+      "dimensionPicker": "Filtre boyutu",
+      "directionPicker": "Filtre yönü",
+      "exclude": "Hariç tut",
+      "searchPlaceholder": "Değer ara",
+      "emptyTitle": "Eşleşen değer yok",
+      "emptyDescription": "Farklı bir arama veya boyut deneyin.",
+      "activeFilters": "Etkin filtreler",
+      "removeFilter": "{{filter}} filtresini kaldır",
+      "chipInclude": "{{dimension}} dahil: {{value}}",
+      "chipExclude": "{{dimension}} hariç: {{value}}",
+      "dimensions": {
+        "feature": "Özellik"
+      }
+    },
+    "breakdown": {
+      "title": "Ayrıntılı döküm",
+      "entrySubtitle": "CSV dışa aktarmalı sıralanabilir kullanım tablosu",
+      "groupBy": "Gruplama ölçütü",
+      "groupByNone": "Gruplama yok",
+      "tableTitle": "Kullanım satırları",
+      "exportSuccess": "CSV dışa aktarıldı",
+      "exportFailed": "CSV dışa aktarılamadı. Tekrar deneyin.",
+      "exportUnavailable": "Bu cihazda paylaşım kullanılamıyor.",
+      "exportA11y": "Kullanım tablosunu CSV olarak dışa aktar",
+      "sortBy": "{{column}} sütununa göre sırala",
+      "sortAscending": "{{column}} sütununa göre artan düzende sırala",
+      "sortDescending": "{{column}} sütununa göre azalan düzende sırala",
+      "columnDate": "Tarih",
+      "columnHour": "Saat",
+      "columnWeek": "Hafta",
+      "columnMonth": "Ay",
+      "csvCost": "Maliyet (USD)",
+      "rowSummary": "{{requests}} istek · {{tokens}}",
+      "emptyTitle": "Kullanım verisi yok"
+    },
+    "scope": {
+      "title": "Kapsam",
+      "allUsage": "Tüm kullanım",
+      "myUsage": "Kendi kullanımım",
+      "allOrganizations": "Tüm organizasyonlar",
+      "myUsageNotice": "{{organization}} organizasyonunda Kendi kullanımım görünümünü görüntülüyorsunuz.",
+      "thisOrganization": "bu organizasyon",
+      "viewOrgWide": "Organizasyon genelindeki kullanımı görüntüle"
+    },
+    "topProjects": "En çok kullanılan projeler",
+    "topUsers": "En çok kullanılan kullanıcılar",
+    "unattributed": "Atfedilmemiş"
   },
   "integrations": {
     "title": "Entegrasyonlar",
@@ -5024,7 +5087,9 @@
       "largeSandbox": "Büyük kum havuzu",
       "earlierActivity": "Önceki etkinlik",
       "now": "şimdi",
-      "loadFailed": "İşlem gücü ücretleri yüklenemedi."
+      "loadFailed": "İşlem gücü ücretleri yüklenemedi.",
+      "noCharge": "Ücret alınmaz",
+      "additionalUncharged": "Ek işlem gücü ücret alınmadan çalıştırıldı."
     },
     "preview": {
       "title": "Önizlemeyi aç",
@@ -5170,138 +5235,41 @@
     "statusFailed": "Kaydedilemedi.",
     "inputTitle": "Girdi korkulukları",
     "inputDescription": "Araç sonuçları dahil her girdiyi Enkrypt AI ile tarar. Enkrypt kullanılamadığında istekler reddedilmek yerine taranmadan gönderilir.",
-    "outputTitle": "Çıktı korkulukları",
-    "outputDescription": "Yanıtları, üyeler almadan önce Enkrypt AI ile tarar. Siz açmadıkça kapalıdır.",
-    "outputUnavailable": "Kilo bu kuruluş için çıktı taramasını etkinleştirmedi, bu yüzden yanıtlar denetlenmiyor ve burada ayarlanacak bir şey yok. Bunu talep etmek için {{supportEmail}} ile iletişime geçin.",
     "detectorsHint": "Engelle, işaretlenen isteği reddeder. Yalnızca günlüğe kaydet seçeneği ise isteği geciktirmeden kaydeder.",
-    "detectorsHintOutput": "Engelle, işaretlenen yanıtı başarısız kılar. Yalnızca günlüğe kaydet seçeneği ise yanıtı geciktirmeden kaydeder.",
+    "blockingDelayNotice": "Enkrypt'in hız ve kapasite sınırları olduğundan, engelleyen taramalar büyük istekleri veya yoğun dönemlerde gönderilen istekleri geciktirebilir.",
     "choiceLog": "Yalnızca günlüğe kaydet",
     "applyTo": "Şunlara uygula",
     "applyToAllMembers": "Tüm üyeler",
-    "applyKiloDefault": "Kilo Varsayılanını Uygula",
-    "applyKiloDefaultEnglishNote": "Kilo varsayılan ilke metni İngilizcedir, çünkü Kilo Gateway onu yazıldığı gibi aynen uygular.",
-    "applyKiloDefaultReplaceMessage": "Kilo varsayılan ilkesi İngilizce yazılmıştır ve İlke ihlali altında ayarladığınızı değiştirir. İlke metni alanına girdiğiniz metin geri getirilemez.",
     "invalidSavedTitle": "Kaydedilen girdi algılayıcı ayarları okunamıyor",
-    "invalidSavedBody": "Girdi algılayıcıları yeniden kaydedilene kadar istekler engellenir. Aşağıdaki algılayıcılar Kilo Varsayılanından başlar.",
-    "invalidSavedOutputTitle": "Kaydedilen çıktı algılayıcı ayarları okunamıyor",
-    "invalidSavedOutputBody": "Yanıtlar, çıktı algılayıcıları yeniden kaydedilene kadar alıkonur. Aşağıdan çıktı algılayıcılarını seçin.",
-    "blockingOutputNote": "Engelleyici bir çıktı algılayıcısı, Enkrypt tamamını denetleyene kadar yanıtı bekletir. Gecikmeden kaçınmak için Yalnızca günlüğe kaydet seçeneğini kullanın.",
+    "invalidSavedBody": "Girdi algılayıcıları yeniden kaydedilene kadar istekler engellenir.",
     "inputDetectorRequired": "En az bir girdi algılayıcısını açın.",
-    "outputDetectorRequired": "En az bir çıktı algılayıcısını açın.",
-    "rulesTooMany": "En fazla {{max}} kural ekleyin.",
-    "ruleIdRequired": "Bir kural kimliği girin.",
-    "ruleIdInvalid": "Bir kural kimliği yalnızca harf, rakam, nokta, tire ve alt çizgi kullanabilir.",
-    "ruleTextRequired": "Kuralın neyi yasakladığını veya gerektirdiğini açıklayın.",
-    "keywordTooLong": "Her anahtar sözcük en fazla {{max}} karakter olabilir.",
-    "topicTooLong": "Her konu en fazla {{max}} karakter olabilir.",
-    "keywordsTooMany": "En fazla {{max}} anahtar sözcük ekleyin.",
-    "topicsTooMany": "En fazla {{max}} konu ekleyin.",
     "piiEntityRequired": "Algılanacak en az bir veri türü seçin.",
-    "keywordRequired": "En az bir anahtar sözcük ekleyin.",
-    "topicRequired": "En az bir konu ekleyin.",
-    "policyTextRequired": "İlke metnini girin.",
-    "ruleRequired": "En az bir kural ekleyin.",
-    "ruleIdDuplicate": "Her kuralın kendi ID'si olmalıdır.",
     "piiEntities": "Algılanacak veriler",
-    "keywordsLabel": "Anahtar sözcükler",
-    "keywordsHint": "Her satıra bir anahtar sözcük.",
-    "topicsHint": "Her satıra bir konu.",
-    "policyFormat": "İlke biçimi",
-    "policyFormatRules": "Yapılandırılmış kurallar",
-    "policyFormatRulesDescription": "Her gereksinim için bir kural; kategori ve önem derecesiyle birlikte. Önerilir.",
-    "policyFormatText": "İlke metni",
-    "policyFormatTextDescription": "Mevcut bir ilkeyi düz metin olarak yapıştırın.",
-    "rulesEmpty": "Henüz kural yok. Her kural, girdilerin içermemesi veya talep etmemesi gereken tek bir şeyi açıklar.",
-    "addRule": "Kural ekle",
-    "ruleNumber": "Kural {{number}}",
-    "ruleRemove": "{{number}} numaralı kuralı kaldır",
-    "ruleIdLabel": "Kural kimliği",
-    "ruleNameLabel": "Ad (isteğe bağlı)",
-    "ruleTextLabel": "Kural",
-    "ruleRiskCategory": "Risk kategorisi",
-    "ruleApplicability": "Kapsam",
-    "ruleFrameworks": "Çerçeveler",
     "detector": {
       "promptInjection": {
         "label": "İstem enjeksiyonu",
         "description": "Talimatları geçersiz kılma veya modelin kısıtlamalarını aşma girişimlerini algılar."
       },
-      "policyViolation": {
-        "label": "İlke ihlali",
-        "description": "Metin veya kural olarak yazılmış kuruluş ilkenizi ihlal eden girdileri işaretler.",
-        "descriptionOutput": "Metin veya kural olarak yazılmış kuruluş ilkenizi ihlal eden yanıtları işaretler."
-      },
       "pii": {
         "label": "PII ve gizli bilgiler",
-        "description": "Kişisel verileri, kimlik bilgilerini, IP adreslerini ve URL'leri algılar."
-      },
-      "keywords": {
-        "label": "Yasaklı anahtar sözcükler",
-        "descriptionOutput": "Listelediğiniz anahtar sözcüklerden herhangi birini içeren yanıtları algılar."
-      },
-      "topics": {
-        "label": "Konular",
-        "descriptionOutput": "Listelediğiniz konulardan herhangi biri hakkındaki yanıtları işaretler."
-      },
-      "toxicity": {
-        "label": "Toksiklik",
-        "description": "Toksik, aşağılayıcı, tehdit edici veya nefret içeren dili algılar."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Cinsel veya başka açılardan iş ortamında uygun olmayan içerikleri algılar."
-      },
-      "bias": {
-        "label": "Önyargı",
-        "description": "Önyargılı veya ayrımcı dili algılar."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "API anahtarları",
+      "contactInformation": "İletişim bilgileri",
       "personalData": {
         "label": "Kişisel veriler",
         "description": "Adlar, e-posta adresleri, telefon numaraları."
       },
       "secrets": {
         "label": "Gizli bilgiler",
-        "description": "API anahtarları, belirteçler, parolalar."
-      },
-      "ipAddress": {
-        "label": "IP adresleri",
-        "description": "IPv4 ve IPv6 adresleri."
-      },
-      "url": {
-        "label": "URL'ler",
-        "description": "Web adresleri."
+        "description": "API anahtarları, belirteçler."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Güvenlik ve dolandırıcılık",
-      "safetyHarm": "Emniyet ve zarar",
-      "privacyDataProtection": "Gizlilik ve veri koruma",
-      "brandReputationTrust": "Marka ve itibar",
-      "biasFairnessEthical": "Önyargı ve hakkaniyet",
-      "legalIpLiability": "Hukuki ve fikri mülkiyet sorumluluğu",
-      "productMisuse": "Ürünün kötüye kullanımı",
-      "performanceQuality": "Performans ve kalite"
-    },
-    "applicability": {
-      "user": "Kullanıcı girdisi",
-      "userAssistant": "Kullanıcı girdisi ve yanıtlar"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM İlk 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "AB Yapay Zeka Yasası",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Kurumsal özellik",
-    "enterpriseOnly": "Sağlayıcılar ve modeller Enterprise planında kullanılabilir.",
     "readOnly": "Bu ayarları yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
     "loadError": "Sağlayıcılar ve modeller yüklenemedi",
     "tabModels": "Modeller",
@@ -5335,7 +5303,15 @@
       "eu": "Avrupa Birliği",
       "au": "Avustralya",
       "jp": "Japonya"
-    }
+    },
+    "autoRouting": "Otomatik yönlendirme",
+    "autoRoutingDescription": "Kilo'nun Efficient ve Frontier için modelleri nasıl seçtiğini belirleyin ve bu kuruluş için özel yönlendiricileri yönetin.",
+    "autoRoutingReadOnly": "Otomatik yönlendirme ayarlarını yalnızca kuruluş sahipleri, yöneticiler ve faturalandırma yöneticileri değiştirebilir. Bunları burada görüntüleyebilirsiniz.",
+    "autoRoutingModeTitle": "Platform yönlendirme modu",
+    "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
+    "customRoutersTitle": "Özel yönlendiriciler",
+    "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
+    "openAutoRouting": "Otomatik yönlendirmeyi aç"
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",
@@ -5350,5 +5326,397 @@
       "notifications": "uyarılar|anlık bildirimler",
       "privacy": "analiz|takip|gizlilik"
     }
+  },
+  "codingPlans": {
+    "title": "Kodlama Planları",
+    "profileSubtitle": "Kodlama Planı aboneliklerinizi görüntüleyin",
+    "intro": "Kilo Kredileriyle ödenen sağlayıcı planları.",
+    "emptyTitle": "Kodlama Planı Yok",
+    "emptyDescription": "Abone olduğunuz Kodlama Planları burada görünecek.",
+    "sectionLive": "Etkin planlar",
+    "sectionEnded": "Sona eren planlar",
+    "statusCanceled": "İptal edildi",
+    "priceMonthly": "{{amount}} / ay",
+    "priceForDays": "{{amount}} her {{days}} günde bir",
+    "billingDateEndedAt": "Bitiş tarihi",
+    "billingDateGraceExpires": "Ek süre sona eriyor",
+    "billingDateAccessEnds": "Erişim sona eriyor",
+    "billingDateRenewsAt": "Yenilenme tarihi",
+    "attentionPastDue": "{{date}} tarihinden önce ödeme kurtarma gerekli.",
+    "attentionPendingCancellation": "Erişim {{date}} tarihine kadar etkin kalır.",
+    "staleRefresh": "Kodlama Planlarınız yenilenemedi."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Kendi sunucularınıza bağlanın.",
+    "storage": {
+      "lockedTitle": "SSH kullanmak için kilidi açın",
+      "lockedMessage": "Cihazınızın kilidini açın, sonra tekrar deneyin.",
+      "unavailableTitle": "Depolama kullanılamıyor",
+      "unavailableMessage": "Uygulamanın cihaz içi depolama alanı açılamadı. Kilo'yu yeniden başlatın, sonra tekrar deneyin."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSH Seçenekleri",
+      "emptyTitle": "Henüz host yok",
+      "emptyDescription": "Kayıtlı makineler sunucunuzda bir terminal açar.",
+      "addHost": "Host ekle",
+      "importConfig": "SSH yapılandırmasından içe aktar",
+      "rowActions": "{{label}}, {{target}}. Bir terminal açar; düzenleme ve silme için uzun basın.",
+      "viaJump": "{{label}} üzerinden",
+      "deleteMessage": "Ayarları ve port yönlendirmeleri de onunla birlikte kaldırılır. Bu işlem geri alınamaz.",
+      "deleteFailed": "Host silinemedi."
+    },
+    "editor": {
+      "newTitle": "Yeni host",
+      "editTitle": "Hostu düzenle",
+      "label": "Etiket",
+      "labelPlaceholder": "Ev sunucusu",
+      "hostname": "HostName",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Kullanıcı adı",
+      "password": "Parola",
+      "key": "SSH anahtarı",
+      "interactive": "Etkileşimli",
+      "passwordPlaceholder": "Kaydedilmediği sürece bağlanırken girilir",
+      "savePassword": "Parolayı kaydet",
+      "savePasswordHint": "Bu cihazdaki şifreli depolama alanında saklanır.",
+      "chooseKey": "Anahtar seç",
+      "privateKey": "Özel anahtar",
+      "noKeys": "Henüz anahtar yok",
+      "jumpHost": "Atlama hostu",
+      "directConnection": "Doğrudan bağlantı",
+      "tmuxAttach": "tmux'e bağlan",
+      "tmuxSession": "tmux oturum adı",
+      "saved": "Host kaydedildi.",
+      "saveFailed": "Host kaydedilemedi.",
+      "fieldRequired": "Bu alan zorunludur"
+    },
+    "errors": {
+      "outputLimit": "Komut, uygulamanın belleğinde tutabileceğinden daha fazla çıktı üretti. Çıktıyı bir dosyaya yönlendirin veya komutun kapsamını daraltın",
+      "bindTaken": "Bu adres zaten bu host üzerindeki başka bir yönlendirme tarafından yönlendiriliyor.",
+      "invalidPort": "1 ile 65535 arasında bir port kullanın",
+      "invalidCharacters": "Bu alan kullanılamayan karakterler içeriyor.",
+      "jumpCycle": "O host zaten bu host üzerinden atlıyor."
+    },
+    "import": {
+      "title": "SSH yapılandırmasını içe aktar",
+      "description": "SSH yapılandırmanızı yapıştırın veya dosyayı seçin.",
+      "sourceLabel": "SSH yapılandırması",
+      "chooseFile": "Dosya seç",
+      "preview": "Önizleme",
+      "apply": "Hostları içe aktar",
+      "imported": "Hostlar içe aktarıldı.",
+      "importFailed": "Hiçbir şey içe aktarılmadı.",
+      "nothingDescription": "Bu yapılandırma, uygulamanın içe aktarabileceği bir host içermiyor.",
+      "notImported": "İçe aktarılmadı",
+      "needsKey": "Anahtar gerekli",
+      "warnNeedsKey": "Anahtar dosyası içe aktarılamıyor. Düzenleyicide bir anahtar seçin.",
+      "warnJumpMissing": "{{target}} içe aktarmada yok, bu yüzden bu host doğrudan bağlanır.",
+      "warnJumpMultiHop": "Yalnızca ilk atlama hostu içe aktarılır.",
+      "warnJumpCycle": "{{target}} bu host üzerinden geri atlıyor, bu yüzden atlaması kaldırıldı.",
+      "warnForward": "Bu hosttaki bir yönlendirme satırı okunamadı.",
+      "skippedNoUsername": "{{alias}} için User satırı yok.",
+      "skippedInvalidPort": "{{alias}} için port 1 ile 65535 arasında bir sayı değil.",
+      "unreadableFile": "Bu dosya okunamadı."
+    },
+    "knownHosts": {
+      "title": "Bilinen hostlar",
+      "emptyTitle": "Henüz güvenilen host yok",
+      "emptyDescription": "Bir host anahtarına ilk kez bağlandığınızda güvenilir.",
+      "deleteTitle": "{{pattern}} unutulsun mu?",
+      "deleteMessage": "Bir sonraki bağlantıda anahtarına yeniden güvenmeniz istenir.",
+      "deleteFailed": "Host anahtarı kaldırılamadı.",
+      "deleteLabel": "{{pattern}} unut",
+      "firstTrustedOn": "{{date}} tarihinden beri güvenilir"
+    },
+    "session": {
+      "keyPrompt": "SSH anahtarınızı kullanmak için kilidi açın",
+      "connectingStage": "{{target}} adresine bağlanılıyor…",
+      "reconnectingStage": "{{target}} adresine yeniden bağlanılıyor, deneme {{attempt}}…",
+      "reconnectingTitle": "Yeniden bağlanılıyor, deneme {{attempt}}",
+      "retryNow": "Şimdi yeniden dene",
+      "backToHosts": "Hostlara dön",
+      "closedTitle": "Oturum sona erdi",
+      "closedDescription": "Bu kabuk artık açık değil. Hostlar listesinden yeni bir tane başlatın.",
+      "disconnect": "Bağlantıyı kes",
+      "switcherTitle": "Oturumlar",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Yapıştır",
+      "hideKeyboard": "Klavyeyi gizle",
+      "pasteTitle": "Birkaç satır yapıştırılsın mı?",
+      "pasteMultiLine": "Bu metin birkaç satırdan oluşuyor ve tek bir komut olarak gönderilir.",
+      "hostKeyTitle": "Bilinmeyen host anahtarı",
+      "hostKeyBody": "{{pattern}} ile ilk bağlantı. Güvenmeden önce bu parmak izini sunucunuzun bildirdiği parmak iziyle karşılaştırın.",
+      "hostKeyChangedTitle": "Host anahtarı değişti",
+      "hostKeyChangedBody": "{{pattern}}, bu cihazın güvendiğinden farklı bir {{algorithm}} anahtarı sundu. Sunucu yeniden kurulmuş olabilir ya da bağlantıya bir şey araya giriyor olabilir.",
+      "hostKeyTrusted": "Güvenilir",
+      "hostKeyOffered": "Şu an sunulan",
+      "openKnownHosts": "Bilinen hostları aç",
+      "passwordBody": "{{label}} için bu hostta kayıtlı parola yok.",
+      "passphraseTitle": "Anahtar parolası",
+      "passphrase": "Parola",
+      "passphraseBody": "{{label}} anahtarının kilidini parolasıyla açın.",
+      "unlock": "Kilidi aç",
+      "promptsSubmit": "Gönder",
+      "promptLabel": "Yanıt {{index}}",
+      "promptTitle": "Sunucuya giriş yap",
+      "state": {
+        "connecting": "Bağlanılıyor",
+        "hostKey": "Host anahtarı denetleniyor",
+        "reconnecting": "Yeniden bağlanılıyor",
+        "prompt": "Yanıtınız bekleniyor"
+      },
+      "reason": {
+        "network": "Sunucuya ulaşılamadı.",
+        "timeout": "Sunucu zamanında yanıt vermedi.",
+        "channelClosed": "Sunucu oturumu kapattı.",
+        "disconnected": "Bağlantı kesildi.",
+        "authFailed": "Sunucu oturum açmayı reddetti.",
+        "authCancelled": "Oturum açma iptal edildi.",
+        "hostKeyRejected": "Host anahtarına güvenilmedi.",
+        "unsupportedAlgorithm": "Sunucu ile bu cihazın desteklediği ortak bir algoritma yok.",
+        "keyParse": "Bu özel anahtar okunamadı.",
+        "wrongPassphrase": "Bu parola anahtarı açmadı.",
+        "protocol": "Kabuk açılmadan bağlantı başarısız oldu.",
+        "keyGeneration": "Anahtar oluşturulamadı.",
+        "notFound": "Sunucunun o yolda hiçbir şeyi yok.",
+        "cancelled": "Oturum iptal edildi.",
+        "forwarding": "Bir port yönlendirmesi başarısız oldu, bu yüzden oturum kapandı.",
+        "localIo": "Bu cihaz bağlantıyı okuyamadı ya da yazamadı.",
+        "keyMissing": "Bu hostun kullandığı anahtar artık saklanmıyor.",
+        "hostMissing": "Bu host silindi.",
+        "unavailable": "Uygulamanın bu sürümünde SSH desteği yok.",
+        "closed": "Kabuk kapandı."
+      },
+      "trustOnce": "Bir kez güven",
+      "trustAndSave": "Güven ve kaydet",
+      "menuTitle": "Oturum işlemleri",
+      "notifyWhenIdle": "Çıktı durunca bildir",
+      "notifyWhenIdleHint": "Uygulama arka plandayken komut tamamlandığında bildirim gönderir.",
+      "commandFinished": "Komut tamamlandı"
+    },
+    "keys": {
+      "generate": "Yeni anahtar oluştur",
+      "name": "Anahtar adı",
+      "import": "Anahtar içe aktar",
+      "generateTitle": "Anahtar oluştur",
+      "generateDescription": "Anahtar bu cihazda oluşturulur ve buradan hiç ayrılmaz. Açık anahtarı sunucunun yetkili anahtarlarına ekleyin.",
+      "importTitle": "Anahtar içe aktar",
+      "importDescription": "Bir OpenSSH veya PEM özel anahtarı yapıştırın ya da dosyasını seçin.",
+      "fingerprint": "Parmak izi",
+      "publicKey": "Açık anahtar",
+      "share": "Anahtarı paylaş",
+      "copied": "Açık anahtar kopyalandı.",
+      "unreadable": "Bu anahtar okunamadı.",
+      "unsupported": "Bu anahtarın algoritması desteklenmiyor.",
+      "createdTitle": "Anahtar oluşturuldu",
+      "createdDescription": "Bu açık anahtarı sunucunun authorized_keys dosyasına ekleyin, ardından bu anahtarla bağlanın.",
+      "copyPublicKey": "Anahtarı kopyala"
+    },
+    "backup": {
+      "exportTitle": "Şifreli yedek dışa aktar",
+      "importTitle": "Şifreli yedek içe aktar",
+      "exportDescription": "Aşağıdaki her şey parolanızla şifrelenir. Parolayı ayrı tutun; kurtarılamaz.",
+      "importDescription": "İçe aktarmadan önce içeriğini gözden geçirmek için bir Kilo SSH yedeği açın.",
+      "noFile": "Yedek dosyası seçilmedi",
+      "confirmPassphrase": "Parolayı onayla",
+      "strengthShort": "En az 8 karakter kullanın",
+      "strengthGood": "İyi uzunluk · 12 veya daha fazla karakter daha güvenli",
+      "strengthLong": "Uzun parola · güvenli bir yerde saklayın",
+      "mismatch": "Parolalar eşleşmiyor.",
+      "share": "Şifrele ve paylaş",
+      "unlock": "Yedeğin kilidini aç",
+      "apply": "Yedeği içe aktar",
+      "mergeStrategy": "Yinelenenleri atla",
+      "mergeDescription": "Etiket, hostname, port ve kullanıcısı aynı olan hostları, parmak izi aynı olan anahtarları ve desen ile anahtar algoritması aynı olan bilinen hostları koruyun. Eşleşen snippet'ler ve yönlendirme bağlamaları da korunur.",
+      "conflicts": "Bu cihazda korundu",
+      "outcomeTitle": "İçe aktarma sonucu",
+      "toSkip": "Atlanacak",
+      "counts": {
+        "hosts": "SSH hostları",
+        "keys": "Özel anahtarlar",
+        "snippets": "Komut snippet'leri"
+      },
+      "wrongPassphrase": "Bu parola yedeğin kilidini açmadı. Tekrar deneyin.",
+      "invalidExport": "Bu dosya bir Kilo SSH yedeği değil. Başka bir dosya seçin.",
+      "fileError": "Yedek dosyası okunamadı.",
+      "storageError": "Yedek kaydedilemedi. Hiçbir şey içe aktarılmadı.",
+      "unavailable": "Şifreli yedek işlemi başarısız oldu. Tekrar deneyin.",
+      "empty": "Yedeklenecek bir şey yok",
+      "previewTitle": "Yedek içeriği",
+      "imported": "SSH yedeği içe aktarıldı.",
+      "nothingNew": "Bu yedekteki her şey zaten bu cihazda."
+    },
+    "keyBar": {
+      "title": "Anahtar çubuğu",
+      "subtitle": "Taşımak için bir anahtarı sürükleyin veya gizlemek için kapatın.",
+      "editHint": "Anahtarları seçmek ve yeniden sıralamak için uzun basın",
+      "restoreDefault": "Varsayılana geri yükle",
+      "moveUp": "{{label}} yukarı taşı",
+      "moveDown": "{{label}} aşağı taşı",
+      "show": "{{label}} göster",
+      "keepOne": "Çubukta en az bir anahtar kalır.",
+      "loadFailed": "Anahtar çubuğu yüklenemedi."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Bulut kum havuzu",
+      "connectingTitle": "Terminal açılıyor",
+      "connectingMessage": "Kum havuzunun kabuğuna bağlanılıyor.",
+      "reconnectingMessage": "Terminal bağlantısı koptu. Kum havuzu çalışmaya devam ediyor.",
+      "stoppedTitle": "Kum havuzu durduruldu",
+      "stoppedMessage": "Uyandırmak için oturumda bir mesaj gönderin, sonra tekrar deneyin.",
+      "exitedMessage": "Kabuk sona erdi. Yeni bir terminal yeni bir kabuk başlatır.",
+      "newTerminal": "Yeni terminal",
+      "disconnectedTitle": "Terminal bağlantısı kesildi",
+      "disconnectedMessage": "Oturum terminali kapattı. Oturumdan yeniden açın.",
+      "unavailableTitle": "Terminal kullanılamıyor",
+      "unavailableMessage": "Kum havuzu bir terminal açamadı. Oturumdan tekrar deneyin.",
+      "forbiddenMessage": "Bu oturum etkileşimli bir terminale izin vermiyor.",
+      "notFoundMessage": "Bu oturumda bu hesabın açabileceği bir kum havuzu yok."
+    },
+    "sandboxes": {
+      "title": "Kilo kum havuzları",
+      "unnamed": "Adsız kum havuzu",
+      "open": "{{title}}, kum havuzunda bir terminal açar"
+    },
+    "snippets": {
+      "title": "Snippet'ler",
+      "subtitle": "Terminalde tek dokunuşla ulaşılan komutlar.",
+      "manage": "Snippet'leri yönet",
+      "emptyTitle": "Henüz snippet yok",
+      "emptyDescription": "Bir komutu bir kez kaydedin, sonra herhangi bir terminalden gönderin.",
+      "add": "Snippet ekle",
+      "newTitle": "Yeni snippet",
+      "edit": "Snippet'i düzenle",
+      "name": "Snippet adı",
+      "namePlaceholder": "Web uygulamasını dağıt",
+      "command": "Kabuk komutu",
+      "commandPlaceholder": "örn. docker compose up -d",
+      "host": "Kullanılabilir olduğu host",
+      "everyHost": "Tüm hostlar",
+      "appendNewline": "Hemen çalıştır",
+      "appendNewlineHint": "Komuttan sonra bir satır sonu gönderir, böylece komut istemde beklemeden çalışır.",
+      "send": "{{label}}, bu snippet'i gönderir",
+      "rowActions": "{{label}}, snippet'i düzenle",
+      "moveUp": "Yukarı taşı",
+      "moveDown": "Aşağı taşı",
+      "deleteMessage": "Kayıtlı komut, onu sunan her terminalden kaldırılır."
+    },
+    "files": {
+      "title": "Uzak dosyalar",
+      "openAction": "Dosyalara göz at",
+      "openFolder": "Klasör aç",
+      "kindFolder": "Klasör",
+      "openFolderHint": "Bu klasörü açar.",
+      "openFileHint": "Bir önizlemeyi ya da işlemlerini açar.",
+      "currentFolder": "{{name}}, geçerli klasör",
+      "goUp": "Bir klasör yukarı",
+      "emptyTitle": "Bu klasör boş",
+      "emptyDescription": "Yüklenen dosyalar buraya gelir.",
+      "errorTitle": "Bu klasör yüklenemedi",
+      "waitingTitle": "Dosyalar için bağlanılıyor",
+      "waitingDescription": "Oturum bağlanır bağlanmaz dosyalar açılır.",
+      "newFolder": "Yeni klasör",
+      "upload": "Yükle",
+      "fromFiles": "Dosya seç",
+      "fromPhotos": "Fotoğraf seç",
+      "invalidFileName": "Geçersiz dosya adı.",
+      "pickFailed": "Seçici açılamadı.",
+      "share": "Dosyayı paylaş",
+      "shareFailed": "Dosya paylaşılamadı.",
+      "preview": "Dosyayı önizle",
+      "previewLoading": "Önizleme yükleniyor…",
+      "renameTitle": "{{name}} yeniden adlandır",
+      "renameFailed": "Bu öğe yeniden adlandırılamadı.",
+      "create": "Oluştur",
+      "newNameLabel": "Yeni ad",
+      "nameHasSlash": "Bir ad eğik çizgi içeremez.",
+      "createFolderFailed": "Klasör oluşturulamadı.",
+      "deleteTitle": "{{name}} silinsin mi?",
+      "deleteFolderMessage": "Klasör ve içindeki her şey sunucudan kaldırılır.",
+      "deleteFileMessage": "Dosya sunucudan kaldırılır.",
+      "deleteFailed": "Bu öğe silinemedi.",
+      "transfers": {
+        "title": "Aktarımlar",
+        "clear": "Tamamlananları temizle",
+        "cancel": "{{name}} iptal et",
+        "retry": "{{name}} yeniden dene",
+        "share": "{{name}} paylaş",
+        "done": "Kaydedildi ({{size}})",
+        "active": "{{percent}}% · {{transferred}} / {{total}}",
+        "activeUnknown": "{{size}} aktarıldı"
+      },
+      "errors": {
+        "network": "Sunucuyla bağlantı kesildi.",
+        "permission": "Sunucu buna izin vermedi.",
+        "notFound": "O dosya artık sunucuda değil.",
+        "local": "Dosya bu cihazda okunamadı veya yazılamadı.",
+        "cancelled": "Aktarım iptal edildi.",
+        "other": "Aktarım tamamlanmadan durdu."
+      }
+    },
+    "forwards": {
+      "title": "Port yönlendirmeleri",
+      "add": "Yönlendirme ekle",
+      "addTitle": "Yeni yönlendirme",
+      "editTitle": "Yönlendirmeyi düzenle",
+      "editAction": "{{name}}, yönlendirmeyi düzenle",
+      "direction": "Yön",
+      "local": "Yerel yönlendirme",
+      "remote": "Uzak yönlendirme",
+      "localHint": "Bu cihazda dinler ve sunucunun ağına ulaşır.",
+      "remoteHint": "Sunucuda dinler ve bu cihaza iletir.",
+      "localLine": "Yerel",
+      "remoteLine": "Uzak",
+      "bindHost": "Dinleme adresi",
+      "bindPort": "Dinleme portu",
+      "destinationHost": "Hedef host",
+      "destinationPort": "Hedef port",
+      "labelPlaceholder": "Web uygulaması",
+      "autoStart": "Oturum bağlandığında başlat",
+      "autoStartShort": "Otomatik başlat",
+      "hostRequired": "Bir adres girin.",
+      "deleteTitle": "{{name}} kaldırılsın mı?",
+      "deleteMessage": "Yönlendirme bu hosttan kaldırılır.",
+      "emptyTitle": "Henüz yönlendirme yok",
+      "emptyDescription": "Bir yönlendirme bu cihazdan sunucudaki bir porta ulaşır.",
+      "saveHostFirst": "Yönlendirme eklemek için hostu kaydedin.",
+      "loadFailed": "Yönlendirmeler yüklenemedi.",
+      "listening": "{{port}} portu dinleniyor",
+      "startAction": "{{name}} başlat",
+      "stopAction": "{{name}} durdur",
+      "stopped": "Çalışmıyor",
+      "openHint": "Bu yönlendirmeyi tarayıcıda açar.",
+      "manage": "Yönlendirmeleri yönet",
+      "errors": {
+        "portUnavailable": "Sunucu bu porta izin vermedi.",
+        "other": "Yönlendirme durdu."
+      }
+    },
+    "notification": {
+      "body": "Açık oturumlar: {{sessions}}",
+      "disconnectAll": "Tüm bağlantıları kes",
+      "sessions": "SSH oturumları"
+    }
+  },
+  "support": {
+    "title": "Destek",
+    "helpDescription": "Yardıma mı ihtiyacınız var, özellik isteğiniz mi var ya da sohbet etmek mi istiyorsunuz? Bize e-posta gönderin, size geri dönüş yapalım.",
+    "email": "Destek ekibine e-posta gönder",
+    "emailAddress": "Bize {{email}} adresinden ulaşın",
+    "installTitle": "Kilo'yu Yükle",
+    "desktop": "Kilo Desktop'ı İndir",
+    "desktopSubtitle": "macOS, Windows ve Linux için ücretsiz indirin.",
+    "vscode": "VS Code uzantısı",
+    "vscodeSubtitle": "Kilo Code uzantısını marketten yükleyin.",
+    "jetbrains": "JetBrains IDE'leri",
+    "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
+    "cliSubtitle": "Kilo CLI'yı yükleyin.",
+    "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
   }
 }

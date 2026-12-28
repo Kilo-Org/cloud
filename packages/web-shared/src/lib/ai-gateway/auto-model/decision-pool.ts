@@ -1,6 +1,6 @@
 import { poolAliasTargets, type CustomRouterDefinition } from '@kilocode/auto-routing-contracts';
 import { ai_gateway_config, auto_routing_custom_routers } from '@kilocode/db/schema';
-import { LatestAliasTargetsConfigSchema } from '@kilocode/db/schema-types';
+import { parseLatestAliasTargetMap } from '@kilocode/db/schema-types';
 import {
   customRouterOwnerCondition,
   toCustomRouterDefinition,
@@ -8,16 +8,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq } from 'drizzle-orm';
-
-// The stored alias targets a pool may rely on, from the same statement as its definition. An
-// unreadable config proves nothing, so it yields no target rather than an alias the gateway would
-// then have to resolve from a moving catalog.
-function storedAliasTargets(config: unknown): Map<string, string> {
-  if (config === null || config === undefined) return new Map();
-  const parsed = LatestAliasTargetsConfigSchema.safeParse(config);
-  if (!parsed.success) return new Map();
-  return new Map(parsed.data.aliases.map(alias => [alias.alias, alias.target] as const));
-}
 
 /**
  * The pool a decision routes from and the alias targets its entries may dispatch, both from one
@@ -27,8 +17,7 @@ function storedAliasTargets(config: unknown): Map<string, string> {
  * statement costs one round trip whether or not the pool has an alias, because the
  * `ai_gateway_config` row is a singleton joined by primary key.
  *
- * This lives in its own module so the two dispatch paths share one read, and a test can replace
- * exactly that boundary without replaying a query builder.
+ * Signed decisions are rechecked separately in `auto-decision.ts` (`checkSavedPool`).
  */
 export async function findDecisionPool(
   owner: CustomRouterOwner,
@@ -47,5 +36,8 @@ export async function findDecisionPool(
   const router = toCustomRouterDefinition(row.router);
   // Only this pool's own alias entries can dispatch a stored target, so the map can never name a
   // model the pool would not serve.
-  return { router, aliasTargets: poolAliasTargets(router, storedAliasTargets(row.aliasTargets)) };
+  return {
+    router,
+    aliasTargets: poolAliasTargets(router, parseLatestAliasTargetMap(row.aliasTargets)),
+  };
 }

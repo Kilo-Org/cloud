@@ -65,6 +65,27 @@ describe('session create intent fingerprint and the environment selection', () =
     ).not.toBe(selected);
   });
 
+  it('hashes the selected environment revision', async () => {
+    const select = (configurationRevision?: number) =>
+      sessionCreateIntentFingerprint({
+        ...REQUEST,
+        requestedEnvironment: {
+          id: ENVIRONMENT_ID,
+          ...(configurationRevision === undefined ? {} : { configurationRevision }),
+        },
+      });
+    const revision4 = await select(4);
+    expect(revision4).not.toBe(await select(5));
+    expect(revision4).not.toBe(await select(undefined));
+    expect(await select(4)).toBe(revision4);
+    expect(await select(undefined)).toBe(
+      await sessionCreateIntentFingerprint({
+        ...REQUEST,
+        requestedEnvironment: { id: ENVIRONMENT_ID },
+      })
+    );
+  });
+
   it('hashes the branch requested for an additional repository', async () => {
     const withBranch = (branch: string | undefined) =>
       sessionCreateIntentFingerprint({
@@ -107,6 +128,28 @@ describe('session create intent fingerprint and the environment selection', () =
     expect(await select([])).toBe(bare);
     expect(await select(undefined)).toBe(bare);
     expect(sorted).not.toBe(bare);
+  });
+});
+
+describe('GitHub expected head commit create fingerprint', () => {
+  const request = (expectedHeadSha?: string): SessionCreateRequest => ({
+    ...REQUEST,
+    repository: {
+      type: 'github',
+      repo: 'acme/widgets',
+      branch: 'main',
+      ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
+    },
+  });
+
+  it('hashes the expected head commit while keeping omitted-field requests compatible', async () => {
+    const headSha = '0123456789abcdef0123456789abcdef01234567';
+    const withHead = await sessionCreateIntentFingerprint(request(headSha));
+    expect(withHead).not.toBe(FINGERPRINT_AT_HEAD);
+    expect(
+      await sessionCreateIntentFingerprint(request('fedcba9876543210fedcba9876543210fedcba98'))
+    ).not.toBe(withHead);
+    expect(await sessionCreateIntentFingerprint(request(undefined))).toBe(FINGERPRINT_AT_HEAD);
   });
 });
 

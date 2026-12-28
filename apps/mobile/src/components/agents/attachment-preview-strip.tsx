@@ -18,7 +18,7 @@ import {
 } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { File, type FileHandle, FileMode } from 'expo-file-system';
-import { toast } from 'sonner-native';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import { useTranslation } from 'react-i18next';
 
@@ -359,7 +359,7 @@ const AttachmentChip = memo(function AttachmentChip({
       const preview = await readAttachmentTextPreview(attachment);
       setTextPreview(preview);
     } catch {
-      toast.error(t('agentChat.attachmentPreview.openFailedRetry'));
+      announcingToast.error(t('agentChat.attachmentPreview.openFailedRetry'));
     } finally {
       textReadInFlightRef.current = false;
     }
@@ -372,19 +372,19 @@ const AttachmentChip = memo(function AttachmentChip({
       const kind = getShareFailureKind(error);
       switch (kind) {
         case 'sharing-unavailable': {
-          toast.error(t('agentChat.filePart.sharingUnavailable'));
+          announcingToast.error(t('agentChat.filePart.sharingUnavailable'));
           return;
         }
         case 'file-unavailable': {
-          toast.error(t('common.fileUnavailable'));
+          announcingToast.error(t('common.fileUnavailable'));
           return;
         }
         case 'retry': {
-          toast.error(t('agentChat.filePart.shareFailedRetry'));
+          announcingToast.error(t('agentChat.filePart.shareFailedRetry'));
           return;
         }
         case 'general': {
-          toast.error(t('agentChat.filePart.shareFailed'));
+          announcingToast.error(t('agentChat.filePart.shareFailed'));
           return;
         }
         default: {
@@ -403,9 +403,9 @@ const AttachmentChip = memo(function AttachmentChip({
     });
     if (outcome === 'unavailable') {
       setPreviewUnavailable(true);
-      toast.error(t('agentChat.filePart.previewUnavailable'));
+      announcingToast.error(t('agentChat.filePart.previewUnavailable'));
     } else if (outcome === 'failed') {
-      toast.error(t('agentChat.attachmentPreview.openFailedRetry'));
+      announcingToast.error(t('agentChat.attachmentPreview.openFailedRetry'));
     }
   }
 

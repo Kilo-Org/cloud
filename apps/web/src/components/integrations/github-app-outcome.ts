@@ -1,3 +1,5 @@
+import { isGitHubAppInstallNonRetryableErrorCode } from '@kilocode/app-shared/integrations-errors';
+
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 
 /**
@@ -25,6 +27,45 @@ export function buildAppReturnHref(
   const orgParam = organizationId ? `&organizationId=${encodeURIComponent(organizationId)}` : '';
   const separator = appBasePath.includes('?') ? '&' : '?';
   return `${appBasePath}${separator}${query}${orgParam}`;
+}
+
+/**
+ * Reads the callback outcome params shared by the full-web and app-shell
+ * GitHub App landing pages. Repeated query params resolve to their first value.
+ */
+export function parseGitHubAppReturnOutcome(
+  search: Record<string, string | string[] | undefined>
+): GitHubAppReturnOutcome {
+  const read = (key: string) => {
+    const value = search[key];
+    return Array.isArray(value) ? value[0] : value;
+  };
+  return {
+    success: read('github_install') === 'success' || read('success') === 'installed',
+    pendingApproval:
+      read('github_pending_approval') === 'true' || read('pending_approval') === 'true',
+    error: read('error'),
+  };
+}
+
+export type GitHubAppReturnOutcome = {
+  success: boolean;
+  pendingApproval: boolean;
+  error: string | undefined;
+};
+
+/**
+ * Where a blocked install-state preflight sends the browser: the app's
+ * sessions page for an app start (carrying only the encoded query
+ * organization), or the dashboard for ordinary web setup.
+ */
+export function buildInstallStateBlockedHref(input: {
+  fromApp?: boolean;
+  error: string;
+  organizationId?: string;
+}): string {
+  if (!input.fromApp) return '/';
+  return buildAppReturnHref(`error=${encodeURIComponent(input.error)}`, input.organizationId);
 }
 
 /**
@@ -78,18 +119,9 @@ export function buildAppReturnOutcomeView(input: {
 }): AppReturnOutcomeView {
   const isSuccess = Boolean(input.success);
   const isPending = !isSuccess && Boolean(input.pendingApproval);
-  const isNonRetryable =
-    input.error === 'install_state_user_mismatch' ||
-    input.error === 'not_installation_admin' ||
-    input.error === 'installation_already_claimed' ||
-    input.error === 'shared_installation_disabled' ||
-    input.error === 'incompatible_workflow' ||
-    input.error === 'installation_unavailable' ||
-    input.error === 'multiple_installations_disabled' ||
-    // The start route refused to mint an install state for this reader's
-    // organization role, so no retry can mint one either; the card names who
-    // can start it instead of offering a press that fails the same way.
-    input.error === 'installation_start_refused';
+  // Shared with mobile so a refusal that cannot succeed never offers a retry,
+  // including an organization role that refused to mint an install state.
+  const isNonRetryable = isGitHubAppInstallNonRetryableErrorCode(input.error);
   const returnQuery = isSuccess
     ? 'github_install=success'
     : isPending

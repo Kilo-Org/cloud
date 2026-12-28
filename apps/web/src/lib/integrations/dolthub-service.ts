@@ -4,28 +4,17 @@ import { captureMessage } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import { platform_integrations } from '@kilocode/db/schema';
-import { eq, and, isNull, sql } from 'drizzle-orm';
+import { eq, and, sql } from 'drizzle-orm';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
 import { DOLTHUB_APP_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { getOwnershipConditions } from '@/lib/integrations/core/owner';
 
 const DOLTHUB_TOKEN_URL = 'https://www.dolthub.com/api/oauth/access_token';
 const DOLTHUB_AUTHORIZE_URL = 'https://www.dolthub.com/oauth/authorize';
 const DOLTHUB_API_BASE = 'https://www.dolthub.com/api/v1alpha1';
-
-function getOwnershipConditions(owner: Owner) {
-  return owner.type === 'user'
-    ? [
-        eq(platform_integrations.owned_by_user_id, owner.id),
-        isNull(platform_integrations.owned_by_organization_id),
-      ]
-    : [
-        eq(platform_integrations.owned_by_organization_id, owner.id),
-        isNull(platform_integrations.owned_by_user_id),
-      ];
-}
 
 export const DOLTHUB_SCOPES = ['api_read_write'];
 

@@ -83,7 +83,7 @@ function grantsEnv() {
     const { pairs } = (await new Request(input, init).json()) as { pairs: GrantPair[] };
     state.asked.push(pairs);
     if (state.down) return new Response(null, { status: 503 });
-    return Response.json({ live: state.live ? pairs : [] });
+    return Response.json({ live: state.live ? pairs : [], held: [] });
   });
   const env = {
     WORKER_ENV: 'development',
@@ -94,6 +94,7 @@ function grantsEnv() {
     APNS_PRIVATE_KEY: { get: async () => 'pem-fixture' },
     EXPO_ACCESS_TOKEN: { get: async () => 'expo-fixture' },
     STS: { mintTokens, getBundle: vi.fn() },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
   };
   return { env, state };
 }

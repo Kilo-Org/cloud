@@ -1,5 +1,7 @@
 import {
   appendCodeReviewDisplayEvent,
+  createCodeReviewEventBuffer,
+  formatCodeReviewTimestamp,
   toCodeReviewDisplayEvent,
 } from './code-review-stream-events';
 import type { CloudAgentEvent } from '@/lib/cloud-agent-next/event-types';
@@ -251,6 +253,73 @@ describe('toCodeReviewDisplayEvent', () => {
       message: 'Agent idle',
       eventType: 'status',
     });
+  });
+
+  it('formats timestamps as 24-hour HH:MM:SS once per timestamp value', () => {
+    const timestamp = '2026-08-18T12:34:56.000Z';
+    const expected = new Date(timestamp).toLocaleTimeString('en-US', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+
+    expect(formatCodeReviewTimestamp(timestamp)).toBe(expected);
+    expect(formatCodeReviewTimestamp('')).toBe('');
+    expect(formatCodeReviewTimestamp('not-a-date')).toBe('Invalid Date');
+  });
+
+  it('updates keyed buffered events in place while preserving untouched entry references', () => {
+    const first = {
+      timestamp: '2026-08-18T12:00:00.000Z',
+      message: 'First',
+      eventType: 'text',
+      key: 'part-1',
+    };
+    const second = {
+      timestamp: '2026-08-18T12:00:01.000Z',
+      message: 'Second',
+      eventType: 'text',
+      key: 'part-2',
+    };
+    const third = { timestamp: '2026-08-18T12:00:02.000Z', message: 'Third', eventType: 'text' };
+    const updatedFirst = { ...first, message: 'First updated' };
+    const buffer = createCodeReviewEventBuffer([first, second]);
+
+    buffer.append(updatedFirst);
+    buffer.append(third);
+    const snapshot = buffer.snapshot();
+
+    expect(buffer.size).toBe(3);
+    expect(snapshot).toEqual([updatedFirst, second, third]);
+    expect(snapshot[1]).toBe(second);
+    expect(snapshot[2]).toBe(third);
+    expect(buffer.snapshot()).not.toBe(snapshot);
+  });
+
+  it('batches many keyed updates without losing ordering', () => {
+    const buffer = createCodeReviewEventBuffer();
+    for (let index = 0; index < 100; index += 1) {
+      buffer.append({
+        timestamp: '2026-08-18T12:00:00.000Z',
+        message: `row ${index}`,
+        eventType: 'text',
+        key: `part-${index}`,
+      });
+    }
+    for (let index = 0; index < 100; index += 1) {
+      buffer.append({
+        timestamp: '2026-08-18T12:00:01.000Z',
+        message: `row ${index} updated`,
+        eventType: 'text',
+        key: `part-${index}`,
+      });
+    }
+
+    const snapshot = buffer.snapshot();
+    expect(snapshot).toHaveLength(100);
+    expect(snapshot[0].message).toBe('row 0 updated');
+    expect(snapshot[99].message).toBe('row 99 updated');
   });
 
   it('replaces a keyed live event instead of appending another row', () => {

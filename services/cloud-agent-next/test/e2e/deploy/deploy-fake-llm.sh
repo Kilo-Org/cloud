@@ -67,7 +67,7 @@ Required for deploy and probe:
                        insecure development default used by a zero-config local stack.
 Required for probe:
   E2E_ACCESS_CLIENT_ID, E2E_ACCESS_CLIENT_SECRET
-                       The Access service token from the STS ci-cloud-agent-e2e bundle.
+                       The e2e Access service token, set by the operator.
 
 Optional environment:
   E2E_AUTH_FILE        Deployed-run JSON file. Its fakeLlmAdminToken field is used
@@ -196,7 +196,7 @@ render_config() {
 
 require_access_token() {
   if [[ -z "${E2E_ACCESS_CLIENT_ID:-}" || -z "${E2E_ACCESS_CLIENT_SECRET:-}" ]]; then
-    printf 'E2E_ACCESS_CLIENT_ID and E2E_ACCESS_CLIENT_SECRET are required (the STS ci-cloud-agent-e2e bundle).\n' >&2
+    printf 'E2E_ACCESS_CLIENT_ID and E2E_ACCESS_CLIENT_SECRET are required (the e2e Access service token).\n' >&2
     exit 1
   fi
 }

@@ -91,7 +91,7 @@ const BACKEND: ProfileSelectorProfile = {
 // The panel's save is one atomic `create`, so there is no other mutation to
 // stub: a save that needed a follow-up write would throw here.
 type Mutations = {
-  create: { mutateAsync: ReturnType<typeof vi.fn> };
+  create: { mutateAsync: ReturnType<typeof vi.fn<() => Promise<{ id: string }>>> };
 };
 
 function mutations(): Mutations {
@@ -107,6 +107,8 @@ type ListState = {
   isRefetching: boolean;
   refetch: ReturnType<typeof vi.fn>;
 };
+
+type ListStateRef = { current: ListState };
 
 function listState(overrides: Partial<ListState> = {}): ListState {
   return {
@@ -166,6 +168,7 @@ function ControlledPanel({
 function mount(
   options: {
     list?: Partial<ListState>;
+    listRef?: ListStateRef;
     mocks?: Mutations;
     organizationId?: string;
     selectedProfileId?: string | null;
@@ -175,7 +178,13 @@ function mount(
     onRequestReveal?: (contentOffset: number) => void;
   } = {}
 ) {
-  listMock.useAgentProfileList.mockReturnValue(listState(options.list));
+  const initialList = listState(options.list);
+  if (options.listRef) {
+    options.listRef.current = initialList;
+    listMock.useAgentProfileList.mockImplementation(() => options.listRef?.current ?? initialList);
+  } else {
+    listMock.useAgentProfileList.mockReturnValue(initialList);
+  }
   listMock.useAgentProfileMutations.mockReturnValue(options.mocks ?? mutations());
   const ref: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
   act(() => {
@@ -379,6 +388,16 @@ describe('AdvancedConfigPanel', () => {
     expect(buttonByText(renderer, 'Save as profile')).toBeUndefined();
   });
 
+  it('defers the profile list query until the disclosure expands', () => {
+    const renderer = mount();
+
+    expect(listMock.useAgentProfileList).toHaveBeenCalledWith(undefined, { enabled: false });
+
+    press(byLabel(renderer, 'Advanced Configuration'));
+
+    expect(listMock.useAgentProfileList).toHaveBeenLastCalledWith(undefined, { enabled: true });
+  });
+
   it('expands to both manual editors and the summary', () => {
     const renderer = mount();
     press(byLabel(renderer, 'Advanced Configuration'));
@@ -480,11 +499,8 @@ describe('AdvancedConfigPanel', () => {
     // The blank draft row is the second slot in the list, so its controls name
     // command 2 instead of falling back to a context-free "Move up"/"Delete".
     expect(field(renderer, 'Command 2')).toBeDefined();
-    expect(
-      renderer.root
-        .findAll(node => typeof node.props.onPress === 'function')
-        .map(node => node.props.accessibilityLabel)
-    ).toEqual(
+    const rowControls = renderer.root.findAll(node => typeof node.props.onPress === 'function');
+    expect(rowControls.map(node => node.props.accessibilityLabel)).toEqual(
       expect.arrayContaining([
         'Move command 1 up',
         'Move command 1 down',
@@ -494,6 +510,12 @@ describe('AdvancedConfigPanel', () => {
         'Delete command 2',
       ])
     );
+    expect(
+      rowControls
+        .filter(node => node.props.accessibilityLabel === 'Delete command 2')
+        .map(node => node.props.accessibilityHint)
+    ).toEqual(['2 / 2']);
+    expect(field(renderer, 'Command 2').props.accessibilityHint).toBe('2 / 2');
   });
 
   it('offers Save as profile once a manual variable exists', () => {
@@ -642,8 +664,26 @@ describe('AdvancedConfigPanel', () => {
 
   it('saves the manual config as one atomic create and selects the new profile', async () => {
     const mocks = mutations();
+    const listRef: ListStateRef = { current: listState() };
+    const saved: ProfileSelectorProfile = {
+      id: 'new-1',
+      name: 'My Setup',
+      varCount: 1,
+      commandCount: 1,
+      isDefault: true,
+      ownerType: 'user',
+    };
+    // The mutation hook writes the created summary into the canonical list
+    // cache before the save resolves, so the panel reads it from the list.
+    mocks.create.mutateAsync.mockImplementation(() => {
+      listRef.current = listState({
+        personalProfiles: [BACKEND, saved],
+        effectiveDefaultId: 'new-1',
+      });
+      return Promise.resolve({ id: 'new-1' });
+    });
     const onSelectProfile = vi.fn<(id: string | null) => void>();
-    const renderer = mount({ mocks, onSelectProfile });
+    const renderer = mount({ mocks, listRef, onSelectProfile });
     fillManualConfig(renderer);
     press(buttonByText(renderer, 'Save as profile'));
     typeInto(renderer, 'Profile name', 'My Setup');
@@ -670,6 +710,40 @@ describe('AdvancedConfigPanel', () => {
     expect(texts(renderer)).not.toContain('API_KEY');
     expect(buttonByText(renderer, 'Save as profile')).toBeUndefined();
     expect(texts(renderer)).toContain('1 var · 1 setup cmd');
+  });
+
+  it('stops showing a saved profile once the canonical list no longer holds it', async () => {
+    const mocks = mutations();
+    const listRef: ListStateRef = { current: listState() };
+    const saved: ProfileSelectorProfile = {
+      id: 'new-1',
+      name: 'My Setup',
+      varCount: 1,
+      commandCount: 1,
+      isDefault: true,
+      ownerType: 'user',
+    };
+    mocks.create.mutateAsync.mockImplementation(() => {
+      listRef.current = listState({
+        personalProfiles: [BACKEND, saved],
+        effectiveDefaultId: 'new-1',
+      });
+      return Promise.resolve({ id: 'new-1' });
+    });
+    const renderer = mount({ mocks, listRef });
+    fillManualConfig(renderer);
+    press(buttonByText(renderer, 'Save as profile'));
+
+    await submitSave(renderer, 'My Setup');
+    expect(texts(renderer)).toContain('1 var · 1 setup cmd');
+
+    // Simulate a refetch, deletion, or organization switch whose canonical
+    // list omits the saved profile: the panel must not re-inject a stale row.
+    listRef.current = listState({ personalProfiles: [BACKEND] });
+    press(byLabel(renderer, 'Advanced Configuration'));
+    press(byLabel(renderer, 'Advanced Configuration'));
+
+    expect(texts(renderer)).not.toContain('1 var · 1 setup cmd');
   });
 
   it('keeps the save sheet open and the typed name when the save fails', async () => {

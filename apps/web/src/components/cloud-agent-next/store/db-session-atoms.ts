@@ -1,21 +1,18 @@
 'use client';
 
 /**
- * Session Atoms
- *
- * Jotai atoms and types for CLI sessions listed in the database (cli_sessions
- * and cli_sessions_v2 tables). The database is the source of truth for
- * historical sessions; nothing about a session is cached in the browser.
+ * Session types and pure helpers for CLI sessions listed in the database
+ * (cli_sessions and cli_sessions_v2 tables). The React Query cache is the
+ * single client-side source of truth for listed sessions.
  *
  * ⚠️ CLIENT-SIDE ONLY ⚠️
- * These atoms use jotai and are only meaningful in the browser.
  * DO NOT import this file in:
  * - Server components
  * - API routes
  * - Any server-side code
  */
 
-import { atom } from 'jotai';
+import type { LatestRunFailureKind } from '@kilocode/session-ingest-contracts';
 import type { AssociatedPr } from '../utils/github-pr-link';
 import { extractRepoFromGitUrl } from '../utils/git-utils';
 
@@ -29,7 +26,7 @@ export { extractRepoFromGitUrl };
  */
 type ApiSession = {
   latest_run_status?: 'queued' | 'accepted' | 'completed' | 'failed' | 'interrupted' | null;
-  latest_run_failure_kind?: 'failed' | 'system_interrupted' | null;
+  latest_run_failure_kind?: LatestRunFailureKind | null;
   latest_run_terminal_at?: string | null;
   session_id: string;
   title: string | null;
@@ -51,9 +48,6 @@ type ApiSession = {
   associatedPr?: AssociatedPr | null;
 };
 
-/**
- * Database session type - with Date objects for convenient manipulation
- */
 export type DbSession = {
   latest_run_status?: ApiSession['latest_run_status'];
   latest_run_failure_kind?: ApiSession['latest_run_failure_kind'];
@@ -111,9 +105,6 @@ export type DbSessionV2 = {
   total_cost_microdollars?: number | null;
 };
 
-/**
- * Convert an API session (with string dates) to DbSession format (with Date objects)
- */
 export function apiSessionToDbSession(apiSession: ApiSession): DbSession | DbSessionV2 {
   return {
     ...apiSession,
@@ -153,67 +144,3 @@ export type DbSessionDetails = {
   last_mode?: string | null;
   last_model?: string | null;
 };
-
-/**
- * Recent sessions fetched from database
- * This is populated by the useSidebarSessions hook
- * Supports both V1 (DbSession) and V2 (DbSessionV2) session types
- */
-export const dbSessionsAtom = atom<(DbSession | DbSessionV2)[]>([]);
-
-/**
- * Loading state for sessions list
- */
-const sessionsLoadingAtom = atom(false);
-
-/**
- * Recent sessions for display - returns dbSessionsAtom data
- * Falls back to empty array if loading
- */
-export const recentSessionsAtom = atom(get => {
-  const isLoading = get(sessionsLoadingAtom);
-  if (isLoading) return [];
-  return get(dbSessionsAtom);
-});
-
-/**
- * Format a date for display in the session list
- *
- * @param date - Date to format
- * @returns Formatted string like "2 hours ago" or "Dec 5"
- */
-export function formatSessionDate(date: Date | string): string {
-  const d = typeof date === 'string' ? new Date(date) : date;
-  const now = new Date();
-  const diffMs = now.getTime() - d.getTime();
-  const diffMins = Math.floor(diffMs / 60000);
-  const diffHours = Math.floor(diffMs / 3600000);
-  const diffDays = Math.floor(diffMs / 86400000);
-
-  if (diffMins < 1) return 'just now';
-  if (diffMins < 60) return `${diffMins}m ago`;
-  if (diffHours < 24) return `${diffHours}h ago`;
-  if (diffDays < 7) return `${diffDays}d ago`;
-
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
-/**
- * Get a display title for a session
- *
- * Note: Visual truncation should be handled via CSS (e.g., `truncate` class)
- * rather than JavaScript string manipulation for responsive behavior.
- *
- * @param session - The session to get a title for
- * @returns A display-friendly title
- */
-export function getSessionDisplayTitle(session: DbSession): string {
-  if (session.title) {
-    return session.title;
-  }
-
-  const repo = extractRepoFromGitUrl(session.git_url);
-  if (repo) return repo;
-
-  return `Session ${session.session_id.substring(0, 8)}`;
-}

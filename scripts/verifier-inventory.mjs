@@ -12,7 +12,7 @@
 //   `compactDecrypt`, `jwt.verify`, `subtle.verify`, `timingSafeEqual`,
 //   `receiver.admitSts`), whatever key set or secret it uses;
 // - `oauth-provider`: an own OAuth server (`new OAuthProvider`);
-// - `helper-call`: a call of a shared legacy verifier (LEGACY_HELPERS);
+// - `helper-call`: a call of a shared verifier (LEGACY_HELPERS);
 // - `helper-import`: a value import of a shared legacy verifier from its package,
 //   at the package root or a subpath, under any local alias. Consumers of
 //   worker-utils and auto-routing-contracts are found only through
@@ -56,6 +56,7 @@ export const LEGACY_HELPERS = [
   'getUserFromAuth',
   'getUserFromAuthOrRedirect',
   'validateAuthorizationHeader',
+  'verifyServiceToken',
 ];
 
 // The packages that export LEGACY_HELPERS.
@@ -256,8 +257,9 @@ const inside = (file, dirs) => dirs.some(dir => file.startsWith(`${dir}/`));
 
 // The inventory rule. A hit passes inside `surfaceDirs` (the listed surfaces)
 // or `excludedDirs` (KiloClaw). Any other file with hits must have an exception
-// whose per-kind counts match exactly and whose pinned strings it still holds;
-// an exception without hits is stale. Returns one message per problem.
+// whose per-kind counts match exactly and whose pinned strings it still holds
+// (a string pin in the file itself, or `{ file, contains }` for a definition it
+// relies on); an exception without hits is stale. Returns one message per problem.
 export function inventoryViolations({ signals, surfaceDirs, excludedDirs, exceptions, readFile }) {
   const byFile = new Map();
   for (const signal of signals) {
@@ -284,9 +286,12 @@ export function inventoryViolations({ signals, surfaceDirs, excludedDirs, except
           `${file}: hits ${JSON.stringify(counts)} differ from its exception ${JSON.stringify(exception.signals)} (${where}); update the exception's reason and counts, and add a newly exported verifier to LEGACY_HELPERS`
         );
       }
-      const text = readFile(file);
       for (const pin of exception.pins ?? []) {
-        if (!text.includes(pin)) violations.push(`${file}: no longer contains ${pin}`);
+        const pinFile = typeof pin === 'string' ? file : pin.file;
+        const expected = typeof pin === 'string' ? pin : pin.contains;
+        if (!readFile(pinFile).includes(expected)) {
+          violations.push(`${pinFile}: no longer contains ${expected}`);
+        }
       }
     }
   }

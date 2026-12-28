@@ -10,6 +10,8 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { CONTROL_WRAPPER_LOG_PATH } from '../../src/shared/runtime-distribution.js';
+import { LEGACY_CONTROL_WRAPPER_LOG_PATH } from '../../src/sandbox-control/control-wrapper-log.js';
 import type { ApiVersion, DriverConfig, StreamEvent } from './client.js';
 import type { ScenarioEnvironment } from './scenario-capabilities.js';
 import {
@@ -82,7 +84,13 @@ async function sandboxOwnsSession(
         name.startsWith('kilocode-wrapper-' + sessionId + '-')
       ) ? 0 : 1);
     }
-    const log = fs.readFileSync('/tmp/kilocode-control-wrapper.log', 'utf8');
+    let log;
+    try {
+      log = fs.readFileSync(${JSON.stringify(CONTROL_WRAPPER_LOG_PATH)}, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      log = fs.readFileSync(${JSON.stringify(LEGACY_CONTROL_WRAPPER_LOG_PATH)}, 'utf8');
+    }
     const directories = [...log.matchAll(/session\\.attach ready directory=([^\\n]+)/g)];
     process.exit(directories.length > 0 && directories.every(match =>
       match[1].trim().split('/').at(-1) === sessionId

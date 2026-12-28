@@ -110,10 +110,15 @@ function producerFixture(runnerLimit = 3) {
     let now = ${now};
     Date.now = () => now;
     const timers = new Map();
+    const intervalTicks = {};
     let nextTimer = 0;
     globalThis.setInterval = (fn, ms) => {
       const id = ++nextTimer;
-      timers.set(id, { fn, ms, at: now + ms });
+      timers.set(id, {
+        fn: () => { intervalTicks[ms] = (intervalTicks[ms] ?? 0) + 1; fn(); },
+        ms,
+        at: now + ms,
+      });
       return id;
     };
     globalThis.setTimeout = (fn, ms) => {
@@ -131,7 +136,16 @@ function producerFixture(runnerLimit = 3) {
       }
     };
     globalThis.producerFrames = [];
-    process.on('exit', () => writeFileSync(${JSON.stringify(join(root, 'frames.json'))}, JSON.stringify(globalThis.producerFrames)));
+    process.on('exit', () => {
+      writeFileSync(
+        ${JSON.stringify(join(root, 'frames.json'))},
+        JSON.stringify(globalThis.producerFrames)
+      );
+      writeFileSync(
+        ${JSON.stringify(join(root, 'interval-ticks.json'))},
+        JSON.stringify(intervalTicks)
+      );
+    });
     const states = new Map();
     globalThis.fetch = async (url, init) => {
       const parts = new URL(url).pathname.split('/');
@@ -193,6 +207,7 @@ function producerFixture(runnerLimit = 3) {
       result: readArtifact('result-producer-0.json'),
       status: readArtifact('status-producer-0.json'),
       frames: readArtifact('frames.json'),
+      intervalTicks: readArtifact('interval-ticks.json'),
       sessions: readArtifact('sessions-0.json'),
     };
   } finally {
@@ -241,5 +256,15 @@ test('producer readiness and sends reject a missing unwatched runner even when w
   assert.equal(
     populationMatches(status, { presence: 4, runners: 3, streamingSources: 3, watched: 1 }),
     false
+  );
+});
+
+test('producer stops initial heartbeat polling once every session is advertised', () => {
+  const { code, output, intervalTicks } = producerFixture();
+  assert.equal(code, 0, output);
+  assert.equal(
+    intervalTicks[25],
+    1,
+    '25ms advertisement interval kept polling after all sessions advertised'
   );
 });

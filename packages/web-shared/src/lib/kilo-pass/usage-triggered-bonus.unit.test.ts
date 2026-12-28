@@ -84,6 +84,8 @@ describe('usage-triggered-bonus (unit)', () => {
       null,
       KiloPassWelcomePromoEligibilityReason.NoPositiveSettlement,
       KiloPassWelcomePromoEligibilityReason.SettlementUnresolved,
+      KiloPassWelcomePromoEligibilityReason.MissingFingerprint,
+      KiloPassWelcomePromoEligibilityReason.NoSupportedFingerprint,
     ])(
       'Stripe settlement decision %s does not unlock first-month promo',
       welcomePromoEligibilityReason => {
@@ -102,11 +104,7 @@ describe('usage-triggered-bonus (unit)', () => {
       }
     );
 
-    test.each([
-      KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim,
-      KiloPassWelcomePromoEligibilityReason.MissingFingerprint,
-      KiloPassWelcomePromoEligibilityReason.NoSupportedFingerprint,
-    ])(
+    test.each([KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim])(
       'allowed Stripe settlement decision %s retains first-month promo',
       welcomePromoEligibilityReason => {
         const d = computeUsageTriggeredMonthlyBonusDecision({
@@ -158,16 +156,16 @@ describe('usage-triggered-bonus (unit)', () => {
 
     test.each([
       [1, KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim, true, 0.1],
-      [1, KiloPassWelcomePromoEligibilityReason.MissingFingerprint, true, 0.1],
-      [1, KiloPassWelcomePromoEligibilityReason.NoSupportedFingerprint, true, 0.1],
+      [1, KiloPassWelcomePromoEligibilityReason.MissingFingerprint, true, 0.05],
+      [1, KiloPassWelcomePromoEligibilityReason.NoSupportedFingerprint, true, 0.05],
       [1, KiloPassWelcomePromoEligibilityReason.FingerprintPreviouslyClaimed, true, 0.05],
       [1, KiloPassWelcomePromoEligibilityReason.NoPositiveSettlement, true, 0.05],
       [1, KiloPassWelcomePromoEligibilityReason.SettlementUnresolved, true, 0.05],
       [1, null, true, 0.05],
       [1, KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim, false, 0.05],
       [2, KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim, true, 0.5],
-      [2, KiloPassWelcomePromoEligibilityReason.MissingFingerprint, true, 0.5],
-      [2, KiloPassWelcomePromoEligibilityReason.NoSupportedFingerprint, true, 0.5],
+      [2, KiloPassWelcomePromoEligibilityReason.MissingFingerprint, true, 0.1],
+      [2, KiloPassWelcomePromoEligibilityReason.NoSupportedFingerprint, true, 0.1],
       [2, KiloPassWelcomePromoEligibilityReason.FingerprintPreviouslyClaimed, true, 0.1],
       [2, KiloPassWelcomePromoEligibilityReason.NoPositiveSettlement, true, 0.1],
       [2, KiloPassWelcomePromoEligibilityReason.SettlementUnresolved, true, 0.1],

@@ -4,17 +4,13 @@ import { GitBranch } from 'lucide-react';
 import { AnimatedLogo } from '@/components/AnimatedLogo';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { decodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
-import {
-  fetchSharedSessionMetadata,
-  fetchSharedSessionSnapshot,
-} from '@/lib/session-ingest-client';
+import { fetchSharedSession } from '@/lib/session-ingest-client';
 import { OpenInCliButton } from '@/app/share/[shareId]/open-in-cli-button';
 import { OpenInEditorButton } from '@/app/share/[shareId]/open-in-editor-button';
 import { Button } from '@/components/ui/button';
 import { SharedSessionDate } from './shared-session-date';
 import { SharedSessionTranscript } from './shared-session-transcript';
-import { formatRepoFromGitUrl } from './shared-session-meta';
-import { toSharedTranscriptMessages } from './shared-transcript';
+import { extractRepoFromGitUrl } from '@/components/cloud-agent-next/utils/git-utils';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,25 +20,19 @@ export default async function SharedSessionPage({
   params: Promise<{ sessionId: string }>;
 }) {
   const { sessionId: shareToken } = await params;
-  const [session, snapshotResult] = await Promise.all([
-    fetchSharedSessionMetadata(shareToken),
-    fetchSharedSessionSnapshot(shareToken)
-      .then(snapshot => ({ ok: true as const, snapshot }))
-      .catch(() => ({ ok: false as const, snapshot: null })),
-  ]);
+  const shared = await fetchSharedSession(shareToken);
 
-  if (!session) {
+  if (!shared) {
     return notFound();
   }
 
+  const session = shared.metadata;
   const shareUrl = `${APP_URL}/s/${shareToken}`;
   const importCommand = `kilo import ${shareUrl}`;
-  const messages = snapshotResult.snapshot
-    ? toSharedTranscriptMessages(snapshotResult.snapshot.messages)
-    : [];
-  const transcriptUnavailable = !snapshotResult.ok;
+  const messages = shared.messages;
+  const transcriptUnavailable = shared.transcriptUnavailable;
   const ownerName = session.ownerName ?? 'Someone';
-  const repo = formatRepoFromGitUrl(session.gitUrl);
+  const repo = extractRepoFromGitUrl(session.gitUrl) ?? null;
   const branch = session.gitBranch ? decodePercentEncodedSegments(session.gitBranch) : null;
 
   return (

@@ -1,18 +1,30 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
+import {
+  CREDENTIAL_ISSUANCE_TYPE,
+  credentialIssuanceSource,
+  utsCredentialIssuanceReceiptSchema,
+} from '@kilocode/sts-contracts';
 import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ACCOUNT_ID, DEV_ISSUANCE_OUTBOX_PATH } from '../src/dev-paths';
+import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
+import { E2E_HYPERDRIVE_BINDINGS, localDatabaseUrl } from './e2e-store';
+import { buildCleanupFailure, finalizeIssuanceRun, portLeftListening } from './issuance-cleanup';
+import { processGroupAlive, stopProcessGroup } from './process-group';
+import { registerStopSignals } from './register-stop-signals';
 
-// Run from services/uts with a migrated local identity store, the three local Hyperdrive URLs,
+// Run from services/uts with a migrated local identity store, the local Hyperdrive URLs,
 // UTS_E2E_ADMIN_URL, UTS_E2E_BASE_URL and a free UTS_E2E_INSPECTOR_PORT. Own the database and ports.
 const base = new URL(z.url().parse(process.env.UTS_E2E_BASE_URL));
 const inspector = z.coerce
@@ -21,25 +33,15 @@ const inspector = z.coerce
   .min(1024)
   .max(65535)
   .parse(process.env.UTS_E2E_INSPECTOR_PORT);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-const adminEndpoint = new URL(adminUrl);
-assert.ok(isLoopbackHost(adminEndpoint) && adminEndpoint.search === '');
-for (const suffix of ['', '_PAT', '_REPLICA']) {
-  const url = new URL(
-    z
-      .url()
-      .parse(process.env[`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE${suffix}`])
-  );
-  assert.ok(
-    isLoopbackHost(url) &&
-      url.search === '' &&
-      url.host === adminEndpoint.host &&
-      url.pathname === adminEndpoint.pathname
-  );
+const adminEndpoint = localDatabaseUrl('UTS_E2E_ADMIN_URL');
+const adminUrl = adminEndpoint.toString();
+for (const binding of Object.values(E2E_HYPERDRIVE_BINDINGS)) {
+  const url = localDatabaseUrl(`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`);
+  assert.ok(url.host === adminEndpoint.host && url.pathname === adminEndpoint.pathname);
 }
 assert.ok(isLoopbackHost(base) && base.protocol === 'http:' && base.port !== '');
 
-const account = 'dev:uts-local';
+const account = DEV_ACCOUNT_ID;
 const callback = 'http://127.0.0.1:4100/callback';
 const profile = 'kilo-api:profile.read';
 const pats = 'uts:pats.manage';
@@ -49,14 +51,7 @@ const thirdPartyCallback = 'https://client.example.com/callback';
 const cookie = randomBytes(32).toString('base64url');
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const verifier = randomBytes(32).toString('base64url');
-const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-const jwk = await exportJWK(publicKey);
-const jkt = await calculateJwkThumbprint(jwk, 'sha256');
-const proof = () =>
-  new SignJWT({ jti: randomUUID(), htm: 'POST', htu: `${UTS_ENDPOINTS.development.issuer}/token` })
-    .setIssuedAt()
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-    .sign(privateKey);
+const { jkt, proof } = await dpopKey({ issuer: UTS_ENDPOINTS.development.issuer });
 
 function request(path: string, init?: RequestInit) {
   return fetch(new URL(path, base), {
@@ -107,23 +102,12 @@ async function refuse(response: Response, status: number, error: string) {
   assert.equal(z.object({ error: z.string() }).parse(await response.json()).error, error);
 }
 
-const readOutbox = () => request('/__dev/credential-issuance');
+const readOutbox = () => request(DEV_ISSUANCE_OUTBOX_PATH);
 let seen = 0;
 const ids = new Set<string>();
-const receipt = z.strictObject({
-  specversion: z.literal('1.0'),
-  id: z.uuid(),
-  source: z.literal('kilo:credential-issuance:development'),
-  type: z.literal('ai.kilo.user_credential.issued'),
-  time: z.iso.datetime(),
-  datacontenttype: z.literal('application/json'),
-  data: z.strictObject({
-    classUid: z.literal(6003),
-    activityId: z.number(),
-    outcome: z.literal('success'),
-    actor: z.strictObject({ kind: z.literal('system'), id: z.literal('uts') }),
-    attributes: z.record(z.string(), z.string()),
-  }),
+const receipt = utsCredentialIssuanceReceiptSchema({
+  isKnownScope: scope => developmentScopes(scope) !== null,
+  environment: 'development',
 });
 
 type ExpectedReceipt = [
@@ -150,9 +134,11 @@ async function expectReceipts(
     `${label}: prior receipts persisted`
   );
   const newEvents = all.slice(seen);
-  const actual = newEvents.map(({ id, data }) => {
+  const actual = newEvents.map(({ id, source, type, data }) => {
     assert.ok(!ids.has(id), `${label}: receipt UUID is unique`);
     ids.add(id);
+    assert.equal(source, credentialIssuanceSource('development'), `${label}: source`);
+    assert.equal(type, CREDENTIAL_ISSUANCE_TYPE, `${label}: type`);
     const { version, kind, change, scope } = data.attributes;
     z.uuid().parse(version);
     assert.deepEqual(
@@ -214,26 +200,32 @@ async function seed(admin: pg.Client) {
 }
 
 const persist = await mkdtemp(join(tmpdir(), 'uts-issuance-receipts-'));
+let stopping = false;
+let cancelled = false;
+let cleanupPromise: Promise<void> | undefined;
 let worker: ChildProcess | undefined;
 let exited: Promise<void> | undefined;
-let coverageGaps = 0;
+let stopPromise: Promise<void> | undefined;
 
-async function expectCoverageGap(previous: number) {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (coverageGaps > previous) return;
-    await delay(50);
-  }
-  throw new Error('the uncovered retry did not log a receipt coverage gap');
-}
-
-async function stopWorker() {
-  if (worker?.pid !== undefined && worker.exitCode === null && worker.signalCode === null) {
-    process.kill(-worker.pid, 'SIGTERM');
-  }
-  await exited;
+function stopWorker(): Promise<void> {
+  if (stopPromise !== undefined) return stopPromise;
+  const current = worker;
+  if (current?.pid === undefined) return Promise.resolve();
+  const exit = exited ?? Promise.resolve();
+  const activeStop = stopProcessGroup(current.pid, exit, {
+    termTimeoutMs: 5_000,
+    killTimeoutMs: 2_000,
+  }).finally(() => {
+    if (worker === current) worker = undefined;
+    if (exited === exit) exited = undefined;
+    if (stopPromise === activeStop) stopPromise = undefined;
+  });
+  stopPromise = activeStop;
+  return activeStop;
 }
 
 async function startWorker(enabled: boolean) {
+  if (stopping) throw new Error('fixture Worker start refused while stopping');
   const args = [
     'dev',
     '--local',
@@ -264,7 +256,6 @@ async function startWorker(enabled: boolean) {
   ]) {
     if (input === null) throw new Error('missing fixture Worker log stream');
     createInterface({ input }).on('line', line => {
-      if (line.includes('"reason":"unproven_refresh_history"')) coverageGaps += 1;
       output.write(`${line}\n`);
     });
   }
@@ -273,15 +264,64 @@ async function startWorker(enabled: boolean) {
   worker.once('error', () => exit.resolve());
   exited = exit.promise;
   for (let count = 0; count < 100; count += 1) {
-    if (worker.exitCode !== null) break;
+    if (stopping) throw new Error('fixture Worker start interrupted while stopping');
+    if (worker === undefined || worker.exitCode !== null) break;
     const response = await request('/.well-known/oauth-authorization-server').catch(() => null);
-    if (response?.ok) return;
+    if (response?.ok) {
+      if (stopping) throw new Error('fixture Worker start interrupted while stopping');
+      return;
+    }
     await delay(100);
   }
   throw new Error('local receipt fixture Worker did not start');
 }
 
 const admin = new pg.Client({ connectionString: adminUrl });
+admin.on('error', error => {
+  if (!cancelled) console.error(`uts-issuance-e2e admin client error: ${error.message}`);
+});
+
+function beginCleanup(): Promise<void> {
+  stopping = true;
+  if (cleanupPromise === undefined) {
+    cleanupPromise = (async () => {
+      const errors: string[] = [];
+      const workerPid = worker?.pid;
+      try {
+        await stopWorker();
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      try {
+        await admin.end();
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      try {
+        await rm(persist, { recursive: true, force: true });
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
+      const failure = await buildCleanupFailure({
+        workerPid,
+        ports: [Number(base.port), inspector],
+        persistDir: persist,
+        errors,
+        workerGroupAlive: processGroupAlive,
+        portListening: portLeftListening,
+        directoryExists: existsSync,
+      });
+      if (failure !== undefined) throw failure;
+    })();
+  }
+  return cleanupPromise;
+}
+
+registerStopSignals(() => {
+  cancelled = true;
+  return beginCleanup();
+});
+let runError: unknown;
 try {
   await admin.connect();
   const consent = await seed(admin);
@@ -289,61 +329,70 @@ try {
   const offExchange = await authorize(profile);
   const offMint = await tokens(await form('/token', offExchange, { DPoP: await proof() }));
   assert.equal((await readOutbox()).status, 404);
+  console.log('uts-issuance-e2e: restart 1: stopping worker');
   await stopWorker();
+  console.log('uts-issuance-e2e: restart 1: starting worker');
   await startWorker(true);
   await expectReceipts('default-off mint, then flag on', 'authorization_code', []);
-  const offGapBaseline = coverageGaps;
-  const offRetry = await tokens(await form('/token', offExchange, { DPoP: await proof() }));
-  assert.ok(
-    offMint.refresh_token !== undefined && offRetry.refresh_token === offMint.refresh_token
-  );
-  await expectReceipts(
-    'off-to-on retry omits the unproven refresh',
-    'authorization_code',
-    [created(profile)],
-    'code_retry'
-  );
-  await expectCoverageGap(offGapBaseline);
+  assert.ok(offMint.refresh_token !== undefined);
+  // Strict single-use: replaying an already-consumed code revokes its grant and emits no receipt.
+  await refuse(await form('/token', offExchange, { DPoP: await proof() }), 400, 'invalid_grant');
+  await expectReceipts('strict single-use replay emits no receipt', 'authorization_code', []);
 
-  const exchange = await authorize(`${profile} ${pats}`);
+  // Post-commit signer 5xx on a spent single-use code answers 400 invalid_grant.
+  const failedExchange = await authorize(`${profile} ${pats}`);
   await refuse(
-    await form('/token', exchange, { DPoP: await proof(), 'Kilo-Dev-Signing': 'unavailable' }),
-    503,
-    'temporarily_unavailable'
+    await form('/token', failedExchange, {
+      DPoP: await proof(),
+      'Kilo-Dev-Signing': 'unavailable',
+    }),
+    400,
+    'invalid_grant'
   );
   const committed = await admin.query(
     'SELECT status FROM uts.authorization_codes WHERE code_hash = $1',
-    [sha256(exchange.code)]
+    [sha256(failedExchange.code)]
   );
   assert.equal(z.object({ status: z.string() }).parse(committed.rows[0]).status, 'consumed');
   await expectReceipts('committed code with signer 503', 'authorization_code', []);
 
-  const recovered = await tokens(await form('/token', exchange, { DPoP: await proof() }));
-  const refresh = z.string().parse(recovered.refresh_token);
+  // A fresh authorization code succeeds and produces initial receipts for every scope + refresh.
+  const exchange = await authorize(`${profile} ${pats}`);
+  const initial = await tokens(await form('/token', exchange, { DPoP: await proof() }));
+  assert.ok(z.string().parse(initial.refresh_token).length > 0);
   await expectReceipts(
-    'first successful code_retry',
+    'first-party initial exchange',
     'authorization_code',
     [created(profile), created(pats), newRefresh],
-    'code_retry'
+    'initial'
   );
 
+  console.log('uts-issuance-e2e: restart 2: stopping worker');
   await stopWorker();
+  console.log('uts-issuance-e2e: restart 2: starting worker');
   await startWorker(true);
-  const repeated = await tokens(
-    await form('/token', { ...exchange, scope: profile }, { DPoP: await proof() })
+  await refuse(
+    await form('/token', { ...exchange, scope: profile }, { DPoP: await proof() }),
+    400,
+    'invalid_grant'
   );
-  assert.ok(repeated.refresh_token === refresh && repeated.access_token !== recovered.access_token);
-  await expectReceipts(
-    'repeated code_retry after restart',
-    'authorization_code',
-    [created(profile)],
-    'code_retry'
-  );
+  await expectReceipts('replayed code after restart emits no receipt', 'authorization_code', []);
 
+  // Issue a clean grant for the non-rotating refresh checks (the replayed code above revoked `refresh`).
+  const refreshGrant = await tokens(
+    await form('/token', await authorize(`${profile} ${pats}`), { DPoP: await proof() })
+  );
+  const liveRefresh = z.string().parse(refreshGrant.refresh_token);
+  await expectReceipts(
+    'clean grant for refresh checks',
+    'authorization_code',
+    [created(profile), created(pats), newRefresh],
+    'initial'
+  );
   const firstPartyRefresh = {
     grant_type: 'refresh_token',
     client_id: 'kilo-cli',
-    refresh_token: refresh,
+    refresh_token: liveRefresh,
     scope: profile,
   };
   await refuse(
@@ -359,24 +408,18 @@ try {
   assert.equal(refreshed.refresh_token, undefined);
   await expectReceipts('non-rotating first-party refresh', 'refresh_token', [extended(profile)]);
 
+  // Two concurrent exchanges of one code: one wins with 200, the second fails 400 invalid_grant.
   const race = await authorize(profile);
-  await refuse(
-    await form('/token', race, { DPoP: await proof(), 'Kilo-Dev-Signing': 'unavailable' }),
-    503,
-    'temporarily_unavailable'
+  const concurrentResponses = await Promise.all(
+    [proof(), proof()].map(async header => form('/token', race, { DPoP: await header }))
   );
-  const concurrent = await Promise.all(
-    [proof(), proof()].map(async header =>
-      tokens(await form('/token', race, { DPoP: await header }))
-    )
-  );
-  assert.ok(concurrent[0].refresh_token === concurrent[1].refresh_token);
-  assert.ok(concurrent[0].access_token !== concurrent[1].access_token);
+  const statuses = concurrentResponses.map(res => res.status).sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 400]);
   await expectReceipts(
-    'two concurrent successful code_retry responses',
+    'concurrent single-use exchange emits receipts for the winning call only',
     'authorization_code',
-    [created(profile), created(profile), newRefresh],
-    'code_retry'
+    [created(profile), newRefresh],
+    'initial'
   );
 
   const third = await tokens(await form('/token', await authorize(fixtureScope, consent)));
@@ -422,8 +465,13 @@ try {
     }
   );
   assert.equal(approval.status, 200);
-  const binding = /data-approval-session="([^"]+)"/.exec(await approval.text())?.[1];
+  const approvalHtml = await approval.text();
+  const binding = /data-approval-session="([^"]+)"/.exec(approvalHtml)?.[1];
+  const approvalBinding = /data-approval-binding="([^"]+)"/.exec(approvalHtml)?.[1];
+  const deviceCodeId = /data-device-code-id="([^"]+)"/.exec(approvalHtml)?.[1];
   assert.ok(binding);
+  assert.ok(approvalBinding);
+  assert.ok(deviceCodeId);
   const approve = await request('/device/decision', {
     method: 'POST',
     headers: {
@@ -431,32 +479,25 @@ try {
       Origin: base.origin,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ user_code, source: 'typed', approval_session: binding, approve: true }),
+    body: JSON.stringify({
+      user_code,
+      source: 'typed',
+      approval_session: binding,
+      approval_binding: approvalBinding,
+      device_code_id: deviceCodeId,
+      approve: true,
+    }),
   });
   assert.equal(approve.status, 200);
   assert.equal(z.object({ outcome: z.string() }).parse(await approve.json()).outcome, 'approved');
   await expectReceipts('approval', 'device_code', []);
-  await refuse(
-    await form('/token', device, { DPoP: await proof(), 'Kilo-Dev-Signing': 'unavailable' }),
-    503,
-    'temporarily_unavailable'
-  );
-  await expectReceipts('committed device redemption with signer 503', 'device_code', []);
+  // First-party device codes are strictly single-use: redeem once, then verify replay is refused.
   const redeemProof = await proof();
   const redeemed = await tokens(await form('/token', device, { DPoP: redeemProof }));
   assert.ok(redeemed.refresh_token !== undefined);
   await expectReceipts('device redemption', 'device_code', [created(profile), newRefresh]);
-  await refuse(await form('/token', device, { DPoP: redeemProof }), 400, 'invalid_dpop_proof');
-  await expectReceipts('same proof replay', 'device_code', []);
-  const deviceRotated = await tokens(await form('/token', device, { DPoP: await proof() }));
-  assert.ok(
-    deviceRotated.refresh_token !== undefined &&
-      deviceRotated.refresh_token !== redeemed.refresh_token
-  );
-  await expectReceipts('fresh device retry rotates the returned credential', 'device_code', [
-    created(profile),
-    newRefresh,
-  ]);
+  await refuse(await form('/token', device, { DPoP: await proof() }), 400, 'invalid_grant');
+  await expectReceipts('replayed device code emits no receipt', 'device_code', []);
 
   const expiredPair = await form('/device_authorization', {
     client_id: 'kilo-cli',
@@ -490,20 +531,11 @@ try {
   } finally {
     await admin.query('GRANT SELECT ON uts.audit_events TO uts_app');
   }
-  const outageGapBaseline = coverageGaps;
-  const recoveredOutage = await tokens(
-    await form('/token', outageExchange, { DPoP: await proof() })
-  );
-  assert.ok(recoveredOutage.refresh_token === outageRefresh);
-  await expectReceipts(
-    'outage-to-healthy retry omits the unproven refresh',
-    'authorization_code',
-    [created(profile)],
-    'code_retry'
-  );
-  await expectCoverageGap(outageGapBaseline);
-} finally {
-  await stopWorker();
-  await admin.end();
-  await rm(persist, { recursive: true, force: true });
+  assert.ok(outageRefresh.length > 0);
+  await refuse(await form('/token', outageExchange, { DPoP: await proof() }), 400, 'invalid_grant');
+  await expectReceipts('outage replay emits no receipt', 'authorization_code', []);
+} catch (error) {
+  if (!cancelled) runError = error;
 }
+await finalizeIssuanceRun({ cancelled, runError, cleanup: beginCleanup() });
+if (cancelled) await new Promise(() => {});

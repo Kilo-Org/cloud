@@ -3,7 +3,7 @@ import { appSceneLayout } from '@/components/app-screen-layout';
 
 import { TabStackErrorBoundary } from '@/components/tab-stack-error-boundary';
 import { getProfileRouteNames } from '@/lib/profile-agent-navigation';
-import { profileStackRepairScreenOptions } from '@/lib/profile-route-stack';
+import { profileStackRepairScreenOptions, TRIGGER_ROUTE_NAMES } from '@/lib/profile-route-stack';
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
 
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
@@ -23,17 +23,21 @@ export const unstable_settings = {
 /**
  * The reads the screens under this stack render. A render throw can come from
  * any of their payloads, and the crashed screen is unmounted by the time Retry
- * runs, so the recovery refetches each prefix with `type: 'all'` (inactive
- * observers included) instead of rebuilding the payload that broke the render.
- * The list is every tRPC root the stack's screens read: the tab itself (user,
- * organizations, the pass and agent-profile reads) plus the code-reviewer,
- * profile-management (including its GitHub and GitLab repository reads),
- * security-agent, spend-alert and Cloud Agent trigger screens.
+ * runs, so the recovery evicts inactive entries under each prefix and refreshes
+ * only active reads (reconciling page one for infinite queries) instead of
+ * rebuilding the payload that broke the render. The list covers the main roots
+ * the stack's screens read: the tab itself (user, organizations, the pass and
+ * agent-profile reads) plus the code-reviewer, profile-management (including
+ * its GitHub and GitLab repository reads), security-agent, spend-alert and
+ * Cloud Agent trigger screens. It is not exhaustive: `moderation`
+ * (`report-receipts.tsx`, `blocked-people.tsx`), `userExports`
+ * (`data-export.tsx`), and `byok` (`provider-keys.tsx`) are not included.
  */
 const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
   [['user']],
   [['organizations']],
   [['kiloPass']],
+  [['codingPlans']],
   [['agentProfiles']],
   [['personalReviewAgent']],
   [['securityAgent']],
@@ -46,14 +50,27 @@ const PROFILE_STACK_QUERY_PREFIXES: readonly (readonly unknown[])[] = [
 ];
 
 export default function ProfileLayout() {
-  useRouteForegroundRefresh([
-    [['user']],
-    [['organizations']],
-    [['personalReviewAgent']],
-    [['securityAgent']],
-    [['kiloPass']],
-    [['agentProfiles']],
-  ]);
+  // The security lifecycle owns coalesced securityAgent refreshes, so they are
+  // not refreshed here. The user and organizations prefixes stay: the profile
+  // tree renders reads under them (auth providers, credits, profile links,
+  // passkeys, notification preferences and organization screens) that declare
+  // no foreground refresh of their own.
+  useRouteForegroundRefresh(
+    [
+      [['user']],
+      [['organizations']],
+      [['personalReviewAgent']],
+      [['kiloPass']],
+      [['agentProfiles']],
+    ],
+    {
+      // The credit-activity screen reconciles page one of its own infinite
+      // query on foreground and focus regain. Leaving the page query out of
+      // this prefix invalidation keeps that reconcile from joining a full
+      // multi-page refetch, while organizations stays in the recovery scope.
+      excludeQueryKeys: [[['organizations', 'creditTransactionsPage']]],
+    }
+  );
   // A render throw anywhere in the stack degrades to the tab's own retryable
   // error state: the tabs layout above owns the bar, so it and every other tab
   // survive instead of the root error screen replacing the app and resetting
@@ -85,7 +102,7 @@ export default function ProfileLayout() {
         {getProfileRouteNames('profileTab').map(name => (
           <Stack.Screen key={name} name={name} options={profileStackRepairScreenOptions} />
         ))}
-        {['triggers/index', 'triggers/new', 'triggers/[trigger-id]'].map(name => (
+        {TRIGGER_ROUTE_NAMES.map(name => (
           <Stack.Screen key={name} name={name} options={profileStackRepairScreenOptions} />
         ))}
       </Stack>

@@ -9,7 +9,12 @@ export const SCHEMA_VERSION = 2;
 
 export const READ_CACHE_SCOPE_PREFIX = 'cache:';
 
+/** Prefix shared by every schema version of one user's read-cache scopes. */
+export function readCacheUserScopePrefix(userId: string): string {
+  return `${READ_CACHE_SCOPE_PREFIX}${userId}:`;
+}
+
 /** One scope holds one user's read-cache blob for the current schema. */
 export function readCacheScope(userId: string): string {
-  return `${READ_CACHE_SCOPE_PREFIX}${userId}:${SCHEMA_VERSION}`;
+  return `${readCacheUserScopePrefix(userId)}${SCHEMA_VERSION}`;
 }

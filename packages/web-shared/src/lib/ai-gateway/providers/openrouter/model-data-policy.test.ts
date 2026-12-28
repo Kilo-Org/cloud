@@ -1,8 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 import {
-  modelRetainsPrompts,
-  modelTrains,
-  withWorstProviderDataPolicy,
+  modelHasZdr,
+  modelHasNoTraining,
+  withSnapshotDataPolicy,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { OpenRouterSearchResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
@@ -19,7 +19,38 @@ const baseModel = {
 };
 
 describe('model data policy', () => {
-  test('reports prompt retention when a provider offers both standard and ZDR routes', () => {
+  test.each([undefined, null, {}, { safetyRetention: true }])(
+    'does not read a missing endpoint policy as a guarantee: %j',
+    data_policy => {
+      const response = OpenRouterSearchResponse.parse({
+        data: {
+          models: [
+            {
+              ...baseModel,
+              endpoint: {
+                provider_display_name: 'Test Provider',
+                is_free: false,
+                pricing: { prompt: '1', completion: '1' },
+                data_policy,
+              },
+            },
+          ],
+        },
+      });
+      const model = response.data.models[0];
+      if (!model) throw new Error('expected model');
+
+      expect(model.endpoint?.data_policy?.noTraining).toBeUndefined();
+      expect(model.endpoint?.data_policy?.zdr).toBeUndefined();
+      expect(modelHasNoTraining(model, false)).toBe(false);
+      expect(modelHasZdr(model, false)).toBe(false);
+      expect(
+        withSnapshotDataPolicy(model, { noTraining: false, zdr: false }).endpoint?.data_policy
+      ).toEqual({ noTraining: false, zdr: false });
+    }
+  );
+
+  test('preserves resolved safety-only retention despite a retaining provider default', () => {
     const response = OpenRouterSearchResponse.parse({
       data: {
         models: [
@@ -32,6 +63,7 @@ describe('model data policy', () => {
               data_policy: {
                 training: false,
                 retainsPrompts: false,
+                safetyRetention: true,
               },
             },
           },
@@ -41,20 +73,58 @@ describe('model data policy', () => {
 
     const model = response.data.models[0];
     if (!model) throw new Error('expected model');
-    const normalizedModel = withWorstProviderDataPolicy(model, {
-      training: false,
-      retainsPrompts: true,
+    const normalizedModel = withSnapshotDataPolicy(model, {
+      noTraining: false,
+      zdr: false,
     });
 
     expect(normalizedModel.endpoint?.data_policy).toEqual({
-      training: false,
-      retainsPrompts: true,
+      noTraining: true,
+      zdr: true,
+      safetyRetention: true,
     });
     expect(model.endpoint?.data_policy).toEqual({
-      training: false,
-      retainsPrompts: false,
+      noTraining: true,
+      zdr: true,
+      safetyRetention: true,
     });
   });
+
+  test.each([
+    // [offering training, offering retention, provider no training, no training, ZDR]
+    [false, false, false, true, true],
+    [false, true, false, true, false],
+    [undefined, false, false, false, false],
+    [true, false, false, false, false],
+    [true, false, true, false, false],
+    [undefined, false, true, true, true],
+  ])(
+    'trusts the offering over its provider and never reports ZDR without no training: training %s, retention %s, provider no training %s',
+    (training, retainsPrompts, providerNoTraining, noTraining, zdr) => {
+      const response = OpenRouterSearchResponse.parse({
+        data: {
+          models: [
+            {
+              ...baseModel,
+              endpoint: {
+                provider_display_name: 'Test Provider',
+                is_free: false,
+                pricing: { prompt: '1', completion: '1' },
+                data_policy: { training, retainsPrompts },
+              },
+            },
+          ],
+        },
+      });
+      const model = response.data.models[0];
+      if (!model) throw new Error('expected model');
+
+      expect(
+        withSnapshotDataPolicy(model, { noTraining: providerNoTraining, zdr: false }).endpoint
+          ?.data_policy
+      ).toEqual({ noTraining, zdr });
+    }
+  );
 
   test('preserves data collection reported by a model route', () => {
     const response = OpenRouterSearchResponse.parse({
@@ -78,14 +148,14 @@ describe('model data policy', () => {
 
     const model = response.data.models[0];
     if (!model) throw new Error('expected model');
-    const normalizedModel = withWorstProviderDataPolicy(model, {
-      training: false,
-      retainsPrompts: false,
+    const normalizedModel = withSnapshotDataPolicy(model, {
+      noTraining: true,
+      zdr: true,
     });
 
     expect(normalizedModel.endpoint?.data_policy).toEqual({
-      training: true,
-      retainsPrompts: true,
+      noTraining: false,
+      zdr: false,
     });
   });
 
@@ -111,9 +181,9 @@ describe('model data policy', () => {
     });
 
     const model = response.data.models[0];
-    expect(model?.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: true });
-    expect(model && modelTrains(model, true)).toBe(false);
-    expect(model && modelRetainsPrompts(model, false)).toBe(true);
+    expect(model?.endpoint?.data_policy).toEqual({ noTraining: true, zdr: false });
+    expect(model && modelHasNoTraining(model, false)).toBe(true);
+    expect(model && modelHasZdr(model, true)).toBe(false);
   });
 
   test('falls back to the provider policy for snapshots without endpoint policy', () => {
@@ -133,7 +203,7 @@ describe('model data policy', () => {
     });
 
     const model = response.data.models[0];
-    expect(model && modelTrains(model, true)).toBe(true);
-    expect(model && modelRetainsPrompts(model, true)).toBe(true);
+    expect(model && modelHasNoTraining(model, false)).toBe(false);
+    expect(model && modelHasZdr(model, false)).toBe(false);
   });
 });

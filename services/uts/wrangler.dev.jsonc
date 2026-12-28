@@ -8,7 +8,7 @@
   "name": "uts-local",
   "main": "src/dev-index.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "build": {
@@ -26,14 +26,19 @@
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "vars": {
     "UTS_ENVIRONMENT": "development",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-uts-standalone-development-broker-key",
+    "UTS_DO_RPC_HMAC_KEY": "uts-development-only-do-rpc-fixture-key",
     // workerd enforces no data residency, so local development keeps objects unscoped.
     "DO_JURISDICTION": "none",
     "PAT_LOOKUP_CONNECTIONS": "34",
     // A run on another port names its origin with `--var WEBAUTHN_ORIGINS:<origin>`.
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
-    // Local migrations always include the runtime delegation tables.
-    "UTS_RUNTIME_DELEGATION_MODE": "on",
+    // The local benchmark Worker mints its catalog and debug-CLI tokens here; the selector
+    // derives the same benchmark policy entry as production from @kilocode/uts-contracts.
+    "BOT_TOKEN_POLICIES": "bundled:development",
+    // The local Web workload mints git-forge workflow tokens for the grant-bound broker reads.
+    "WORKFLOW_TOKEN_POLICIES": "[{\"workload\":\"web\",\"purpose\":\"git-forge\",\"scopes\":[\"git-token-service:github-user-authorizations.read\",\"git-token-service:gitlab.credentials.read\",\"git-token-service:bitbucket.repositories.read\",\"git-token-service:bitbucket.workspace-access-token\",\"git-token-service:bitbucket.code-review.pull-request\",\"git-token-service:bitbucket.code-review.webhooks.ensure\",\"git-token-service:bitbucket.code-review.webhooks.delete\"]},{\"workload\":\"factory\",\"purpose\":\"factory-workflow\",\"scopes\":[\"cloud-agent-next:sandboxes.v1.use\"]}]",
   },
   "durable_objects": {
     "bindings": [
@@ -65,13 +70,18 @@
   // The local identity store (`pnpm db:up`). The UTS logins have no password in the repo: set
   // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE,
   // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT and
-  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA to URLs with the
-  // passwords you gave uts_app_a, uts_pat_a and uts_reader_a (README, "Local development").
+  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA and
+  // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT using the matching logins.
   "hyperdrive": [
     {
       "binding": "IDENTITY_STORE",
       "id": "uts-local-identity-store",
       "localConnectionString": "postgres://uts_app_a@127.0.0.1:55432/uts",
+    },
+    {
+      "binding": "IDENTITY_STORE_IMPORT",
+      "id": "uts-local-identity-store-import",
+      "localConnectionString": "postgres://uts_import@127.0.0.1:55432/uts",
     },
     {
       "binding": "IDENTITY_STORE_PAT",

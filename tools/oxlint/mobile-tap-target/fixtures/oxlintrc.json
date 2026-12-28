@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-tap-target", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-tap-target/no-subminimum-pressable-height": "error"
+  }
+}

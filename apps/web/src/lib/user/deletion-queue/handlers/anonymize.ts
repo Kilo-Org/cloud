@@ -114,6 +114,24 @@ export const handleAnonymize: DeletionHandler = async ({ request, step, context 
     return { kind: 'continue', progress };
   }
 
+  try {
+    const [{ purgeKiloUserLinks }, { getBotState }] = await Promise.all([
+      import('@/lib/bot-identity'),
+      import('@/lib/bot/state'),
+    ]);
+    await purgeKiloUserLinks(getBotState(), userId, {
+      signal: context.signal,
+      deadlineMs: context.deadlineAt - USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS,
+    });
+  } catch {
+    return {
+      kind: 'retry',
+      errorCode: 'bot_identity_purge_failed',
+      httpStatusClass: 'error',
+      progress,
+    };
+  }
+
   return (progress?.processed_count ?? 0) > 0
     ? { kind: 'succeeded', progress }
     : { kind: 'succeeded' };

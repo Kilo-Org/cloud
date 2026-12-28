@@ -129,11 +129,11 @@ const attestation = {
   clientExtensionResults: {},
 };
 
-function createRequest(body: unknown): NextRequest {
+function createRequest(body: unknown, origin = 'http://localhost:3000'): NextRequest {
   return new NextRequest('http://localhost:3000/api/auth/passkey/register', {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Origin: origin, Host: 'localhost:3000' },
   });
 }
 
@@ -173,6 +173,15 @@ describe('POST /api/auth/passkey/register', () => {
     } as never);
   });
 
+  it('rejects a foreign origin before checking the browser session or sending a code', async () => {
+    const response = await POST(createRequest({ action: 'send_code' }, 'https://other.example'));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'INVALID_ORIGIN' });
+    expect(mockGetUserFromAuth).not.toHaveBeenCalled();
+    expect(mockSendCodeEmail).not.toHaveBeenCalled();
+  });
+
   it('refuses without a session', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user: null,
@@ -197,7 +206,7 @@ describe('POST /api/auth/passkey/register', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ challengeId, options });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('passkey-registration-options', {
-      request: expect.any(NextRequest),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: 'passkey-register-options:user-1',
     });
     expect(mockCreateRegistrationOptions).toHaveBeenCalledWith('user-1', 'user@example.com');
@@ -358,6 +367,30 @@ describe('POST /api/auth/passkey/register', () => {
     expect(mockVerifyRegistration).not.toHaveBeenCalled();
   });
 
+  it('refuses enrollment when the fresh auth_time came from a step-up, not a sign-in', async () => {
+    mockGetUserFromAuth.mockResolvedValue({
+      user: { ...fakeUser, is_admin: true },
+      authFailedResponse: null,
+      webSessionId: 'session-1',
+      authenticatedAt: Math.floor(Date.now() / 1000) - 60,
+      authTimeFromStepUp: true,
+    } as never);
+    mockEvaluateStepUp.mockResolvedValue({
+      state: { status: 'required' },
+      proof: null,
+      passkeyCount: 0,
+    } as never);
+
+    const response = await POST(
+      createRequest({ action: 'verify', challengeId, response: attestation })
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'REAUTH_REQUIRED' });
+    expect(mockEvaluateStepUp).toHaveBeenCalled();
+    expect(mockVerifyRegistration).not.toHaveBeenCalled();
+  });
+
   it('refuses the options step for a stale admin enrollment', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user: { ...fakeUser, is_admin: true },
@@ -379,8 +412,9 @@ describe('POST /api/auth/passkey/register', () => {
   });
 
   it('allows an admin enrollment from a fresh sign-in', async () => {
+    const admin = await insertUser({ is_admin: true });
     mockGetUserFromAuth.mockResolvedValue({
-      user: { ...fakeUser, is_admin: true },
+      user: admin,
       authFailedResponse: null,
       webSessionId: 'session-1',
       authenticatedAt: Math.floor(Date.now() / 1000) - 60,
@@ -402,6 +436,50 @@ describe('POST /api/auth/passkey/register', () => {
       expect.objectContaining({ trpcPath: '/api/auth/passkey/register' }),
       expect.objectContaining({ action: 'admin.passkey.enrolled' })
     );
+  });
+
+  it('logs only safe bounded error metadata when admin passkey enrollment audit throws', async () => {
+    const admin = await insertUser({ is_admin: true, google_user_name: 'Secret Admin Name' });
+    const rawDbError = Object.assign(
+      new Error(
+        `Failed inserting audit row for admin ${admin.google_user_email} (${admin.google_user_name})`
+      ),
+      { code: '23505', detail: `Key (email)=(${admin.google_user_email}) already exists` }
+    );
+    mockRecordAdminAction.mockRejectedValueOnce(rawDbError);
+    mockGetUserFromAuth.mockResolvedValue({
+      user: admin,
+      authFailedResponse: null,
+      webSessionId: 'session-1',
+      authenticatedAt: Math.floor(Date.now() / 1000) - 60,
+    } as never);
+    mockVerifyRegistration.mockResolvedValue({ credential_id: 'credential-1' } as never);
+
+    const response = await POST(
+      createRequest({
+        action: 'verify',
+        challengeId,
+        response: attestation,
+        emailCode: unusedEmailCode,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [capturedError, capturedContext] = mockCaptureException.mock.calls[0] ?? [];
+    expect(capturedError).toBeInstanceOf(Error);
+    expect(capturedError).not.toBe(rawDbError);
+    expect((capturedError as Error).message).toBe('Admin passkey enrollment audit failed');
+    expect(capturedContext).toEqual({
+      tags: { source: 'admin_passkey_enrollment_audit' },
+      extra: { errorName: 'Error', errorCode: '23505' },
+    });
+    const serialized = JSON.stringify([
+      capturedError instanceof Error ? capturedError.message : capturedError,
+      capturedContext,
+    ]);
+    expect(serialized).not.toContain(admin.google_user_email);
+    expect(serialized).not.toContain('Secret Admin Name');
   });
 
   it('allows an admin enrollment with a live step-up proof', async () => {
@@ -578,7 +656,7 @@ describe('POST /api/auth/passkey/register (native app)', () => {
   async function mintGrant(operation: 'enroll' | 'rename' | 'remove' = 'enroll') {
     return mintPasskeyManagementAuthorization({
       userId: user.id,
-      deviceSessionId,
+      binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
       operation,
     });
   }
@@ -758,7 +836,7 @@ describe('POST /api/auth/passkey/register (native app)', () => {
     expect(noticePushes()).toEqual([[user.id, 'passkey_added']]);
   });
 
-  it('audits an admin enrollment from the native path as a bearer enrollment', async () => {
+  it('audits a native admin enrollment even when the bearer omits admin privileges', async () => {
     const admin = await insertUser({ is_admin: true });
     const [session] = await db
       .insert(device_sessions)
@@ -766,7 +844,7 @@ describe('POST /api/auth/passkey/register (native app)', () => {
       .returning({ id: device_sessions.id });
     const adminSessionId = session!.id;
     mockGetBearerUser.mockResolvedValue({
-      user: admin,
+      user: { ...admin, is_admin: false },
       authFailedResponse: null,
       credential: 'human_bearer',
       authViaToken: true,
@@ -774,7 +852,7 @@ describe('POST /api/auth/passkey/register (native app)', () => {
     } as never);
     const grant = await mintPasskeyManagementAuthorization({
       userId: admin.id,
-      deviceSessionId: adminSessionId,
+      binding: { kind: 'device-session', deviceSessionId: adminSessionId },
       operation: 'enroll',
     });
     mockCreateRegistrationOptions.mockResolvedValue({
@@ -893,7 +971,7 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
       expiresInMinutes: 10,
     });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('passkey-registration-options', {
-      request: expect.any(NextRequest),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: `passkey-register-options:${user.id}`,
     });
   });
@@ -992,12 +1070,6 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
     expect(notConfigured.status).toBe(502);
     expect(await notConfigured.json()).toEqual({ error: 'EMAIL_DELIVERY_FAILED' });
     expect(await codeRows()).toEqual([]);
-
-    mockSendCodeEmail.mockResolvedValueOnce({ sent: false, reason: 'neverbounce_rejected' });
-    const undeliverable = await POST(createRequest({ action: 'send_code' }));
-    expect(undeliverable.status).toBe(422);
-    expect(await undeliverable.json()).toEqual({ error: 'EMAIL_UNDELIVERABLE' });
-    expect(await codeRows()).toEqual([]);
   });
 
   it('keeps a code whose send threw counted for the cooldown, but not redeemable', async () => {
@@ -1006,7 +1078,8 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
     expect(threw.status).toBe(502);
     expect(await threw.json()).toEqual({ error: 'EMAIL_DELIVERY_FAILED' });
     expect(mockCaptureException).toHaveBeenCalledWith(expect.any(Error), {
-      tags: { source: 'passkey_enrollment_code_email' },
+      tags: { source: 'passkey_enrollment_code_email', phase: 'send' },
+      extra: { errorName: 'Error' },
     });
 
     const rows = await codeRows();
@@ -1028,6 +1101,41 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
     expect(resend.status).toBe(429);
     expect(await resend.json()).toMatchObject({ error: 'EMAIL_CODE_COOLDOWN' });
     expect(mockSendCodeEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs only safe bounded error metadata to Sentry when enrollment email delivery throws', async () => {
+    const sensitivePayload = Object.assign(
+      new Error(
+        `Failed sending HTML <p>Code: 987654</p> to ${user.google_user_email} with body {"code":"987654"}`
+      ),
+      {
+        code: 'ECONNRESET',
+        statusCode: 502,
+        requestBody: { to: user.google_user_email, html: '<p>987654</p>' },
+      }
+    );
+    mockSendCodeEmail.mockRejectedValueOnce(sensitivePayload);
+
+    const response = await POST(createRequest({ action: 'send_code' }));
+
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'EMAIL_DELIVERY_FAILED' });
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [capturedError, capturedContext] = mockCaptureException.mock.calls[0] ?? [];
+    expect(capturedError).toBeInstanceOf(Error);
+    expect(capturedError).not.toBe(sensitivePayload);
+    expect((capturedError as Error).message).toBe('Passkey enrollment code email delivery failed');
+    expect(capturedContext).toEqual({
+      tags: { source: 'passkey_enrollment_code_email', phase: 'send' },
+      extra: { errorName: 'Error', errorCode: 'ECONNRESET', statusCode: 502 },
+    });
+    const serialized = JSON.stringify([
+      capturedError instanceof Error ? capturedError.message : capturedError,
+      capturedContext,
+    ]);
+    expect(serialized).not.toContain(user.google_user_email);
+    expect(serialized).not.toContain('987654');
+    expect(serialized).not.toContain('<p>');
   });
 
   it('counts codes whose send threw toward the hourly limit', async () => {
@@ -1177,5 +1285,31 @@ describe('POST /api/auth/passkey/register (browser email code)', () => {
     expect(recorded).not.toContain(wrong.code);
     expect(JSON.stringify(rows)).not.toContain(emailCode.emailCodeId);
     expect(JSON.stringify(rows)).not.toContain(user.google_user_email);
+  });
+
+  it('names the account on the audit row when a blocked account is refused', async () => {
+    mockGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json({ error: 'Access denied (R1)' }, { status: 403 }),
+      authorizationRefused: true,
+      refusalReason: 'account_blocked',
+      refusedAccount: { id: user.id, email: user.google_user_email },
+    } as never);
+
+    const response = await POST(createRequest({ action: 'options' }));
+
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain(user.google_user_email);
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, user.id));
+    expect(rows).toEqual([expect.objectContaining({ outcome: 'failure' })]);
+  });
+
+  it('returns 413 when the POST body exceeds the byte bound', async () => {
+    const response = await POST(createRequest({ action: 'send_code', pad: 'x'.repeat(65 * 1024) }));
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
   });
 });

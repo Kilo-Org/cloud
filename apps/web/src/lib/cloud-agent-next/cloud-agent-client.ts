@@ -13,13 +13,20 @@ import {
 } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 import 'server-only';
 import { createTRPCClient, httpLink, TRPCClientError } from '@trpc/client';
+import { sessionReadUnavailableError } from '@/lib/session-trpc-errors';
 import { TRPCError } from '@trpc/server';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import { type TRPC_ERROR_CODE_KEY } from '@trpc/server/rpc';
 import * as z from 'zod';
-import type { AgentConfig } from '@kilocode/db/schema-types';
+import type { RuntimeAgentInput, RuntimeSkillInput } from '@cloud-agent-shared/runtime-profile';
+export type { RuntimeAgentInput, RuntimeSkillInput };
+import type { TerminalPty } from '@cloud-agent-shared/sandbox-control-protocol';
+export type { TerminalPty };
+import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
+import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
+import { isValidModelId } from '@kilocode/worker-utils/cloud-agent-next-client';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput as EgressAuditPagination,
@@ -30,12 +37,23 @@ import {
   type SandboxAllocationInput,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  SIDEBAR_PARENT_ADMISSION_HEADER,
+  type SidebarOperation,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
-import { cloudAgentTrpcFetch, cloudAgentTrpcHeaders } from './sender-auth';
+import {
+  CLOUD_AGENT_NEXT_CANONICAL_URL,
+  cloudAgentTrpcFetch,
+  cloudAgentTrpcHeaders,
+} from './sender-auth';
+import { createConnectRetryFetch } from './connect-retry-fetch';
+import { withWorkerCallScope, type WorkerCallBudget } from './worker-call-scope';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   cloudSessionMessagesPageInputSchema,
   cloudSessionMessagesPageWireSchema,
@@ -67,10 +85,35 @@ import {
   baseGetMessageResultNextOutputSchema,
   baseListPreviewServicesNextOutputSchema,
   type baseGetSessionNextOutputSchema,
+  type GetHostedTurnResultInput,
+  type GetHostedTurnResultOutput,
+  type GetHostedWorkspaceChangeFileInput,
+  type GetHostedWorkspaceChangeFileOutput,
+  type GetHostedWorkspaceChangesInput,
+  type GetHostedWorkspaceChangesOutput,
+  type GetHostedWorkspaceInput,
+  type GetHostedWorkspaceOutput,
+  type GetHostedWorkspacePullRequestFileInput,
+  type GetHostedWorkspacePullRequestFileOutput,
+  type GetHostedWorkspacePullRequestInput,
+  type GetHostedWorkspacePullRequestOutput,
+  type GetHostedWorkspaceStatusInput,
+  type GetHostedWorkspaceStatusOutput,
+  type ListHostedSessionsInput,
+  type ListHostedSessionsOutput,
+  type ListHostedWorkspaceRepositoriesInput,
+  type ListHostedWorkspaceRepositoriesOutput,
+  type ListHostedWorkspacesInput,
+  type ListHostedWorkspacesOutput,
   type ListPreviewServicesOutput,
+  type RefreshHostedWorkspaceChangesInput,
+  type RefreshHostedWorkspaceChangesOutput,
+  type RefreshHostedWorkspacePullRequestInput,
+  type RefreshHostedWorkspacePullRequestOutput,
   workerPreviewOptionsSchema,
 } from '@/routers/cloud-agent-next-schemas';
 import {
+  SANDBOX_STATUS_DETAIL_MESSAGES,
   SandboxStatusSnapshotSchema,
   type SandboxStatusSnapshot,
 } from '@cloud-agent-shared/sandbox-status';
@@ -79,21 +122,26 @@ import {
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
+  environmentNetworkSecretPinsSchema,
   type EnvironmentBuildCancelResult,
   type EnvironmentBuildLogs,
   type EnvironmentBuildRequestResult,
   type EnvironmentBuildStatus,
+  type EnvironmentNetworkSecretPins,
 } from '@cloud-agent-shared/environment-build-status';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
   readCloudAgentErrorFields,
   UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+  isUnconfirmedInitialAdmission,
+  isUnconfirmedMessageSend,
+  isRetryableSessionAuthorizationUnavailable,
+  SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
 export type { SendMessagePayload } from './types.js';
-
-const CLOUD_AGENT_NEXT_API_URL = getEnvVariable('CLOUD_AGENT_NEXT_API_URL') || '';
 
 // MCP server config types — CLI-native local/remote format.
 // Each env/header value is either a plain string (passed through verbatim)
@@ -119,24 +167,6 @@ type MCPRemoteServerConfig = {
 };
 
 type MCPServerConfig = MCPLocalServerConfig | MCPRemoteServerConfig;
-
-/** Runtime skill materialized into the sandbox. `rawMarkdown` is written verbatim to SKILL.md;
- * `files` holds companion files keyed by relative path (excluding SKILL.md). */
-export type RuntimeSkillInput = {
-  name: string;
-  rawMarkdown: string;
-  files?: Record<string, string>;
-};
-
-/**
- * Custom kilo agent materialized into `KILO_CONFIG_CONTENT.agent.<slug>`.
- * Mirrors the CLI's AgentConfig shape from `@kilocode/db/schema-types`.
- */
-export type RuntimeAgentInput = {
-  slug: string;
-  name: string;
-  config: AgentConfig;
-};
 
 /**
  * Type definitions for cloud-agent-next API procedures
@@ -210,6 +240,7 @@ type PrepareSessionSharedFields = {
   /** The parent worktree when this session starts from another worktree. */
   parentWorktreeId?: string;
   autoCommit?: boolean;
+  autoBranch?: boolean;
   condenseOnComplete?: boolean;
   /** Custom text to append to the system prompt (required when mode is 'custom') */
   appendSystemPrompt?: string;
@@ -243,11 +274,13 @@ export type PrepareSessionNonCloneInput = PrepareSessionSharedFields & {
   kiloSessionId?: string;
   cloneFromKiloSessionId?: undefined;
   cloneUpToMessageId?: undefined;
+  workspaceContinuation?: undefined;
 };
 
 /** Clone-only prepare input: copies the source session and forbids a synthetic initial turn. */
 export type PrepareSessionCloneInput = PrepareSessionSharedFields & {
   cloneFromKiloSessionId: string;
+  workspaceContinuation?: true;
   /** Inclusive cut: copy source messages up to and including this ID. */
   cloneUpToMessageId?: string;
   autoInitiate: true;
@@ -257,12 +290,24 @@ export type PrepareSessionCloneInput = PrepareSessionSharedFields & {
 /** Input for prepareSession procedure */
 export type PrepareSessionInput = PrepareSessionNonCloneInput | PrepareSessionCloneInput;
 
+type PrepareSessionWorkerInput =
+  | PrepareSessionInput
+  | (Omit<PrepareSessionCloneInput, 'autoInitiate'> & {
+      workspaceContinuation: true;
+      autoInitiate?: undefined;
+    });
+
 export type GetSandboxSelectionOptionsInput = {
   kilocodeOrganizationId?: string;
   devcontainer?: boolean;
   repositoryType?: 'github' | 'gitlab' | 'bitbucket' | 'git';
   /** With `repositoryType`, resolves saved repository overrides into `effectiveDestination`. */
   repositoryFullName?: string;
+  /**
+   * The work the choice is for. `review` applies organization eligibility and
+   * the provider tools code review needs; omission keeps the general offer.
+   */
+  capability?: 'review';
 };
 
 /** Output from prepareSession procedure */
@@ -308,6 +353,7 @@ export type DeleteWorktreeOutput = z.infer<typeof deleteWorktreeOutputSchema>;
 /** Input for initiating from a prepared session */
 export type InitiateFromPreparedSessionInput = {
   cloudAgentSessionId: string;
+  discordRunStream?: true;
 };
 
 /** Input for sendMessage procedure (V2 - uses cloudAgentSessionId) */
@@ -325,16 +371,6 @@ export type SendMessageInput = {
   appendSystemPrompt?: string;
   /** Message ID for correlating the request */
   messageId?: string | null;
-};
-
-export type TerminalPty = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
 };
 
 export type CreateTerminalInput = {
@@ -373,6 +409,7 @@ export type InitiateSessionOutput = {
   executionId: string;
   status: 'started';
   streamUrl: string;
+  discordRunStreamReference?: string;
   messageId: string;
   delivery: 'sent' | 'queued';
 };
@@ -536,7 +573,7 @@ export class InsufficientCreditsError extends Error {
   readonly httpStatus = 402;
   readonly code = 'PAYMENT_REQUIRED';
 
-  constructor(message = 'Insufficient credits: $1 minimum required') {
+  constructor(message = CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE) {
     super(message);
     this.name = 'InsufficientCreditsError';
   }
@@ -573,10 +610,12 @@ function isDeleteSessionFailureVisible(error: unknown): boolean {
 
 /**
  * Re-throws a Cloud Agent error as a TRPCError for the web tRPC response.
- * Billing errors keep their billing status. A worker 4xx error keeps its tRPC
- * code and message; tRPC reports any other error as a 500.
+ * Billing errors keep their billing status. Worker 4xx errors and allowlisted
+ * 503 responses keep their tRPC code and message.
  */
 export function rethrowCloudAgentError(error: unknown): never {
+  const unavailable = sessionReadUnavailableError(error);
+  if (unavailable) throw unavailable;
   if (error instanceof CloudAgentBillingError) {
     throw new TRPCError({
       code:
@@ -597,9 +636,22 @@ export function rethrowCloudAgentError(error: unknown): never {
   }
   if (error instanceof TRPCClientError) {
     const { code } = readCloudAgentErrorFields(error);
+    // A prepare the Worker could not authorize because its signing secret was temporarily
+    // unreadable is retryable; forward it instead of turning it into an internal error.
+    if (isRetryableSessionAuthorizationUnavailable(code, error.message)) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+        cause: error,
+      });
+    }
     if (code !== undefined && isTRPCErrorCode(code)) {
       const workerError = new TRPCError({ code, message: error.message, cause: error });
-      if (getHTTPStatusCodeFromError(workerError) < 500) {
+      if (
+        getHTTPStatusCodeFromError(workerError) < 500 ||
+        isUnconfirmedInitialAdmission(code, error.message) ||
+        isUnconfirmedMessageSend(code, error.message)
+      ) {
         throw workerError;
       }
     }
@@ -613,6 +665,51 @@ export function rethrowCloudAgentInterruptError(error: unknown): never {
     throw new TRPCError({ code: 'CONFLICT', message, cause: error });
   }
   throw error;
+}
+
+/**
+ * A stored-secret refusal answers a valid request: it tells the user to use the
+ * secrets in the compute environment that stores them. prepareSession shows it
+ * to the user, so it is not a failure to report.
+ */
+function isNetworkSecretStoreRejection(err: unknown): boolean {
+  return (
+    err instanceof TRPCClientError &&
+    readCloudAgentErrorFields(err).code === 'BAD_REQUEST' &&
+    isNetworkSecretStoreRejectionMessage(err.message)
+  );
+}
+
+/**
+ * A model ID that the worker's `modelIdSchema` refuses is a value the caller
+ * resolved from a stale or free-text source. Refuse it here with a sentence the
+ * user can act on, instead of forwarding it to the worker for a raw schema
+ * error.
+ *
+ * The definite status is what `releaseRefusedSend` reads to return the
+ * attachment rows this dispatch linked: the worker's own 400 carried
+ * `data.httpStatus`, and this local refusal must answer the same way.
+ */
+const INVALID_MODEL_MESSAGE = 'That model is not valid. Choose a model from the list.';
+
+export class InvalidModelIdError extends TRPCError {
+  readonly httpStatus = 400;
+
+  constructor() {
+    super({ code: 'BAD_REQUEST', message: INVALID_MODEL_MESSAGE });
+  }
+}
+
+function assertModelId(model: string): void {
+  if (isValidModelId(model)) return;
+  console.log(
+    JSON.stringify({
+      type: 'cloud_agent_prepare_refused',
+      endpoint: 'prepareSession',
+      reason: 'invalid_model_id',
+    })
+  );
+  throw new InvalidModelIdError();
 }
 
 /**
@@ -662,15 +759,64 @@ function normalizeCloudAgentProtocolError(error: unknown): unknown {
 }
 
 /**
+ * The retryable answer for a Cloud Agent procedure whose sender could not mint its service
+ * credential. The mint fails before the Worker is asked, so a retry is safe. The warning below
+ * keeps the failed request countable per endpoint with its closed reason, without opening an
+ * issue for a known transient outage. The cause is kept so the server Sentry filter can
+ * recognise the failure, and a refused sender configuration stays an ordinary error.
+ */
+function credentialUnavailableError(
+  normalizedError: unknown,
+  endpoint: 'prepareSession' | 'initiateFromPreparedSession'
+): TRPCError | undefined {
+  const credentialFailure = retryableServiceCredentialFailure(normalizedError);
+  if (credentialFailure === undefined) return undefined;
+  console.warn('[cloud-agent] Could not mint the service credential', {
+    event: 'cloud_agent_dispatch_credential_unavailable',
+    endpoint,
+    reason: credentialFailure.reason,
+  });
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Cloud Agent is temporarily unavailable. Try again.',
+    cause: normalizedError,
+  });
+}
+
+/**
  * Minimal TRPC client interface for cloud-agent-next API
  * Note: This uses only V2 procedures (WebSocket streaming)
  */
+type ChatWakeup = {
+  id: string;
+  dueAt: number;
+  prompt: string;
+  mode: 'stay-awake' | 'sleep';
+  state: 'pending' | 'fired' | 'cancelled' | 'failed';
+  failure: string | null;
+};
+
 type CloudAgentNextTRPCClient = {
+  getWakeup: {
+    query: (
+      input: { sessionId: string },
+      options?: { signal?: AbortSignal }
+    ) => Promise<ChatWakeup | null>;
+  };
+  cancelWakeup: {
+    mutate: (input: {
+      sessionId: string;
+      id: string;
+    }) => Promise<{ ok: true; wakeup: ChatWakeup } | { ok: false; error: string }>;
+  };
   health: {
     query: () => Promise<HealthOutput>;
   };
   deleteSession: {
-    mutate: (input: { sessionId: string }) => Promise<{ success: boolean; message?: string }>;
+    mutate: (input: { sessionId: string; kiloSessionId?: string }) => Promise<{
+      success: boolean;
+      message?: string;
+    }>;
   };
   removeWorkspaceSnapshot: {
     mutate: (input: { sessionId: string }) => Promise<{ success: true }>;
@@ -679,7 +825,12 @@ type CloudAgentNextTRPCClient = {
     query: (input: { sessionId: string }) => Promise<{ capturedAt: number | null } | null>;
   };
   deleteHostedWorkspaceSession: {
-    mutate: (input: { workspaceId: string; sessionId: string; operationKey: string }) => Promise<{
+    mutate: (input: {
+      workspaceId: string;
+      sessionId: string;
+      kiloSessionId?: string;
+      operationKey: string;
+    }) => Promise<{
       success: true;
       workspaceId: string;
       sessionId: string;
@@ -688,6 +839,15 @@ type CloudAgentNextTRPCClient = {
   };
   deleteWorktree: {
     mutate: (input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>;
+  };
+  authorizeWorkspaceSidebar: {
+    mutate: (
+      input: { operation: SidebarOperation; proof?: string },
+      options?: { signal?: AbortSignal }
+    ) => Promise<unknown>;
+  };
+  workspaceSidebarStatus: {
+    mutate: (input: Record<string, never>, options?: { signal?: AbortSignal }) => Promise<unknown>;
   };
   cleanupSession: {
     mutate: (input: { sessionId: string }) => Promise<{ success: boolean; message?: string }>;
@@ -701,16 +861,22 @@ type CloudAgentNextTRPCClient = {
     ) => Promise<{ dropped: boolean }>;
   };
   getSession: {
-    query: (input: GetSessionInput & { stackOnWorktreeId?: string }) => Promise<GetSessionOutput>;
+    query: (
+      input: GetSessionInput & { stackOnWorktreeId?: string },
+      options?: { context: { organizationId: string } }
+    ) => Promise<GetSessionOutput>;
   };
   getSessionMessagesPage: {
-    query: (input: GetSessionMessagesPageInput & { organizationId?: string }) => Promise<unknown>;
+    query: (
+      input: GetSessionMessagesPageInput & { organizationId?: string },
+      options?: { signal?: AbortSignal }
+    ) => Promise<unknown>;
   };
   getBackgroundActivity: {
-    query: (input: GetSessionInput) => Promise<unknown>;
+    query: (input: GetSessionInput, options?: { signal?: AbortSignal }) => Promise<unknown>;
   };
   getAgentBoard: {
-    query: (input: GetSessionInput) => Promise<unknown>;
+    query: (input: GetSessionInput, options?: { signal?: AbortSignal }) => Promise<unknown>;
   };
   getSessionToolPartDetail: {
     query: (input: CloudToolPartDetailInput & { organizationId?: string }) => Promise<unknown>;
@@ -719,7 +885,10 @@ type CloudAgentNextTRPCClient = {
     query: (input: GetSessionInput) => Promise<unknown>;
   };
   getPreparationAttempts: {
-    query: (input: GetSessionInput) => Promise<PreparationAttempt[]>;
+    query: (
+      input: GetSessionInput,
+      options?: { context: { organizationId: string } }
+    ) => Promise<PreparationAttempt[]>;
   };
   getEgressAudit: {
     query: (input: GetEgressAuditInput) => Promise<unknown>;
@@ -768,7 +937,10 @@ type CloudAgentNextTRPCClient = {
     query: (input: GetPreviewOptionsInput) => Promise<unknown>;
   };
   prepareSession: {
-    mutate: (input: PrepareSessionInput) => Promise<PrepareSessionOutput>;
+    mutate: (
+      input: PrepareSessionWorkerInput,
+      options?: { signal?: AbortSignal }
+    ) => Promise<PrepareSessionOutput>;
   };
   createWorktreeChat: {
     mutate: (input: CreateWorktreeChatInput) => Promise<CreateWorktreeChatOutput>;
@@ -825,7 +997,70 @@ type CloudAgentNextTRPCClient = {
   notifyEnvironmentDeleted: {
     mutate: (input: { environmentId: string }) => Promise<unknown>;
   };
+  getEnvironmentNetworkSecretPins: {
+    query: (input: EnvironmentBuildScope) => Promise<unknown>;
+  };
+  listHostedWorkspaces: {
+    query: (input: ListHostedWorkspacesInput) => Promise<ListHostedWorkspacesOutput>;
+  };
+  listHostedWorkspaceRepositories: {
+    query: (
+      input: ListHostedWorkspaceRepositoriesInput
+    ) => Promise<ListHostedWorkspaceRepositoriesOutput>;
+  };
+  getHostedWorkspace: {
+    query: (input: GetHostedWorkspaceInput) => Promise<GetHostedWorkspaceOutput>;
+  };
+  getHostedWorkspaceStatus: {
+    query: (input: GetHostedWorkspaceStatusInput) => Promise<GetHostedWorkspaceStatusOutput>;
+  };
+  getHostedWorkspaceChanges: {
+    query: (input: GetHostedWorkspaceChangesInput) => Promise<GetHostedWorkspaceChangesOutput>;
+  };
+  refreshHostedWorkspaceChanges: {
+    mutate: (
+      input: RefreshHostedWorkspaceChangesInput
+    ) => Promise<RefreshHostedWorkspaceChangesOutput>;
+  };
+  getHostedWorkspaceChangeFile: {
+    query: (
+      input: GetHostedWorkspaceChangeFileInput
+    ) => Promise<GetHostedWorkspaceChangeFileOutput>;
+  };
+  getHostedWorkspacePullRequest: {
+    query: (
+      input: GetHostedWorkspacePullRequestInput
+    ) => Promise<GetHostedWorkspacePullRequestOutput>;
+  };
+  refreshHostedWorkspacePullRequest: {
+    mutate: (
+      input: RefreshHostedWorkspacePullRequestInput
+    ) => Promise<RefreshHostedWorkspacePullRequestOutput>;
+  };
+  getHostedWorkspacePullRequestFile: {
+    query: (
+      input: GetHostedWorkspacePullRequestFileInput
+    ) => Promise<GetHostedWorkspacePullRequestFileOutput>;
+  };
+  listHostedSessions: {
+    query: (input: ListHostedSessionsInput) => Promise<ListHostedSessionsOutput>;
+  };
+  getHostedTurnResult: {
+    query: (input: GetHostedTurnResultInput) => Promise<GetHostedTurnResultOutput>;
+  };
 };
+
+/**
+ * The Worker's answer when it keeps no runtime state for a session. This is a
+ * normal absence for a removed or legacy session, not a failed read.
+ */
+function isMissingWorkerSession(error: unknown): boolean {
+  return (
+    error instanceof TRPCClientError &&
+    readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
+    error.message === WORKER_SESSION_NOT_FOUND_MESSAGE
+  );
+}
 
 /**
  * Options for configuring the cloud agent client
@@ -836,6 +1071,13 @@ export type CloudAgentNextClientOptions = {
    */
   skipBalanceCheck?: boolean;
   delegatedAuthority?: boolean;
+  forwardedUtsBearer?: boolean;
+  sidebarParentAdmission?: { origin: string; token: string };
+  /**
+   * The organization a UTS-scoped worktree chat create names. Sent only on `createWorktreeChat`,
+   * as the header the Worker's admission reads, so the token's organization must equal it.
+   */
+  worktreeChatOrganizationId?: string;
 };
 
 /**
@@ -848,22 +1090,55 @@ export class CloudAgentNextClient {
   private client: CloudAgentNextTRPCClient;
 
   constructor(authToken: string, options: CloudAgentNextClientOptions = {}) {
+    const url = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
+    const forwardedUtsBearer = options.forwardedUtsBearer === true;
+    if (forwardedUtsBearer && url !== CLOUD_AGENT_NEXT_CANONICAL_URL) {
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Cloud Agent is unavailable' });
+    }
+    const admission = options.sidebarParentAdmission;
+    if (admission !== undefined && new URL(url).origin !== admission.origin) {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Workspace authority is temporarily unavailable',
+      });
+    }
+
     // Create TRPC client - only uses httpLink for mutations/queries
     // (streaming is handled via WebSocketManager)
     this.client = createTRPCClient({
       links: [
         httpLink({
-          url: `${CLOUD_AGENT_NEXT_API_URL}/trpc`,
+          url: `${url}/trpc`,
           headers: async ({ op }) => ({
             Authorization: `Bearer ${authToken}`,
-            ...(await cloudAgentTrpcHeaders(
-              CLOUD_AGENT_NEXT_API_URL,
-              op.path,
-              options.skipBalanceCheck === true,
-              options.delegatedAuthority === true
-            )),
+            ...(typeof op.context?.organizationId === 'string'
+              ? { 'x-kilocode-organizationid': op.context.organizationId }
+              : {}),
+            ...(op.path === 'createWorktreeChat' && options.worktreeChatOrganizationId !== undefined
+              ? { 'x-kilocode-organizationid': options.worktreeChatOrganizationId }
+              : {}),
+            ...(op.path === 'prepareSession' && admission !== undefined
+              ? { [SIDEBAR_PARENT_ADMISSION_HEADER]: admission.token }
+              : {}),
+            ...(forwardedUtsBearer
+              ? {}
+              : await cloudAgentTrpcHeaders(
+                  url,
+                  op.path,
+                  options.skipBalanceCheck === true,
+                  options.delegatedAuthority === true
+                )),
           }),
-          fetch: (input, init) => cloudAgentTrpcFetch(CLOUD_AGENT_NEXT_API_URL, input, init),
+          fetch: createConnectRetryFetch(
+            forwardedUtsBearer
+              ? (input, init) => fetch(input, { ...init, redirect: 'error' })
+              : (input, init) =>
+                  cloudAgentTrpcFetch(
+                    url,
+                    input,
+                    admission === undefined ? init : { ...init, redirect: 'error' }
+                  )
+          ),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;
@@ -872,17 +1147,44 @@ export class CloudAgentNextClient {
   private async request<T>(
     endpoint: string,
     operation: () => Promise<T>,
-    extra?: Record<string, unknown>
+    extra?: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<T> {
     try {
       return await operation();
     } catch (error) {
-      captureException(error, {
-        tags: { source: 'cloud-agent-next-client', endpoint },
-        ...(extra === undefined ? {} : { extra }),
-      });
+      if (signal?.aborted === true) throw error;
+      const expectedTerminalSleep =
+        (endpoint === 'createTerminal' ||
+          endpoint === 'resizeTerminal' ||
+          endpoint === 'closeTerminal') &&
+        error instanceof TRPCClientError &&
+        readCloudAgentErrorFields(error).code === 'PRECONDITION_FAILED' &&
+        error.message === SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped;
+      if (!expectedTerminalSleep) {
+        captureException(error, {
+          tags: { source: 'cloud-agent-next-client', endpoint },
+          ...(extra === undefined ? {} : { extra }),
+        });
+      }
       throw error;
     }
+  }
+
+  /**
+   * Run one eligible call under a per-call budget the outbound transport can
+   * read. A call without a budget stays single-attempt.
+   */
+  private withWorkerCall<T>(
+    procedure: string,
+    budget: WorkerCallBudget | undefined,
+    work: () => Promise<T>
+  ): Promise<T> {
+    if (budget === undefined) return work();
+    return withWorkerCallScope(
+      { destination: 'cloud-agent-next', procedure, budget, retryDispatched: false },
+      work
+    );
   }
 
   /**
@@ -895,9 +1197,9 @@ export class CloudAgentNextClient {
   /**
    * Delete a session from the cloud agent.
    */
-  async deleteSession(sessionId: string): Promise<{ success: boolean }> {
+  async deleteSession(sessionId: string, kiloSessionId?: string): Promise<{ success: boolean }> {
     try {
-      const result = await this.client.deleteSession.mutate({ sessionId });
+      const result = await this.client.deleteSession.mutate({ sessionId, kiloSessionId });
       return { success: result.success };
     } catch (error) {
       // The calling surfaces show these failures to the user; anything else is
@@ -920,6 +1222,25 @@ export class CloudAgentNextClient {
    * environment snapshot or the base image. This discards workspace changes
    * made since the snapshot was captured.
    */
+  async getWakeup(sessionId: string, options?: WorkerCallBudget) {
+    return this.request(
+      'getWakeup',
+      () =>
+        this.withWorkerCall('getWakeup', options, () =>
+          options?.signal === undefined
+            ? this.client.getWakeup.query({ sessionId })
+            : this.client.getWakeup.query({ sessionId }, { signal: options.signal })
+        ),
+      { sessionId }
+    );
+  }
+
+  async cancelWakeup(sessionId: string, id: string) {
+    return this.request('cancelWakeup', () => this.client.cancelWakeup.mutate({ sessionId, id }), {
+      sessionId,
+    });
+  }
+
   async removeWorkspaceSnapshot(sessionId: string): Promise<{ success: true }> {
     return this.request(
       'removeWorkspaceSnapshot',
@@ -945,6 +1266,7 @@ export class CloudAgentNextClient {
   async deleteHostedWorkspaceSession(input: {
     workspaceId: string;
     sessionId: string;
+    kiloSessionId?: string;
     operationKey: string;
   }): Promise<{
     success: true;
@@ -962,7 +1284,7 @@ export class CloudAgentNextClient {
       if (
         error instanceof TRPCClientError &&
         error.message === WORKTREE_MEMBERSHIP_CHANGED &&
-        (error.data?.code === 'CONFLICT' || error.shape?.data?.code === 'CONFLICT')
+        readCloudAgentErrorFields(error).code === 'CONFLICT'
       ) {
         throw error;
       }
@@ -1050,13 +1372,47 @@ export class CloudAgentNextClient {
   ): Promise<GetSessionOutput> {
     return this.request(
       'getSession',
-      () =>
-        this.client.getSession.query({
-          cloudAgentSessionId,
-          ...(organizationId === undefined ? {} : { organizationId }),
-          ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
-        }),
+      () => this.querySession(cloudAgentSessionId, organizationId, stackOnWorktreeId),
       { cloudAgentSessionId }
+    );
+  }
+
+  /**
+   * Read session state when the caller treats a session the Worker no longer
+   * keeps as a value. The exact absence returns null without a Sentry report;
+   * every other failure stays reportable.
+   */
+  async getSessionIfPresent(
+    cloudAgentSessionId: string,
+    organizationId?: string,
+    stackOnWorktreeId?: string
+  ): Promise<GetSessionOutput | null> {
+    try {
+      return await this.querySession(cloudAgentSessionId, organizationId, stackOnWorktreeId);
+    } catch (error) {
+      if (isMissingWorkerSession(error)) {
+        return null;
+      }
+      captureException(error, {
+        tags: { source: 'cloud-agent-next-client', endpoint: 'getSession' },
+        extra: { cloudAgentSessionId },
+      });
+      throw error;
+    }
+  }
+
+  private querySession(
+    cloudAgentSessionId: string,
+    organizationId?: string,
+    stackOnWorktreeId?: string
+  ): Promise<GetSessionOutput> {
+    return this.client.getSession.query(
+      {
+        cloudAgentSessionId,
+        ...(organizationId === undefined ? {} : { organizationId }),
+        ...(stackOnWorktreeId === undefined ? {} : { stackOnWorktreeId }),
+      },
+      organizationId === undefined ? undefined : { context: { organizationId } }
     );
   }
 
@@ -1070,23 +1426,45 @@ export class CloudAgentNextClient {
 
   async getSessionMessagesPage(
     input: GetSessionMessagesPageInput,
-    organizationId?: string
+    organizationId?: string,
+    options?: WorkerCallBudget
   ): Promise<CloudSessionMessagesWirePage> {
     const request = cloudSessionMessagesPageInputSchema.parse(input);
-    return cloudSessionMessagesPageWireSchema.parse(
-      await this.client.getSessionMessagesPage.query({ ...request, organizationId })
+    const result = await this.withWorkerCall('getSessionMessagesPage', options, () =>
+      options?.signal === undefined
+        ? this.client.getSessionMessagesPage.query({ ...request, organizationId })
+        : this.client.getSessionMessagesPage.query(
+            { ...request, organizationId },
+            { signal: options.signal }
+          )
     );
+    return cloudSessionMessagesPageWireSchema.parse(result);
   }
 
   async getBackgroundActivity(
-    cloudAgentSessionId: string
+    cloudAgentSessionId: string,
+    options?: WorkerCallBudget
   ): Promise<BackgroundActivityInventory | null> {
-    const result = await this.client.getBackgroundActivity.query({ cloudAgentSessionId });
+    const result = await this.withWorkerCall('getBackgroundActivity', options, () =>
+      options?.signal === undefined
+        ? this.client.getBackgroundActivity.query({ cloudAgentSessionId })
+        : this.client.getBackgroundActivity.query(
+            { cloudAgentSessionId },
+            { signal: options.signal }
+          )
+    );
     return result === null ? null : backgroundActivityInventorySchema.parse(result);
   }
 
-  async getAgentBoard(cloudAgentSessionId: string): Promise<AgentBoard | null> {
-    const result = await this.client.getAgentBoard.query({ cloudAgentSessionId });
+  async getAgentBoard(
+    cloudAgentSessionId: string,
+    options?: WorkerCallBudget
+  ): Promise<AgentBoard | null> {
+    const result = await this.withWorkerCall('getAgentBoard', options, () =>
+      options?.signal === undefined
+        ? this.client.getAgentBoard.query({ cloudAgentSessionId })
+        : this.client.getAgentBoard.query({ cloudAgentSessionId }, { signal: options.signal })
+    );
     return result === null ? null : agentBoardSchema.parse(result);
   }
 
@@ -1101,10 +1479,17 @@ export class CloudAgentNextClient {
   }
 
   /** The session's preparation attempts, as its stream replays them. */
-  async getPreparationAttempts(cloudAgentSessionId: string): Promise<PreparationAttempt[]> {
+  async getPreparationAttempts(
+    cloudAgentSessionId: string,
+    organizationId?: string
+  ): Promise<PreparationAttempt[]> {
     return this.request(
       'getPreparationAttempts',
-      () => this.client.getPreparationAttempts.query({ cloudAgentSessionId }),
+      () =>
+        this.client.getPreparationAttempts.query(
+          { cloudAgentSessionId },
+          organizationId === undefined ? undefined : { context: { organizationId } }
+        ),
       { cloudAgentSessionId }
     );
   }
@@ -1116,8 +1501,7 @@ export class CloudAgentNextClient {
       );
     } catch (error) {
       if (error instanceof TRPCClientError) {
-        const code = error.data?.code ?? error.shape?.data?.code;
-        const httpStatus = error.data?.httpStatus ?? error.shape?.data?.httpStatus;
+        const { code, httpStatus } = readCloudAgentErrorFields(error);
         if (code === 'UNAUTHORIZED' || httpStatus === 401) {
           throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Authentication required' });
         }
@@ -1213,9 +1597,13 @@ export class CloudAgentNextClient {
     cloudAgentSessionId: string,
     organizationId?: string
   ): Promise<ListWorkspaceArtifactsOutput> {
-    return listWorkspaceArtifactsOutputSchema.parse(
-      await this.client.listWorkspaceArtifacts.query({ cloudAgentSessionId, organizationId })
-    );
+    try {
+      return listWorkspaceArtifactsOutputSchema.parse(
+        await this.client.listWorkspaceArtifacts.query({ cloudAgentSessionId, organizationId })
+      );
+    } catch (error) {
+      throw sessionReadUnavailableError(error) ?? error;
+    }
   }
 
   async getWorkspaceArtifactDownloadUrl(
@@ -1249,6 +1637,37 @@ export class CloudAgentNextClient {
     });
   }
 
+  authorizeWorkspaceSidebar(
+    input: {
+      operation: SidebarOperation;
+      proof?: string;
+    },
+    options?: { signal?: AbortSignal }
+  ): Promise<unknown> {
+    return this.request(
+      'authorizeWorkspaceSidebar',
+      () =>
+        options?.signal === undefined
+          ? this.client.authorizeWorkspaceSidebar.mutate(input)
+          : this.client.authorizeWorkspaceSidebar.mutate(input, { signal: options.signal }),
+      undefined,
+      options?.signal
+    );
+  }
+
+  /**
+   * Whether the workspace still holds a live sidebar grant. This read is
+   * expected to fail soft: any failure only hides the folder tools, so it
+   * deliberately bypasses `request()` and its Sentry capture. The caller's
+   * signal bounds the worker call, so an abandoned MCP tool list cancels this
+   * read instead of leaving it running downstream.
+   */
+  workspaceSidebarStatus(options?: { signal?: AbortSignal }): Promise<unknown> {
+    return options?.signal === undefined
+      ? this.client.workspaceSidebarStatus.mutate({})
+      : this.client.workspaceSidebarStatus.mutate({}, { signal: options.signal });
+  }
+
   async getSandboxSelectionOptions(
     input: GetSandboxSelectionOptionsInput
   ): Promise<SandboxSelectionCapabilities> {
@@ -1272,7 +1691,11 @@ export class CloudAgentNextClient {
   /**
    * Prepare a new cloud agent session.
    */
-  async prepareSession(input: PrepareSessionInput): Promise<PrepareSessionOutput> {
+  async prepareSession(
+    input: PrepareSessionInput,
+    options?: WorkerCallBudget
+  ): Promise<PrepareSessionOutput> {
+    assertModelId(input.model);
     console.log('[CloudAgentNextClient.prepareSession] Starting request', {
       githubRepo: input.githubRepo,
       gitUrl: input.gitUrl,
@@ -1281,8 +1704,23 @@ export class CloudAgentNextClient {
       model: input.model,
     });
     const startTime = Date.now();
+    const replaySafe =
+      input.autoInitiate === true &&
+      typeof input.operationKey === 'string' &&
+      input.operationKey.length > 0;
     try {
-      const result = await this.client.prepareSession.mutate(input);
+      // Older Workers require autoInitiate on clones. Omit it for workspace
+      // continuation so they reject the request before creating a session.
+      const workerInput = input.workspaceContinuation
+        ? { ...input, workspaceContinuation: true as const, autoInitiate: undefined }
+        : input;
+      const run = () =>
+        options?.signal === undefined
+          ? this.client.prepareSession.mutate(workerInput)
+          : this.client.prepareSession.mutate(workerInput, { signal: options.signal });
+      const result = replaySafe
+        ? await this.withWorkerCall('prepareSession', options, run)
+        : await run();
       console.log('[CloudAgentNextClient.prepareSession] Request completed', {
         elapsed: Date.now() - startTime,
         kiloSessionId: result.kiloSessionId,
@@ -1292,6 +1730,8 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      const credentialError = credentialUnavailableError(normalizedError, 'prepareSession');
+      if (credentialError !== undefined) throw credentialError;
       if (
         normalizedError instanceof TRPCClientError &&
         readCloudAgentErrorFields(normalizedError).code === 'SERVICE_UNAVAILABLE' &&
@@ -1313,18 +1753,20 @@ export class CloudAgentNextClient {
         throw new InsufficientCreditsError();
       }
 
-      captureException(normalizedError, {
-        tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
-        extra: {
-          kilocodeOrganizationId: input.kilocodeOrganizationId,
-          cloneFromKiloSessionId: input.cloneFromKiloSessionId,
-          operationKey: input.operationKey,
-          createdOnPlatform: input.createdOnPlatform,
-          clientProvenance: input.clientProvenance,
-          model: input.model,
-          mode: input.mode,
-        },
-      });
+      if (!isNetworkSecretStoreRejection(normalizedError)) {
+        captureException(normalizedError, {
+          tags: { source: 'cloud-agent-next-client', endpoint: 'prepareSession' },
+          extra: {
+            kilocodeOrganizationId: input.kilocodeOrganizationId,
+            cloneFromKiloSessionId: input.cloneFromKiloSessionId,
+            operationKey: input.operationKey,
+            createdOnPlatform: input.createdOnPlatform,
+            clientProvenance: input.clientProvenance,
+            model: input.model,
+            mode: input.mode,
+          },
+        });
+      }
       throw normalizedError;
     }
   }
@@ -1357,6 +1799,11 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      const credentialError = credentialUnavailableError(
+        normalizedError,
+        'initiateFromPreparedSession'
+      );
+      if (credentialError !== undefined) throw credentialError;
 
       if (isInsufficientCreditsError(normalizedError)) {
         throw new InsufficientCreditsError();
@@ -1385,6 +1832,23 @@ export class CloudAgentNextClient {
     } catch (error) {
       const normalizedError = normalizeCloudAgentProtocolError(error);
       preserveBillingFailure(normalizedError);
+      const credentialFailure = retryableServiceCredentialFailure(normalizedError);
+      if (credentialFailure !== undefined) {
+        // The mint failed before the Worker was asked, so a retry is safe. The
+        // sender logged the closed reason; this line keeps failed sends
+        // countable without opening an issue for a known transient outage. The
+        // cause is kept so the server Sentry filter can recognise the failure.
+        console.warn('[cloud-agent] Send could not mint its service credential', {
+          event: 'cloud_agent_send_credential_unavailable',
+          endpoint: 'sendMessage',
+          reason: credentialFailure.reason,
+        });
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Cloud Agent is temporarily unavailable. Try again.',
+          cause: normalizedError,
+        });
+      }
 
       if (isInsufficientCreditsError(normalizedError)) {
         throw new InsufficientCreditsError();
@@ -1412,9 +1876,11 @@ export class CloudAgentNextClient {
         await this.client.getMessageResult.query(input)
       );
     } catch (error) {
+      const unavailable = sessionReadUnavailableError(error);
+      if (unavailable) throw unavailable;
       if (
         error instanceof TRPCClientError &&
-        (error.data?.code === 'NOT_FOUND' || error.shape?.data?.code === 'NOT_FOUND') &&
+        readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
         error.message === 'Message not found'
       ) {
         return null;
@@ -1521,6 +1987,98 @@ export class CloudAgentNextClient {
   async notifyEnvironmentDeleted(input: { environmentId: string }): Promise<void> {
     await this.client.notifyEnvironmentDeleted.mutate(input);
   }
+
+  async getEnvironmentNetworkSecretPins(
+    input: EnvironmentBuildScope
+  ): Promise<EnvironmentNetworkSecretPins> {
+    return environmentNetworkSecretPinsSchema.parse(
+      await this.client.getEnvironmentNetworkSecretPins.query(input)
+    );
+  }
+
+  async listHostedWorkspaces(
+    input: ListHostedWorkspacesInput
+  ): Promise<ListHostedWorkspacesOutput> {
+    return this.request('listHostedWorkspaces', () =>
+      this.client.listHostedWorkspaces.query(input)
+    );
+  }
+
+  async listHostedWorkspaceRepositories(
+    input: ListHostedWorkspaceRepositoriesInput
+  ): Promise<ListHostedWorkspaceRepositoriesOutput> {
+    return this.request('listHostedWorkspaceRepositories', () =>
+      this.client.listHostedWorkspaceRepositories.query(input)
+    );
+  }
+
+  async getHostedWorkspace(input: GetHostedWorkspaceInput): Promise<GetHostedWorkspaceOutput> {
+    return this.request('getHostedWorkspace', () => this.client.getHostedWorkspace.query(input));
+  }
+
+  async getHostedWorkspaceStatus(
+    input: GetHostedWorkspaceStatusInput
+  ): Promise<GetHostedWorkspaceStatusOutput> {
+    return this.request('getHostedWorkspaceStatus', () =>
+      this.client.getHostedWorkspaceStatus.query(input)
+    );
+  }
+
+  async getHostedWorkspaceChanges(
+    input: GetHostedWorkspaceChangesInput
+  ): Promise<GetHostedWorkspaceChangesOutput> {
+    return this.request('getHostedWorkspaceChanges', () =>
+      this.client.getHostedWorkspaceChanges.query(input)
+    );
+  }
+
+  async refreshHostedWorkspaceChanges(
+    input: RefreshHostedWorkspaceChangesInput
+  ): Promise<RefreshHostedWorkspaceChangesOutput> {
+    return this.request('refreshHostedWorkspaceChanges', () =>
+      this.client.refreshHostedWorkspaceChanges.mutate(input)
+    );
+  }
+
+  async getHostedWorkspaceChangeFile(
+    input: GetHostedWorkspaceChangeFileInput
+  ): Promise<GetHostedWorkspaceChangeFileOutput> {
+    return this.request('getHostedWorkspaceChangeFile', () =>
+      this.client.getHostedWorkspaceChangeFile.query(input)
+    );
+  }
+
+  async getHostedWorkspacePullRequest(
+    input: GetHostedWorkspacePullRequestInput
+  ): Promise<GetHostedWorkspacePullRequestOutput> {
+    return this.request('getHostedWorkspacePullRequest', () =>
+      this.client.getHostedWorkspacePullRequest.query(input)
+    );
+  }
+
+  async refreshHostedWorkspacePullRequest(
+    input: RefreshHostedWorkspacePullRequestInput
+  ): Promise<RefreshHostedWorkspacePullRequestOutput> {
+    return this.request('refreshHostedWorkspacePullRequest', () =>
+      this.client.refreshHostedWorkspacePullRequest.mutate(input)
+    );
+  }
+
+  async getHostedWorkspacePullRequestFile(
+    input: GetHostedWorkspacePullRequestFileInput
+  ): Promise<GetHostedWorkspacePullRequestFileOutput> {
+    return this.request('getHostedWorkspacePullRequestFile', () =>
+      this.client.getHostedWorkspacePullRequestFile.query(input)
+    );
+  }
+
+  async listHostedSessions(input: ListHostedSessionsInput): Promise<ListHostedSessionsOutput> {
+    return this.request('listHostedSessions', () => this.client.listHostedSessions.query(input));
+  }
+
+  async getHostedTurnResult(input: GetHostedTurnResultInput): Promise<GetHostedTurnResultOutput> {
+    return this.request('getHostedTurnResult', () => this.client.getHostedTurnResult.query(input));
+  }
 }
 
 /**
@@ -1563,8 +2121,19 @@ export function createSkippedBalanceCheckCloudAgentNextClient(
  */
 export function createCloudAgentNextClientForModel(
   authToken: string,
-  model: { isFree: boolean; hasUserByokAvailable: boolean; delegatedAuthority?: boolean }
+  model: {
+    isFree: boolean;
+    hasUserByokAvailable: boolean;
+    delegatedAuthority?: boolean;
+    sidebarParentAdmission?: CloudAgentNextClientOptions['sidebarParentAdmission'];
+  }
 ): CloudAgentNextClient {
+  if (model.sidebarParentAdmission !== undefined) {
+    return createCloudAgentNextClient(authToken, {
+      sidebarParentAdmission: model.sidebarParentAdmission,
+      skipBalanceCheck: model.isFree || model.hasUserByokAvailable,
+    });
+  }
   if (model.isFree || model.hasUserByokAvailable) {
     return createSkippedBalanceCheckCloudAgentNextClient(authToken, model.delegatedAuthority);
   }

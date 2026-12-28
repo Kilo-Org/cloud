@@ -1,5 +1,9 @@
 import type { ControlPlaneSandboxPeer } from '../../../src/control-plane/session/session-do.js';
-import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import type {
+  FactoryStopFence,
+  FactoryStopResult,
+} from '../../../src/control-plane/factory-stop.js';
+import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/session-peers.js';
 import {
   initialAllocationState,
   type AllocationView,
@@ -26,6 +30,13 @@ import type {
  * `prepare`/`deliver` results deterministically.
  */
 export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
+  /** No Session Sync in the synthetic peer unless a test binds a lease in the Session DO. */
+  async ensureHostedLease() {
+    return { kind: 'unavailable' as const, code: 'not_configured' };
+  }
+  async ensureSessionSyncLeaseForSession() {
+    return { kind: 'unavailable' as const };
+  }
   async getWorktreeChanges() {
     return { snapshot: null };
   }
@@ -49,7 +60,10 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
   deliverResult: ControlPlaneDeliverResult = 'sent';
   /** When set, `prepare` rejects (a transport failure, not a route view). */
   prepareError: Error | null = null;
-  deliverDelayMs = 0;
+  /** When set, `deliver` waits on this promise before answering. */
+  deliverGate: Promise<void> | null = null;
+  /** True once a `deliver` call has answered (or thrown), for ordering assertions. */
+  deliverReturned = false;
   deliverError: Error | null = null;
   statusError: Error | null = null;
   /** Optional status queues: each call throws the next error, else returns the next view. */
@@ -97,11 +111,13 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
 
   async deliver(payload: ControlPlaneDeliverPayload): Promise<ControlPlaneDeliverResult> {
     this.deliverCalls.push(payload);
-    if (this.deliverError !== null) throw this.deliverError;
-    if (this.deliverDelayMs > 0) {
-      await new Promise(resolve => setTimeout(resolve, this.deliverDelayMs));
+    try {
+      if (this.deliverError !== null) throw this.deliverError;
+      if (this.deliverGate !== null) await this.deliverGate;
+      return this.deliverResults.shift() ?? this.deliverResult;
+    } finally {
+      this.deliverReturned = true;
     }
-    return this.deliverResults.shift() ?? this.deliverResult;
   }
 
   async abort(payload: { sessionId: string }): Promise<'sent'> {
@@ -145,6 +161,10 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
 
   async getRuntimeCredentialProxyFence(): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
     return this.runtimeCredentialProxyFence;
+  }
+
+  async stopFactoryAllocation(_input: FactoryStopFence): Promise<FactoryStopResult> {
+    return 'confirmed';
   }
 
   async getAllocationState(): Promise<AllocationView> {

@@ -20,6 +20,7 @@ const holder = vi.hoisted(() => ({
   instances: [] as unknown[],
   isPending: false,
   copied: [] as string[],
+  utsUserId: undefined as string | undefined,
   copyResult: true as boolean | Promise<boolean>,
   copiedLinks: [] as { sessionId: string; anchorMessageId: string | null }[],
   linkCopyResult: true as boolean | Promise<boolean>,
@@ -27,15 +28,24 @@ const holder = vi.hoisted(() => ({
   // the "nothing recorded" read, which is what the model-only assertions want.
   computeCharges: undefined as SessionComputeCharges | undefined,
 }));
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: holder.utsUserId }) }));
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', () => ({ router: { push: routerPush } }));
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: { instances: holder.instances }, isPending: holder.isPending }),
+  useQuery: (options: { sandbox?: boolean }) => ({
+    data: options.sandbox ? undefined : { instances: holder.instances },
+    isPending: holder.isPending,
+  }),
   useQueryClient: () => ({ invalidateQueries: () => Promise.resolve() }),
   useMutation: () => ({ mutate: () => undefined, isPending: false }),
 }));
 vi.mock('@/lib/trpc', () => {
-  const options = { queryOptions: () => ({}), queryKey: () => [] };
-  const namespace = { getSandboxStatus: options, getWorkspaceSnapshotRecovery: options };
+  const sandboxOptions = { queryOptions: () => ({ sandbox: true }), queryKey: () => [] };
+  const namespace = {
+    getSandboxStatus: sandboxOptions,
+    getWorkspaceSnapshotRecovery: sandboxOptions,
+  };
   return {
     trpcClient: { cloudAgentNext: {}, organizations: { cloudAgentNext: {} } },
     useTRPC: () => ({
@@ -160,13 +170,14 @@ function renderSheet(
         visible: true,
         info: INFO,
         sessionId: 'ses-123',
+        cloudAgentSessionId: null,
+        organizationId: undefined,
         anchorMessageId: null,
         sessionTitle: 'Greeting',
         activeSessionType: null,
         ownerConnectionId: null,
-        cloudAgentSessionId: null,
         cloudStatusType: null,
-        organizationId: undefined,
+        isReadOnly: false,
         modelDisplay: 'Model X',
         providerDisplay: 'Kilo',
         totalCostMicrodollars: null,
@@ -222,6 +233,19 @@ function renderedTexts(root: Instance): string[] {
     node.children.filter((child): child is string => typeof child === 'string')
   );
 }
+
+it.each([undefined, 'fixture-user'])('offers View Changes only with a UTS account (%s)', userId => {
+  holder.utsUserId = userId;
+  const view = renderSheet('unavailable');
+  try {
+    expect(
+      view.root.findAllByProps({ testID: 'session-context-sheet-view-changes' }).length > 0
+    ).toBe(userId !== undefined);
+  } finally {
+    view.unmount();
+    holder.utsUserId = undefined;
+  }
+});
 
 describe('SessionContextSheet auto-approve row', () => {
   it.each(['on', 'off', 'unavailable'] as const)(
@@ -356,13 +380,14 @@ function sheetElement(
     visible: true,
     info: INFO,
     sessionId: 'ses-123',
+    cloudAgentSessionId: null,
+    organizationId: undefined,
     anchorMessageId: null,
     sessionTitle: 'Greeting',
     activeSessionType: null,
     ownerConnectionId: null,
-    cloudAgentSessionId: null,
     cloudStatusType: null,
-    organizationId: undefined,
+    isReadOnly: false,
     modelDisplay: 'Claude',
     providerDisplay: 'Kilo',
     totalCostMicrodollars: null,
@@ -418,6 +443,7 @@ function pressByTestID(renderer: TestRenderer.ReactTestRenderer, testID: string)
 }
 
 beforeEach(() => {
+  holder.utsUserId = undefined;
   holder.instances = [];
   holder.isPending = false;
   holder.copied = [];
@@ -428,6 +454,16 @@ beforeEach(() => {
 });
 
 describe('SessionContextSheet session id and running on', () => {
+  it('shows the Terminal row for cloud agent sessions and hides it otherwise', async () => {
+    const cloudRenderer = await mountSheet({ cloudAgentSessionId: 'workspace-fixture' });
+    expect(findByTestID(cloudRenderer.root, 'session-context-sheet-terminal')).toHaveLength(1);
+    await unmount(cloudRenderer);
+
+    const localRenderer = await mountSheet({ cloudAgentSessionId: null });
+    expect(findByTestID(localRenderer.root, 'session-context-sheet-terminal')).toHaveLength(0);
+    await unmount(localRenderer);
+  });
+
   it('shows the session title above the id row so the sheet names its session', async () => {
     const renderer = await mountSheet({ sessionTitle: 'Greeting' });
     const values = textValues(renderer);
@@ -728,8 +764,30 @@ describe('SessionContextSheet copy row values', () => {
   );
 });
 
+it('opens the release changes route for the sheet session', async () => {
+  holder.utsUserId = 'fixture-user';
+  const organizationId = '00000000-0000-4000-8000-000000000001';
+  const renderer = await mountSheet({
+    cloudAgentSessionId: 'workspace-fixture',
+    organizationId,
+  });
+  pressByTestID(renderer, 'session-context-sheet-view-changes');
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(routerPush).toHaveBeenCalledWith({
+    pathname: '/(app)/session-changes/[session-id]',
+    params: {
+      'session-id': 'ses-123',
+      cloudAgentSessionId: 'workspace-fixture',
+      organizationId,
+    },
+  });
+});
+
 describe('SessionContextSheet view changes row touch target', () => {
   it('renders the view changes row on the shared full target', async () => {
+    holder.utsUserId = 'fixture-user';
     // It kept a 44 dp frame between two 48 dp copy rows, so one action list
     // used two row heights — visible the moment a row gets a pressed fill.
     const renderer = await mountSheet();

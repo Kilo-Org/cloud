@@ -1,7 +1,6 @@
 import { OpenCodeEditor } from '@/components/auth/OpenCodeEditor';
 import { DelayedLinks } from '@/components/auth/DelayedLinks';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
-import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
@@ -31,51 +30,15 @@ export default async function RedirectPage({
     await cookies()
   );
 
-  // The manual (web) page keeps the legacy key for the existing cohort. The
-  // editor deep link instead hands the client a marker and starts its own
-  // sign-in flow, so no credential is created for the custom-scheme URL.
-  const usesManagedEditorEnrollment =
-    process.env.EDITOR_DEEPLINK_TOKEN_ISSUER === 'uts' && urlScheme !== 'web';
-
-  const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
-    usesManagedEditorEnrollment
-      ? `/users/sign_in?callbackPath=${encodeURIComponent(
-          editorReturnPath(editor.source, params.path)
-        )}`
-      : '/users/sign_in?callbackPath=/sign-in-to-editor'
-  );
-
-  if (user.has_validation_stytch === null) {
-    // account-status does stytch verification and redirects to welcome when that's done
-    redirect(
-      usesManagedEditorEnrollment
-        ? `/account-verification?callbackPath=${encodeURIComponent(
-            editorReturnPath(editor.source, params.path)
-          )}`
-        : '/account-verification'
-    );
-  }
-
-  const kiloToken = usesManagedEditorEnrollment
-    ? undefined
-    : await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
-  // The client only handles the root and the profile path; any other suffix
-  // falls back to the root so the server never emits an unroutable marker.
-  const requestedPath = Array.isArray(params.path) ? params.path[0] : params.path;
-  const appendedPath = requestedPath ? `/${encodeURIComponent(requestedPath)}` : '';
-  const rootUrl =
-    appendedPath && extensionUrl.endsWith(appendedPath)
-      ? extensionUrl.slice(0, -appendedPath.length)
-      : extensionUrl;
-  const handoffBaseUrl = requestedPath === 'profile' ? extensionUrl : rootUrl;
-  const url = kiloToken
-    ? `${extensionUrl}?token=${kiloToken}`
-    : `${handoffBaseUrl}?handoff=${IDE_ENROLLMENT_HANDOFF}`;
+  // The manual `web` target is its own source, not the default editor. Its static setup
+  // instructions (and JetBrains', which likewise needs no hand-off) render before the session
+  // gate, so a signed-out reader can follow them without signing in first.
+  const returnSource = urlScheme === 'web' ? 'web' : editor.source;
 
   if (urlScheme === 'web') {
     return (
       <KiloCardLayout title="Web IDE Authentication">
-        <ManualSetupSteps kiloToken={kiloToken} />
+        <ManualSetupSteps />
         <div className="mt-8">
           <DelayedLinks />
         </div>
@@ -85,7 +48,7 @@ export default async function RedirectPage({
 
   // JetBrains has no marker consumer, so show keyless sign-in instructions
   // instead of launching a custom-scheme URL.
-  if (usesManagedEditorEnrollment && editor.scheme === 'jetbrains') {
+  if (editor.scheme === 'jetbrains') {
     return (
       <KiloCardLayout title={`Sign in to ${ideName}`}>
         <ManualSetupSteps ideDescription={ideName} />
@@ -95,12 +58,35 @@ export default async function RedirectPage({
       </KiloCardLayout>
     );
   }
+  const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
+    `/users/sign_in?callbackPath=${encodeURIComponent(editorReturnPath(returnSource, params.path))}`
+  );
+
+  if (user.has_validation_stytch === null) {
+    // account-status does stytch verification and redirects to welcome when that's done
+    redirect(
+      `/account-verification?callbackPath=${encodeURIComponent(
+        editorReturnPath(returnSource, params.path)
+      )}`
+    );
+  }
+
+  // The client only handles the root and the profile path; any other suffix
+  // falls back to the root so the server never emits an unroutable marker.
+  const requestedPath = Array.isArray(params.path) ? params.path[0] : params.path;
+  const appendedPath = requestedPath ? `/${encodeURIComponent(requestedPath)}` : '';
+  const rootUrl =
+    appendedPath && extensionUrl.endsWith(appendedPath)
+      ? extensionUrl.slice(0, -appendedPath.length)
+      : extensionUrl;
+  const handoffBaseUrl = requestedPath === 'profile' ? extensionUrl : rootUrl;
+  const url = `${handoffBaseUrl}?handoff=${IDE_ENROLLMENT_HANDOFF}`;
 
   return (
     <>
       <OpenCodeEditor url={url} />
       <KiloCardLayout contentClassName="">
-        <OpenIdeAutomatically url={url} ideName={ideName} logoSrc={logoSrc} kiloToken={kiloToken} />
+        <OpenIdeAutomatically url={url} ideName={ideName} logoSrc={logoSrc} />
         <div className="mt-4">
           <DelayedLinks />
         </div>

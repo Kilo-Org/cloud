@@ -6,6 +6,26 @@ const mockTryDispatchPendingReviews = jest.fn();
 const mockCancelReview = jest.fn();
 const mockSettleOperation = jest.fn();
 const mockGetBitbucketCodeReviewerReadiness = jest.fn();
+const mockGetIntegrationById = jest.fn();
+const mockCaptureException = jest.fn();
+const afterTasks: Array<Promise<void>> = [];
+const mockRunAfterResponse = jest.fn(
+  (work: () => Promise<void>, onFailure?: (error: unknown) => void) => {
+    afterTasks.push(onFailure ? work().catch(onFailure) : work());
+    return Promise.resolve();
+  }
+);
+
+jest.mock('@/lib/after-response', () => ({
+  runAfterResponse: (work: () => Promise<void>, onFailure?: (error: unknown) => void) =>
+    mockRunAfterResponse(work, onFailure),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual('@sentry/nextjs'),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
+
 const mockBitbucketSigningKeys = JSON.stringify({
   active: Buffer.alloc(32, 31).toString('base64'),
   previous: Buffer.alloc(32, 47).toString('base64'),
@@ -43,6 +63,19 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
     mockGetBitbucketCodeReviewerReadiness(...args),
 }));
 
+jest.mock('@/lib/integrations/db/platform-integrations', () => {
+  const actual = jest.requireActual('@/lib/integrations/db/platform-integrations') as {
+    getIntegrationById: (...args: unknown[]) => unknown;
+  };
+  return {
+    ...actual,
+    getIntegrationById: (...args: unknown[]) => {
+      mockGetIntegrationById(...args);
+      return actual.getIntegrationById(...args);
+    },
+  };
+});
+
 import { createHmac, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import {
@@ -54,7 +87,6 @@ import {
   organizations,
   platform_integrations,
   webhook_event_signatures,
-  webhook_events,
   webhook_events_v2,
   type Organization,
   type PlatformIntegration,
@@ -329,6 +361,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    afterTasks.length = 0;
     const actualOperationLedger = jest.requireActual('@kilocode/db/operation-ledger') as {
       settleOperation: (...args: unknown[]) => Promise<unknown>;
     };
@@ -367,9 +400,6 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     await db
       .delete(webhook_events_v2)
       .where(eq(webhook_events_v2.owned_by_organization_id, organization.id));
-    await db
-      .delete(webhook_events)
-      .where(eq(webhook_events.owned_by_organization_id, organization.id));
     await db
       .delete(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.owned_by_organization_id, organization.id));
@@ -432,6 +462,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
             draft: false,
             headSha: DEFAULT_HEAD_SHA,
           },
+          headers: null,
         })
       );
       expect(mockFetchBitbucketPullRequest).toHaveBeenCalledWith(
@@ -453,6 +484,96 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
       expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('returns 202 without waiting for pending review dispatch', async () => {
+    const integration = await insertIntegrationAndConfig();
+    const dispatch = Promise.withResolvers<{
+      dispatched: number;
+      notDispatched: number;
+      activeCount: number;
+    }>();
+    let dispatchSettled = false;
+    void dispatch.promise.then(() => {
+      dispatchSettled = true;
+    });
+    mockTryDispatchPendingReviews.mockReturnValueOnce(dispatch.promise);
+
+    const response = await callWebhook(integration, webhookRequest(integration));
+
+    expect(response.status).toBe(202);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    expect(mockRunAfterResponse).toHaveBeenCalledTimes(1);
+    expect(afterTasks).toHaveLength(1);
+    expect(dispatchSettled).toBe(false);
+
+    dispatch.resolve({ dispatched: 1, notDispatched: 0, activeCount: 1 });
+    await Promise.all(afterTasks);
+    expect(dispatchSettled).toBe(true);
+  });
+
+  it('captures a deferred dispatch failure after returning 202', async () => {
+    const integration = await insertIntegrationAndConfig();
+    const dispatchError = new Error('dispatch failed');
+    mockTryDispatchPendingReviews.mockRejectedValueOnce(dispatchError);
+
+    const response = await callWebhook(integration, webhookRequest(integration));
+
+    expect(response.status).toBe(202);
+    await Promise.all(afterTasks);
+    expect(mockCaptureException).toHaveBeenCalledWith(dispatchError, {
+      tags: { source: 'bitbucket_pullrequest_webhook_dispatch' },
+      extra: expect.objectContaining({ reviewId: expect.any(String) }),
+    });
+  });
+
+  it('rejects a delivery for a soft-deleted organization with 404 and persists nothing', async () => {
+    const integration = await insertIntegrationAndConfig();
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, organization.id));
+    try {
+      const response = await callWebhook(integration, webhookRequest(integration));
+
+      expect(response.status).toBe(404);
+      await expect(organizationReviews()).resolves.toHaveLength(0);
+      await expect(organizationWebhookEvents()).resolves.toHaveLength(0);
+      expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .update(organizations)
+        .set({ deleted_at: null })
+        .where(eq(organizations.id, organization.id));
+    }
+  });
+
+  it('answers an unsigned caller the same for every integration state', async () => {
+    const integration = await insertIntegrationAndConfig([REPOSITORY_UUID], false);
+    const forged = () => {
+      const request = webhookRequest(integration);
+      request.headers.set('x-hub-signature', `sha256=${'0'.repeat(64)}`);
+      return request;
+    };
+
+    const disabled = await callWebhook(integration, forged());
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, integration.id));
+    const suspended = await callWebhook(integration, forged());
+    const unknown = await callWebhook({ ...integration, id: randomUUID() }, forged());
+
+    for (const response of [disabled, suspended, unknown]) {
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid signature' });
+    }
+
+    mockGetIntegrationById.mockClear();
+    const headerless = webhookRequest(integration);
+    headerless.headers.delete('x-hub-signature');
+    expect((await callWebhook(integration, headerless)).status).toBe(400);
+    expect(mockGetIntegrationById).not.toHaveBeenCalled();
+  });
 
   it('acknowledges an unselected repository without persistence or provider access', async () => {
     const integration = await insertIntegrationAndConfig([OTHER_REPOSITORY_UUID]);
@@ -620,79 +741,38 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
-  // Until the pre-partitioning table ages out, a delivery first accepted before
-  // the switch is only stored there.
-  async function insertLegacyEvent(
-    integration: PlatformIntegration,
-    options: { eventSignature: string; processed: boolean; updatedOn?: string }
-  ) {
-    const identity = {
-      integrationId: integration.id,
-      workspaceUuid: WORKSPACE_UUID,
-      repositoryUuid: REPOSITORY_UUID,
-      pullRequestNumber: PULL_REQUEST_ID,
-    };
-    const [event] = await db
-      .insert(webhook_events)
-      .values({
-        owned_by_organization_id: organization.id,
-        owned_by_user_id: null,
-        platform: 'bitbucket',
-        event_type: 'pullrequest',
-        event_action: 'created',
-        payload: options.updatedOn ? { ...identity, updatedOn: options.updatedOn } : identity,
-        headers: {},
-        processed: options.processed,
-        event_signature: options.eventSignature,
-      })
-      .returning();
-    if (!event) throw new Error('legacy webhook event insert returned no row');
-    return event;
-  }
-
-  it('completes a redelivery whose event is only in the pre-partitioning table', async () => {
+  it('rejects a redelivery whose stored event has no payload as an identity conflict', async () => {
     const integration = await insertIntegrationAndConfig();
     const hookUuid = randomUUID();
     const requestUuid = randomUUID();
-    const legacyEvent = await insertLegacyEvent(integration, {
-      eventSignature: `bitbucket:${hookUuid}:${requestUuid}`,
-      processed: false,
+    const eventSignature = `bitbucket:${hookUuid}:${requestUuid}`;
+    const eventId = randomUUID();
+    const createdAt = new Date().toISOString();
+    await db.insert(webhook_events_v2).values({
+      id: eventId,
+      created_at: createdAt,
+      owned_by_organization_id: organization.id,
+      platform: 'bitbucket',
+      event_type: 'pullrequest',
+      event_action: 'created',
+      payload: null,
+      headers: null,
+      event_signature: eventSignature,
     });
-    mockFetchBitbucketPullRequest.mockResolvedValueOnce(providerPullRequest());
+    await db.insert(webhook_event_signatures).values({
+      event_signature: eventSignature,
+      webhook_event_id: eventId,
+      webhook_event_created_at: createdAt,
+    });
 
     const response = await callWebhook(
       integration,
       webhookRequest(integration, { hookUuid, requestUuid })
     );
 
-    expect(response.status).toBe(202);
-    const [storedLegacyEvent] = await db
-      .select()
-      .from(webhook_events)
-      .where(eq(webhook_events.id, legacyEvent.id));
-    expect(storedLegacyEvent).toEqual(expect.objectContaining({ processed: true, errors: null }));
-    await expect(organizationWebhookEvents()).resolves.toHaveLength(0);
-    await expect(organizationReviews()).resolves.toHaveLength(1);
-  });
-
-  it('ignores a delayed observation older than one processed in the pre-partitioning table', async () => {
-    const integration = await insertIntegrationAndConfig();
-    await insertLegacyEvent(integration, {
-      eventSignature: `bitbucket:${randomUUID()}:${randomUUID()}`,
-      processed: true,
-      updatedOn: '2026-06-24T14:00:00.000Z',
-    });
-    mockFetchBitbucketPullRequest.mockResolvedValueOnce(
-      providerPullRequest({ updatedOn: '2026-06-24T13:00:00.000Z' })
-    );
-
-    const response = await callWebhook(integration, webhookRequest(integration));
-
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(409);
+    expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
     await expect(organizationReviews()).resolves.toHaveLength(0);
-    const events = await organizationWebhookEvents();
-    expect(events).toHaveLength(1);
-    expect(events[0]?.processed).toBe(true);
   });
 
   it('keeps the newer processed observation when a delayed older observation arrives', async () => {
@@ -785,7 +865,12 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
       expect.objectContaining({ id: reviewId, status: 'cancelled', terminal_reason: 'superseded' })
     );
     expect((await organizationWebhookEvents())[0]?.processed).toBe(true);
-    expect(mockCancelReview).toHaveBeenCalledWith(reviewId, expect.any(String), undefined);
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      reviewId,
+      expect.any(String),
+      undefined,
+      'superseded'
+    );
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
@@ -852,6 +937,28 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(mockSettleOperation).toHaveBeenCalledTimes(1);
     expect((await organizationReviews())[0]).toEqual(
       expect.objectContaining({ id: reviewId, status: 'cancelled', terminal_reason: 'superseded' })
+    );
+  });
+
+  it('starts a manual review from the readiness integration without reloading the integration row', async () => {
+    const integration = await insertIntegrationAndConfig();
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(readinessFor(integration));
+
+    const result = await triggerManualBitbucketCodeReview({
+      organizationId: organization.id,
+      pullRequestUrl: `https://bitbucket.org/${REPOSITORY_FULL_NAME}/pull-requests/${PULL_REQUEST_ID}`,
+    });
+
+    expect(result.status).toBe('queued');
+    expect(mockGetIntegrationById).not.toHaveBeenCalled();
+    const reviews = await organizationReviews();
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]).toEqual(
+      expect.objectContaining({
+        id: result.reviewId,
+        platform_integration_id: integration.id,
+        trigger_source: 'manual',
+      })
     );
   });
 
@@ -922,7 +1029,12 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
         terminal_reason: 'superseded',
       })
     );
-    expect(mockCancelReview).toHaveBeenCalledWith(olderReviewId, expect.any(String), undefined);
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      olderReviewId,
+      expect.any(String),
+      undefined,
+      'superseded'
+    );
     expect((await organizationWebhookEvents())[0]).toEqual(
       expect.objectContaining({ processed: true, errors: null })
     );
@@ -960,7 +1072,12 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(reviews.find(review => review.id === olderReviewId)).toEqual(
       expect.objectContaining({ status: 'cancelled', terminal_reason: 'superseded' })
     );
-    expect(mockCancelReview).toHaveBeenCalledWith(olderReviewId, expect.any(String), undefined);
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      olderReviewId,
+      expect.any(String),
+      undefined,
+      'superseded'
+    );
   });
 
   it('keeps the current-head review and older work on an unmatched delivery', async () => {

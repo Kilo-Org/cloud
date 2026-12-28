@@ -1,3 +1,5 @@
+import { SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE } from './sandbox-descriptor';
+
 export type ComputeRunTime = {
   startedAt: string;
   stoppedAt: string | null;
@@ -5,7 +7,7 @@ export type ComputeRunTime = {
 };
 
 export function computeInstanceLabel(instance: 'standard-3' | 'standard-4'): string {
-  return instance === 'standard-3' ? 'Medium' : 'Large';
+  return SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE[instance].label;
 }
 
 export function formatComputeDuration(seconds: number): string {

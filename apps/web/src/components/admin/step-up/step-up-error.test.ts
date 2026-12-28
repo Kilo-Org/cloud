@@ -1,11 +1,33 @@
 import { describe, expect, it } from '@jest/globals';
-import type { StepUpOperationBinding } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
-  formatStepUpRemaining,
+  STEP_UP_ERROR_CODES,
+  STEP_UP_PURPOSES,
+  type StepUpOperationBinding,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
+import { PASSKEY_STEP_UP_ERROR_CODES } from '@kilocode/web-shared/lib/auth/passkey-step-up-error-codes';
+import {
+  parseStepUpRequirement,
   stepUpDialogDescription,
   stepUpDialogTitle,
   stepUpRequirementFromError,
 } from './step-up-error';
+
+describe('shared passkey and step-up refusal contract', () => {
+  it('keeps the guard codes in order and aligned with the shared values', () => {
+    expect(STEP_UP_ERROR_CODES).toEqual([
+      'MFA_REQUIRED',
+      'MFA_EXPIRED',
+      PASSKEY_STEP_UP_ERROR_CODES.notEnrolled,
+      PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound,
+      'BEARER_NOT_ALLOWED',
+      'REAUTH_REQUIRED',
+      'STEP_UP_UNAVAILABLE',
+    ]);
+    expect(PASSKEY_STEP_UP_ERROR_CODES.notEnrolled).toBe('NOT_ENROLLED');
+    expect(PASSKEY_STEP_UP_ERROR_CODES.sessionUnbound).toBe('SESSION_UNBOUND');
+    expect(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed).toBe('VERIFICATION_FAILED');
+  });
+});
 
 describe('stepUpRequirementFromError', () => {
   it('reads the formatter contract', () => {
@@ -39,17 +61,37 @@ describe('stepUpRequirementFromError', () => {
   });
 });
 
+describe('parseStepUpRequirement', () => {
+  it('accepts every canonical error code and purpose', () => {
+    for (const code of STEP_UP_ERROR_CODES) {
+      for (const purpose of STEP_UP_PURPOSES) {
+        expect(
+          parseStepUpRequirement({
+            code,
+            actionClass: 'sensitive_write',
+            purpose,
+            maxAgeSeconds: 300,
+          })
+        ).toEqual({
+          code,
+          actionClass: 'sensitive_write',
+          purpose,
+          maxAgeSeconds: 300,
+          binding: undefined,
+        });
+      }
+    }
+  });
+
+  it('rejects an unknown error code or purpose', () => {
+    expect(parseStepUpRequirement({ code: 'SOMETHING_ELSE' })).toBeNull();
+    expect(parseStepUpRequirement({ code: 'MFA_REQUIRED', purpose: 'other' })).toBeNull();
+  });
+});
+
 describe('step-up dialog copy', () => {
   it('names the action for every refusal', () => {
-    for (const code of [
-      'MFA_REQUIRED',
-      'MFA_EXPIRED',
-      'NOT_ENROLLED',
-      'SESSION_UNBOUND',
-      'BEARER_NOT_ALLOWED',
-      'REAUTH_REQUIRED',
-      'STEP_UP_UNAVAILABLE',
-    ] as const) {
+    for (const code of STEP_UP_ERROR_CODES) {
       expect(stepUpDialogTitle({ code })).not.toHaveLength(0);
       expect(stepUpDialogDescription({ code })).not.toHaveLength(0);
     }
@@ -95,17 +137,5 @@ describe('step-up dialog copy', () => {
     });
     expect(description).toContain('admin.users.updateStatus');
     expect(description).not.toContain('null');
-  });
-});
-
-describe('formatStepUpRemaining', () => {
-  const now = new Date('2026-01-01T12:00:00.000Z').getTime();
-
-  it.each([
-    ['2026-01-01T12:14:30.000Z', '14 min left'],
-    ['2026-01-01T12:00:30.000Z', 'less than a minute left'],
-    ['2026-01-01T11:59:00.000Z', 'expired'],
-  ])('formats %s as %s', (expiresAt, expected) => {
-    expect(formatStepUpRemaining(expiresAt, now)).toBe(expected);
   });
 });

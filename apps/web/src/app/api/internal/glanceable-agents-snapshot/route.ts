@@ -1,26 +1,28 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
-import { z } from 'zod';
+import { eq } from 'drizzle-orm';
 
+import { kilocode_users } from '@kilocode/db/schema';
+import { glanceableScopeSchema } from '@kilocode/notifications/schemas';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { buildGlanceableDeliveryForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 import {
   ActiveSessionsReadError,
+  unwrapHostedCandidatesReadError,
   type ActiveSessionsReadFailure,
+  type HostedCandidatesFailureReason,
 } from '@/lib/active-sessions-read-error';
 
 const SECRET_COMPARE_HMAC_KEY = Buffer.from('glanceable-agents-snapshot-secret-compare');
 
-const BodySchema = z
-  .object({
-    userId: z.string().min(1),
-    organizationId: z.string().min(1).nullable(),
-  })
-  .strict();
+const BodySchema = glanceableScopeSchema.strict();
 
 function secretMatches(provided: string | null, expected: string): boolean {
   if (!provided) return false;
@@ -45,30 +47,69 @@ async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   return null;
 }
 
+type AccountBlockLookupFailure = 'account_block_lookup_failed';
+
 type SnapshotOutcome = { status: number } & (
-  | ActiveSessionsReadFailure
+  | (ActiveSessionsReadFailure & {
+      classification?: 'account_blocked';
+      failureCode?: AccountBlockLookupFailure;
+    })
   | {
       stage: 'authorization';
       reason: 'authorization_failed' | 'scope_denied' | 'scope_check_failed';
     }
   | { stage: 'request_body'; reason: 'invalid_request' }
-  | { stage: 'snapshot'; reason: 'complete' | 'unexpected_failure' }
+  | {
+      stage: 'snapshot';
+      reason: 'complete' | 'unexpected_failure' | 'active_sessions_budget_exhausted';
+    }
+  | {
+      stage: 'snapshot';
+      reason: 'hosted_summaries_unavailable';
+      upstreamReason: HostedCandidatesFailureReason;
+      upstreamStatus?: number;
+    }
 );
+
+/**
+ * Failures the worker retries: the answer did not arrive in time and the next
+ * attempt may succeed. They are warnings, not defect-level errors, so a burst
+ * of slow reads does not page anyone.
+ */
+const RETRYABLE_REASONS: ReadonlySet<SnapshotOutcome['reason']> = new Set([
+  'read_deadline',
+  'credential_unavailable',
+  'active_sessions_budget_exhausted',
+  'hosted_summaries_unavailable',
+]);
 
 function logOutcome(outcome: SnapshotOutcome): void {
   const line = JSON.stringify({ event: 'glanceable_agents_snapshot_outcome', ...outcome });
-  if (outcome.status >= 500 && outcome.reason !== 'read_deadline') console.error(line);
+  if (outcome.status >= 500 && !RETRYABLE_REASONS.has(outcome.reason)) console.error(line);
   else if (outcome.status >= 400) console.warn(line);
   else console.info(line);
+}
+
+async function readSnapshotAccountBlockStatus(
+  userId: string
+): Promise<'blocked' | 'not_blocked' | AccountBlockLookupFailure> {
+  try {
+    const user = await db.query.kilocode_users.findFirst({
+      columns: { blocked_at: true, blocked_reason: true },
+      where: eq(kilocode_users.id, userId),
+    });
+    return user !== undefined && isBlockedAccount(user) ? 'blocked' : 'not_blocked';
+  } catch {
+    return 'account_block_lookup_failed';
+  }
 }
 
 /**
  * Internal server-to-server snapshot builder for background glanceable
  * delivery. The notifications worker is the only caller; mobile never calls
- * this route. Requires the internal secret or, under
- * `GLANCEABLE_SNAPSHOT_RECEIVER_AUTH`, the notifications workload's STS token,
- * and — whichever authenticated — when `organizationId` is a string re-checks
- * that `userId` is a member of that organization with the same helper the
+ * this route. Production requires the notifications workload's STS token.
+ * When `organizationId` is a string, the route also re-checks that `userId`
+ * is a member of that organization with the same helper the
  * active-sessions router uses, so a compromised worker cannot read another
  * user's org snapshot.
  */
@@ -131,12 +172,50 @@ export async function POST(req: NextRequest) {
     return result;
   } catch (error) {
     if (error instanceof ActiveSessionsReadError) {
-      if (error.failure.reason === 'read_deadline') {
-        logOutcome({ ...error.failure, status: 503 });
+      const { failure } = error;
+      if (failure.reason === 'read_deadline' || failure.reason === 'credential_unavailable') {
+        logOutcome({ ...failure, status: 503 });
         return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
       }
-      logOutcome({ ...error.failure, status: 500 });
+      if (
+        failure.reason === 'upstream_non_ok' &&
+        failure.stage === 'fetch_headers' &&
+        failure.upstreamStatus === 401 &&
+        failure.refusalId
+      ) {
+        const blockStatus = await readSnapshotAccountBlockStatus(userId);
+        if (blockStatus === 'blocked') {
+          // The worker reads a 403 without a credential challenge as a terminal
+          // lost scope and ends its session cards instead of retrying the read.
+          logOutcome({ ...failure, classification: 'account_blocked', status: 403 });
+          return new Response(null, { status: 403 });
+        }
+        if (blockStatus === 'account_block_lookup_failed') {
+          logOutcome({ ...failure, failureCode: blockStatus, status: 500 });
+          throw error;
+        }
+      }
+      logOutcome({ ...failure, status: 500 });
+    } else if (isAnswerBudgetError(error)) {
+      // The active-sessions answer spent its budget before the cloud-agent
+      // candidates answered, so the snapshot did not arrive. That is an
+      // overload signal the worker retries, not a defect in this route.
+      logOutcome({ reason: 'active_sessions_budget_exhausted', stage: 'snapshot', status: 503 });
+      return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
     } else {
+      const hostedError = unwrapHostedCandidatesReadError(error);
+      if (hostedError?.retryable) {
+        // Session Sync's summary index had a transient failure even after retry. Return a clean
+        // retryable 503 instead of a partial snapshot or an unhandled 500.
+        logOutcome({
+          reason: 'hosted_summaries_unavailable',
+          upstreamReason: hostedError.reason,
+          ...(hostedError.status !== null ? { upstreamStatus: hostedError.status } : {}),
+          stage: 'snapshot',
+          status: 503,
+        });
+        return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
+      }
       logOutcome({ reason: 'unexpected_failure', stage: 'snapshot', status: 500 });
     }
     throw error;

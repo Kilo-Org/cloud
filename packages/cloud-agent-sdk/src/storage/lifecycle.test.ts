@@ -1,8 +1,8 @@
 import type { Part } from '@kilocode/app-shared/opencode';
-import type { ReadonlyPart } from '../types';
+import type { MessageInfo, ReadonlyPart } from '../types';
 import type { SessionStorage } from './types';
 import { clearStorage, deleteMessageFromStorage } from './lifecycle';
-import type { StorageContainers } from './lifecycle';
+import type { StorageLifecycle } from './lifecycle';
 import type {
   PartOrderingEvidence,
   PartViewCache,
@@ -13,8 +13,8 @@ import { createPartViewCache, createReadonlyPartView, createSubscriberRegistry }
 
 /** The containers a lifecycle step mutates, backed by plain maps. */
 type Harness = {
-  containers: StorageContainers;
-  messages: Map<string, unknown>;
+  lifecycle: StorageLifecycle;
+  messages: Map<string, MessageInfo>;
   messageIds: string[];
   parts: Map<string, Part[]>;
   snapshot: PartsSnapshot;
@@ -24,7 +24,7 @@ type Harness = {
 };
 
 function createHarness(): Harness {
-  const messages = new Map<string, unknown>();
+  const messages = new Map<string, MessageInfo>();
   const parts = new Map<string, Part[]>();
   const snapshot: PartsSnapshot = new Map();
   const views = createPartViewCache();
@@ -38,34 +38,20 @@ function createHarness(): Harness {
     views,
     evidence,
     subscribers,
-    containers: {
-      messages: {
-        has: messageId => messages.has(messageId),
-        remove: messageId => {
-          messages.delete(messageId);
-        },
-        clear: () => messages.clear(),
-        ids: () => harness.messageIds,
-        setIds: ids => {
-          harness.messageIds = ids;
-        },
-      },
-      parts: {
-        get: messageId => parts.get(messageId),
-        set: (messageId, arr) => {
-          parts.set(messageId, arr);
-        },
-        has: messageId => parts.has(messageId),
-        remove: messageId => {
-          parts.delete(messageId);
-        },
-        messageIds: () => [...parts.keys()],
-        clear: () => parts.clear(),
-      },
+    lifecycle: {
+      messages,
+      parts,
       snapshot,
       views,
       evidence,
       subscribers,
+      messageIds: () => harness.messageIds,
+      removeMessageId: messageId => {
+        harness.messageIds = harness.messageIds.filter(id => id !== messageId);
+      },
+      setMessageIds: ids => {
+        harness.messageIds = ids;
+      },
       beforeStructuralChange: () => {},
       publishPartsRevision: () => {},
       publishMessagesRevision: () => {},
@@ -76,6 +62,10 @@ function createHarness(): Harness {
 
 function makePart(id: string, messageId: string): Part {
   return { id, sessionID: 'ses-1', messageID: messageId, type: 'text', text: id } as Part;
+}
+
+function makeMessage(id: string): MessageInfo {
+  return { id, sessionID: 'ses-1', role: 'user', time: { created: 1 } } as MessageInfo;
 }
 
 /** Record a cached view for a message exactly as a `getParts` rebuild would. */
@@ -95,12 +85,12 @@ describe('deleteMessageFromStorage', () => {
   test('drops the message row, its parts, its snapshot and its cached views', () => {
     const harness = createHarness();
     const storage = {} as SessionStorage;
-    harness.messages.set('msg-1', { id: 'msg-1' });
+    harness.messages.set('msg-1', makeMessage('msg-1'));
     harness.messageIds = ['msg-1'];
     harness.parts.set('msg-1', [makePart('a', 'msg-1')]);
     primeViews(harness, 'msg-1');
 
-    deleteMessageFromStorage(storage, harness.containers, 'msg-1');
+    deleteMessageFromStorage(storage, harness.lifecycle, 'msg-1');
 
     expect(harness.messages.has('msg-1')).toBe(false);
     expect(harness.messageIds).toEqual([]);
@@ -114,15 +104,15 @@ describe('deleteMessageFromStorage', () => {
   test('keeps another message in the view cache', () => {
     const harness = createHarness();
     const storage = {} as SessionStorage;
-    harness.messages.set('msg-1', { id: 'msg-1' });
-    harness.messages.set('msg-2', { id: 'msg-2' });
+    harness.messages.set('msg-1', makeMessage('msg-1'));
+    harness.messages.set('msg-2', makeMessage('msg-2'));
     harness.messageIds = ['msg-1', 'msg-2'];
     harness.parts.set('msg-1', [makePart('a', 'msg-1')]);
     harness.parts.set('msg-2', [makePart('a', 'msg-2')]);
     primeViews(harness, 'msg-1');
     primeViews(harness, 'msg-2');
 
-    deleteMessageFromStorage(storage, harness.containers, 'msg-1');
+    deleteMessageFromStorage(storage, harness.lifecycle, 'msg-1');
 
     expect(harness.views.has('msg-1')).toBe(false);
     expect(harness.views.has('msg-2')).toBe(true);
@@ -135,7 +125,7 @@ describe('deleteMessageFromStorage', () => {
     harness.parts.set('msg-1', [makePart('a', 'msg-1')]);
     primeViews(harness, 'msg-1');
 
-    deleteMessageFromStorage(storage, harness.containers, 'msg-1');
+    deleteMessageFromStorage(storage, harness.lifecycle, 'msg-1');
 
     expect(harness.views.has('msg-1')).toBe(false);
   });
@@ -145,19 +135,47 @@ describe('clearStorage', () => {
   test('drops every cached view and snapshot', () => {
     const harness = createHarness();
     const storage = {} as SessionStorage;
-    harness.messages.set('msg-1', { id: 'msg-1' });
-    harness.messages.set('msg-2', { id: 'msg-2' });
+    harness.messages.set('msg-1', makeMessage('msg-1'));
+    harness.messages.set('msg-2', makeMessage('msg-2'));
     harness.messageIds = ['msg-1', 'msg-2'];
     harness.parts.set('msg-1', [makePart('a', 'msg-1')]);
     harness.parts.set('msg-2', [makePart('a', 'msg-2')]);
     primeViews(harness, 'msg-1');
     primeViews(harness, 'msg-2');
 
-    clearStorage(storage, harness.containers);
+    clearStorage(storage, harness.lifecycle);
 
     expect(harness.views.size).toBe(0);
     expect(harness.snapshot.size).toBe(0);
     expect(harness.parts.size).toBe(0);
     expect(harness.messages.size).toBe(0);
+  });
+});
+
+describe('lifecycle hooks', () => {
+  test('flushes and publishes revisions before notifying channels on delete', () => {
+    const harness = createHarness();
+    const storage = {} as SessionStorage;
+    harness.messages.set('msg-1', makeMessage('msg-1'));
+    harness.messageIds = ['msg-1'];
+    harness.parts.set('msg-1', [makePart('a', 'msg-1')]);
+    const events: string[] = [];
+    harness.lifecycle.beforeStructuralChange = () => events.push('flush');
+    harness.lifecycle.publishMessagesRevision = () => events.push('messagesRevision');
+    harness.lifecycle.publishPartsRevision = () => events.push('partsRevision');
+    harness.subscribers.notifyParts = () => events.push('notifyParts');
+    harness.subscribers.notifyMessage = () => events.push('notifyMessage');
+    harness.subscribers.notifyMessageIds = () => events.push('notifyMessageIds');
+
+    deleteMessageFromStorage(storage, harness.lifecycle, 'msg-1');
+
+    expect(events).toEqual([
+      'flush',
+      'messagesRevision',
+      'partsRevision',
+      'notifyParts',
+      'notifyMessage',
+      'notifyMessageIds',
+    ]);
   });
 });

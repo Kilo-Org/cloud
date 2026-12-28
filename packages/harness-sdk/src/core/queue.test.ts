@@ -1,10 +1,23 @@
-import { Deferred, Duration, Effect, Fiber, Layer, Stream } from 'effect';
+import { Deferred, Duration, Effect, Fiber, Layer, Queue, Stream } from 'effect';
 import { expect, it } from 'vitest';
+import { seededEntropy } from '../plugins/entropy/seeded.js';
 import { ModelError } from './model.js';
-import type { Continued } from './queue.js';
+import { type Continued, enqueueMessage, makePending } from './queue.js';
 import type { SessionHandle } from './handle.js';
 import { recordingStore, runWith } from './session-fixture.js';
 import { type Tool, ToolRegistry } from './tool.js';
+
+it('holds one wakeup token for entries that joined while the driver waited', async () => {
+  const tokens = await Effect.runPromise(
+    Effect.gen(function* () {
+      const pending = yield* makePending(seededEntropy(1));
+      yield* Effect.forEach(['one', 'two', 'three'], text => enqueueMessage(pending, text, {}));
+      return yield* Queue.size(pending.arrived);
+    })
+  );
+
+  expect(tokens).toBe(1);
+});
 
 /**
  * A message a caller sends while the session is busy, and taking one back.

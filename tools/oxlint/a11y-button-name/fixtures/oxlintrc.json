@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "a11y-button-name", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "a11y-button-name/require-accessible-name": "error" }
+}

@@ -2,9 +2,10 @@ import { useRef, useState } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { Shield, TriangleAlert } from 'lucide-react';
 import { getFooterControlDisplay } from '@/src/shared/agent-chat-placeholder';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import { thinkingEffortLabel } from '@/src/shared/kilo-api-client';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
+import type { AgentMode } from '@/src/shared/agent-conversation';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 import { ModelPicker } from './model-picker';
 import { dismissLayer, useDismissOnOutsideClick, useEscapeKey } from './use-dismiss';
@@ -13,8 +14,6 @@ const modeOptions = [
   { label: 'Safe', value: 'safe' },
   { label: 'Dangerous', value: 'dangerous' },
 ] as const;
-
-type AgentMode = 'dangerous' | 'safe';
 
 const ModeIcon = ({
   className,
@@ -69,7 +68,7 @@ const ModeControl = ({
   mode: AgentMode;
   onChange: (mode: AgentMode) => void;
 }): JSX.Element => {
-  const display = getFooterControlDisplay({ mode, model: '', thinkingEffort: 'medium' });
+  const display = getFooterControlDisplay({ mode });
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -112,11 +111,7 @@ const ModeControl = ({
       {isOpen && !disabled ? (
         <div className="absolute bottom-10 left-0 z-10 grid w-56 gap-1 rounded-lg border border-border bg-surface-overlay p-1 shadow-lg shadow-black/50">
           {modeOptions.map(option => {
-            const optionDisplay = getFooterControlDisplay({
-              mode: option.value,
-              model: '',
-              thinkingEffort: 'medium',
-            });
+            const optionDisplay = getFooterControlDisplay({ mode: option.value });
 
             return (
               <button
@@ -175,7 +170,7 @@ export const AgentFooterControls = ({
   thinkingEffort,
   thinkingOptions,
 }: {
-  auth: StoredAuth;
+  auth: SignedInAccount;
   contextDonut?: ReactNode;
   inspectableTabs: InspectableTab[];
   isLoadingTabs: boolean;

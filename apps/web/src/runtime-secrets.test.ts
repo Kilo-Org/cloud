@@ -1,10 +1,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { installWebRuntimeSecrets } from './runtime-secrets';
-import { WEB_PRODUCTION_SECRET_NAMES } from './production-secret-names';
+import { WEB_OPTIONAL_SECRET_NAMES, WEB_PRODUCTION_SECRET_NAMES } from './production-secret-names';
 
-const mockReadSts = jest.fn<Promise<string>, [string]>();
+const mockReadSts = Object.assign(jest.fn<Promise<string>, [string]>(), {
+  readMany: jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>(),
+});
 jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
   createVercelStsSecretReader: () => mockReadSts,
 }));
@@ -26,7 +29,7 @@ it('keeps environment credential bytes on a plain preview target', async () => {
   const bytes = '  fixture\r\nvalue  ';
   installWebRuntimeSecrets();
 
-  await expect(readServerSecret('MODELS_HEALTH_SECRET', bytes)).resolves.toBe(bytes);
+  await expect(readServerSecret('STRIPE_WEBHOOK_SECRET', bytes)).resolves.toBe(bytes);
   await expect(readServerSecret('DATA_EXPORT_POSTGRES_URL', bytes)).resolves.toBe(bytes);
   expect(mockReadSts).not.toHaveBeenCalled();
 });
@@ -44,20 +47,62 @@ it('installs once per isolate', () => {
   expect(globalThis.__kilocodeServerSecretRead).toBe(installed);
 });
 
-it.each(['NEXTAUTH_SECRET', 'DATA_EXPORT_POSTGRES_URL', 'MODELS_HEALTH_SECRET'])(
-  'selects %s on the exact production target',
-  name => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-    });
-    installWebRuntimeSecrets();
+it('marks the optional production secret names as optional on production', () => {
+  const expectedOptionalNames = [
+    'ADMIN_ACTIONS_FEED_SLACK_WEBHOOK_URL',
+    'ANTHROPIC_USER_PROFILE_HASH_KEY',
+    'CLOUD_AGENT_STREAM_TICKET_SECRET',
+    'CONTRIBUTOR_CHAMPION_TEAM_EMAILS',
+    'USER_DATA_EXPORT_DISPATCH_SECRET',
+  ];
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
 
+  expect([...WEB_PRODUCTION_SECRET_NAMES]).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+  expect([...WEB_OPTIONAL_SECRET_NAMES].sort()).toEqual([...expectedOptionalNames].sort());
+  const expectedOptional = new Set<string>(expectedOptionalNames);
+  for (const name of WEB_PRODUCTION_SECRET_NAMES) {
+    const optional = expectedOptional.has(name);
     expect(serverSecretFromSts(name)).toBe(true);
-    expect(serverSecretFromSts('UNENROLLED_TEST_SECRET')).toBe(false);
+    expect(globalThis.__kilocodeServerSecretRead?.optional?.(name)).toBe(optional);
   }
-);
+  expect(serverSecretFromSts('NEXTAUTH_SECRET')).toBe(true);
+  expect(globalThis.__kilocodeServerSecretRead?.optional?.('NEXTAUTH_SECRET')).toBe(false);
+});
+
+it.each([
+  'NEXTAUTH_SECRET',
+  'DATA_EXPORT_POSTGRES_URL',
+  'STRIPE_WEBHOOK_SECRET',
+  'R2_ACCESS_KEY_ID',
+  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
+  'R2_API_REQUEST_LOG_ACCESS_KEY_ID',
+])('selects %s on the exact production target', name => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
+
+  expect(serverSecretFromSts(name)).toBe(true);
+  expect(serverSecretFromSts('UNENROLLED_TEST_SECRET')).toBe(false);
+});
+
+it('leaves the catalog mint secret on the environment on the exact production target', () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+  });
+  installWebRuntimeSecrets();
+
+  expect(serverSecretFromSts('MCP_CATALOG_TOKEN_SECRET')).toBe(false);
+});
 
 it('reads a selected Web secret without falling back when STS denies it', async () => {
   jest.replaceProperty(process, 'env', {
@@ -66,12 +111,12 @@ it('reads a selected Web secret without falling back when STS denies it', async 
     VERCEL_TARGET_ENV: 'production',
   });
   installWebRuntimeSecrets();
-  const read = () => readServerSecret('MODELS_HEALTH_SECRET', 'legacy-fixture');
+  const read = () => readServerSecret('STRIPE_WEBHOOK_SECRET', 'legacy-fixture');
   const denied = new Error('credential unavailable');
   mockReadSts.mockResolvedValueOnce('selected-fixture').mockRejectedValueOnce(denied);
   await expect(read()).resolves.toBe('selected-fixture');
   await expect(read()).rejects.toBe(denied);
-  expect(mockReadSts).toHaveBeenLastCalledWith('MODELS_HEALTH_SECRET');
+  expect(mockReadSts).toHaveBeenLastCalledWith('STRIPE_WEBHOOK_SECRET');
 });
 
 it('keeps every enrolled name on the environment in staging', async () => {
@@ -207,6 +252,16 @@ it.each([
   ]);
 });
 
+it('allows process.env captured as an object property for identity comparison', () => {
+  expect(
+    unapprovedEnvironmentReads(
+      'fixture.ts',
+      'const dependencies = { env: process.env, secretRead: undefined };',
+      {}
+    )
+  ).toEqual([]);
+});
+
 const enrolled = new Set<string>(WEB_PRODUCTION_SECRET_NAMES);
 
 function unapprovedEnvironmentReads(file: string, text: string, exceptions: Record<string, true>) {
@@ -241,15 +296,17 @@ it('keeps enrolled credentials behind a runtime reader outside explicitly approv
   const exceptions: Record<string, true> = {
     // The local DB reset command must validate its explicitly supplied target.
     'apps/web/src/db/require-reset-target.ts: POSTGRES_URL': true,
-    // Environment-only availability checks; selected arms check enrollment instead.
-    'apps/web/src/lib/coding-plans/inventory-validation.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
-    'apps/web/src/lib/coding-plans/usage.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
+    // Environment-only availability check; selected arms check enrollment instead.
+    'apps/web/src/lib/coding-plans/byteplus-control-plane.ts: BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID': true,
+    'apps/web/src/lib/coding-plans/byteplus-control-plane.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
+    'apps/web/src/lib/impact/advocate.ts: IMPACT_ADVOCATE_ACCOUNT_SID': true,
     'apps/web/src/lib/impact/advocate.ts: IMPACT_ADVOCATE_AUTH_TOKEN': true,
+    'apps/web/src/lib/impact/index.ts: IMPACT_ACCOUNT_SID': true,
     'apps/web/src/lib/impact/index.ts: IMPACT_AUTH_TOKEN': true,
     'apps/web/src/lib/model-stats/enkrypt-status.ts: ENKRYPT_API_KEY': true,
     'apps/web/src/lib/providers/metadata-cache/refresh-metadata-cache.ts: OPENAI_CHATGPT_API_KEY': true,
-    'packages/web-shared/src/lib/ai-gateway/o11y/api-metrics.server.ts: O11Y_KILO_GATEWAY_CLIENT_SECRET': true,
     'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY': true,
+    'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID': true,
     // The database bootstrap parses the rollback URL only in env and local script modes.
     'apps/web/src/lib/data-export/db.ts: DATA_EXPORT_POSTGRES_URL': true,
     // The rollback arm supports the existing alternate environment names.

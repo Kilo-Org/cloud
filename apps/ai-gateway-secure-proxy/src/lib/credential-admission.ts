@@ -1,3 +1,4 @@
+import { parseCanonicalSecureProxyOrigin } from '@kilocode/ai-gateway-secure-proxy-contracts';
 import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
@@ -14,7 +15,7 @@ import {
 
 /**
  * Set to `1` only for a local fixture, off Vercel: the proxy then verifies against the local
- * issuer `sts-local` serves (`LOCAL_STS_ISSUER`, the staging environment on loopback). On Vercel
+ * issuer `sts-local` serves (`LOCAL_STS_ISSUER`) in development. On Vercel
  * its presence refuses every service token, so a deployment can never select the fixture's
  * environment.
  */
@@ -39,7 +40,11 @@ type DeploymentEnv = Partial<
 >;
 
 /** The STS environment this deployment verifies against, its issuer, and its canonical origin. */
-export type StsDeployment = { environment: StsEnvironment; issuer: string; origin: string };
+export type StsDeployment = {
+  environment: StsEnvironment;
+  issuer: string;
+  origin: string;
+};
 
 /** The `next dev` origin of this app (`package.json`): the fixture's origin when none is set. */
 const LOCAL_ORIGIN = 'http://localhost:3020';
@@ -47,23 +52,13 @@ const LOCAL_ORIGIN = 'http://localhost:3020';
 /** The protected-resource metadata path (RFC 9728 section 3), served by its own route. */
 export const PROTECTED_RESOURCE_PATH = '/.well-known/oauth-protected-resource';
 
-/** `value` when it is exactly its own `https:` origin, so nothing but scheme, host and port. */
-function canonicalOrigin(value: string): string | null {
-  if (!URL.canParse(value)) return null;
-  const url = new URL(value);
-  return url.protocol === 'https:' && url.origin === value ? value : null;
-}
-
 /**
- * The repository's deployment predicate (`packages/web-shared/AGENTS.md`): production needs both
- * labels `production`; the staging custom environment is `VERCEL_TARGET_ENV=staging` without
- * `VERCEL_ENV=production`. A preview or any other target has no STS environment.
+ * Only Vercel production has an STS environment, and both deployment labels must be `production`.
  */
-function vercelEnvironment(env: DeploymentEnv): StsEnvironment | null {
+function vercelEnvironment(env: DeploymentEnv): 'production' | null {
   if (env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production') {
     return 'production';
   }
-  if (env.VERCEL_TARGET_ENV === 'staging' && env.VERCEL_ENV !== 'production') return 'staging';
   return null;
 }
 
@@ -83,17 +78,19 @@ export function stsDeployment(): StsDeployment | null {
   const onVercel =
     env.VERCEL !== undefined || env.VERCEL_ENV !== undefined || env.VERCEL_TARGET_ENV !== undefined;
   const configured = env[ORIGIN_ENV];
-  const origin = configured === undefined ? null : canonicalOrigin(configured);
+  const origin = parseCanonicalSecureProxyOrigin(configured);
   if (env[LOCAL_STS_FIXTURE_ENV] !== undefined) {
     if (onVercel || env[LOCAL_STS_FIXTURE_ENV] !== '1') return null;
-    const local = { environment: 'staging' as const, issuer: LOCAL_STS_ISSUER };
+    const local = {
+      environment: 'development' as const,
+      issuer: LOCAL_STS_ISSUER,
+    };
     if (configured === undefined) return { ...local, origin: LOCAL_ORIGIN };
     return origin === null ? null : { ...local, origin };
   }
   const environment = vercelEnvironment(env);
-  return environment === null || origin === null
-    ? null
-    : { environment, issuer: STS_ISSUERS[environment], origin };
+  if (environment === null || origin === null) return null;
+  return { environment, issuer: STS_ISSUERS[environment], origin };
 }
 
 /**
@@ -150,7 +147,10 @@ export function createServiceTokenAdmission(
       audience: STS_SECURE_PROXY_FORWARD.audience,
       environment,
       resourceMetadataUrl: `${origin}${PROTECTED_RESOURCE_PATH}`,
-      sts: { issuer, jwks: httpJwksSource(issuer) },
+      sts: {
+        issuer,
+        jwks: httpJwksSource(issuer),
+      },
     });
     verifiers.set(key, verifier);
     return verifier;

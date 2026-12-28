@@ -1,27 +1,66 @@
 'use client';
 
 import Script from 'next/script';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 
 const telemetryJsUri =
   process.env.NEXT_PUBLIC_STYTCH_PROJECT_ENV === 'test'
     ? 'https://login-test.kilo.ai/telemetry.js'
     : 'https://login.kilo.ai/telemetry.js';
 
+function isSafeRelativeRedirect(url: unknown): url is string {
+  return (
+    typeof url === 'string' &&
+    url.startsWith('/') &&
+    !url.startsWith('//') &&
+    !url.startsWith('/\\')
+  );
+}
+
 export const StytchClient = ({ children }: React.PropsWithChildren) => {
   const [freshTelemetryId, setFreshTelemetryId] = useState<string | null>(null);
+  const submittedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (freshTelemetryId) {
-      //SOMEHOW safari is REALLY slow with the redirect via router, so we do a full page reload
-      //We don't believe private browsing mode is an issue, but didn't test NON private browsing mode
-      //see https://github.com/Kilo-Org/kilocode-backend/issues/1587
-      const url = new URL(window.location.href);
-      const searchParams = new URLSearchParams(url.search);
-      searchParams.set('telemetry_id', freshTelemetryId);
-      url.search = searchParams.toString();
-      window.location.href = url.href;
-    }
+    if (!freshTelemetryId || submittedIdRef.current === freshTelemetryId) return;
+    submittedIdRef.current = freshTelemetryId;
+    let cancelled = false;
+
+    const submit = async () => {
+      const searchParams = new URL(window.location.href).searchParams;
+      const callbackPath = searchParams.get('callbackPath');
+      try {
+        const response = await fetch('/api/auth/account-verification', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            telemetryId: freshTelemetryId,
+            ...(callbackPath && isValidCallbackPath(callbackPath) ? { callbackPath } : {}),
+          }),
+        });
+        if (cancelled) return;
+        if (response.status === 401) {
+          window.location.replace('/users/sign_in');
+          return;
+        }
+        if (!response.ok) return;
+        const data: unknown = await response.json().catch(() => null);
+        const redirectUrl =
+          data && typeof data === 'object' && 'redirectUrl' in data
+            ? (data as { redirectUrl?: unknown }).redirectUrl
+            : undefined;
+        if (!isSafeRelativeRedirect(redirectUrl)) return;
+        window.location.replace(redirectUrl);
+      } catch (error) {
+        console.error('Failed to complete account verification:', error);
+      }
+    };
+
+    void submit();
+    return () => {
+      cancelled = true;
+    };
   }, [freshTelemetryId]);
 
   if (freshTelemetryId) return <>{children}</>;
@@ -50,6 +89,9 @@ export const StytchClient = ({ children }: React.PropsWithChildren) => {
 
 declare global {
   interface Window {
-    GetTelemetryID: (options: { publicToken: string; submitURL?: string }) => Promise<string>;
+    GetTelemetryID: (options: {
+      publicToken: string;
+      submitURL?: string;
+    }) => Promise<string | null>;
   }
 }

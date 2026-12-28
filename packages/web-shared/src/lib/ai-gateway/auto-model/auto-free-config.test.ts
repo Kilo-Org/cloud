@@ -52,9 +52,9 @@ describe('isAutoFreeEligibleModelId', () => {
     ['stealth/space-bunny-alpha', true],
     ['provider/paid-model', false],
     ['kilo-auto/free', false],
-    ['anthropic/claude-sonnet-4:free', false],
+    ['anthropic/claude-sonnet-4:free', true],
     ['openai/gpt-oss-120b:free', true],
-    ['openai/gpt-5:free', false],
+    ['openai/gpt-5:free', true],
   ])('%s -> %s', async (model, expected) => {
     await expect(isAutoFreeEligibleModelId(model, undefined)).resolves.toBe(expected);
   });
@@ -84,6 +84,28 @@ describe('isAutoFreeEligibleModelId', () => {
       false,
     ],
     ['a private custom LLM', customLlmDefinition(), false],
+    [
+      'a public custom LLM that requires authentication',
+      publicCustomLlmDefinition(['acme'], {
+        public: {
+          inference_providers: ['acme'],
+          description: 'A public custom LLM',
+          require_authentication: true,
+        },
+      }),
+      false,
+    ],
+    [
+      'a public custom LLM that requires data consent',
+      publicCustomLlmDefinition(['acme'], {
+        public: {
+          inference_providers: ['acme'],
+          description: 'A public custom LLM',
+          require_data_consent: true,
+        },
+      }),
+      false,
+    ],
     [
       'a public custom LLM with a country deny list',
       publicCustomLlmDefinition(['acme'], { country_deny_list: ['CU'] }),

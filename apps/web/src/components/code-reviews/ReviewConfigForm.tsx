@@ -1,6 +1,7 @@
 'use client';
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
@@ -19,16 +20,22 @@ import {
   Check,
   ChevronDown,
   Sparkles,
+  Loader2,
 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
+import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
+  CODE_REVIEW_PLATFORM_CAPABILITIES,
   REVIEW_FOCUS_AREAS,
   REVIEW_STYLES as REVIEW_STYLE_VALUES,
+  supportsAutoResolveFixedThreads,
+  type GateThreshold,
+  type PersonalReviewPlatform,
   type ReviewFocusArea,
   type ReviewStyle,
 } from '@kilocode/app-shared/code-review';
@@ -43,6 +50,10 @@ import {
   defaultCouncilSelections,
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
+import type {
+  CodeReviewCouncilConfig,
+  StoredCodeReviewSandboxAllocation,
+} from '@kilocode/db/schema-types';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
@@ -60,13 +71,25 @@ import { RepositoryMultiSelect } from './RepositoryMultiSelect';
 import { ReviewMdConversionDialog } from './ReviewMdConversionDialog';
 import { buildSelectableRepositories } from '@/lib/code-reviews/core/selectable-repositories';
 import {
-  RepositoryModelOverrides,
+  buildRepositoryOverrideCards,
+  buildRepositoryOverridePayload,
+  mergeRepositoryBranchEntries,
+  repositorySelectionChanged,
+  withCurrentRepositoryNames,
   type RepositoryModelOverrideValue,
-} from './RepositoryModelOverrides';
+  type RepositoryOverrideCard,
+} from './repository-override-cards';
+import {
+  RepositoryOverrideSection,
+  type RepositoryOverrideCardState,
+} from './RepositoryOverrideCards';
 import { CodeReviewActionRequiredAlert } from './CodeReviewActionRequiredAlert';
 import { CodeReviewComputeNotice } from './CodeReviewComputeNotice';
+import { CodeReviewComputeField } from './CodeReviewComputeField';
 import { parseGuidelineSourceRepositories } from './guideline-source-repositories';
-import { SkipBranchesSection, type BranchExclusionRepositoryEntry } from './SkipBranchesSection';
+import { GlobalSkipBranchesEditor } from './BranchExclusions';
+import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repository-id';
+import { parseLegacyGitLabProjectId } from '@/lib/code-reviews/core/repository-selection';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -78,15 +101,32 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 
-type Platform = 'github' | 'gitlab';
+/** GitHub and GitLab repository IDs are numeric; Bitbucket UUIDs never reach this form. */
+type NumericBranchExclusionEntry = {
+  repositoryId: number;
+  repoFullName: string;
+  branches: string[];
+};
 
 export type ReviewConfigFormProps = {
   organizationId?: string;
-  platform?: Platform;
+  platform?: PersonalReviewPlatform;
   /** Same gate as the manual council UI: local dev, or an entitled org behind the rollout flag. */
   councilUiEnabled?: boolean;
   /** Local dev, or behind the `code-review-md-conversion` flag: gates the conversion button/dialog. */
   conversionUiEnabled?: boolean;
+  /** Organization billing permission. Defaults to editable for personal settings. */
+  canManage?: boolean;
+  /**
+   * Whether the platform integration is connected. Controls whether Save Configuration is the
+   * primary action or a secondary action behind the setup CTA.
+   */
+  integrationConnected?: boolean;
+  /**
+   * Local development without an installed integration still exposes the primary Save action
+   * even when the repository query reports the integration is not installed.
+   */
+  localCodeReviewDevelopmentEnabled?: boolean;
 };
 
 // Labels/descriptions stay web-local; the ids/values themselves are derived
@@ -129,22 +169,258 @@ export const REVIEW_STYLES = REVIEW_STYLE_VALUES.map(value => ({
   ...REVIEW_STYLE_COPY[value],
 }));
 
+function queryErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function nonRetryableQueryErrorMessage(error: unknown, accessMessage: string): string {
+  if (getQueryErrorCode(error) === 'PAYLOAD_TOO_LARGE') {
+    return queryErrorMessage(
+      error,
+      'This integration has more repositories than can be listed here. Limit its repository access and reload the page.'
+    );
+  }
+  return accessMessage;
+}
+
+function parseCouncilRequiredLabels(input: string): string[] {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const raw of input.split(',')) {
+    const label = raw.trim();
+    const key = label.toLowerCase();
+    if (label && !seen.has(key)) {
+      seen.add(key);
+      labels.push(label);
+    }
+  }
+  return labels;
+}
+
+function comparableGuidelineSources(input: string): string[] {
+  const parsed = parseGuidelineSourceRepositories(input);
+  return parsed.success
+    ? parsed.data
+    : input
+        .split('\n')
+        .map(value => value.trim())
+        .filter(Boolean);
+}
+
+export type SavedReviewConfigSource = {
+  reviewStyle: ReviewStyle;
+  focusAreas: readonly string[];
+  customInstructions: string | null | undefined;
+  modelSlug: string;
+  thinkingEffort: string | null | undefined;
+  gateThreshold: GateThreshold | null | undefined;
+  repositorySelectionMode: 'all' | 'selected' | null | undefined;
+  repositoryModelOverrides:
+    | ReadonlyArray<{
+        repositoryId: string | number;
+        repoFullName: string;
+        modelSlug: string;
+        thinkingEffort: string | null | undefined;
+      }>
+    | null
+    | undefined;
+  excludedBaseBranches: readonly string[] | null | undefined;
+  repositoryExcludedBaseBranches:
+    | ReadonlyArray<{
+        repositoryId: string | number;
+        repoFullName: string;
+        branches: readonly string[];
+      }>
+    | null
+    | undefined;
+  council: CodeReviewCouncilConfig | null | undefined;
+  councilEnabledRepositoryIds: readonly (string | number)[] | null | undefined;
+  disableReviewMd: boolean | null | undefined;
+  reviewGuidelineSourceRepositories: readonly string[] | null | undefined;
+  skipBotPullRequests: boolean | null | undefined;
+  autoResolveFixedThreads: boolean | null | undefined;
+  sandboxAllocation: StoredCodeReviewSandboxAllocation | null | undefined;
+};
+
+export type NormalizedSavedReviewConfig = {
+  reviewStyle: ReviewStyle;
+  focusAreas: string[];
+  customInstructions: string;
+  hasCustomInstructions: boolean;
+  selectedModel: string;
+  thinkingEffort: string | null;
+  gateThreshold: GateThreshold;
+  repositorySelectionMode: 'all' | 'selected';
+  selectedRepositoryIds: number[];
+  repositoryModelOverrides: Map<number, RepositoryModelOverrideValue>;
+  excludedBaseBranches: string[];
+  repositoryExcludedBaseBranches: NumericBranchExclusionEntry[];
+  councilAggregation: CouncilAggregationStrategy;
+  councilSelections: Record<string, CouncilSpecialistSelection>;
+  councilRequiredLabelsInput: string;
+  councilEnabledRepositoryIds: Set<number>;
+  useReviewMd: boolean;
+  guidelineSourcesInput: string;
+  skipBotPullRequests: boolean;
+  autoResolveFixedThreads: boolean;
+  sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
+};
+
+export function normalizeSavedReviewConfig(
+  config: SavedReviewConfigSource,
+  options: {
+    selectionModePicker: boolean;
+    selectedRepositoryIds: readonly number[];
+    savedModelVariants: readonly string[];
+    isLoadingModels: boolean;
+  }
+): NormalizedSavedReviewConfig {
+  const savedThinkingEffort = config.thinkingEffort ?? null;
+  const normalizedThinkingEffort =
+    !options.isLoadingModels &&
+    savedThinkingEffort &&
+    !options.savedModelVariants.includes(savedThinkingEffort)
+      ? null
+      : savedThinkingEffort;
+  const loadedCouncil = config.council ?? null;
+  const repositoryModelOverrides = new Map<number, RepositoryModelOverrideValue>();
+  for (const override of config.repositoryModelOverrides ?? []) {
+    if (typeof override.repositoryId === 'number') {
+      repositoryModelOverrides.set(override.repositoryId, {
+        repoFullName: override.repoFullName,
+        modelSlug: override.modelSlug,
+        thinkingEffort: override.thinkingEffort ?? null,
+      });
+    }
+  }
+  return {
+    reviewStyle: config.reviewStyle,
+    focusAreas: [...config.focusAreas],
+    customInstructions: config.customInstructions || '',
+    hasCustomInstructions: Boolean(config.customInstructions?.trim()),
+    selectedModel: config.modelSlug,
+    thinkingEffort: normalizedThinkingEffort,
+    gateThreshold: config.gateThreshold ?? 'off',
+    repositorySelectionMode: options.selectionModePicker
+      ? (config.repositorySelectionMode ?? 'all')
+      : 'selected',
+    selectedRepositoryIds: [...options.selectedRepositoryIds],
+    repositoryModelOverrides,
+    excludedBaseBranches: [...(config.excludedBaseBranches ?? [])],
+    repositoryExcludedBaseBranches: (config.repositoryExcludedBaseBranches ?? []).flatMap(entry =>
+      typeof entry.repositoryId === 'number'
+        ? [
+            {
+              repositoryId: entry.repositoryId,
+              repoFullName: entry.repoFullName,
+              branches: [...entry.branches],
+            },
+          ]
+        : []
+    ),
+    councilAggregation: loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY,
+    councilSelections: loadedCouncil
+      ? councilSelectionsFromConfig(loadedCouncil)
+      : defaultCouncilSelections(),
+    councilRequiredLabelsInput: (loadedCouncil?.required_labels ?? []).join(', '),
+    councilEnabledRepositoryIds: new Set(
+      (config.councilEnabledRepositoryIds ?? []).filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      )
+    ),
+    useReviewMd: !(config.disableReviewMd ?? false),
+    guidelineSourcesInput: (config.reviewGuidelineSourceRepositories ?? []).join('\n'),
+    skipBotPullRequests: config.skipBotPullRequests ?? true,
+    autoResolveFixedThreads: config.autoResolveFixedThreads ?? false,
+    sandboxAllocation: config.sandboxAllocation ?? null,
+  };
+}
+
+export type ReviewCoverageState =
+  | 'disconnected'
+  | 'loading'
+  | 'error'
+  | 'partial'
+  | 'off'
+  | 'empty-selection'
+  | 'active';
+
+export type ReviewCoverageStateInput = {
+  isEnabled: boolean;
+  integrationConnected: boolean | undefined;
+  repositoriesIntegrationInstalled: boolean | undefined;
+  repositoriesPartial?: boolean;
+  repositoriesLoading: boolean;
+  repositoriesError: boolean;
+  localCodeReviewDevelopmentEnabled: boolean;
+  selectionMode: 'all' | 'selected';
+  selectedRepositoryIds: readonly number[];
+  accessibleRepositoryIds: readonly number[];
+};
+
+/**
+ * Resolves the one coverage state the settings UI may present. Precedence is strict so cached
+ * repository data can never make settings claim automatic reviews are running while the
+ * integration is disconnected, repositories are loading, errored, or only partially listed, or
+ * the saved scope covers zero accessible repositories.
+ */
+export function resolveReviewCoverageState(input: ReviewCoverageStateInput): ReviewCoverageState {
+  const explicitlyDisconnected =
+    input.integrationConnected === false || input.repositoriesIntegrationInstalled === false;
+  if (!input.localCodeReviewDevelopmentEnabled && explicitlyDisconnected) {
+    return 'disconnected';
+  }
+  if (input.repositoriesLoading) return 'loading';
+  if (input.repositoriesError) return 'error';
+  const connected =
+    input.localCodeReviewDevelopmentEnabled ||
+    input.integrationConnected === true ||
+    input.repositoriesIntegrationInstalled === true;
+  if (!connected) return 'disconnected';
+  if (input.repositoriesPartial) return 'partial';
+  if (!input.isEnabled) return 'off';
+  if (input.selectionMode === 'selected') {
+    const accessibleIds = new Set(input.accessibleRepositoryIds);
+    const hasAccessibleSelection = input.selectedRepositoryIds.some(id => accessibleIds.has(id));
+    if (!hasAccessibleSelection) return 'empty-selection';
+  }
+  return 'active';
+}
+
+type WebhookSyncSummary = {
+  created: number;
+  updated: number;
+  deleted: number;
+  errors: Array<{ projectId: number; error: string; operation: string }>;
+};
+
+type SkippedRepository = {
+  projectId: number;
+  repoFullName: string;
+  reason: string;
+  webhookCleanupFailed?: boolean;
+};
+
 export function ReviewConfigForm({
   organizationId,
   platform = 'github',
   councilUiEnabled = false,
   conversionUiEnabled = false,
+  canManage = true,
+  integrationConnected,
+  localCodeReviewDevelopmentEnabled = false,
 }: ReviewConfigFormProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
   const isGitLab = platform === 'gitlab';
-  const platformLabel = isGitLab ? 'GitLab' : 'GitHub';
+  const platformLabel = capabilities.label;
   const prLabel = isGitLab ? 'merge requests' : 'pull requests';
   const reviewMdGuideHref = organizationId
     ? `/organizations/${organizationId}/code-reviews/review-md`
     : '/code-reviews/review-md';
+  const hydrationContextKey = `${organizationId ?? 'personal'}:${platform}`;
 
-  // Fetch current config
   const organizationConfigQuery = useQuery({
     ...trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
       organizationId: organizationId ?? '',
@@ -159,14 +435,19 @@ export function ReviewConfigForm({
   const {
     data: configData,
     isLoading,
+    isFetching: isFetchingConfig,
+    error: configError,
+    isError: isConfigError,
     refetch,
   } = organizationId ? organizationConfigQuery : personalConfigQuery;
+  const hasConfigError = !configData && (Boolean(configError) || Boolean(isConfigError));
 
-  // Fetch repositories based on platform (cached by default)
   const {
     data: repositoriesData,
     isLoading: isLoadingRepositories,
+    isFetching: isFetchingRepositories,
     error: repositoriesError,
+    refetch: refetchRepositories,
   } = useQuery(
     organizationId
       ? isGitLab
@@ -187,7 +468,6 @@ export function ReviewConfigForm({
           })
   );
 
-  // Refresh repositories hook
   const { refresh: refreshRepositories, isRefreshing: isRefreshingRepos } = useRefreshRepositories({
     getRefreshQueryOptions: useCallback(
       () =>
@@ -233,17 +513,13 @@ export function ReviewConfigForm({
     ),
   });
 
-  // Fetch available models
   const { modelOptions, isLoadingModels } = useOrganizationModels(
     organizationId,
     'shared_services'
   );
 
-  // Local state
   const [isEnabled, setIsEnabled] = useState(false);
-  const [reviewStyle, setReviewStyle] = useState<'strict' | 'balanced' | 'lenient' | 'roast'>(
-    'balanced'
-  );
+  const [reviewStyle, setReviewStyle] = useState<ReviewStyle>('balanced');
   const [focusAreas, setFocusAreas] = useState<string[]>([]);
   const [customInstructions, setCustomInstructions] = useState('');
   // Custom Instructions is deprecated in favour of REVIEW.md. The field is only
@@ -253,16 +529,20 @@ export function ReviewConfigForm({
   const [conversionDialogOpen, setConversionDialogOpen] = useState(false);
   const [selectedModel, setSelectedModel] = useState(PRIMARY_DEFAULT_MODEL);
   const [thinkingEffort, setThinkingEffort] = useState<string | null>(null);
-  const [gateThreshold, setGateThreshold] = useState<'off' | 'all' | 'warning' | 'critical'>('off');
+  const [gateThreshold, setGateThreshold] = useState<GateThreshold>('off');
   const [repositorySelectionMode, setRepositorySelectionMode] = useState<'all' | 'selected'>('all');
   const [selectedRepositoryIds, setSelectedRepositoryIds] = useState<number[]>([]);
-  // Per-repository model overrides keyed by repository id.
   const [repositoryModelOverrides, setRepositoryModelOverrides] = useState<
     Map<number, RepositoryModelOverrideValue>
   >(new Map());
+  // Repositories added under "Per-repository overrides" in this session. They are
+  // not saved until they carry an override, a skip branch or a council opt-in.
+  const [draftRepositories, setDraftRepositories] = useState<
+    Map<string, { id: number; full_name: string }>
+  >(new Map());
   const [excludedBaseBranches, setExcludedBaseBranches] = useState<string[]>([]);
   const [repositoryExcludedBaseBranches, setRepositoryExcludedBaseBranches] = useState<
-    BranchExclusionRepositoryEntry[]
+    NumericBranchExclusionEntry[]
   >([]);
   // Org-level council config (shared by every council-enabled repo) + per-repo opt-in set.
   // Council is "on" when at least one repo opts in — there is no separate global toggle.
@@ -282,41 +562,91 @@ export function ReviewConfigForm({
   const [guidelineSourcesError, setGuidelineSourcesError] = useState('');
   // Feature-level guardrail; defaults to skipping bot PRs (matches the server default).
   const [skipBotPullRequests, setSkipBotPullRequests] = useState(true);
+  // Default off. Only offered on a platform whose adapter can prove thread ownership.
+  const [autoResolveFixedThreads, setAutoResolveFixedThreads] = useState(false);
+  // Organization compute choice; null keeps the dedicated Kilo review container.
+  const [sandboxAllocation, setSandboxAllocation] =
+    useState<StoredCodeReviewSandboxAllocation | null>(null);
   // GitLab-specific: auto-configure webhooks
   const [autoConfigureWebhooks, setAutoConfigureWebhooks] = useState(true);
-  // Webhook sync result from last save
-  const [webhookSyncResult, setWebhookSyncResult] = useState<{
-    created: number;
-    updated: number;
-    deleted: number;
-    errors: Array<{ projectId: number; error: string; operation: string }>;
-  } | null>(null);
-  // Manual webhook configuration state
+  // Webhook sync result from last save or explicit setup
+  const [webhookSyncResult, setWebhookSyncResult] = useState<WebhookSyncSummary | null>(null);
+  const [skippedRepositoriesOnEnable, setSkippedRepositoriesOnEnable] = useState<
+    SkippedRepository[]
+  >([]);
+  const [isToggleFlowPending, setIsToggleFlowPending] = useState(false);
+  const preserveDraftOnNextHydrationRef = useRef(false);
+  const skipNextSaveRefetchRef = useRef(false);
+  const savedDraftSnapshotBeforeToggleRef = useRef<string | null>(null);
+  const pendingToggleDraftSnapshotRef = useRef<string | null>(null);
+  const toggleFlowRefetchPendingRef = useRef(false);
+  const currentConfigSnapshotRef = useRef<string>('');
+  const hasUnsavedChangesRef = useRef(false);
+  const hydratedContextKeyRef = useRef<string | null>(null);
   const [showManualWebhookSetup, setShowManualWebhookSetup] = useState(false);
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
   const [regeneratedSecret, setRegeneratedSecret] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [hydratedContextKey, setHydratedContextKey] = useState<string | null>(null);
+  const [webhookOrigin, setWebhookOrigin] = useState('');
 
-  // Get webhook URL for GitLab
-  const webhookUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/api/webhooks/gitlab`
-      : '/api/webhooks/gitlab';
+  useEffect(() => {
+    setWebhookOrigin(window.location.origin);
+  }, []);
 
-  // Available thinking effort variants for the selected model
+  const webhookUrl = `${webhookOrigin}/api/webhooks/gitlab`;
+
   const availableVariants = useMemo(
     () => modelOptions.find(model => model.id === selectedModel)?.variants ?? [],
     [modelOptions, selectedModel]
   );
+  // Saved config is normalized against the saved model's variants, not the
+  // pre-hydration `selectedModel` state (which is still the default model).
+  const savedModelVariants = useMemo(
+    () => modelOptions.find(model => model.id === configData?.modelSlug)?.variants ?? [],
+    [configData?.modelSlug, modelOptions]
+  );
 
+  // Stored GitLab configs may carry legacy canonical decimal-string project IDs in
+  // manually_added_repositories. Normalize them to numbers so the picker, coverage,
+  // and saved payload agree with the server admission rule.
+  const normalizedManualAddedRepositories = useMemo(
+    () =>
+      (configData?.manuallyAddedRepositories ?? []).flatMap(repository => {
+        if (!isGitLab) return [repository];
+        const id = parseLegacyGitLabProjectId(repository.id);
+        return id === null ? [] : [{ ...repository, id }];
+      }),
+    [configData?.manuallyAddedRepositories, isGitLab]
+  );
   const selectableRepositories = useMemo(
     () =>
       buildSelectableRepositories(
         repositoriesData?.repositories ?? [],
-        configData?.manuallyAddedRepositories ?? []
+        normalizedManualAddedRepositories
       ),
-    [configData?.manuallyAddedRepositories, repositoriesData?.repositories]
+    [normalizedManualAddedRepositories, repositoriesData?.repositories]
   );
+  const accessibleRepositoryIds = useMemo(
+    () => selectableRepositories.map(repository => repository.id),
+    [selectableRepositories]
+  );
+  const savedSelectedRepositoryIds = useMemo(
+    () =>
+      (configData?.selectedRepositoryIds ?? []).filter(
+        (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+      ),
+    [configData?.selectedRepositoryIds]
+  );
+  // GitLab admission treats saved manual entries as selected alongside selected_repository_ids.
+  const savedCoverageSelectedRepositoryIds = useMemo(() => {
+    const ids = new Set<number>(savedSelectedRepositoryIds);
+    if (isGitLab) {
+      for (const repository of normalizedManualAddedRepositories) ids.add(repository.id);
+    }
+    return Array.from(ids);
+  }, [isGitLab, normalizedManualAddedRepositories, savedSelectedRepositoryIds]);
 
   // Repos the conversion dialog may offer. Fetched integration repos ONLY (no manually-added
   // entries, which are unverified client input) so this list stays in sync with the server route's
@@ -332,7 +662,6 @@ export function ReviewConfigForm({
   const hasSavedCustomInstructions = savedCustomInstructions.trim().length > 0;
   const hasUnsavedCustomInstructionEdits = customInstructions !== savedCustomInstructions;
 
-  // Reset thinking effort when the model changes and the current selection is invalid
   useEffect(() => {
     if (isLoadingModels) return;
     if (thinkingEffort && !availableVariants.includes(thinkingEffort)) {
@@ -347,6 +676,7 @@ export function ReviewConfigForm({
   const orgRegenerateSecretMutation = useMutation(
     trpc.organizations.reviewAgent.rotateGitLabWebhookSecret.mutationOptions({
       onSuccess: data => {
+        setMutationError(null);
         setRegeneratedSecret(data.webhookSecret);
         const updated = data.webhookSync.updated;
         const errors = data.webhookSync.errors.length;
@@ -362,6 +692,7 @@ export function ReviewConfigForm({
         });
       },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to rotate webhook secret', {
           description: error.message,
         });
@@ -371,6 +702,7 @@ export function ReviewConfigForm({
   const personalRegenerateSecretMutation = useMutation(
     trpc.gitlab.regenerateWebhookSecret.mutationOptions({
       onSuccess: data => {
+        setMutationError(null);
         setRegeneratedSecret(data.webhookSecret);
         const updated = data.webhookSync.updated;
         const errors = data.webhookSync.errors.length;
@@ -384,6 +716,7 @@ export function ReviewConfigForm({
         });
       },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to regenerate webhook secret', {
           description: error.message,
         });
@@ -392,6 +725,14 @@ export function ReviewConfigForm({
   );
 
   const handleRegenerateSecret = () => {
+    if (
+      !canManage ||
+      orgRegenerateSecretMutation.isPending ||
+      personalRegenerateSecretMutation.isPending
+    ) {
+      return;
+    }
+    setMutationError(null);
     setRegeneratedSecret(null); // Clear any previously shown secret
     if (organizationId) {
       orgRegenerateSecretMutation.mutate({ organizationId });
@@ -424,280 +765,581 @@ export function ReviewConfigForm({
     }
   };
 
-  // Update local state when config loads
-  useEffect(() => {
-    if (configData) {
-      setIsEnabled(configData.isEnabled);
-      setReviewStyle(configData.reviewStyle);
-      setFocusAreas(configData.focusAreas);
-      setCustomInstructions(configData.customInstructions || '');
-      if (configData.customInstructions?.trim()) {
-        setShowCustomInstructions(true);
-      }
-      setSelectedModel(configData.modelSlug);
-      setThinkingEffort(configData.thinkingEffort ?? null);
-      setGateThreshold(configData.gateThreshold ?? 'off');
-      // For GitLab, default to 'selected' mode since 'all' is not supported
-      const repoMode = configData.repositorySelectionMode || 'all';
-      setRepositorySelectionMode(isGitLab ? 'selected' : repoMode);
-      setSelectedRepositoryIds(
-        configData.selectedRepositoryIds.filter(
-          (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-        )
-      );
-      const overridesMap = new Map<number, RepositoryModelOverrideValue>();
-      for (const override of configData.repositoryModelOverrides ?? []) {
-        if (typeof override.repositoryId === 'number') {
-          overridesMap.set(override.repositoryId, {
-            repoFullName: override.repoFullName,
-            modelSlug: override.modelSlug,
-            thinkingEffort: override.thinkingEffort ?? null,
-          });
-        }
-      }
-      setRepositoryModelOverrides(overridesMap);
-      setExcludedBaseBranches(configData.excludedBaseBranches ?? []);
-      setRepositoryExcludedBaseBranches(configData.repositoryExcludedBaseBranches ?? []);
-      const loadedCouncil = configData.council ?? null;
-      setCouncilAggregation(
-        loadedCouncil?.aggregation_strategy ?? DEFAULT_COUNCIL_AGGREGATION_STRATEGY
-      );
-      setCouncilSelections(
-        loadedCouncil ? councilSelectionsFromConfig(loadedCouncil) : defaultCouncilSelections()
-      );
-      setCouncilRequiredLabelsInput((loadedCouncil?.required_labels ?? []).join(', '));
-      setCouncilEnabledRepositoryIds(
-        new Set(
-          (configData.councilEnabledRepositoryIds ?? []).filter(
-            (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-          )
-        )
-      );
-      setUseReviewMd(!(configData.disableReviewMd ?? false));
-      setGuidelineSourcesInput((configData.reviewGuidelineSourceRepositories ?? []).join('\n'));
-      setSkipBotPullRequests(configData.skipBotPullRequests ?? true);
-    }
-  }, [configData, isGitLab]);
+  const serializeComparableConfig = useCallback(
+    (state: {
+      reviewStyle: string;
+      focusAreas: readonly string[];
+      customInstructions: string;
+      showCustomInstructions: boolean;
+      selectedModel: string;
+      thinkingEffort: string | null;
+      gateThreshold: string;
+      repositorySelectionMode: 'all' | 'selected';
+      selectedRepositoryIds: readonly number[];
+      repositoryModelOverrides: ReadonlyMap<number, RepositoryModelOverrideValue>;
+      excludedBaseBranches: readonly string[];
+      repositoryExcludedBaseBranches: readonly NumericBranchExclusionEntry[];
+      councilAggregation: CouncilAggregationStrategy;
+      councilSelections: Record<string, CouncilSpecialistSelection>;
+      councilRequiredLabelsInput: string;
+      councilEnabledRepositoryIds: ReadonlySet<number>;
+      useReviewMd: boolean;
+      guidelineSourcesInput: string;
+      skipBotPullRequests: boolean;
+      autoResolveFixedThreads: boolean;
+      sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
+    }) =>
+      JSON.stringify({
+        reviewStyle: state.reviewStyle,
+        focusAreas: [...state.focusAreas].sort(),
+        customInstructions: state.showCustomInstructions ? state.customInstructions.trim() : null,
+        selectedModel: state.selectedModel,
+        thinkingEffort: state.thinkingEffort,
+        gateThreshold: state.gateThreshold,
+        repositorySelectionMode: capabilities.selectionModePicker
+          ? state.repositorySelectionMode
+          : 'selected',
+        selectedRepositoryIds: [...new Set(state.selectedRepositoryIds)].sort((a, b) => a - b),
+        repositoryModelOverrides: Array.from(state.repositoryModelOverrides.entries())
+          .sort(([a], [b]) => a - b)
+          .map(([id, value]) => [id, value.modelSlug, value.thinkingEffort]),
+        excludedBaseBranches: [...state.excludedBaseBranches],
+        repositoryExcludedBaseBranches: [...state.repositoryExcludedBaseBranches]
+          .sort((a, b) => a.repositoryId - b.repositoryId)
+          .map(entry => [entry.repositoryId, entry.branches]),
+        councilAggregation: state.councilAggregation,
+        councilSelections: Object.entries(state.councilSelections)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, value]) => [key, value.enabled, value.modelSlug, value.thinkingEffort]),
+        councilRequiredLabelsInput: parseCouncilRequiredLabels(state.councilRequiredLabelsInput),
+        councilEnabledRepositoryIds: Array.from(state.councilEnabledRepositoryIds).sort(
+          (a, b) => a - b
+        ),
+        useReviewMd: state.useReviewMd,
+        guidelineSourcesInput: isGitLab
+          ? null
+          : comparableGuidelineSources(state.guidelineSourcesInput),
+        skipBotPullRequests: capabilities.skipBotPullRequests ? state.skipBotPullRequests : null,
+        autoResolveFixedThreads: supportsAutoResolveFixedThreads(platform)
+          ? state.autoResolveFixedThreads
+          : null,
+        sandboxAllocation: organizationId ? state.sandboxAllocation : null,
+      }),
+    [capabilities, isGitLab, organizationId, platform]
+  );
 
-  const handleRepositoryModelOverrideSet = useCallback(
-    (repositoryId: number, value: RepositoryModelOverrideValue) => {
-      setRepositoryModelOverrides(prev => new Map(prev).set(repositoryId, value));
+  const normalizedSavedConfig = useMemo(
+    () =>
+      configData
+        ? normalizeSavedReviewConfig(configData, {
+            selectionModePicker: capabilities.selectionModePicker,
+            selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
+            savedModelVariants,
+            isLoadingModels,
+          })
+        : null,
+    [
+      capabilities.selectionModePicker,
+      configData,
+      isLoadingModels,
+      savedCoverageSelectedRepositoryIds,
+      savedModelVariants,
+    ]
+  );
+
+  const savedConfigSnapshot = useMemo(() => {
+    if (!normalizedSavedConfig) return null;
+    const { hasCustomInstructions, ...state } = normalizedSavedConfig;
+    return serializeComparableConfig({
+      ...state,
+      showCustomInstructions: showCustomInstructions || hasCustomInstructions,
+    });
+  }, [normalizedSavedConfig, serializeComparableConfig, showCustomInstructions]);
+
+  const currentConfigSnapshot = useMemo(
+    () =>
+      serializeComparableConfig({
+        reviewStyle,
+        focusAreas,
+        customInstructions,
+        showCustomInstructions,
+        selectedModel,
+        thinkingEffort,
+        gateThreshold,
+        repositorySelectionMode,
+        selectedRepositoryIds,
+        repositoryModelOverrides,
+        excludedBaseBranches,
+        repositoryExcludedBaseBranches,
+        councilAggregation,
+        councilSelections,
+        councilRequiredLabelsInput,
+        councilEnabledRepositoryIds,
+        useReviewMd,
+        guidelineSourcesInput,
+        skipBotPullRequests,
+        autoResolveFixedThreads,
+        sandboxAllocation,
+      }),
+    [
+      autoResolveFixedThreads,
+      councilAggregation,
+      councilEnabledRepositoryIds,
+      councilRequiredLabelsInput,
+      councilSelections,
+      customInstructions,
+      excludedBaseBranches,
+      focusAreas,
+      gateThreshold,
+      guidelineSourcesInput,
+      repositoryExcludedBaseBranches,
+      repositoryModelOverrides,
+      repositorySelectionMode,
+      reviewStyle,
+      sandboxAllocation,
+      selectedModel,
+      selectedRepositoryIds,
+      serializeComparableConfig,
+      showCustomInstructions,
+      skipBotPullRequests,
+      thinkingEffort,
+      useReviewMd,
+    ]
+  );
+
+  currentConfigSnapshotRef.current = currentConfigSnapshot;
+
+  const isDraftHydrated = Boolean(configData) && hydratedContextKey === hydrationContextKey;
+  const hasUnsavedChanges =
+    isDraftHydrated &&
+    savedConfigSnapshot !== null &&
+    currentConfigSnapshot !== savedConfigSnapshot;
+
+  // Runs before the ref sync below so it sees whether the previous render had unsaved edits.
+  useEffect(() => {
+    if (!configData || !normalizedSavedConfig) return;
+    const isNewHydrationContext = hydratedContextKeyRef.current !== hydrationContextKey;
+    const hadUnsavedChanges = hasUnsavedChangesRef.current;
+    hydratedContextKeyRef.current = hydrationContextKey;
+    setHydratedContextKey(hydrationContextKey);
+    setIsEnabled(configData.isEnabled);
+    if (preserveDraftOnNextHydrationRef.current) {
+      preserveDraftOnNextHydrationRef.current = false;
+      if (!isNewHydrationContext) return;
+    }
+    // Keep local draft edits when a same-context refetch arrives with a new config
+    // object (for example window focus). Initial/context hydration still runs below,
+    // and a refetch matching the saved draft can still hydrate. The refetch issued by
+    // the save-and-enable toggle flow also hydrates server-adjusted state, but only
+    // when it is that specific refetch and the user has not edited since saving.
+    const isExpectedToggleRefetch =
+      toggleFlowRefetchPendingRef.current &&
+      currentConfigSnapshotRef.current === savedDraftSnapshotBeforeToggleRef.current;
+    if (
+      !isNewHydrationContext &&
+      hadUnsavedChanges &&
+      hasUnsavedChanges &&
+      !isExpectedToggleRefetch
+    ) {
+      savedDraftSnapshotBeforeToggleRef.current = null;
+      toggleFlowRefetchPendingRef.current = false;
+      return;
+    }
+    savedDraftSnapshotBeforeToggleRef.current = null;
+    toggleFlowRefetchPendingRef.current = false;
+    setReviewStyle(normalizedSavedConfig.reviewStyle);
+    setFocusAreas(normalizedSavedConfig.focusAreas);
+    setCustomInstructions(normalizedSavedConfig.customInstructions);
+    if (normalizedSavedConfig.hasCustomInstructions) {
+      setShowCustomInstructions(true);
+    }
+    setSelectedModel(normalizedSavedConfig.selectedModel);
+    setThinkingEffort(normalizedSavedConfig.thinkingEffort);
+    setGateThreshold(normalizedSavedConfig.gateThreshold);
+    setRepositorySelectionMode(normalizedSavedConfig.repositorySelectionMode);
+    setSelectedRepositoryIds(normalizedSavedConfig.selectedRepositoryIds);
+    setRepositoryModelOverrides(normalizedSavedConfig.repositoryModelOverrides);
+    setDraftRepositories(new Map());
+    setExcludedBaseBranches(normalizedSavedConfig.excludedBaseBranches);
+    setRepositoryExcludedBaseBranches(normalizedSavedConfig.repositoryExcludedBaseBranches);
+    setCouncilAggregation(normalizedSavedConfig.councilAggregation);
+    setCouncilSelections(normalizedSavedConfig.councilSelections);
+    setCouncilRequiredLabelsInput(normalizedSavedConfig.councilRequiredLabelsInput);
+    setCouncilEnabledRepositoryIds(normalizedSavedConfig.councilEnabledRepositoryIds);
+    setUseReviewMd(normalizedSavedConfig.useReviewMd);
+    setGuidelineSourcesInput(normalizedSavedConfig.guidelineSourcesInput);
+    setSkipBotPullRequests(normalizedSavedConfig.skipBotPullRequests);
+    setAutoResolveFixedThreads(normalizedSavedConfig.autoResolveFixedThreads);
+    setSandboxAllocation(normalizedSavedConfig.sandboxAllocation);
+  }, [capabilities, configData, hydrationContextKey, savedCoverageSelectedRepositoryIds]);
+
+  useEffect(() => {
+    hasUnsavedChangesRef.current = hasUnsavedChanges;
+  }, [hasUnsavedChanges]);
+
+  const reconcileSkippedRepositoriesAfterSave = (
+    refreshed:
+      | {
+          repositorySelectionMode?: 'all' | 'selected';
+          selectedRepositoryIds?: readonly (number | string)[];
+        }
+      | undefined
+  ) => {
+    if (!refreshed) return;
+    setSkippedRepositoriesOnEnable(prev => {
+      if (prev.length === 0) return prev;
+      if (capabilities.selectionModePicker && refreshed.repositorySelectionMode === 'all') {
+        return [];
+      }
+      const selectedIds = new Set(
+        (refreshed.selectedRepositoryIds ?? []).filter((id): id is number => typeof id === 'number')
+      );
+      return prev.filter(repo => !selectedIds.has(repo.projectId));
+    });
+  };
+
+  const armToggleFlowRefetchHydration = () => {
+    const snapshot = pendingToggleDraftSnapshotRef.current;
+    if (snapshot === null) return;
+    savedDraftSnapshotBeforeToggleRef.current = snapshot;
+    toggleFlowRefetchPendingRef.current = true;
+  };
+
+  const handleToggleSuccess = async (data: {
+    isEnabled: boolean;
+    skippedRepositories?: SkippedRepository[];
+  }) => {
+    setMutationError(null);
+    const skipped = data.skippedRepositories ?? [];
+    setSkippedRepositoriesOnEnable(skipped);
+    if (data.isEnabled && skipped.length > 0) {
+      toast.warning('Code Reviewer enabled with skipped repositories', {
+        description: `${skipped.length} ${skipped.length === 1 ? 'repository was' : 'repositories were'} turned off. Review the details below.`,
+      });
+    } else {
+      toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
+    }
+    setIsEnabled(data.isEnabled);
+    if (!data.isEnabled && hasUnsavedChangesRef.current) {
+      preserveDraftOnNextHydrationRef.current = true;
+    }
+    armToggleFlowRefetchHydration();
+    await refetch();
+  };
+
+  const handleToggleError = (error: { message: string }) => {
+    setMutationError(error.message);
+    toast.error('Failed to toggle Code Reviewer', {
+      description: error.message,
+    });
+  };
+
+  const handleSaveSuccess = async (data: { webhookSync?: WebhookSyncSummary | null }) => {
+    setMutationError(null);
+    if (data.webhookSync) {
+      setWebhookSyncResult(data.webhookSync);
+      const { created, updated, deleted, errors } = data.webhookSync;
+      if (errors.length > 0) {
+        toast.warning('Configuration saved with webhook errors', {
+          description: `${errors.length} webhook(s) failed to configure`,
+        });
+      } else if (created > 0 || updated > 0 || deleted > 0) {
+        toast.success('Configuration saved', {
+          description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
+        });
+      } else {
+        toast.success('Review configuration saved');
+      }
+    } else {
+      toast.success('Review configuration saved');
+    }
+    if (skipNextSaveRefetchRef.current) {
+      skipNextSaveRefetchRef.current = false;
+      return;
+    }
+    const refreshed = await refetch();
+    reconcileSkippedRepositoriesAfterSave(refreshed.data);
+  };
+
+  const handleSaveError = (error: { message: string }) => {
+    skipNextSaveRefetchRef.current = false;
+    setMutationError(error.message);
+    toast.error('Failed to save configuration', {
+      description: error.message,
+    });
+  };
+
+  const orgToggleMutation = useMutation(
+    trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
+      onSuccess: handleToggleSuccess,
+      onError: handleToggleError,
+    })
+  );
+
+  const orgSaveMutation = useMutation(
+    trpc.organizations.reviewAgent.patchReviewConfig.mutationOptions({
+      onSuccess: handleSaveSuccess,
+      onError: handleSaveError,
+    })
+  );
+
+  const personalToggleMutation = useMutation(
+    trpc.personalReviewAgent.toggleReviewAgent.mutationOptions({
+      onSuccess: handleToggleSuccess,
+      onError: handleToggleError,
+    })
+  );
+
+  const personalSaveMutation = useMutation(
+    trpc.personalReviewAgent.patchReviewConfig.mutationOptions({
+      onSuccess: handleSaveSuccess,
+      onError: handleSaveError,
+    })
+  );
+
+  const showWebhookSetupResult = (webhookSync: WebhookSyncSummary | null) => {
+    if (!webhookSync) {
+      toast.error('Webhook setup did not run', {
+        description: 'Connect GitLab with its webhook secret, then try again.',
+      });
+      return;
+    }
+    setWebhookSyncResult(webhookSync);
+    const { created, updated, deleted, errors } = webhookSync;
+    if (errors.length > 0) {
+      toast.warning('Some webhooks could not be set up', {
+        description: `${errors.length} webhook(s) failed to configure`,
+      });
+      return;
+    }
+    toast.success('Webhooks configured', {
+      description: `${created} created, ${updated} updated, ${deleted} removed`,
+    });
+  };
+
+  const orgReconcileMutation = useMutation(
+    trpc.organizations.reviewAgent.reconcileGitLabWebhooks.mutationOptions({
+      onSuccess: data => {
+        setMutationError(null);
+        showWebhookSetupResult(data.webhookSync);
+      },
+      onError: error => {
+        setMutationError(error.message);
+        toast.error('Failed to set up webhooks', { description: error.message });
+      },
+    })
+  );
+
+  const personalReconcileMutation = useMutation(
+    trpc.personalReviewAgent.reconcileGitLabWebhooks.mutationOptions({
+      onSuccess: data => {
+        setMutationError(null);
+        showWebhookSetupResult(data.webhookSync);
+      },
+      onError: error => {
+        setMutationError(error.message);
+        toast.error('Failed to set up webhooks', { description: error.message });
+      },
+    })
+  );
+
+  const isTogglePending =
+    orgToggleMutation.isPending || personalToggleMutation.isPending || isToggleFlowPending;
+  const isSavePending = orgSaveMutation.isPending || personalSaveMutation.isPending;
+  const isReconcilePending = orgReconcileMutation.isPending || personalReconcileMutation.isPending;
+  const isMutationPending = isTogglePending || isSavePending || isReconcilePending;
+  // Require a positive connection signal and never override an explicit "not installed"
+  // repository response; loading or errored states stay disconnected for styling so the
+  // setup CTA is the only filled primary action until the integration is usable.
+  const isIntegrationConnected =
+    localCodeReviewDevelopmentEnabled ||
+    ((integrationConnected ?? repositoriesData?.integrationInstalled === true) &&
+      repositoriesData?.integrationInstalled !== false);
+
+  // Per-repository cards come from the saved settings plus the repositories added in
+  // this session. The review scope is not an input to this list, so a scope edit can
+  // never add or drop a saved override.
+  const overrideCards = useMemo<RepositoryOverrideCardState[]>(() => {
+    const cards: RepositoryOverrideCard[] = buildRepositoryOverrideCards(
+      {
+        modelOverrides: Array.from(repositoryModelOverrides.entries()).map(
+          ([repositoryId, value]) => ({ repositoryId, repoFullName: value.repoFullName })
+        ),
+        branchEntries: repositoryExcludedBaseBranches,
+        councilRepositoryIds: councilUiEnabled ? Array.from(councilEnabledRepositoryIds) : [],
+        drafts: Array.from(draftRepositories.values()).map(repository => ({
+          repositoryId: repository.id,
+          repoFullName: repository.full_name,
+        })),
+      },
+      {
+        repositories: selectableRepositories,
+        reviewAllRepositories:
+          capabilities.selectionModePicker && repositorySelectionMode === 'all',
+        selectedRepositoryIds,
+        repositoriesLoaded:
+          !isLoadingRepositories &&
+          !repositoriesError &&
+          Boolean(repositoriesData?.integrationInstalled),
+      }
+    );
+
+    const branchEntriesById = new Map(
+      mergeRepositoryBranchEntries(repositoryExcludedBaseBranches).map(entry => [
+        repositoryIdKey(entry.repositoryId),
+        entry.branches,
+      ])
+    );
+
+    return cards.map((card): RepositoryOverrideCardState => {
+      const numericId = typeof card.repositoryId === 'number' ? card.repositoryId : null;
+      return {
+        ...card,
+        override: numericId === null ? null : (repositoryModelOverrides.get(numericId) ?? null),
+        branches: branchEntriesById.get(repositoryIdKey(card.repositoryId)) ?? [],
+        councilEnabled:
+          numericId !== null && councilUiEnabled && councilEnabledRepositoryIds.has(numericId),
+      };
+    });
+  }, [
+    capabilities,
+    councilEnabledRepositoryIds,
+    councilUiEnabled,
+    draftRepositories,
+    isLoadingRepositories,
+    repositoriesData?.integrationInstalled,
+    repositoriesError,
+    repositoryExcludedBaseBranches,
+    repositoryModelOverrides,
+    repositorySelectionMode,
+    selectableRepositories,
+    selectedRepositoryIds,
+  ]);
+
+  const councilCardEnabled = overrideCards.some(card => card.councilEnabled);
+  const councilEnabledCount = countEnabledSelections(councilSelections);
+  const councilBelowMin = councilCardEnabled && councilEnabledCount < COUNCIL_MIN_SPECIALISTS;
+  // Council settings are shared by every opted-in repository and the personal
+  // form has no council UI. Omit the fields when they are unavailable here, so a
+  // save cannot clear a saved council configuration that is not on screen.
+  const councilAvailableForOwner =
+    Boolean(organizationId) && councilUiEnabled && capabilities.council;
+
+  const handleAddOverrideRepository = useCallback(
+    (repository: { id: RepositoryId; full_name: string }) => {
+      const repositoryId = repository.id;
+      if (typeof repositoryId !== 'number') return;
+      setDraftRepositories(prev =>
+        new Map(prev).set(repositoryIdKey(repositoryId), {
+          id: repositoryId,
+          full_name: repository.full_name,
+        })
+      );
     },
     []
   );
 
-  const handleRepositoryModelOverrideRemove = useCallback((repositoryId: number) => {
+  const handleRemoveOverrideRepository = useCallback((repositoryId: RepositoryId) => {
+    if (typeof repositoryId !== 'number') return;
     setRepositoryModelOverrides(prev => {
       const next = new Map(prev);
       next.delete(repositoryId);
       return next;
     });
+    setRepositoryExcludedBaseBranches(prev =>
+      prev.filter(entry => repositoryIdKey(entry.repositoryId) !== repositoryIdKey(repositoryId))
+    );
+    setCouncilEnabledRepositoryIds(prev => {
+      const next = new Set(prev);
+      next.delete(repositoryId);
+      return next;
+    });
+    setDraftRepositories(prev => {
+      const next = new Map(prev);
+      next.delete(repositoryIdKey(repositoryId));
+      return next;
+    });
   }, []);
 
-  // Organization mutations
-  const orgToggleMutation = useMutation(
-    trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
-      onSuccess: async data => {
-        toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
-        setIsEnabled(data.isEnabled);
-        await refetch();
-      },
-      onError: error => {
-        toast.error('Failed to toggle Code Reviewer', {
-          description: error.message,
-        });
-      },
-    })
-  );
-
-  const orgSaveMutation = useMutation(
-    trpc.organizations.reviewAgent.saveReviewConfig.mutationOptions({
-      onSuccess: async data => {
-        // Handle webhook sync result for GitLab
-        if (data.webhookSync) {
-          setWebhookSyncResult(data.webhookSync);
-          const { created, updated, deleted, errors } = data.webhookSync;
-          if (errors.length > 0) {
-            toast.warning('Configuration saved with webhook errors', {
-              description: `${errors.length} webhook(s) failed to configure`,
-            });
-          } else if (created > 0 || updated > 0 || deleted > 0) {
-            toast.success('Configuration saved', {
-              description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
-            });
-          } else {
-            toast.success('Review configuration saved');
-          }
-        } else {
-          toast.success('Review configuration saved');
-        }
-        await refetch();
-      },
-      onError: error => {
-        toast.error('Failed to save configuration', {
-          description: error.message,
-        });
-      },
-    })
-  );
-
-  // Personal mutations
-  const personalToggleMutation = useMutation(
-    trpc.personalReviewAgent.toggleReviewAgent.mutationOptions({
-      onSuccess: async data => {
-        toast.success(data.isEnabled ? 'Code Reviewer enabled' : 'Code Reviewer disabled');
-        setIsEnabled(data.isEnabled);
-        await refetch();
-      },
-      onError: error => {
-        toast.error('Failed to toggle Code Reviewer', {
-          description: error.message,
-        });
-      },
-    })
-  );
-
-  const personalSaveMutation = useMutation(
-    trpc.personalReviewAgent.saveReviewConfig.mutationOptions({
-      onSuccess: async data => {
-        // Handle webhook sync result for GitLab
-        if (data.webhookSync) {
-          setWebhookSyncResult(data.webhookSync);
-          const { created, updated, deleted, errors } = data.webhookSync;
-          if (errors.length > 0) {
-            toast.warning('Configuration saved with webhook errors', {
-              description: `${errors.length} webhook(s) failed to configure`,
-            });
-          } else if (created > 0 || updated > 0 || deleted > 0) {
-            toast.success('Configuration saved', {
-              description: `Webhooks: ${created} created, ${updated} updated, ${deleted} removed`,
-            });
-          } else {
-            toast.success('Review configuration saved');
-          }
-        } else {
-          toast.success('Review configuration saved');
-        }
-        await refetch();
-      },
-      onError: error => {
-        toast.error('Failed to save configuration', {
-          description: error.message,
-        });
-      },
-    })
-  );
-
-  const handleToggle = (checked: boolean) => {
-    if (organizationId) {
-      orgToggleMutation.mutate({
-        organizationId,
-        platform,
-        isEnabled: checked,
+  const handleOverrideChange = useCallback(
+    (repositoryId: RepositoryId, value: RepositoryModelOverrideValue | null) => {
+      if (typeof repositoryId !== 'number') return;
+      setRepositoryModelOverrides(prev => {
+        const next = new Map(prev);
+        if (value) next.set(repositoryId, value);
+        else next.delete(repositoryId);
+        return next;
       });
-    } else {
-      personalToggleMutation.mutate({
-        platform,
-        isEnabled: checked,
+    },
+    []
+  );
+
+  const handleRepositoryBranchesChange = useCallback(
+    (repositoryId: RepositoryId, repoFullName: string, branches: string[]) => {
+      if (typeof repositoryId !== 'number') return;
+      setRepositoryExcludedBaseBranches(prev => {
+        const key = repositoryIdKey(repositoryId);
+        const rest = prev.filter(entry => repositoryIdKey(entry.repositoryId) !== key);
+        return branches.length === 0 ? rest : [...rest, { repositoryId, repoFullName, branches }];
       });
-    }
-  };
-
-  // Master "Simple vs Advanced" switch: Advanced reveals per-repository overrides (repo selection,
-  // per-repo model/effort, per-repo council). GitLab has no "all" mode, so it is always Advanced.
-  const perRepoOverridesEnabled = isGitLab || repositorySelectionMode === 'selected';
-  const handlePerRepoOverridesToggle = (enabled: boolean) => {
-    setRepositorySelectionMode(enabled ? 'selected' : 'all');
-  };
-
-  // Council is on when 1+ *currently selected* repos opt in; the shared specialist picker then
-  // applies to all of them. A council opt-in only counts while its repository is still selected:
-  // removing a repo from the Repositories list stops rendering its council toggle, so without this
-  // intersection a stale id would keep the picker open, block save on the minimum-specialist check,
-  // and persist to council_enabled_repository_ids (silently re-activating council if the repo were
-  // re-added). Deriving from the live selection instead of mutating the set means re-selecting the
-  // repo within the same edit restores its prior opt-in.
-  const councilEnabledSelectedRepositoryIds = selectedRepositoryIds.filter(id =>
-    councilEnabledRepositoryIds.has(id)
-  );
-  const councilEnabled = councilEnabledSelectedRepositoryIds.length > 0;
-  const councilEnabledCount = countEnabledSelections(councilSelections);
-  const councilBelowMin = councilEnabled && councilEnabledCount < COUNCIL_MIN_SPECIALISTS;
-  // Only repositories the user actually selected can be configured per-repo (model + council),
-  // so the per-repo pickers never offer a repo that isn't being reviewed.
-  const selectedRepositories = selectableRepositories.filter(repo =>
-    selectedRepositoryIds.includes(repo.id)
+    },
+    []
   );
 
-  const handleCouncilRepoToggle = (repositoryId: number, enabled: boolean) => {
+  const handleCouncilRepoToggle = useCallback((repositoryId: RepositoryId, enabled: boolean) => {
+    if (typeof repositoryId !== 'number') return;
     setCouncilEnabledRepositoryIds(prev => {
       const next = new Set(prev);
       if (enabled) next.add(repositoryId);
       else next.delete(repositoryId);
       return next;
     });
-  };
+  }, []);
 
-  const handleSave = () => {
-    const sources = parseGuidelineSourceRepositories(guidelineSourcesInput);
-    if (!sources.success) {
-      setGuidelineSourcesError(sources.error);
-      return;
+  const buildSavePatch = () => {
+    let guidelineSources: string[] | null = null;
+    if (!isGitLab) {
+      const sources = parseGuidelineSourceRepositories(guidelineSourcesInput);
+      if (!sources.success) {
+        setGuidelineSourcesError(sources.error);
+        return null;
+      }
+      setGuidelineSourcesError('');
+      guidelineSources = sources.data;
+    } else {
+      setGuidelineSourcesError('');
     }
-    setGuidelineSourcesError('');
-    // Clear previous webhook sync result
-    setWebhookSyncResult(null);
-
+    // Scope fields are authorization inputs on the server: they change work grants
+    // and trigger GitLab webhook sync. Send only the fields this edit changed.
+    const savedMode = configData?.repositorySelectionMode ?? 'all';
+    const modeChanged = capabilities.selectionModePicker && repositorySelectionMode !== savedMode;
+    const selectionChanged = repositorySelectionChanged(
+      selectedRepositoryIds,
+      savedCoverageSelectedRepositoryIds
+    );
     // Preserve selected legacy live-search entries until their persisted contract is migrated.
     const selectedRepositoryIdSet = new Set(selectedRepositoryIds);
-    const manuallyAddedRepositories = (configData?.manuallyAddedRepositories ?? []).filter(repo =>
+    const manuallyAddedRepositories = normalizedManualAddedRepositories.filter(repo =>
       selectedRepositoryIdSet.has(repo.id)
     );
 
-    // Overrides are independent of the trigger selection mode — they apply whether
-    // reviews run on all or selected repositories. Sent only when the per-repository
-    // section is toggled on; toggling it off clears the overrides on save.
-    const repositoryModelOverridesPayload = perRepoOverridesEnabled
-      ? Array.from(repositoryModelOverrides.entries()).map(([repositoryId, value]) => ({
-          repositoryId,
-          repoFullName: value.repoFullName,
-          modelSlug: value.modelSlug,
-          thinkingEffort: value.thinkingEffort,
-        }))
-      : [];
-
-    // Council lives entirely inside Advanced Settings, so turning Advanced off clears it on save
-    // (same as per-repo model overrides), matching the "every repository uses the global settings"
-    // copy. Only guard/persist council when the section is actually shown (Advanced + entitled).
-    const councilActiveForSave = perRepoOverridesEnabled && councilUiEnabled && councilEnabled;
+    const councilActiveForSave = councilAvailableForOwner && councilCardEnabled;
     if (councilActiveForSave && councilBelowMin) {
       toast.error('Council needs more specialists', {
         description: `Select at least ${COUNCIL_MIN_SPECIALISTS} council specialists.`,
       });
-      return;
+      return null;
     }
     // Parse the comma-separated label gate into a deduped, trimmed list (case-insensitive dedupe).
     // Empty ⇒ omit the field entirely (no label requirement), keeping the persisted config clean.
-    const requiredLabels = (() => {
-      const seen = new Set<string>();
-      const labels: string[] = [];
-      for (const raw of councilRequiredLabelsInput.split(',')) {
-        const label = raw.trim();
-        const key = label.toLowerCase();
-        if (label && !seen.has(key)) {
-          seen.add(key);
-          labels.push(label);
-        }
-      }
-      return labels;
-    })();
+    const requiredLabels = parseCouncilRequiredLabels(councilRequiredLabelsInput);
     // Enforce the same caps the server schema applies, so exceeding them shows a targeted message
     // instead of failing the whole save with a raw Zod error. Only relevant when council persists.
     if (councilActiveForSave && requiredLabels.length > COUNCIL_MAX_REQUIRED_LABELS) {
       toast.error('Too many council labels', {
         description: `Use at most ${COUNCIL_MAX_REQUIRED_LABELS} labels.`,
       });
-      return;
+      return null;
     }
     if (
       councilActiveForSave &&
@@ -706,7 +1348,7 @@ export function ReviewConfigForm({
       toast.error('Council label too long', {
         description: `Each label must be ${COUNCIL_REQUIRED_LABEL_MAX_LENGTH} characters or fewer.`,
       });
-      return;
+      return null;
     }
     const councilPayload = councilActiveForSave
       ? {
@@ -716,61 +1358,145 @@ export function ReviewConfigForm({
           ...(requiredLabels.length > 0 ? { required_labels: requiredLabels } : {}),
         }
       : null;
-    // Gate on `councilActiveForSave` (not just `perRepoOverridesEnabled`) so `council` and its
-    // per-repo opt-ins are always written or cleared as a unit. Otherwise, if council becomes
-    // UI-unavailable (entitlement lapses or the flag is turned off) while Advanced stays on, an
-    // unrelated save would persist `council: null` alongside a non-empty opt-in list, leaving
-    // orphaned ids that would silently re-activate council if it were later re-enabled. When
-    // active, still persist only opt-ins for repos that are currently selected.
-    const councilEnabledRepositoryIdsPayload = councilActiveForSave
-      ? councilEnabledSelectedRepositoryIds
-      : [];
+
+    const overridePayload = buildRepositoryOverridePayload({
+      modelOverrides: withCurrentRepositoryNames(
+        Array.from(repositoryModelOverrides.entries()).map(([repositoryId, value]) => ({
+          repositoryId,
+          repoFullName: value.repoFullName,
+          modelSlug: value.modelSlug,
+          thinkingEffort: value.thinkingEffort,
+        })),
+        selectableRepositories
+      ),
+      branchEntries: withCurrentRepositoryNames(
+        repositoryExcludedBaseBranches,
+        selectableRepositories
+      ),
+      councilEnabledRepositoryIds: Array.from(councilEnabledRepositoryIds),
+      includeCouncil: councilAvailableForOwner,
+    });
+
+    return {
+      platform,
+      reviewStyle,
+      focusAreas,
+      modelSlug: selectedModel,
+      thinkingEffort,
+      gateThreshold,
+      disableReviewMd: !useReviewMd,
+      excludedBaseBranches,
+      repositoryModelOverrides: overridePayload.repositoryModelOverrides,
+      repositoryExcludedBaseBranches: overridePayload.repositoryExcludedBaseBranches,
+      ...(showCustomInstructions ? { customInstructions: customInstructions.trim() } : {}),
+      ...(guidelineSources !== null ? { reviewGuidelineSourceRepositories: guidelineSources } : {}),
+      ...(capabilities.skipBotPullRequests ? { skipBotPullRequests } : {}),
+      ...(supportsAutoResolveFixedThreads(platform) ? { autoResolveFixedThreads } : {}),
+      // Only a changed choice needs validation. Sending an unchanged saved value
+      // would let a retired offer block an unrelated settings save.
+      ...(organizationId && sandboxAllocation !== (configData?.sandboxAllocation ?? null)
+        ? { sandboxAllocation }
+        : {}),
+      ...(councilAvailableForOwner
+        ? {
+            council: councilPayload,
+            councilEnabledRepositoryIds: overridePayload.councilEnabledRepositoryIds,
+          }
+        : {}),
+      ...(selectionChanged ? { selectedRepositoryIds, manuallyAddedRepositories } : {}),
+      ...(modeChanged ? { repositorySelectionMode } : {}),
+      ...(isGitLab && selectionChanged ? { autoConfigureWebhooks } : {}),
+    };
+  };
+
+  const handleToggle = async (checked: boolean) => {
+    if (!canManage || isMutationPending) return;
+    setMutationError(null);
+    // Enabling with unsaved edits persists the on-screen selection and settings first so
+    // enabling never discards edits or enrolls a stale saved repository selection.
+    if (checked && hasUnsavedChanges) {
+      const patch = buildSavePatch();
+      if (!patch) return;
+      setIsToggleFlowPending(true);
+      let didSave = false;
+      skipNextSaveRefetchRef.current = true;
+      pendingToggleDraftSnapshotRef.current = currentConfigSnapshot;
+      try {
+        if (organizationId) {
+          await orgSaveMutation.mutateAsync({ organizationId, ...patch });
+          didSave = true;
+          await orgToggleMutation.mutateAsync({
+            organizationId,
+            platform,
+            isEnabled: true,
+            ...(isGitLab ? { allowPartialEnable: true } : {}),
+          });
+        } else {
+          await personalSaveMutation.mutateAsync(patch);
+          didSave = true;
+          await personalToggleMutation.mutateAsync({
+            platform,
+            isEnabled: true,
+            ...(isGitLab ? { allowPartialEnable: true } : {}),
+          });
+        }
+      } catch {
+        // Mutation onError handlers already show the user-facing toast.
+        if (didSave) {
+          armToggleFlowRefetchHydration();
+          const refreshed = await refetch();
+          reconcileSkippedRepositoriesAfterSave(refreshed.data);
+        } else {
+          skipNextSaveRefetchRef.current = false;
+          savedDraftSnapshotBeforeToggleRef.current = null;
+          toggleFlowRefetchPendingRef.current = false;
+        }
+      } finally {
+        pendingToggleDraftSnapshotRef.current = null;
+        setIsToggleFlowPending(false);
+      }
+      return;
+    }
 
     if (organizationId) {
-      orgSaveMutation.mutate({
+      orgToggleMutation.mutate({
         organizationId,
         platform,
-        reviewStyle,
-        focusAreas,
-        customInstructions: customInstructions.trim() || undefined,
-        modelSlug: selectedModel,
-        thinkingEffort,
-        gateThreshold,
-        repositorySelectionMode,
-        selectedRepositoryIds,
-        manuallyAddedRepositories,
-        repositoryModelOverrides: repositoryModelOverridesPayload,
-        excludedBaseBranches,
-        repositoryExcludedBaseBranches,
-        council: councilPayload,
-        councilEnabledRepositoryIds: councilEnabledRepositoryIdsPayload,
-        disableReviewMd: !useReviewMd,
-        reviewGuidelineSourceRepositories: sources.data,
-        skipBotPullRequests,
-        // GitLab-specific: auto-configure webhooks
-        autoConfigureWebhooks: isGitLab ? autoConfigureWebhooks : undefined,
+        isEnabled: checked,
+        ...(isGitLab && checked ? { allowPartialEnable: true } : {}),
       });
     } else {
-      personalSaveMutation.mutate({
+      personalToggleMutation.mutate({
         platform,
-        reviewStyle,
-        focusAreas,
-        customInstructions: customInstructions.trim() || undefined,
-        modelSlug: selectedModel,
-        thinkingEffort,
-        gateThreshold,
-        repositorySelectionMode,
-        selectedRepositoryIds,
-        manuallyAddedRepositories,
-        repositoryModelOverrides: repositoryModelOverridesPayload,
-        excludedBaseBranches,
-        repositoryExcludedBaseBranches,
-        disableReviewMd: !useReviewMd,
-        reviewGuidelineSourceRepositories: sources.data,
-        skipBotPullRequests,
-        // GitLab-specific: auto-configure webhooks
-        autoConfigureWebhooks: isGitLab ? autoConfigureWebhooks : undefined,
+        isEnabled: checked,
+        ...(isGitLab && checked ? { allowPartialEnable: true } : {}),
       });
+    }
+  };
+
+  const handleSave = () => {
+    if (!canManage || isMutationPending) return;
+    setMutationError(null);
+    const patch = buildSavePatch();
+    if (!patch) return;
+
+    if (organizationId) {
+      orgSaveMutation.mutate({ organizationId, ...patch });
+    } else {
+      personalSaveMutation.mutate(patch);
+    }
+  };
+
+  // Webhook setup reconciles the server's stored repository selection. The
+  // request carries no selection, so a stale browser copy cannot write an old
+  // scope back, and it works after a reload or a save with auto-setup off.
+  const handleSetupWebhooks = () => {
+    if (!canManage || isMutationPending) return;
+    setMutationError(null);
+    if (organizationId) {
+      orgReconcileMutation.mutate({ organizationId });
+    } else {
+      personalReconcileMutation.mutate();
     }
   };
 
@@ -780,40 +1506,271 @@ export function ReviewConfigForm({
     );
   };
 
+  const savedRepositorySelectionMode: 'all' | 'selected' = capabilities.selectionModePicker
+    ? (configData?.repositorySelectionMode ?? 'all')
+    : 'selected';
+  const hasUnsavedScopeChanges =
+    isDraftHydrated &&
+    Boolean(configData) &&
+    ((capabilities.selectionModePicker &&
+      repositorySelectionMode !== savedRepositorySelectionMode) ||
+      repositorySelectionChanged(selectedRepositoryIds, savedCoverageSelectedRepositoryIds));
+  // Draft coverage follows the selection the picker will save. GitLab manual
+  // projects are part of the hydrated draft selection, so deselecting them drops
+  // them from coverage just as buildSavePatch drops them from the saved payload.
+  const draftCoverageSelectedRepositoryIds = useMemo(
+    () =>
+      isDraftHydrated && hasUnsavedScopeChanges
+        ? selectedRepositoryIds
+        : savedCoverageSelectedRepositoryIds,
+    [
+      hasUnsavedScopeChanges,
+      isDraftHydrated,
+      savedCoverageSelectedRepositoryIds,
+      selectedRepositoryIds,
+    ]
+  );
+
   if (isLoading) {
     return (
       <Card>
-        <CardHeader>
+        <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
           <CardTitle className="flex items-center gap-2">
-            <Settings className="h-5 w-5" />
+            <Settings className="h-5 w-5" aria-hidden="true" />
             Review Configuration
           </CardTitle>
         </CardHeader>
-        <CardContent>
-          <div className="animate-pulse space-y-4">
-            <div className="bg-muted h-20 rounded" />
-            <div className="bg-muted h-32 rounded" />
-            <div className="bg-muted h-20 rounded" />
+        <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
+          <div role="status" aria-live="polite" className="space-y-4">
+            <p className="text-muted-foreground flex items-center gap-2 text-sm">
+              <Loader2
+                className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              Loading review configuration...
+            </p>
+            <div aria-hidden="true" className="animate-pulse space-y-4 motion-reduce:animate-none">
+              <div className="bg-muted h-20 rounded" />
+              <div className="bg-muted h-32 rounded" />
+              <div className="bg-muted h-20 rounded" />
+            </div>
           </div>
         </CardContent>
       </Card>
     );
   }
 
+  if (hasConfigError) {
+    const retryable = isRetryableQueryError(configError);
+    return (
+      <Card>
+        <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
+          <CardTitle className="flex items-center gap-2">
+            <Settings className="h-5 w-5" aria-hidden="true" />
+            Review Configuration
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
+          <Alert variant="destructive">
+            <AlertCircle className="h-4 w-4" aria-hidden="true" />
+            <AlertTitle className="line-clamp-none">
+              Could not load Code Reviewer configuration
+            </AlertTitle>
+            <AlertDescription className="space-y-3">
+              <p>
+                {retryable
+                  ? 'The request did not finish. Check your connection and try again.'
+                  : nonRetryableQueryErrorMessage(
+                      configError,
+                      'You do not have access to these settings. Check your permissions or contact an organization administrator.'
+                    )}
+              </p>
+              {configError instanceof Error && configError.message ? (
+                <p className="text-muted-foreground text-sm">{configError.message}</p>
+              ) : null}
+              {retryable ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                  onClick={() => void refetch()}
+                  disabled={isFetchingConfig}
+                  aria-busy={isFetchingConfig || undefined}
+                >
+                  <RefreshCw
+                    className={cn(
+                      'h-4 w-4',
+                      isFetchingConfig && 'animate-spin motion-reduce:animate-none'
+                    )}
+                    aria-hidden="true"
+                  />
+                  {isFetchingConfig ? 'Retrying...' : 'Try again'}
+                </Button>
+              ) : null}
+            </AlertDescription>
+          </Alert>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const effectiveIsEnabled = isDraftHydrated ? isEnabled : (configData?.isEnabled ?? false);
+  const effectiveRepositorySelectionMode: 'all' | 'selected' = isDraftHydrated
+    ? repositorySelectionMode
+    : savedRepositorySelectionMode;
+  const effectiveSelectedRepositoryIds = isDraftHydrated
+    ? selectedRepositoryIds
+    : savedCoverageSelectedRepositoryIds;
+  const repositoriesPartial = Boolean(
+    repositoriesData && 'partial' in repositoriesData && repositoriesData.partial
+  );
+  const retryableRepositoriesError = isRetryableQueryError(repositoriesError);
+  const coverageState = resolveReviewCoverageState({
+    isEnabled: effectiveIsEnabled,
+    integrationConnected,
+    repositoriesIntegrationInstalled: repositoriesData?.integrationInstalled,
+    repositoriesPartial,
+    repositoriesLoading: isLoadingRepositories,
+    repositoriesError: Boolean(repositoriesError),
+    localCodeReviewDevelopmentEnabled,
+    selectionMode: savedRepositorySelectionMode,
+    selectedRepositoryIds: savedCoverageSelectedRepositoryIds,
+    accessibleRepositoryIds,
+  });
+  const accessibleRepositoryIdSet = new Set(accessibleRepositoryIds);
+  const savedSelectedAccessibleCount = savedCoverageSelectedRepositoryIds.filter(id =>
+    accessibleRepositoryIdSet.has(id)
+  ).length;
+  const draftSelectedAccessibleCount = draftCoverageSelectedRepositoryIds.filter(id =>
+    accessibleRepositoryIdSet.has(id)
+  ).length;
+  const showEmptySelectionWarning =
+    coverageState !== 'disconnected' &&
+    coverageState !== 'loading' &&
+    coverageState !== 'error' &&
+    coverageState !== 'partial' &&
+    effectiveRepositorySelectionMode === 'selected' &&
+    draftSelectedAccessibleCount === 0;
+  const coverageCopy: {
+    badgeVariant: 'secondary' | 'warning' | 'destructive' | 'new';
+    badgeLabel: string;
+    badgeDetail: string;
+    enableDescription: string;
+    scopeDescription: string;
+    repositoriesDescription: string;
+  } = (() => {
+    switch (coverageState) {
+      case 'disconnected':
+        return {
+          badgeVariant: 'warning',
+          badgeLabel: 'Connection required',
+          badgeDetail: `Connect ${platformLabel} before automatic reviews can run.`,
+          enableDescription: `Code Reviewer cannot review ${prLabel} automatically until ${platformLabel} is connected. You can still update and save these settings.`,
+          scopeDescription: `Connect ${platformLabel} to enable automatic reviews for the repositories you choose below.`,
+          repositoriesDescription: `${platformLabel} is not connected, so no ${prLabel} are reviewed automatically.`,
+        };
+      case 'loading':
+        return {
+          badgeVariant: 'secondary',
+          badgeLabel: 'Checking coverage',
+          badgeDetail: `Loading ${platformLabel} repositories to confirm which ${prLabel} are reviewed automatically.`,
+          enableDescription: `Checking ${platformLabel} repositories. Automatic review coverage will appear when loading finishes.`,
+          scopeDescription: `Repository scope is still loading. Automatic review coverage will be confirmed when the list finishes loading.`,
+          repositoriesDescription: `Checking which repositories ${platformLabel} can access before confirming automatic review coverage.`,
+        };
+      case 'error':
+        return {
+          badgeVariant: 'destructive',
+          badgeLabel: 'Coverage unavailable',
+          badgeDetail: retryableRepositoriesError
+            ? `Could not load ${platformLabel} repositories. Retry to confirm review coverage.`
+            : `Could not load ${platformLabel} repositories, so review coverage cannot be confirmed.`,
+          enableDescription: `Could not check ${platformLabel} repositories, so automatic review coverage cannot be confirmed yet.`,
+          scopeDescription: retryableRepositoriesError
+            ? `Retry loading repositories to confirm which repositories are reviewed automatically.`
+            : `Repository coverage cannot be confirmed until ${platformLabel} repositories can be listed.`,
+          repositoriesDescription: `Automatic review coverage is unavailable until the repository list loads.`,
+        };
+      case 'partial':
+        return {
+          badgeVariant: 'warning',
+          badgeLabel: 'Coverage incomplete',
+          badgeDetail: `Some ${platformLabel} repositories could not be loaded. Refresh to confirm which ${prLabel} are reviewed automatically.`,
+          enableDescription: `Some ${platformLabel} repositories could not be loaded, so automatic review coverage cannot be confirmed yet.`,
+          scopeDescription: `Some ${platformLabel} repositories could not be loaded. Saved scope is shown, but review coverage is incomplete until the full list loads.`,
+          repositoriesDescription: `Some repositories could not be loaded. Available repositories are shown below; refresh to confirm full review coverage.`,
+        };
+      case 'off':
+        return {
+          badgeVariant: 'secondary',
+          badgeLabel: 'Reviews are off',
+          badgeDetail: `Code Reviewer is off. No ${prLabel} are reviewed automatically.`,
+          enableDescription: `Automatically review ${prLabel} when they are opened or updated. Code Reviewer is off; you can still update and save these settings before enabling it.`,
+          scopeDescription: `Code Reviewer is off. Your saved scope takes effect when you enable it.`,
+          repositoriesDescription:
+            savedRepositorySelectionMode === 'selected'
+              ? 'Code Reviewer is off, so no repositories are reviewed automatically. When enabled, only the selected repositories will be reviewed.'
+              : `Code Reviewer is off, so no repositories are reviewed automatically. When enabled, every repository the ${platformLabel} integration can access will be reviewed.`,
+        };
+      case 'empty-selection':
+        return {
+          badgeVariant: 'warning',
+          badgeLabel: 'No repositories selected',
+          badgeDetail: `No ${prLabel} will be reviewed automatically until at least one accessible repository is selected.`,
+          enableDescription: `Code Reviewer is on, but no accessible repositories are selected. No ${prLabel} will be reviewed automatically until you select at least one.`,
+          scopeDescription: capabilities.selectionModePicker
+            ? `Only selected repositories is configured, but none are selected. No ${prLabel} will be reviewed automatically until at least one repository is selected and saved.`
+            : `No repositories are selected in the saved scope. No ${prLabel} will be reviewed automatically until at least one accessible repository is selected and saved.`,
+          repositoriesDescription:
+            effectiveRepositorySelectionMode === 'all'
+              ? `No repositories are selected in the saved scope. Save the All repositories scope to start reviewing ${prLabel}.`
+              : selectableRepositories.length > 0
+                ? `No repositories are selected for automatic reviews. Select at least one accessible repository below to start reviewing ${prLabel}.`
+                : `No repositories are selected for automatic reviews. No accessible repositories are available yet; check the ${platformLabel} integration's access.`,
+        };
+      case 'active':
+      default:
+        return {
+          badgeVariant: 'new',
+          badgeLabel: 'Reviews active',
+          badgeDetail:
+            savedRepositorySelectionMode === 'selected'
+              ? `Automatic reviews are active for ${savedSelectedAccessibleCount} selected ${savedSelectedAccessibleCount === 1 ? 'repository' : 'repositories'}.`
+              : `Every repository ${platformLabel} can access is reviewed automatically, including repositories added later.`,
+          enableDescription:
+            savedRepositorySelectionMode === 'selected'
+              ? `Automatically review ${prLabel} when they are opened or updated. Reviews are active for ${savedSelectedAccessibleCount} selected ${savedSelectedAccessibleCount === 1 ? 'repository' : 'repositories'}.`
+              : `Automatically review ${prLabel} when they are opened or updated. Reviews are active for every repository ${platformLabel} can access.`,
+          scopeDescription: `Choose which repositories get automatic reviews. A repository that leaves the scope keeps its per-repository settings below, and those settings apply again when it returns.`,
+          repositoriesDescription:
+            savedRepositorySelectionMode === 'selected'
+              ? 'Turn off a repository to stop automatic reviews for it. Its per-repository settings stay below.'
+              : `Every repository the ${platformLabel} integration can access is reviewed automatically, including repositories added later.`,
+        };
+    }
+  })();
+  const showGitLabWebhookConfiguration =
+    isGitLab && Boolean(repositoriesData?.integrationInstalled) && coverageState !== 'disconnected';
+
   return (
     <Card>
-      <CardHeader className="mb-4">
+      <CardHeader className="p-4 pb-2 sm:p-6 sm:pb-2">
         <CardTitle className="flex items-center gap-2">
-          <Settings className="h-5 w-5" />
+          <Settings className="h-5 w-5" aria-hidden="true" />
           Review Configuration
         </CardTitle>
-        <CardDescription>
+        <CardDescription className="max-w-3xl">
           Customize how Code Reviewer analyzes your {prLabel} and the AI model
         </CardDescription>
       </CardHeader>
-      <CardContent>
-        <div className="space-y-8">
-          <CodeReviewComputeNotice organizationId={organizationId} />
+      <CardContent className="p-4 pt-0 sm:p-6 sm:pt-0">
+        <div className="max-w-3xl space-y-8">
+          <CodeReviewComputeNotice
+            organizationId={organizationId}
+            repositoryType={platform}
+            allocation={sandboxAllocation}
+          />
           {configData?.actionRequired && (
             <CodeReviewActionRequiredAlert
               actionRequired={configData.actionRequired}
@@ -822,542 +1779,408 @@ export function ReviewConfigForm({
             />
           )}
 
+          {!canManage && (
+            <Alert>
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle className="line-clamp-none">Read-only configuration</AlertTitle>
+              <AlertDescription>
+                Only organization owners, admins, and billing managers can change Code Reviewer
+                settings.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {mutationError && (
+            <Alert variant="destructive">
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle className="line-clamp-none">
+                Could not update Code Reviewer configuration
+              </AlertTitle>
+              <AlertDescription>{mutationError}</AlertDescription>
+            </Alert>
+          )}
+
           {/* Enable/Disable Toggle */}
-          <div className="flex items-center justify-between rounded-lg border p-4">
-            <div className="space-y-0.5">
-              <Label htmlFor="enable-agent" className="text-base font-semibold">
+          <div className="space-y-2">
+            <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
+              <label
+                htmlFor="enable-agent"
+                className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+              >
                 Enable AI Code Review
-              </Label>
-              <p className="text-muted-foreground text-sm">
-                Automatically review {prLabel} when they are opened or updated
-              </p>
+              </label>
+              <Switch
+                id="enable-agent"
+                checked={effectiveIsEnabled}
+                onCheckedChange={handleToggle}
+                disabled={isMutationPending || !canManage}
+                aria-describedby="enable-agent-description"
+                className="shrink-0"
+              />
             </div>
-            <Switch
-              id="enable-agent"
-              checked={isEnabled}
-              onCheckedChange={handleToggle}
-              disabled={orgToggleMutation.isPending || personalToggleMutation.isPending}
-            />
+            <p id="enable-agent-description" className="text-muted-foreground text-sm font-normal">
+              {coverageCopy.enableDescription}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                role="status"
+                aria-live="polite"
+                variant={coverageCopy.badgeVariant}
+                data-testid="review-coverage-status"
+              >
+                {coverageCopy.badgeLabel}
+              </Badge>
+              <span className="text-muted-foreground text-sm font-normal">
+                {coverageCopy.badgeDetail}
+              </span>
+            </div>
+            {hasUnsavedScopeChanges && (
+              <p
+                className="text-muted-foreground text-sm font-normal"
+                data-testid="unsaved-scope-note"
+              >
+                <span className="text-foreground font-medium">Unsaved scope changes:</span>{' '}
+                automatic review coverage updates after you save.
+              </p>
+            )}
           </div>
 
+          {skippedRepositoriesOnEnable.length > 0 && (
+            <Alert variant="warning">
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle className="line-clamp-none">
+                {skippedRepositoriesOnEnable.length === 1
+                  ? '1 repository was turned off while enabling Code Reviewer'
+                  : `${skippedRepositoriesOnEnable.length} repositories were turned off while enabling Code Reviewer`}
+              </AlertTitle>
+              <AlertDescription>
+                <p>
+                  Code Reviewer is enabled for your other selected repositories. The{' '}
+                  {skippedRepositoriesOnEnable.length === 1 ? 'repository' : 'repositories'} below
+                  could not be set up and{' '}
+                  {skippedRepositoriesOnEnable.length === 1 ? 'was' : 'were'} removed from your
+                  selection:
+                </p>
+                <ul className="list-disc space-y-1 pl-4">
+                  {skippedRepositoriesOnEnable.map(repo => (
+                    <li key={repo.projectId}>
+                      <span className="font-mono">{repo.repoFullName}</span>: {repo.reason}
+                      {repo.webhookCleanupFailed
+                        ? ' Managed webhook could not be removed automatically; delete it in GitLab or re-sync webhooks.'
+                        : ''}
+                    </li>
+                  ))}
+                </ul>
+                <p>Fix access or project settings in GitLab, then select them again and save.</p>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {/* Configuration Fields */}
-          <div className={cn('space-y-8', !isEnabled && 'pointer-events-none opacity-50')}>
-            {/* Global Settings — defaults inherited by every repository unless overridden below. */}
-            <div className="space-y-1">
-              <h3 className="text-base font-semibold">Global Settings</h3>
-              <p className="text-muted-foreground text-sm">
-                Defaults applied to every repository unless overridden per repository below.
-              </p>
-            </div>
-
-            {/* Default AI Model Selection */}
-            <ModelCombobox
-              label="Default AI Model"
-              models={modelOptions}
-              value={selectedModel}
-              onValueChange={setSelectedModel}
-              isLoading={isLoadingModels}
-              helperText="Applies to all repositories unless overridden below"
-            />
-
-            {/* Thinking Effort — only shown when the model supports variants */}
-            {availableVariants.length > 0 && (
-              <div className="space-y-2">
-                <Label>Thinking Effort</Label>
-                <Select
-                  value={thinkingEffort ?? '__default__'}
-                  onValueChange={v => setThinkingEffort(v === '__default__' ? null : v)}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__default__">Default</SelectItem>
-                    {availableVariants.map(variant => (
-                      <SelectItem key={variant} value={variant}>
-                        {thinkingEffortLabel(variant)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="text-muted-foreground text-sm">
-                  Configure the model&apos;s reasoning intensity
-                </p>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <Label>PR Gate Threshold</Label>
-              <Select
-                value={gateThreshold}
-                onValueChange={v => setGateThreshold(v as 'off' | 'all' | 'warning' | 'critical')}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="off">Off</SelectItem>
-                  <SelectItem value="all">All findings</SelectItem>
-                  <SelectItem value="warning">Warnings and above</SelectItem>
-                  <SelectItem value="critical">Critical issues only</SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-muted-foreground text-sm">
-                Controls when the PR status check reports a failure based on review findings
-              </p>
-            </div>
-
-            {/* Review Style */}
-            <div className="space-y-3">
-              <Label>Review Style</Label>
-              <RadioGroup
-                value={reviewStyle}
-                onValueChange={value =>
-                  setReviewStyle(value as 'strict' | 'balanced' | 'lenient' | 'roast')
-                }
-              >
-                {REVIEW_STYLES.map(style => (
-                  <div key={style.value} className="flex items-start space-y-0 space-x-3">
-                    <RadioGroupItem value={style.value} id={style.value} />
-                    <div className="flex-1 space-y-1">
-                      <Label htmlFor={style.value} className="font-medium">
-                        {style.label}
-                      </Label>
-                      <p className="text-muted-foreground text-sm">{style.description}</p>
-                    </div>
-                  </div>
-                ))}
-              </RadioGroup>
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border p-4">
-              <div className="space-y-0.5">
-                <Label htmlFor="use-review-md" className="text-base font-semibold">
-                  Use REVIEW.md
-                </Label>
-                <p className="text-muted-foreground text-sm">
-                  Load REVIEW.md from the base branch when present and use it for
-                  repository-specific review guidance.
-                </p>
-                <Link
-                  href={reviewMdGuideHref}
-                  className="inline-flex text-sm text-blue-400 hover:text-blue-300"
-                >
-                  Learn about REVIEW.md
-                </Link>
-              </div>
-              <Switch
-                id="use-review-md"
-                checked={useReviewMd}
-                onCheckedChange={setUseReviewMd}
-                disabled={orgSaveMutation.isPending || personalSaveMutation.isPending || !isEnabled}
+          <div className="space-y-6">
+            {/* Organization compute choice. Personal settings never render it. */}
+            {organizationId && (
+              <CodeReviewComputeField
+                organizationId={organizationId}
+                repositoryType={platform}
+                savedAllocation={configData?.sandboxAllocation ?? null}
+                value={sandboxAllocation}
+                onChange={setSandboxAllocation}
+                disabled={!canManage}
+                variant="divider"
               />
-            </div>
+            )}
+            {/* Review scope — which repositories get automatic reviews. Adding or removing
+                a per-repository override below never changes this list. */}
+            <section
+              aria-labelledby="review-scope-heading"
+              className="space-y-4 border-t border-border pt-6"
+            >
+              <div className="space-y-1">
+                <h3 id="review-scope-heading" className="text-base font-semibold">
+                  Review scope
+                </h3>
+                <p className="text-muted-foreground text-sm">{coverageCopy.scopeDescription}</p>
+              </div>
 
-            {!isGitLab && (
-              <div className="space-y-2">
-                <Label htmlFor="review-guideline-sources">
-                  Allowed guideline source repositories
-                </Label>
-                <Textarea
-                  id="review-guideline-sources"
-                  value={guidelineSourcesInput}
-                  onChange={event => setGuidelineSourcesInput(event.target.value)}
-                  onBlur={() => {
-                    const sources = parseGuidelineSourceRepositories(guidelineSourcesInput);
-                    setGuidelineSourcesError(sources.success ? '' : sources.error);
-                  }}
-                  placeholder="acme/review-guidelines"
-                  rows={3}
-                  disabled={
-                    !isEnabled || orgSaveMutation.isPending || personalSaveMutation.isPending
-                  }
-                  aria-invalid={!!guidelineSourcesError}
-                  aria-describedby="review-guideline-sources-help review-guideline-sources-error"
-                />
-                <p id="review-guideline-sources-help" className="text-muted-foreground text-sm">
-                  Allow REVIEW.md extends imports from these GitHub repositories. Enter one
-                  owner/repo per line. Each source must belong to the same GitHub account as the
-                  reviewed repository, and the GitHub App installation must have access to it. An
-                  empty list blocks all imports.
-                </p>
-                <p
-                  id="review-guideline-sources-error"
-                  className="text-destructive text-sm"
-                  role="alert"
+              {capabilities.selectionModePicker && (
+                <RadioGroup
+                  value={effectiveRepositorySelectionMode}
+                  onValueChange={value => setRepositorySelectionMode(value as 'all' | 'selected')}
+                  disabled={!canManage}
+                  className="gap-3"
                 >
-                  {guidelineSourcesError}
-                </p>
-              </div>
-            )}
-
-            {/* GitHub only: bot detection relies on the GitHub-authoritative user.type, which
-                GitLab/Bitbucket webhooks do not provide, so the toggle is hidden there. */}
-            {!isGitLab && (
-              <div className="flex items-center justify-between rounded-lg border p-4">
-                <div className="space-y-0.5">
-                  <Label htmlFor="skip-bot-prs" className="text-base font-semibold">
-                    Skip pull requests from bots
-                  </Label>
-                  <p className="text-muted-foreground text-sm">
-                    Do not run automated reviews on {prLabel} opened by bot accounts (for example
-                    Dependabot or Renovate). Turn this off to review bot {prLabel} too.
-                  </p>
-                </div>
-                <Switch
-                  id="skip-bot-prs"
-                  checked={skipBotPullRequests}
-                  onCheckedChange={setSkipBotPullRequests}
-                  disabled={
-                    orgSaveMutation.isPending || personalSaveMutation.isPending || !isEnabled
-                  }
-                />
-              </div>
-            )}
-
-            {/* Focus Areas (global) */}
-            <div className="space-y-3">
-              <Label>Focus Areas</Label>
-              <p className="text-muted-foreground mb-3 text-sm">
-                Select specific areas for the agent to pay special attention to
-              </p>
-              <div className="space-y-3">
-                {FOCUS_AREAS.map(area => (
-                  <div key={area.id} className="flex items-start space-x-3">
-                    <Checkbox
-                      id={area.id}
-                      checked={focusAreas.includes(area.id)}
-                      onCheckedChange={() => handleFocusAreaToggle(area.id)}
+                  <div className="flex min-h-11 items-start gap-3 sm:min-h-9">
+                    <RadioGroupItem
+                      value="all"
+                      id="review-scope-all"
+                      className="mt-0.5 shrink-0"
+                      aria-describedby="review-scope-all-description"
                     />
-                    <div className="grid gap-1.5 leading-none">
-                      <Label
-                        htmlFor={area.id}
-                        className="cursor-pointer leading-none font-medium peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <label
+                        htmlFor="review-scope-all"
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
                       >
-                        {area.label}
-                      </Label>
-                      <p className="text-muted-foreground text-sm">{area.description}</p>
+                        All repositories
+                      </label>
+                      <span
+                        id="review-scope-all-description"
+                        className="text-muted-foreground text-sm font-normal"
+                      >
+                        Review every repository the {platformLabel} integration can access,
+                        including repositories added later.
+                      </span>
                     </div>
                   </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Custom Instructions (global) — deprecated, only shown to configs that already use it */}
-            {showCustomInstructions && (
-              <div className="space-y-3">
-                <Label htmlFor="custom-instructions">Custom Instructions (Optional)</Label>
-                <Textarea
-                  id="custom-instructions"
-                  placeholder="e.g., 'Always check for TypeScript strict mode compliance' or 'Focus on React best practices'"
-                  value={customInstructions}
-                  onChange={e => setCustomInstructions(e.target.value)}
-                  rows={4}
-                  className="resize-none"
-                />
-                <p className="text-muted-foreground text-sm">
-                  Custom Instructions is planned for deprecation. Move these guidelines into a
-                  REVIEW.md file in your repository instead.{' '}
-                  <Link
-                    href={reviewMdGuideHref}
-                    className="text-blue-400 underline-offset-2 hover:text-blue-300 hover:underline"
-                  >
-                    Learn about REVIEW.md
-                  </Link>
-                </p>
-                {conversionUiEnabled && (
-                  <div className="space-y-1">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setConversionDialogOpen(true)}
-                      disabled={!hasSavedCustomInstructions || hasUnsavedCustomInstructionEdits}
-                    >
-                      <Sparkles className="mr-2 h-4 w-4" />
-                      Help me automate the conversion
-                    </Button>
-                    {hasUnsavedCustomInstructionEdits ? (
-                      <p className="text-muted-foreground text-sm">
-                        Save your changes first. The conversion uses your saved Custom Instructions.
-                      </p>
-                    ) : !hasSavedCustomInstructions ? (
-                      <p className="text-muted-foreground text-sm">
-                        Add and save Custom Instructions above to convert them.
-                      </p>
-                    ) : null}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Advanced Settings — one card holding the switch and, when on, the per-repository
-                settings. GitLab has no "all" mode, so it is always Advanced (switch hidden). */}
-            <div className="space-y-6 rounded-lg border p-4">
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <Label htmlFor="advanced-settings" className="text-base font-semibold">
-                    Advanced Settings
-                  </Label>
-                  <p className="text-muted-foreground text-sm">
-                    Choose specific repositories and override the global defaults for each (model,
-                    thinking effort, and council review). Off means every repository uses the global
-                    settings above.
-                  </p>
-                </div>
-                {!isGitLab && (
-                  <Switch
-                    id="advanced-settings"
-                    checked={perRepoOverridesEnabled}
-                    onCheckedChange={handlePerRepoOverridesToggle}
-                    disabled={!isEnabled}
-                  />
-                )}
-              </div>
-
-              {/* Repository Selection (Advanced) — which repositories to review + configure. */}
-              {perRepoOverridesEnabled && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <Label>Repositories</Label>
-                      <p className="text-muted-foreground text-sm">
-                        Choose which repositories to review and configure below. Others are not
-                        reviewed.
-                      </p>
-                    </div>
-                    {repositoriesData?.integrationInstalled && (
-                      <div className="flex items-center gap-2">
-                        <span className="text-muted-foreground text-xs">
-                          Last synced:{' '}
-                          {repositoriesData.syncedAt
-                            ? formatDistanceToNow(new Date(repositoriesData.syncedAt), {
-                                addSuffix: true,
-                              })
-                            : 'Never'}
-                        </span>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={refreshRepositories}
-                          disabled={isRefreshingRepos || isLoadingRepositories}
-                        >
-                          <RefreshCw
-                            className={cn('h-4 w-4', isRefreshingRepos && 'animate-spin')}
-                          />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-
-                  {isLoadingRepositories ? (
-                    <div className="rounded-md border border-gray-600 bg-gray-800/50 p-3">
-                      <p className="text-sm text-gray-400">Loading repositories...</p>
-                    </div>
-                  ) : repositoriesError ? (
-                    <div className="rounded-md border border-red-500/50 bg-red-500/10 p-3">
-                      <p className="text-sm text-red-200">
-                        Failed to load repositories. Please try refreshing the page.
-                      </p>
-                    </div>
-                  ) : !repositoriesData?.integrationInstalled ? (
-                    <div className="rounded-md border border-yellow-500/50 bg-yellow-500/10 p-3">
-                      <p className="text-sm text-yellow-200">
-                        {repositoriesData?.errorMessage ||
-                          `${platformLabel} integration is not connected. Please connect ${platformLabel} in the Integrations page to configure repository selection.`}
-                      </p>
-                    </div>
-                  ) : selectableRepositories.length === 0 ? (
-                    <div className="rounded-md border border-yellow-500/50 bg-yellow-500/10 p-3">
-                      <p className="text-sm text-yellow-200">
-                        No repositories found. Please ensure the {platformLabel}{' '}
-                        {isGitLab ? 'integration' : 'App'} has access to your repositories.
-                      </p>
-                    </div>
-                  ) : (
-                    <RepositoryMultiSelect
-                      repositories={selectableRepositories}
-                      selectedIds={selectedRepositoryIds}
-                      onSelectionChange={setSelectedRepositoryIds}
+                  <div className="flex min-h-11 items-start gap-3 sm:min-h-9">
+                    <RadioGroupItem
+                      value="selected"
+                      id="review-scope-selected"
+                      className="mt-0.5 shrink-0"
+                      aria-describedby="review-scope-selected-description"
                     />
-                  )}
-                </div>
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <label
+                        htmlFor="review-scope-selected"
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
+                      >
+                        Only selected repositories
+                      </label>
+                      <span
+                        id="review-scope-selected-description"
+                        className="text-muted-foreground text-sm font-normal"
+                      >
+                        Review only the repositories you choose below.
+                      </span>
+                    </div>
+                  </div>
+                </RadioGroup>
               )}
 
-              {/* Skip branches stays available in every mode, including when the provider
-                repository list is unavailable, so stored entries stay visible and editable. */}
-              <SkipBranchesSection
-                availableRepositories={selectableRepositories}
-                excludedBaseBranches={excludedBaseBranches}
-                onExcludedBaseBranchesChange={setExcludedBaseBranches}
-                repositoryExcludedBaseBranches={repositoryExcludedBaseBranches}
-                onRepositoryExcludedBaseBranchesChange={setRepositoryExcludedBaseBranches}
-                disabled={!isEnabled}
-              />
+              {showEmptySelectionWarning && (
+                <Alert variant="warning">
+                  <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                  <AlertTitle className="line-clamp-none">No repositories selected</AlertTitle>
+                  <AlertDescription>
+                    {hasUnsavedScopeChanges
+                      ? capabilities.selectionModePicker
+                        ? `You chose Only selected repositories with no accessible repositories selected. After you save, no ${prLabel} will be reviewed automatically until at least one repository is selected.`
+                        : `No accessible repositories are selected. After you save, no ${prLabel} will be reviewed automatically until at least one repository is selected.`
+                      : capabilities.selectionModePicker
+                        ? `No repositories are chosen under Only selected repositories, so no ${prLabel} will be reviewed automatically until at least one accessible repository is selected.`
+                        : `No accessible repositories are selected, so no ${prLabel} will be reviewed automatically until at least one repository is selected.`}
+                  </AlertDescription>
+                </Alert>
+              )}
 
-              {/* Per-repository model overrides — independent of the trigger selection
-                mode above; applies whether reviews run on all or selected repos. */}
-              {perRepoOverridesEnabled &&
-                repositoriesData?.integrationInstalled &&
-                selectedRepositories.length > 0 && (
-                  <div className="space-y-4">
-                    <div className="space-y-0.5">
-                      <Label className="text-base font-semibold">Per-repository model</Label>
-                      <p className="text-muted-foreground text-sm">
-                        Optionally run specific repositories&apos; reviews on a different model or
-                        effort than the global default.
-                      </p>
-                    </div>
-                    <RepositoryModelOverrides
-                      availableRepositories={selectedRepositories}
-                      models={modelOptions}
-                      isLoadingModels={isLoadingModels}
-                      overrides={repositoryModelOverrides}
-                      defaultModelSlug={selectedModel}
-                      onSet={handleRepositoryModelOverrideSet}
-                      onRemove={handleRepositoryModelOverrideRemove}
-                      disabled={!isEnabled}
-                    />
-
-                    {/* Per-repository council opt-in + the shared specialist config it applies. */}
-                    {councilUiEnabled &&
-                      perRepoOverridesEnabled &&
-                      selectedRepositories.length > 0 && (
-                        <div className="space-y-4 rounded-lg border p-4">
-                          <div className="space-y-0.5">
-                            <Label className="text-base font-semibold">Council review</Label>
-                            <p className="text-muted-foreground text-sm">
-                              Choose which repositories run the council review (multiple
-                              specialists, combined into one decision) on every pull request. Others
-                              use the standard single reviewer.
-                            </p>
-                          </div>
-                          <div className="divide-y rounded-md border">
-                            {selectedRepositories.map(repo => (
-                              <div
-                                key={repo.id}
-                                className="flex items-center justify-between gap-3 p-3"
-                              >
-                                <span className="truncate text-sm" title={repo.full_name}>
-                                  {repo.full_name}
-                                </span>
-                                <Switch
-                                  checked={councilEnabledRepositoryIds.has(repo.id)}
-                                  onCheckedChange={checked =>
-                                    handleCouncilRepoToggle(repo.id, checked)
-                                  }
-                                  disabled={!isEnabled || orgSaveMutation.isPending}
-                                  aria-label={`Enable council review for ${repo.full_name}`}
-                                />
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Shared specialists + governance — applied to every council-enabled repo. */}
-                          {councilEnabled && (
-                            <div className="space-y-4 border-t pt-4">
-                              <p className="text-sm font-medium">
-                                Specialists (applied to all council-enabled repositories)
-                              </p>
-                              <CouncilSpecialistPicker
-                                selections={councilSelections}
-                                onChange={setCouncilSelections}
-                                modelOptions={modelOptions}
-                                isLoadingModels={isLoadingModels}
-                                disabled={orgSaveMutation.isPending}
-                                defaultModelSlug={selectedModel}
-                              />
-                              <div className="space-y-2">
-                                <Label htmlFor="council-aggregation">Governance decision</Label>
-                                <Select
-                                  value={councilAggregation}
-                                  onValueChange={value =>
-                                    setCouncilAggregation(value as CouncilAggregationStrategy)
-                                  }
-                                  disabled={orgSaveMutation.isPending}
-                                >
-                                  <SelectTrigger id="council-aggregation" className="w-full">
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {COUNCIL_AGGREGATION_STRATEGIES.map(strategy => (
-                                      <SelectItem key={strategy} value={strategy}>
-                                        {formatAggregationStrategy(strategy)}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
-                                <p
-                                  className={
-                                    councilBelowMin
-                                      ? 'text-destructive text-sm'
-                                      : 'text-muted-foreground text-sm'
-                                  }
-                                >
-                                  Select {COUNCIL_MIN_SPECIALISTS}–4 specialists.{' '}
-                                  {councilEnabledCount} selected.
-                                </p>
-                              </div>
-                              <div className="space-y-2">
-                                <Label htmlFor="council-required-labels">
-                                  Labels that trigger a council review (optional)
-                                </Label>
-                                <Input
-                                  id="council-required-labels"
-                                  value={councilRequiredLabelsInput}
-                                  onChange={event =>
-                                    setCouncilRequiredLabelsInput(event.target.value)
-                                  }
-                                  placeholder="e.g. council, deep review"
-                                  disabled={orgSaveMutation.isPending}
-                                  aria-describedby="council-required-labels-help"
-                                />
-                                <p
-                                  id="council-required-labels-help"
-                                  className="text-muted-foreground text-sm"
-                                >
-                                  Separate labels with commas. When set, a repository with council
-                                  enabled runs council only for pull requests carrying at least one
-                                  of these labels (matched regardless of case). Other pull requests
-                                  get a standard review. Leave blank to run council on every
-                                  eligible pull request.
-                                </p>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
+              <div className="space-y-3">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0">
+                    <Label>Repositories</Label>
+                    <p className="text-muted-foreground text-sm">
+                      {coverageCopy.repositoriesDescription}
+                    </p>
                   </div>
-                )}
-            </div>
+                  {repositoriesData?.integrationInstalled && coverageState !== 'disconnected' && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-muted-foreground text-xs">
+                        Last synced:{' '}
+                        {repositoriesData.syncedAt
+                          ? formatDistanceToNow(new Date(repositoriesData.syncedAt), {
+                              addSuffix: true,
+                            })
+                          : 'Never'}
+                      </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        aria-label="Refresh repositories"
+                        onClick={refreshRepositories}
+                        disabled={isRefreshingRepos || isLoadingRepositories || !canManage}
+                        className="min-h-11 min-w-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
+                      >
+                        <RefreshCw
+                          className={cn(
+                            'h-4 w-4',
+                            isRefreshingRepos && 'animate-spin motion-reduce:animate-none'
+                          )}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    </div>
+                  )}
+                </div>
 
-            {/* GitLab Webhook Configuration */}
-            {isGitLab &&
-              repositorySelectionMode === 'selected' &&
-              repositoriesData?.integrationInstalled && (
-                <div className="space-y-3">
+                {coverageState === 'partial' && (
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">
+                      Some repositories could not be loaded
+                    </AlertTitle>
+                    <AlertDescription className="space-y-3">
+                      <p>
+                        Showing the repositories {platformLabel} could access. Refresh to confirm
+                        the full list and review coverage.
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                        disabled={isRefreshingRepos || isFetchingRepositories}
+                        aria-busy={isRefreshingRepos || isFetchingRepositories || undefined}
+                        onClick={() =>
+                          void (canManage ? refreshRepositories() : refetchRepositories())
+                        }
+                      >
+                        <RefreshCw
+                          className={cn(
+                            'h-4 w-4',
+                            (isRefreshingRepos || isFetchingRepositories) &&
+                              'animate-spin motion-reduce:animate-none'
+                          )}
+                          aria-hidden="true"
+                        />
+                        {isRefreshingRepos || isFetchingRepositories
+                          ? 'Refreshing...'
+                          : 'Try again'}
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                {coverageState === 'disconnected' ? (
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">
+                      {platformLabel} integration is not connected
+                    </AlertTitle>
+                    <AlertDescription>
+                      {`Please connect ${platformLabel} in the Integrations page to configure repository selection.`}
+                    </AlertDescription>
+                  </Alert>
+                ) : coverageState === 'loading' ? (
+                  <Alert role="status" aria-live="polite">
+                    <Loader2
+                      className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                    <AlertTitle className="line-clamp-none">Loading repositories</AlertTitle>
+                    <AlertDescription>
+                      Fetching the repositories {platformLabel} can access...
+                    </AlertDescription>
+                  </Alert>
+                ) : coverageState === 'error' ? (
+                  <Alert variant="destructive">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">Could not load repositories</AlertTitle>
+                    <AlertDescription className="space-y-3">
+                      <p>
+                        {retryableRepositoriesError
+                          ? queryErrorMessage(
+                              repositoriesError,
+                              `Failed to load ${platformLabel} repositories.`
+                            )
+                          : nonRetryableQueryErrorMessage(
+                              repositoriesError,
+                              'You do not have access to this repository list. Check your permissions or ask an organization administrator.'
+                            )}
+                      </p>
+                      {retryableRepositoriesError ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                          disabled={isRefreshingRepos || isFetchingRepositories}
+                          aria-busy={isRefreshingRepos || isFetchingRepositories || undefined}
+                          onClick={() =>
+                            void (canManage ? refreshRepositories() : refetchRepositories())
+                          }
+                        >
+                          <RefreshCw
+                            className={cn(
+                              'h-4 w-4',
+                              (isRefreshingRepos || isFetchingRepositories) &&
+                                'animate-spin motion-reduce:animate-none'
+                            )}
+                            aria-hidden="true"
+                          />
+                          {isRefreshingRepos || isFetchingRepositories
+                            ? 'Refreshing...'
+                            : 'Try again'}
+                        </Button>
+                      ) : null}
+                    </AlertDescription>
+                  </Alert>
+                ) : selectableRepositories.length === 0 ? (
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">No repositories found</AlertTitle>
+                    <AlertDescription>
+                      Please ensure the {platformLabel} {isGitLab ? 'integration' : 'App'} has
+                      access to your repositories.
+                    </AlertDescription>
+                  </Alert>
+                ) : effectiveRepositorySelectionMode === 'selected' ? (
+                  <RepositoryMultiSelect
+                    repositories={selectableRepositories}
+                    selectedIds={effectiveSelectedRepositoryIds}
+                    onSelectionChange={setSelectedRepositoryIds}
+                    disabled={!canManage}
+                  />
+                ) : null}
+              </div>
+
+              {/* GitLab Webhook Configuration */}
+              {showGitLabWebhookConfiguration && (
+                <div className="space-y-4 border-t border-border pt-6">
                   <div className="flex items-center gap-2">
                     <Webhook className="text-muted-foreground h-4 w-4" />
                     <Label>Webhook Configuration</Label>
                   </div>
-                  <div className="flex items-start space-x-3">
+                  <div className="flex min-h-11 items-start gap-3 sm:min-h-9">
                     <Checkbox
                       id="auto-configure-webhooks"
                       checked={autoConfigureWebhooks}
                       onCheckedChange={checked => setAutoConfigureWebhooks(checked === true)}
+                      disabled={!canManage}
+                      aria-describedby="auto-configure-webhooks-description"
+                      className="mt-0.5 shrink-0"
                     />
-                    <div className="grid gap-1.5 leading-none">
-                      <Label
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <label
                         htmlFor="auto-configure-webhooks"
-                        className="cursor-pointer leading-none font-medium"
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm leading-none font-medium sm:min-h-9"
                       >
                         Automatically configure webhooks
-                      </Label>
-                      <p className="text-muted-foreground text-sm">
+                      </label>
+                      <span
+                        id="auto-configure-webhooks-description"
+                        className="text-muted-foreground text-sm font-normal"
+                      >
                         Webhooks will be created when repositories are added and removed when they
                         are deselected.
-                      </p>
+                      </span>
                     </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleSetupWebhooks}
+                      disabled={isMutationPending || !canManage}
+                      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                    >
+                      {isReconcilePending ? 'Setting up webhooks...' : 'Set up webhooks'}
+                    </Button>
+                    <p className="text-muted-foreground text-sm">
+                      Uses the saved repository selection and does not change which repositories are
+                      reviewed. With no repositories selected it removes the tracked webhooks.
+                    </p>
                   </div>
 
                   {/* Webhook Sync Result */}
@@ -1366,11 +2189,13 @@ export function ReviewConfigForm({
                       {webhookSyncResult.errors.length > 0 ? (
                         <Alert variant="destructive">
                           <AlertCircle className="h-4 w-4" />
-                          <AlertTitle>Webhook Configuration Errors</AlertTitle>
+                          <AlertTitle className="line-clamp-none">
+                            Webhook Configuration Errors
+                          </AlertTitle>
                           <AlertDescription>
                             <p className="mb-2">
-                              Some webhooks could not be configured. You may need to configure them
-                              manually.
+                              Some webhooks could not be configured. Use Set up webhooks to try
+                              again, or configure them manually.
                             </p>
                             <ul className="list-disc pl-4 text-sm">
                               {webhookSyncResult.errors.map((err, idx) => (
@@ -1387,7 +2212,7 @@ export function ReviewConfigForm({
                           webhookSyncResult.deleted > 0) && (
                           <Alert>
                             <CheckCircle2 className="h-4 w-4" />
-                            <AlertTitle>Webhooks Configured</AlertTitle>
+                            <AlertTitle className="line-clamp-none">Webhooks Configured</AlertTitle>
                             <AlertDescription>
                               {webhookSyncResult.created > 0 && (
                                 <span className="mr-3">{webhookSyncResult.created} created</span>
@@ -1411,19 +2236,20 @@ export function ReviewConfigForm({
                       variant="ghost"
                       size="sm"
                       onClick={() => setShowManualWebhookSetup(!showManualWebhookSetup)}
-                      className="text-muted-foreground hover:text-foreground flex h-auto items-center gap-2 p-0 text-sm"
+                      className="text-muted-foreground hover:text-foreground flex h-auto min-h-11 items-center gap-2 p-0 text-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                     >
                       <ChevronDown
                         className={cn(
-                          'h-4 w-4 transition-transform',
+                          'h-4 w-4 transition-transform motion-reduce:transition-none',
                           showManualWebhookSetup && 'rotate-180'
                         )}
+                        aria-hidden="true"
                       />
                       {showManualWebhookSetup ? 'Hide' : 'Show'} manual webhook setup instructions
                     </Button>
 
                     {showManualWebhookSetup && (
-                      <div className="mt-4 space-y-4 rounded-lg border p-4">
+                      <div className="bg-surface-inset mt-4 space-y-4 rounded-lg p-4">
                         <p className="text-muted-foreground text-sm">
                           If automatic webhook configuration fails or you prefer to configure
                           webhooks manually, use the following details:
@@ -1431,7 +2257,7 @@ export function ReviewConfigForm({
 
                         {/* Webhook URL */}
                         <div className="space-y-2">
-                          <label className="text-sm font-medium">Webhook URL</label>
+                          <span className="text-sm font-medium">Webhook URL</span>
                           <div className="flex items-center gap-2">
                             <code className="bg-muted flex-1 rounded px-3 py-2 font-mono text-sm break-all">
                               {webhookUrl}
@@ -1440,12 +2266,13 @@ export function ReviewConfigForm({
                               variant="outline"
                               size="sm"
                               onClick={handleCopyWebhookUrl}
-                              className="shrink-0"
+                              aria-label="Copy webhook URL"
+                              className="min-h-11 min-w-11 shrink-0 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
                             >
                               {copiedWebhookUrl ? (
-                                <Check className="h-4 w-4 text-green-500" />
+                                <Check className="text-status-success h-4 w-4" aria-hidden="true" />
                               ) : (
-                                <Copy className="h-4 w-4" />
+                                <Copy className="h-4 w-4" aria-hidden="true" />
                               )}
                             </Button>
                           </div>
@@ -1453,7 +2280,7 @@ export function ReviewConfigForm({
 
                         {/* Secret Token */}
                         <div className="space-y-2">
-                          <label className="text-sm font-medium">Secret Token</label>
+                          <span className="text-sm font-medium">Secret Token</span>
                           {regeneratedSecret ? (
                             <>
                               <div className="flex items-center gap-2">
@@ -1464,17 +2291,21 @@ export function ReviewConfigForm({
                                   variant="outline"
                                   size="sm"
                                   onClick={handleCopyRegeneratedSecret}
-                                  className="shrink-0"
+                                  aria-label="Copy regenerated webhook secret"
+                                  className="min-h-11 min-w-11 shrink-0 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
                                 >
                                   {copiedWebhookSecret ? (
-                                    <Check className="h-4 w-4 text-green-500" />
+                                    <Check
+                                      className="text-status-success h-4 w-4"
+                                      aria-hidden="true"
+                                    />
                                   ) : (
-                                    <Copy className="h-4 w-4" />
+                                    <Copy className="h-4 w-4" aria-hidden="true" />
                                   )}
                                 </Button>
                               </div>
-                              <div className="rounded-md border border-yellow-500/30 bg-yellow-500/10 p-2">
-                                <p className="text-xs text-yellow-200">
+                              <div className="border-status-warning-border bg-status-warning-surface rounded-md border p-2">
+                                <p className="text-status-warning text-xs">
                                   <strong>Important:</strong> Copy this secret now! It won't be
                                   shown again. Update your GitLab webhook settings with this new
                                   secret.
@@ -1490,14 +2321,16 @@ export function ReviewConfigForm({
                             variant="outline"
                             size="sm"
                             onClick={handleRegenerateSecret}
-                            disabled={regenerateSecretMutation.isPending}
-                            className="mt-2"
+                            disabled={regenerateSecretMutation.isPending || !canManage}
+                            className="mt-2 min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                           >
                             <RefreshCw
                               className={cn(
                                 'mr-2 h-4 w-4',
-                                regenerateSecretMutation.isPending && 'animate-spin'
+                                regenerateSecretMutation.isPending &&
+                                  'animate-spin motion-reduce:animate-none'
                               )}
+                              aria-hidden="true"
                             />
                             {regenerateSecretMutation.isPending
                               ? 'Regenerating...'
@@ -1506,16 +2339,16 @@ export function ReviewConfigForm({
                         </div>
 
                         {/* Setup Instructions */}
-                        <div className="rounded-md border border-blue-500/30 bg-blue-500/10 p-3">
-                          <p className="text-sm text-blue-200">
+                        <div className="bg-surface-background rounded-md p-3">
+                          <p className="text-foreground text-sm">
                             <strong>Setup Instructions:</strong>
                           </p>
-                          <ol className="mt-2 list-inside list-decimal space-y-1 text-sm text-blue-200/80">
+                          <ol className="text-muted-foreground mt-2 list-inside list-decimal space-y-1 text-sm">
                             <li>Go to your GitLab project → Settings → Webhooks</li>
                             <li>Paste the Webhook URL above</li>
                             <li>Add the Secret Token for security</li>
-                            <li>Select "Merge request events" as the trigger</li>
-                            <li>Click "Add webhook"</li>
+                            <li>Select &quot;Merge request events&quot; as the trigger</li>
+                            <li>Click &quot;Add webhook&quot;</li>
                           </ol>
                         </div>
                       </div>
@@ -1523,17 +2356,440 @@ export function ReviewConfigForm({
                   </div>
                 </div>
               )}
+            </section>
+
+            {/* Global defaults — inherited by every repository without an override below. */}
+            <div className="space-y-1 border-t border-border pt-6">
+              <h3 className="text-base font-semibold">Global defaults</h3>
+              <p className="text-muted-foreground text-sm">
+                Applied to every repository unless a repository overrides them below.
+              </p>
+            </div>
+
+            {/* Default AI Model Selection */}
+            <ModelCombobox
+              label="Default AI Model"
+              models={modelOptions}
+              value={selectedModel}
+              onValueChange={setSelectedModel}
+              isLoading={isLoadingModels}
+              disabled={!canManage}
+              helperText="Applies to all repositories unless overridden below"
+              className="min-h-11 sm:min-h-9"
+            />
+
+            {/* Thinking Effort — only shown when the model supports variants */}
+            {availableVariants.length > 0 && (
+              <div className="space-y-2">
+                <Label>Thinking Effort</Label>
+                <Select
+                  value={thinkingEffort ?? '__default__'}
+                  onValueChange={v => setThinkingEffort(v === '__default__' ? null : v)}
+                  disabled={!canManage}
+                >
+                  <SelectTrigger className="min-h-11 w-full sm:min-h-9">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__default__">Default</SelectItem>
+                    {availableVariants.map(variant => (
+                      <SelectItem key={variant} value={variant}>
+                        {thinkingEffortLabel(variant)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-muted-foreground text-sm">
+                  Configure the model&apos;s reasoning intensity
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <Label>PR Gate Threshold</Label>
+              <Select
+                value={gateThreshold}
+                onValueChange={v => setGateThreshold(v as GateThreshold)}
+                disabled={!canManage}
+              >
+                <SelectTrigger className="min-h-11 w-full sm:min-h-9">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="off">Off</SelectItem>
+                  <SelectItem value="all">All findings</SelectItem>
+                  <SelectItem value="warning">Warnings and above</SelectItem>
+                  <SelectItem value="critical">Critical issues only</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-muted-foreground text-sm">
+                Controls when the PR status check reports a failure based on review findings
+              </p>
+            </div>
+
+            {/* Review Style */}
+            <div className="space-y-3 border-t border-border pt-6">
+              <Label>Review Style</Label>
+              <RadioGroup
+                value={reviewStyle}
+                onValueChange={value => setReviewStyle(value as ReviewStyle)}
+                disabled={!canManage}
+              >
+                {REVIEW_STYLES.map(style => (
+                  <div key={style.value} className="flex min-h-11 items-start gap-3 sm:min-h-9">
+                    <RadioGroupItem
+                      value={style.value}
+                      id={style.value}
+                      className="mt-0.5 shrink-0"
+                      aria-describedby={`review-style-${style.value}-description`}
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <label
+                        htmlFor={style.value}
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
+                      >
+                        {style.label}
+                      </label>
+                      <span
+                        id={`review-style-${style.value}-description`}
+                        className="text-muted-foreground text-sm font-normal"
+                      >
+                        {style.description}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </RadioGroup>
+            </div>
+
+            <div className="space-y-2 border-t border-border pt-6">
+              <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
+                <label
+                  htmlFor="use-review-md"
+                  className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+                >
+                  Use REVIEW.md
+                </label>
+                <Switch
+                  id="use-review-md"
+                  checked={useReviewMd}
+                  onCheckedChange={setUseReviewMd}
+                  disabled={isMutationPending || !canManage}
+                  aria-describedby="use-review-md-description"
+                  className="shrink-0"
+                />
+              </div>
+              <p
+                id="use-review-md-description"
+                className="text-muted-foreground text-sm font-normal"
+              >
+                Load REVIEW.md from the base branch when present and use it for repository-specific
+                review guidance.
+              </p>
+              <Link
+                href={reviewMdGuideHref}
+                className="text-link hover:text-link-hover inline-flex min-h-11 items-center rounded-sm text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none sm:min-h-9"
+              >
+                Learn about REVIEW.md
+              </Link>
+            </div>
+
+            {!isGitLab && (
+              <div className="space-y-2 border-t border-border pt-6">
+                <Label htmlFor="review-guideline-sources">
+                  Allowed guideline source repositories
+                </Label>
+                <Textarea
+                  id="review-guideline-sources"
+                  value={guidelineSourcesInput}
+                  onChange={event => setGuidelineSourcesInput(event.target.value)}
+                  onBlur={() => {
+                    const sources = parseGuidelineSourceRepositories(guidelineSourcesInput);
+                    setGuidelineSourcesError(sources.success ? '' : sources.error);
+                  }}
+                  placeholder="acme/review-guidelines"
+                  rows={3}
+                  disabled={isMutationPending || !canManage}
+                  aria-invalid={!!guidelineSourcesError}
+                  aria-describedby="review-guideline-sources-help review-guideline-sources-error"
+                />
+                <p id="review-guideline-sources-help" className="text-muted-foreground text-sm">
+                  Allow REVIEW.md extends imports from these GitHub repositories. Enter one
+                  owner/repo per line. Each source must belong to the same GitHub account as the
+                  reviewed repository, and the GitHub App installation must have access to it. An
+                  empty list blocks all imports.
+                </p>
+                <p
+                  id="review-guideline-sources-error"
+                  className="text-destructive text-sm"
+                  role="alert"
+                >
+                  {guidelineSourcesError}
+                </p>
+              </div>
+            )}
+
+            {/* GitHub only: bot detection relies on the GitHub-authoritative user.type, which
+                GitLab/Bitbucket webhooks do not provide, so the toggle is hidden there. */}
+            {capabilities.skipBotPullRequests && (
+              <div className="space-y-2 border-t border-border pt-6">
+                <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
+                  <label
+                    htmlFor="skip-bot-prs"
+                    className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+                  >
+                    Skip pull requests from bots
+                  </label>
+                  <Switch
+                    id="skip-bot-prs"
+                    checked={skipBotPullRequests}
+                    onCheckedChange={setSkipBotPullRequests}
+                    disabled={isMutationPending || !canManage}
+                    aria-describedby="skip-bot-prs-description"
+                    className="shrink-0"
+                  />
+                </div>
+                <p
+                  id="skip-bot-prs-description"
+                  className="text-muted-foreground text-sm font-normal"
+                >
+                  Do not run automated reviews on {prLabel} opened by bot accounts (for example
+                  Dependabot or Renovate). Turn this off to review bot {prLabel} too.
+                </p>
+              </div>
+            )}
+
+            {/* Offered only where the review adapter can resolve its own threads with
+                the integration credential. Bitbucket workspace tokens carry no
+                immutable user identity, so it is not shown there. */}
+            {supportsAutoResolveFixedThreads(platform) && (
+              <div className="space-y-2 border-t border-border pt-6">
+                <div className="flex min-h-11 items-center justify-between gap-3 sm:min-h-9">
+                  <label
+                    htmlFor="auto-resolve-fixed-threads"
+                    className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+                  >
+                    Resolve fixed review threads
+                  </label>
+                  <Switch
+                    id="auto-resolve-fixed-threads"
+                    checked={autoResolveFixedThreads}
+                    onCheckedChange={setAutoResolveFixedThreads}
+                    disabled={isMutationPending || !canManage}
+                    aria-describedby="auto-resolve-fixed-threads-description"
+                    className="shrink-0"
+                  />
+                </div>
+                <p
+                  id="auto-resolve-fixed-threads-description"
+                  className="text-muted-foreground text-sm font-normal"
+                >
+                  When a later review confirms an earlier Kilo finding is fixed, resolve that review
+                  thread.{' '}
+                  {isGitLab
+                    ? 'Only automatic reviews resolve threads; a manual review leaves them open.'
+                    : 'This includes a manual review that publishes to the pull request.'}{' '}
+                  Threads with replies, threads from other authors, and findings without certain
+                  evidence stay open.
+                </p>
+              </div>
+            )}
+
+            {/* Focus Areas (global) */}
+            <div className="space-y-3 border-t border-border pt-6">
+              <Label>Focus Areas</Label>
+              <p className="text-muted-foreground text-sm">
+                Select specific areas for the agent to pay special attention to
+              </p>
+              <div className="space-y-3">
+                {FOCUS_AREAS.map(area => (
+                  <div key={area.id} className="flex min-h-11 items-start gap-3 sm:min-h-9">
+                    <Checkbox
+                      id={area.id}
+                      checked={focusAreas.includes(area.id)}
+                      onCheckedChange={() => handleFocusAreaToggle(area.id)}
+                      disabled={!canManage}
+                      aria-describedby={`focus-area-${area.id}-description`}
+                      className="mt-0.5 shrink-0"
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <label
+                        htmlFor={area.id}
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm leading-none font-medium sm:min-h-9"
+                      >
+                        {area.label}
+                      </label>
+                      <span
+                        id={`focus-area-${area.id}-description`}
+                        className="text-muted-foreground text-sm font-normal"
+                      >
+                        {area.description}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Custom Instructions (global) — deprecated, only shown to configs that already use it */}
+            {showCustomInstructions && (
+              <div className="space-y-3 border-t border-border pt-6">
+                <Label htmlFor="custom-instructions">Custom Instructions (Optional)</Label>
+                <Textarea
+                  id="custom-instructions"
+                  placeholder="e.g., 'Always check for TypeScript strict mode compliance' or 'Focus on React best practices'"
+                  value={customInstructions}
+                  onChange={e => setCustomInstructions(e.target.value)}
+                  rows={4}
+                  disabled={!canManage}
+                  className="resize-none"
+                />
+                <p className="text-muted-foreground text-sm">
+                  Custom Instructions is planned for deprecation. Move these guidelines into a
+                  REVIEW.md file in your repository instead.{' '}
+                  <Link
+                    href={reviewMdGuideHref}
+                    className="text-link hover:text-link-hover inline-flex min-h-11 items-center underline-offset-2 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:min-h-9"
+                  >
+                    Learn about REVIEW.md
+                  </Link>
+                </p>
+                {conversionUiEnabled && (
+                  <div className="space-y-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setConversionDialogOpen(true)}
+                      disabled={
+                        !canManage ||
+                        !hasSavedCustomInstructions ||
+                        hasUnsavedCustomInstructionEdits
+                      }
+                      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                    >
+                      <Sparkles className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Help me automate the conversion
+                    </Button>
+                    {hasUnsavedCustomInstructionEdits ? (
+                      <p className="text-muted-foreground text-sm">
+                        Save your changes first. The conversion uses your saved Custom Instructions.
+                      </p>
+                    ) : !hasSavedCustomInstructions ? (
+                      <p className="text-muted-foreground text-sm">
+                        Add and save Custom Instructions above to convert them.
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="border-t border-border pt-6">
+              <GlobalSkipBranchesEditor
+                excludedBaseBranches={excludedBaseBranches}
+                onExcludedBaseBranchesChange={setExcludedBaseBranches}
+                repositoryEntryCount={
+                  repositoryExcludedBaseBranches.filter(entry => entry.branches.length > 0).length
+                }
+                disabled={isMutationPending || !canManage}
+              />
+            </div>
+
+            {/* Shared council settings — one place for every council-enabled repository. */}
+            {councilAvailableForOwner && councilCardEnabled && (
+              <div className="space-y-4 border-t border-border pt-6">
+                <div className="space-y-0.5">
+                  <h3 className="text-base font-semibold">Council review settings</h3>
+                  <p className="text-muted-foreground text-sm">
+                    Shared by every repository with council review enabled. Turn council review on
+                    for a repository below.
+                  </p>
+                </div>
+                <CouncilSpecialistPicker
+                  selections={councilSelections}
+                  onChange={setCouncilSelections}
+                  modelOptions={modelOptions}
+                  isLoadingModels={isLoadingModels}
+                  disabled={isMutationPending || !canManage}
+                  defaultModelSlug={selectedModel}
+                />
+                <div className="space-y-2">
+                  <Label htmlFor="council-aggregation">Governance decision</Label>
+                  <Select
+                    value={councilAggregation}
+                    onValueChange={value =>
+                      setCouncilAggregation(value as CouncilAggregationStrategy)
+                    }
+                    disabled={isMutationPending || !canManage}
+                  >
+                    <SelectTrigger id="council-aggregation" className="min-h-11 w-full sm:min-h-9">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {COUNCIL_AGGREGATION_STRATEGIES.map(strategy => (
+                        <SelectItem key={strategy} value={strategy}>
+                          {formatAggregationStrategy(strategy)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p
+                    className={
+                      councilBelowMin ? 'text-destructive text-sm' : 'text-muted-foreground text-sm'
+                    }
+                  >
+                    Select {COUNCIL_MIN_SPECIALISTS}–4 specialists. {councilEnabledCount} selected.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="council-required-labels">
+                    Labels that trigger a council review (optional)
+                  </Label>
+                  <Input
+                    id="council-required-labels"
+                    value={councilRequiredLabelsInput}
+                    onChange={event => setCouncilRequiredLabelsInput(event.target.value)}
+                    placeholder="e.g. council, deep review"
+                    disabled={isMutationPending || !canManage}
+                    aria-describedby="council-required-labels-help"
+                  />
+                  <p id="council-required-labels-help" className="text-muted-foreground text-sm">
+                    Separate labels with commas. When set, a repository with council enabled runs
+                    council only for pull requests carrying at least one of these labels (matched
+                    regardless of case). Other pull requests get a standard review. Leave blank to
+                    run council on every eligible pull request.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <RepositoryOverrideSection
+              cards={overrideCards}
+              repositories={selectableRepositories}
+              inheritedModelSlug={selectedModel}
+              inheritedThinkingEffort={thinkingEffort}
+              models={modelOptions}
+              isLoadingModels={isLoadingModels}
+              councilAvailable={councilAvailableForOwner}
+              disabled={isMutationPending || !canManage}
+              onAddRepository={handleAddOverrideRepository}
+              onRemoveRepository={handleRemoveOverrideRepository}
+              onOverrideChange={handleOverrideChange}
+              onBranchesChange={handleRepositoryBranchesChange}
+              onCouncilChange={handleCouncilRepoToggle}
+            />
 
             {/* Save Button */}
-            <div className="flex justify-end pt-2">
+            <div className="flex justify-end border-t border-border pt-6">
               <Button
+                variant={isIntegrationConnected ? 'default' : 'secondary'}
                 onClick={handleSave}
-                disabled={orgSaveMutation.isPending || personalSaveMutation.isPending || !isEnabled}
+                disabled={isMutationPending || !canManage}
+                className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
               >
-                <Save className="mr-2 h-4 w-4" />
-                {orgSaveMutation.isPending || personalSaveMutation.isPending
-                  ? 'Saving...'
-                  : 'Save Configuration'}
+                <Save className="mr-2 h-4 w-4" aria-hidden="true" />
+                {isSavePending ? 'Saving...' : 'Save Configuration'}
               </Button>
             </div>
 

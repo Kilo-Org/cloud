@@ -11,17 +11,10 @@ import { platform_integrations } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import {
   autoCompleteInstallation,
-  deleteGitHubInstallationRecords,
-  findConnectedIntegrationByInstallationId,
-  suspendIntegration,
-  suspendIntegrationForOwner,
-  unsuspendIntegration,
-  unsuspendIntegrationForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
 import { fetchGitHubRepositories } from '../adapter';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
-import { isGitHubConnectionManagementEnabled } from '@/lib/integrations/github/multiple-installations';
 import type { IntegrationPermissions } from '@/lib/integrations/core/types';
 import type {
   InstallationCreatedPayload,
@@ -90,19 +83,17 @@ export async function handleInstallationCreated(
   payload: InstallationCreatedPayload,
   appType: GitHubAppType
 ) {
-  const { installation, requester } = payload;
+  const { installation, requester, sender } = payload;
   const requesterId = requester?.id?.toString();
-  // The delivery's GitHub identities, as attributed by GitHub: the requester
-  // recorded on the installation, and the actor that triggered the delivery.
-  // A pending request may only be completed by a delivery attributed to the
-  // GitHub identity that recorded it.
-  const installerAccountIds = [
-    ...new Set(
-      [requester?.id, payload.sender?.id]
-        .filter((value): value is number => typeof value === 'number')
-        .map(value => value.toString())
-    ),
-  ];
+  const senderId = typeof sender?.id === 'number' ? sender.id : undefined;
+  // Only the actor that actually installed the App (the delivery's sender)
+  // proves installation administration. When GitHub records a distinct
+  // requester (a non-admin who requested installation and was later approved
+  // by an admin), that requester must not authorize completing a pending row.
+  const installerAccountIds =
+    senderId !== undefined && (requester?.id === undefined || requester.id === senderId)
+      ? [senderId.toString()]
+      : [];
 
   // Build installation data using helper function
   const installationData = buildInstallationData(installation);
@@ -242,8 +233,9 @@ export async function handleInstallationCreated(
     });
     if (!completed.ok) {
       // The pending request must not be auto-activated: either another tenant
-      // already owns this installation, or this delivery is not attributed to
-      // the GitHub identity that recorded the request. Leave the row pending
+      // already owns this installation, this delivery is not attributed to the
+      // GitHub identity that recorded the request, the requester no longer
+      // manages the organization, or its installation slot is taken. Leave the row pending
       // so it goes through verified connection confirmation.
       logExceptInTest('GitHub pending installation completion declined:', {
         installation_id: installationData.installation_id,
@@ -285,9 +277,6 @@ export async function handleInstallationDeleted(
     appType,
     state: 'deleted',
   });
-  if (!isGitHubConnectionManagementEnabled()) {
-    await deleteGitHubInstallationRecords(installationIdStr, appType);
-  }
 
   try {
     // The bot identity store has no app-type dimension and the lite app has no
@@ -312,37 +301,12 @@ export async function handleInstallationSuspend(
   appType: GitHubAppType
 ) {
   const installationIdStr = payload.installation.id.toString();
-  const integration = await findConnectedIntegrationByInstallationId(
-    PLATFORM.GITHUB,
-    installationIdStr,
-    appType
-  );
   await observeGitHubInstallationLifecycle({
     installationId: installationIdStr,
     appType,
     state: 'suspended',
     suspendedAt: new Date().toISOString(),
   });
-  if (!isGitHubConnectionManagementEnabled() && integration) {
-    const suspendedBy = payload.sender?.login || 'unknown';
-    if (integration.owned_by_organization_id) {
-      await suspendIntegration(
-        integration.owned_by_organization_id,
-        PLATFORM.GITHUB,
-        suspendedBy,
-        appType,
-        installationIdStr
-      );
-    } else if (integration.owned_by_user_id) {
-      await suspendIntegrationForOwner(
-        { type: 'user', id: integration.owned_by_user_id },
-        PLATFORM.GITHUB,
-        suspendedBy,
-        appType,
-        installationIdStr
-      );
-    }
-  }
 
   return NextResponse.json({ message: 'Installation suspended' }, { status: 200 });
 }
@@ -352,33 +316,12 @@ export async function handleInstallationUnsuspend(
   appType: GitHubAppType
 ) {
   const installationIdStr = payload.installation.id.toString();
-  const integration = await findConnectedIntegrationByInstallationId(
-    PLATFORM.GITHUB,
-    installationIdStr,
-    appType
-  );
   await observeGitHubInstallationLifecycle({
     installationId: installationIdStr,
     appType,
     state: 'active',
+    recoverLegacyProviderSuspensions: true,
   });
-  if (!isGitHubConnectionManagementEnabled() && integration) {
-    if (integration.owned_by_organization_id) {
-      await unsuspendIntegration(
-        integration.owned_by_organization_id,
-        PLATFORM.GITHUB,
-        appType,
-        installationIdStr
-      );
-    } else if (integration.owned_by_user_id) {
-      await unsuspendIntegrationForOwner(
-        { type: 'user', id: integration.owned_by_user_id },
-        PLATFORM.GITHUB,
-        appType,
-        installationIdStr
-      );
-    }
-  }
 
   return NextResponse.json({ message: 'Installation unsuspended' }, { status: 200 });
 }

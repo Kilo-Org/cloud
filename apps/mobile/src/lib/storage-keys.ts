@@ -7,16 +7,20 @@
  */
 
 export const AUTH_TOKEN_KEY = 'auth-token';
+/**
+ * The one canonical organization-selection key. Holds a plain organization id,
+ * the reserved Personal sentinel (`organization-selection-value.ts`), or is
+ * absent for "not chosen yet". Account-scoped selection state: deleted with the
+ * rest of the account metadata on sign-out and on a direct account switch, so
+ * the next account on the device resolves its own default instead of inheriting
+ * this choice.
+ */
 export const ORGANIZATION_STORAGE_KEY = 'selected-organization';
 /**
- * Settled "Personal was chosen" marker, beside `ORGANIZATION_STORAGE_KEY`.
- * That key keeps deleting on a Personal choice because every other reader
- * treats a stored value as an organization id; this marker tells an explicit
- * Personal choice apart from an absent key ("not chosen yet"), which the
- * organization-context default rule resolves from the organization list.
- * Account-scoped selection state: deleted with the rest of the account
- * metadata on sign-out and on a direct account switch, so the next account on
- * the device resolves its own default instead of inheriting this choice.
+ * Legacy "Personal was chosen" marker from before the tri-state moved into
+ * `ORGANIZATION_STORAGE_KEY`. Read only when the canonical key is absent, and
+ * removed by the next selection write or clear; kept so existing installations
+ * keep their chosen Personal selection across the upgrade.
  */
 export const ORGANIZATION_PERSONAL_STORAGE_KEY = 'selected-organization-personal';
 /** Filter record for the session history page. */
@@ -24,6 +28,8 @@ export const SESSION_FILTERS_KEY = 'agent-session-filters';
 /** Filter record for the live sessions page. Separate: the pages filter separate lists. */
 export const LIVE_SESSION_FILTERS_KEY = 'live-session-filters';
 export const NOTIFICATION_PROMPT_SEEN_KEY = 'notification-prompt-seen';
+/** Versioned completion marker for the Android notification channel setup pass. */
+export const ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY = 'android-notification-channels-marker';
 /** The user chose Not now on the iOS install-attribution pre-prompt; do not ask again. */
 export const TRACKING_PROMPT_DISMISSED_KEY = 'tracking-prompt-dismissed';
 /** Last "Run on" destination on the new-agent screen. Empty means Cloud Agent. */
@@ -57,6 +63,8 @@ export const HIDE_BALANCE_KEY = 'hide-balance';
 /** The painted stand-in for an amount the hide-balance preference keeps off screen. */
 export const HIDDEN_BALANCE = '*****';
 export const LIVE_ACTIVITY_KEY = 'live-activity-enabled';
+/** Biometric App Lock preference. Device-local; stored values are `enabled`/`disabled`. */
+export const APP_UNLOCK_ENABLED_KEY = 'app-unlock-enabled';
 /** Return key in the agent composer sends/start instead of inserting a newline. */
 export const RETURN_SENDS_MESSAGE_KEY = 'return-sends-message';
 /** Master switch for gateway transcription of voice input (off = device speech recognition). */
@@ -80,6 +88,15 @@ export const TRUSTED_IMAGE_HOSTS_KEY = 'trusted-image-hosts';
 export const PR_REVIEW_FOOTER_KEY = 'pr-review-footer-enabled';
 /** Group consecutive tool calls on the session page into one condensed row. */
 export const CONDENSE_TOOL_CALLS_KEY = 'condense-tool-calls';
+/** Point size the SSH terminal renders at, last set by a pinch. */
+export const SSH_TERMINAL_FONT_SIZE_KEY = 'ssh-terminal-font-size';
+/**
+ * Durable owner user id of live native SSH sessions. Written when an
+ * authenticated account opens an SSH session and deleted on sign-out, account
+ * switch, or when no SSH sessions remain, so a reloaded JS runtime never adopts
+ * another account's native SSH sessions.
+ */
+export const SSH_SESSION_OWNER_KEY = 'ssh-session-owner';
 /** Master switch for the agent-callable settings tools (the profile settings a Quick Chat agent may change). */
 export const SETTINGS_TOOLS_ENABLED_KEY = 'settings-tools-enabled';
 /** Persisted remote MCP servers: a JSON array of `StoredRemoteMcpServer`. */
@@ -107,8 +124,9 @@ export const PERSIST_RESET_NOTICE_KEY = 'persist-reset-notice';
 export const PERSIST_MIGRATION_FAILURES_KEY = 'persist-db-migration-failures';
 /**
  * Identity hint for the cold-start read-cache restore (DEC-01). Class
- * `account-metadata`: written when the authenticated identity resolves and
- * deleted on sign-out via `deleteAccountMetadata`.
+ * `account-metadata`: `auth-context.tsx` is its sole writer, recording the
+ * authenticated `session.subject.userId` on cold-start restore and sign-in
+ * and deleting it on account switch and sign-out via `deleteAccountMetadata`.
  */
 export const ACTIVE_USER_ID_KEY = 'active-user-id';
 /**
@@ -118,9 +136,6 @@ export const ACTIVE_USER_ID_KEY = 'active-user-id';
  * epoch-fenced and NOT deleted on sign-out: it must survive the teardown.
  */
 export const LOGOUT_CLEANUP_TOMBSTONE_KEY = 'logout-cleanup-tombstone';
-export const REFRESH_TOKEN_KEY = 'auth-refresh-token';
-export const TOKEN_EXPIRES_AT_KEY = 'auth-token-expires-at';
-export const LEGACY_EXCHANGE_DONE_KEY = 'auth-legacy-exchange-done';
 /** iOS App Attest key identifier. The key itself lives in the Secure Enclave. */
 export const ATTEST_KEY_ID_KEY = 'auth-attest-key-id';
 /**
@@ -130,18 +145,17 @@ export const ATTEST_KEY_ID_KEY = 'auth-attest-key-id';
  */
 export const PENDING_DEEP_LINK_KEY = 'pending-deep-link';
 /**
- * Launch context for the Android image picker (P1-I-66b). Written right before
- * a camera/library launch and read by the recovery hook after an Activity
- * recreation. Deleted on sign-out: it carries a user id and a session id.
+ * Canonical launch record for the Android image picker and app-start composer
+ * restore (P1-I-66b). Written once before a camera/library launch with
+ * independent `launchPending` and `restorePending` flags; the recovery hook
+ * and the restore mount each clear their own flag until both sides retire.
+ * Deleted on sign-out: it carries a user id and a session id.
  */
 export const PICKER_LAUNCH_CONTEXT_KEY = 'picker-launch-context';
 /**
- * The composer a camera or library launch belongs to, kept for the launch that
- * never comes back: Activity recreation rebuilds the app on its opening route
- * and drops the composer. Written next to `PICKER_LAUNCH_CONTEXT_KEY` before
- * the launch and cleared by the same JS once the picker returns, so a record
- * that outlives the launch means the composer did not survive. Deleted on
- * sign-out: it carries a user id and a session id.
+ * Legacy key from builds that stored the composer restore record beside
+ * `PICKER_LAUNCH_CONTEXT_KEY`. No longer written; read once during upgrade and
+ * deleted as cleanup. Deleted on sign-out for account-scoped privacy cleanup.
  */
 export const PICKER_RESTORE_RECORD_KEY = 'picker-restore-record';
 /**
@@ -199,6 +213,15 @@ export const LAST_ROUTE_KEY = 'last-route';
  * `lib/code-reviewer-scope-name.ts`).
  */
 export const REVIEWER_SCOPE_NAMES_KEY = 'reviewer-scope-names';
+
+/**
+ * Lock-accessible marker for a preference whose clear could not delete its key.
+ * It records that the remaining stored value belongs to the cleared account, so
+ * the next load removes it instead of exposing it to the next account.
+ */
+export function pendingClearMarkerKey(key: string): string {
+  return `pending-clear-${key}`;
+}
 
 /**
  * Injective hex-encoding of a per-user storage key: reversible, alphanumeric,

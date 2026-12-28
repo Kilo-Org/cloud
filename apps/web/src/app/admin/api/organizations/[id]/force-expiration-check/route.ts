@@ -34,7 +34,10 @@ export const POST = auditedAdminRoute(
     }
 
     // Recompute balances first to fix any ledger drift
-    const recomputeResult = await recomputeOrganizationBalances({ organizationId: id });
+    const recomputeResult = await recomputeOrganizationBalances({
+      organizationId: id,
+      organization: org,
+    });
 
     if (!recomputeResult.success) {
       return NextResponse.json(

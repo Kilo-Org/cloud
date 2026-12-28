@@ -1,8 +1,12 @@
 import {
-  AutoRoutingDecisionResponseSchema,
+  AUTO_ROUTING_DECIDE_PATH,
+  AUTO_ROUTING_PREVIEW_PATH,
+  AutoRoutingPreviewResponseSchema,
+  type AutoRoutingPreviewRequest,
+  type AutoRoutingPreviewResponse,
+  CLASSIFIER_NOT_ALLOWED_ERROR,
+  ConsumerAutoRoutingDecisionResponseSchema,
   CustomRouterErrorResponseSchema,
-  detectRequiredInputModalities,
-  estimateRoutingTokens,
   type AutoRoutingDecision,
   type AutoRoutingDecisionResponse,
   type AutoRouter,
@@ -10,18 +14,30 @@ import {
   type CustomRouterErrorResponse,
   type CustomRouterDefinition,
   type CustomRouterReference,
-  normalizeClassifierInput,
+  normalizeRoutingRequest,
 } from '@kilocode/auto-routing-contracts';
-import type { ClassifierApiKind, MirrorPayload } from '@kilocode/auto-routing-contracts';
+import type {
+  ClassifierApiKind,
+  ClassifierPolicy,
+  MirrorPayload,
+} from '@kilocode/auto-routing-contracts';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FRONTIER_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
+import type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
 import { autoRoutingCredential } from './auto-routing-sender';
+
+export type { DecisionRoutingUsage } from '@kilocode/usage-contracts';
 
 export const EFFICIENT_DECISION_TIMEOUT_MS = 5_000;
 
-export type EfficientDecisionParams = {
+export type EfficientDecisionParams = ClassifierPolicy & {
   router?: AutoRouter;
   customRouter?: CustomRouterReference;
   /**
@@ -47,35 +63,50 @@ export type EfficientDecisionParams = {
   clientRequestId: string | null;
   mode: string | null;
   userAgent: string | null;
+  /** The validated product feature, copied onto worker-written classifier usage. */
+  feature: string | null;
+  parentSessionId: string | null;
   deniedModelIds?: ReadonlyArray<string>;
+};
+
+type ResponseDiagnostics = {
+  cfRay?: string;
+  contentType?: string;
 };
 
 type FetchEfficientDecisionOptions = {
   workerUrl?: string;
-  authToken?: string;
   timeoutMs?: number;
-  onError?: (message: string, data: { error: string }) => void;
+  onError?: (message: string, data: { error: string } & ResponseDiagnostics) => void;
 };
+
+function responseDiagnostics(response: Response): ResponseDiagnostics {
+  const cfRay = response.headers.get('cf-ray')?.trim();
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0]?.trim();
+  return {
+    ...(cfRay ? { cfRay } : {}),
+    ...(contentType ? { contentType } : {}),
+  };
+}
 
 // The outbound decide body: MirrorPayload plus the pool definition only the trusted custom-router
 // caller supplies. The worker validates the envelope it receives.
 type DecidePayload = MirrorPayload & { customRouterDefinition?: CustomRouterDefinition };
 
 function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | null {
-  const normalizedInput = normalizeClassifierInput(params.apiKind, params.body, {
+  // Normalize the original body (the caller mutates it after this thunk runs,
+  // so the full body is only available here) and collect capability-aware
+  // routing hints in the same request-body traversal.
+  const normalized = normalizeRoutingRequest(params.apiKind, params.body, {
     requestedModel: params.requestedModel,
     providerHints: params.providerHints,
   });
-  if (!normalizedInput) return null;
+  if (!normalized) return null;
 
-  // Compute capability-aware routing hints from the original body (the
-  // caller mutates it after this thunk runs, so the full body is only
-  // available here). Omit each field when it carries no information, and
-  // omit `constraints` entirely when both would be absent, so today's
-  // payload shape is preserved byte-for-byte for text-only, sub-token
-  // requests.
-  const requiredInputModalities = detectRequiredInputModalities(params.body);
-  const promptTokensEstimate = estimateRoutingTokens(params.body);
+  // Omit each field when it carries no information, and omit `constraints`
+  // entirely when both would be absent, so today's payload shape is preserved
+  // byte-for-byte for text-only, sub-token requests.
+  const { input: normalizedInput, requiredInputModalities, promptTokensEstimate } = normalized;
   const constraints: MirrorPayload['constraints'] =
     requiredInputModalities.length > 0 || promptTokensEstimate > 0
       ? {
@@ -98,6 +129,11 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
       ? { routingPolicy: { deniedModelIds: [...params.deniedModelIds] } }
       : {}),
     ...(constraints ? { constraints } : {}),
+    ...(params.classifierProvider && Object.keys(params.classifierProvider).length > 0
+      ? { classifierProvider: params.classifierProvider }
+      : {}),
+    ...(params.allowedClassifiers ? { allowedClassifiers: params.allowedClassifiers } : {}),
+    ...(params.regionalClassifiers ? { regionalClassifiers: params.regionalClassifiers } : {}),
     userId: params.userId,
     organizationId: params.organizationId,
     sessionId: params.sessionId,
@@ -105,38 +141,23 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
     clientRequestId: params.clientRequestId,
     mode: params.mode,
     userAgent: params.userAgent,
+    ...(params.feature ? { feature: params.feature } : {}),
+    ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
     bodyBytes: params.bodyBytes,
   };
 }
 
-/**
- * The legacy bearer: the caller's token, else the internal API secret. A secret that cannot be
- * read is reported through `onError` and leaves the worker uncalled, like an unset one.
- */
-async function workerAuthToken(options: FetchEfficientDecisionOptions): Promise<string> {
-  if (options.authToken !== undefined) return options.authToken;
-  try {
-    return await readInternalApiSecret();
-  } catch (error) {
-    (options.onError ?? warnExceptInTest)('Efficient auto decision secret unavailable', {
-      error: error instanceof Error ? error.name : String(error),
-    });
-    return '';
-  }
-}
-
 type DecideCredential = {
   authorization: string;
-  /** An STS token is for the Worker's origin only: a redirect fails rather than carry it on. */
-  redirect?: 'error';
+  /** An STS token is for the Worker's origin only: redirects are never followed. */
+  redirect?: 'error' | 'manual';
 };
 
 /** Credential failure reasons already reported: decide runs on every auto-routed LLM request. */
 const reportedCredentialFailures = new Set<string>();
 
 /**
- * The decide call's credential (`auto-routing-sender.ts`): the legacy bearer while the gateway's
- * `AUTO_ROUTING_DECIDE_SENDER_AUTH` is `legacy`, or an `auto-routing:decide` STS token under `sts`.
+ * The decide call's credential (`auto-routing-sender.ts`): an `auto-routing:decide` STS token.
  * A held token is a memory read; a cold instance waits for one mint within the decide deadline
  * (`signal`). Without a credential the worker is left uncalled, and `sts` never falls back to the
  * secret.
@@ -148,10 +169,6 @@ async function decideCredential(
 ): Promise<DecideCredential | null> {
   const sender = await autoRoutingCredential('decide', { url: workerUrl, signal });
   switch (sender.kind) {
-    case 'legacy': {
-      const authToken = await workerAuthToken(options);
-      return authToken ? { authorization: `Bearer ${authToken}` } : null;
-    }
     case 'sts':
       return { authorization: sender.authorization, redirect: 'error' };
     case 'unavailable':
@@ -181,9 +198,10 @@ async function postDecision(
   const onError = options.onError ?? warnExceptInTest;
   const startedAt = performance.now();
   let status: number | null = null;
+  let diagnostics: ResponseDiagnostics = {};
   let outcome: 'ok' | 'timeout' | 'error' | 'http_error' | 'invalid_response' = 'error';
   try {
-    const response = await fetch(new URL('/decide', workerUrl).toString(), {
+    const response = await fetch(new URL(AUTO_ROUTING_DECIDE_PATH, workerUrl).toString(), {
       method: 'POST',
       headers: new Headers({
         authorization: credential.authorization,
@@ -191,22 +209,26 @@ async function postDecision(
       }),
       body: JSON.stringify(payload),
       signal,
-      ...(credential.redirect ? { redirect: credential.redirect } : {}),
+      redirect: credential.redirect === 'manual' ? 'manual' : 'error',
     });
     status = response.status;
     if (!response.ok) {
       outcome = 'http_error';
+      diagnostics = responseDiagnostics(response);
       const rejection = CustomRouterErrorResponseSchema.safeParse(
         await response.json().catch(() => null)
       );
       if (!rejection.success || !isCallerRejection(rejection.data.error.code)) {
-        onError('Efficient auto decision request failed', { error: `status ${response.status}` });
+        onError('Efficient auto decision request failed', {
+          error: `status ${response.status}`,
+          ...diagnostics,
+        });
       }
       return rejection.success
         ? { kind: 'rejected', error: rejection.data.error }
         : { kind: 'failed' };
     }
-    const parsed = AutoRoutingDecisionResponseSchema.safeParse(await response.json());
+    const parsed = ConsumerAutoRoutingDecisionResponseSchema.safeParse(await response.json());
     if (!parsed.success) {
       outcome = 'invalid_response';
       onError('Efficient auto decision response invalid', { error: 'invalid_response' });
@@ -230,6 +252,7 @@ async function postDecision(
           durationMs,
           outcome,
           status,
+          ...diagnostics,
           sampled,
           customRouter: payload.customRouter !== undefined,
         })
@@ -238,12 +261,19 @@ async function postDecision(
   }
 }
 
+export type EfficientAutoDecisionResult = {
+  decision: AutoRoutingDecision | null;
+  costUsd: number;
+  /** The decision's reporting fields, read while the classifier result is still available. */
+  routingUsage: DecisionRoutingUsage;
+};
+
 // Worker-owned usage survives a lost response. Positive response costs belong
 // to legacy workers and must still be billed by the gateway during rollout.
 export async function fetchEfficientAutoDecision(
   params: EfficientDecisionParams,
   options: FetchEfficientDecisionOptions = {}
-): Promise<{ decision: AutoRoutingDecision | null; costUsd: number } | null> {
+): Promise<EfficientAutoDecisionResult | null> {
   const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
   if (!workerUrl) return null;
   // One deadline, started before the credential read so a cold mint counts inside it.
@@ -255,9 +285,61 @@ export async function fetchEfficientAutoDecision(
   if (!payload) return null;
 
   const outcome = await postDecision(payload, workerUrl, credential, signal, options);
-  return outcome.kind === 'ok'
-    ? { decision: outcome.response.decision, costUsd: outcome.response.cost }
-    : null;
+  if (outcome.kind !== 'ok') return null;
+  const tier =
+    params.router === 'frontier' ? KILO_AUTO_FRONTIER_MODEL.id : KILO_AUTO_EFFICIENT_MODEL.id;
+  return {
+    decision: outcome.response.decision,
+    costUsd: outcome.response.cost,
+    routingUsage: toRoutingUsageMetadata(tier, outcome.response),
+  };
+}
+
+async function isClassifierRefusal(response: Response): Promise<boolean> {
+  const body: unknown = await response.json().catch(() => null);
+  return isRecord(body) && body.error === CLASSIFIER_NOT_ALLOWED_ERROR;
+}
+
+export async function fetchAutoRoutingPreview(
+  payload: AutoRoutingPreviewRequest,
+  options: Pick<FetchEfficientDecisionOptions, 'workerUrl' | 'timeoutMs'> = {}
+): Promise<AutoRoutingPreviewResponse | typeof CLASSIFIER_NOT_ALLOWED_ERROR | null> {
+  const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
+  if (!workerUrl) return null;
+  const signal = AbortSignal.timeout(options.timeoutMs ?? EFFICIENT_DECISION_TIMEOUT_MS);
+  try {
+    const credential = await autoRoutingCredential('decide', { url: workerUrl, signal });
+    if (credential.kind !== 'sts') return null;
+    const response = await fetch(new URL(AUTO_ROUTING_PREVIEW_PATH, workerUrl), {
+      method: 'POST',
+      headers: {
+        authorization: credential.authorization,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      redirect: 'error',
+      signal,
+    });
+    if (!response.ok) {
+      if (response.status === 403 && (await isClassifierRefusal(response))) {
+        return CLASSIFIER_NOT_ALLOWED_ERROR;
+      }
+      console.warn('Auto routing preview worker unavailable', {
+        status: response.status,
+        ...responseDiagnostics(response),
+      });
+      return null;
+    }
+    const parsed = AutoRoutingPreviewResponseSchema.safeParse(await response.json());
+    if (parsed.success) return parsed.data;
+    console.warn('Auto routing preview worker response invalid');
+    return null;
+  } catch (error) {
+    console.warn('Auto routing preview worker request failed', {
+      reason: signal.aborted ? 'timeout' : error instanceof SyntaxError ? 'invalid_json' : 'error',
+    });
+    return null;
+  }
 }
 
 export type CustomRouterDecisionOutcome =

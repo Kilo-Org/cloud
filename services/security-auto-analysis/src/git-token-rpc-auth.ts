@@ -1,0 +1,14 @@
+import type { MintBinding } from '@kilocode/service-token-client';
+import { createGitTokenReadAuth } from '@kilocode/worker-utils/git-token-rpc-auth';
+import { stsBrokerProof, type StsBrokerEnv } from './secrets';
+
+/** The bindings a `GIT_TOKEN_SERVICE` sender reads to mint its trailing RPC `auth` token. */
+export type GitTokenRpcAuthEnv = StsBrokerEnv & { STS?: Partial<MintBinding> };
+
+/**
+ * The `git-token-service:rpc.tokens.read` STS token every `GIT_TOKEN_SERVICE` read takes as its
+ * trailing `auth` argument, or `undefined` when this deployment cannot mint (no `STS` mint binding
+ * or no broker key, as in unit tests and local development) or the mint fails. The receiver
+ * rejects calls without a token.
+ */
+export const gitTokenReadAuth = createGitTokenReadAuth<GitTokenRpcAuthEnv>(stsBrokerProof);

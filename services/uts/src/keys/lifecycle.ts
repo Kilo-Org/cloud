@@ -1,11 +1,18 @@
 import {
+  Es384PublicJwkSchema,
+  FEED_MAX_FUTURE_MS,
+  feedOfFeedKid,
+  signerOfOidcKid,
+  signerOfTokenKid,
+  UTS_SIGNER_KEYS_HOLD_MS,
+  UtsOidcKidSchema,
   UtsPublicJwkSchema,
   UtsSignerIndexSchema,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { UTS_MAX_TOKEN_LIFETIME_SECONDS } from './claims';
-import { PrivateJwkSchema, type KeyMaterial } from './ed25519';
+import { Es384PrivateJwkSchema, PrivateJwkSchema, type KeyMaterial } from './ed25519';
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -35,6 +42,13 @@ const KeyMaterialShape = {
 };
 
 /**
+ * The tombstone floor of an emergency removal (design 5.7), shared with the revocation row: a
+ * verifier may hold a key set for `UTS_SIGNER_KEYS_HOLD_MS` (24 hours) after its read, so the
+ * removal receipt must answer a retry for at least that long, plus the head's 5-second skew.
+ */
+export const KID_REMOVAL_RECEIPT_MS = UTS_SIGNER_KEYS_HOLD_MS + FEED_MAX_FUTURE_MS;
+
+/**
  * What an emergency removal leaves for the revocation feed (design 5.7): verifiers must reject
  * tokens under `kid` until `revokeUntil`, the time the last token it can have signed has been
  * expired for 10 minutes. The revocation feed writes this entry; until it exists, removal takes
@@ -48,8 +62,12 @@ const KidRemovalSchema = z.strictObject({
 });
 export type KidRemoval = z.infer<typeof KidRemovalSchema>;
 
-/** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
-export const SignerStateSchema = z.strictObject({
+/** When the receipt of `removal` may leave the signer object. */
+export function removalReceiptUntil(removal: KidRemoval): number {
+  return removal.removedAt + KID_REMOVAL_RECEIPT_MS;
+}
+
+const BaseSignerStateSchema = z.strictObject({
   signer: UtsSignerIndexSchema,
   /** The key that signs now. */
   current: z.strictObject({ ...KeyMaterialShape, activatedAt: TimestampSchema }),
@@ -69,13 +87,143 @@ export const SignerStateSchema = z.strictObject({
     })
   ),
   /**
-   * The receipt of each emergency removal, stored with the key change it made and kept until its
-   * `revokeUntil`, so a repeated removal of that `kid` answers the same entry. A state without a
-   * removal may leave the list out.
+   * The receipt of each emergency removal, stored with the key change it made and kept for
+   * `KID_REMOVAL_RECEIPT_MS` (24 hours and 5 seconds after `removedAt`), so a repeated removal of
+   * that `kid` answers the same entry long after the feed entry's own `revokeUntil`. A state
+   * without a removal may leave the list out.
    */
   removed: z.array(KidRemovalSchema).default([]),
 });
-export type SignerState = z.infer<typeof SignerStateSchema>;
+
+/** Everything a signer object keeps: one record in its KV storage (see `README.md`). */
+export const SignerStateSchema = BaseSignerStateSchema.superRefine((state, ctx) => {
+  let ringRole: 'token' | 'feed' | null = null;
+  const validateKey = (
+    path: (string | number)[],
+    entry: { kid: string; publicJwk: UtsPublicJwk; privateJwk?: { kty: string } }
+  ) => {
+    if (
+      signerOfOidcKid(entry.kid) !== null ||
+      signerOfOidcKid(entry.publicJwk.kid) !== null ||
+      entry.publicJwk.alg === 'ES384' ||
+      entry.privateJwk?.kty === 'EC'
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: 'token/feed key ring must not hold an ES384 OIDC key',
+      });
+      return;
+    }
+    if (entry.kid !== entry.publicJwk.kid) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: 'key kid must match its public JWK',
+      });
+    }
+    const tokenSigner = signerOfTokenKid(entry.kid);
+    const feedOwner = feedOfFeedKid(entry.kid);
+    const owner = tokenSigner ?? feedOwner;
+    if (owner !== state.signer) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: 'key must belong to its owning signer',
+      });
+    }
+    const role = tokenSigner !== null ? 'token' : feedOwner !== null ? 'feed' : null;
+    if (role !== null) {
+      if (ringRole === null) ringRole = role;
+      else if (ringRole !== role) {
+        ctx.addIssue({
+          code: 'custom',
+          path,
+          message: 'key ring must not mix token and feed keys',
+        });
+      }
+    }
+  };
+  validateKey(['current'], state.current);
+  validateKey(['next'], state.next);
+  state.retired.forEach((entry, index) => validateKey(['retired', index], entry));
+});
+
+/** The persisted signer state: exactly the pre-forgotten shape, so a rollback to a release whose
+ * strict schema knows no `forgotten` field still parses it. */
+export type StoredSignerState = z.infer<typeof SignerStateSchema>;
+
+/** KV key of the forgotten kids, kept apart from `SignerStateSchema` for rollback safety. */
+export const FORGOTTEN_KIDS_KEY = 'forgotten-kids';
+
+export const ForgottenKidSchema = z.strictObject({
+  kid: z.string().min(1),
+  until: TimestampSchema,
+});
+export type ForgottenKid = z.infer<typeof ForgottenKidSchema>;
+export const ForgottenKidsSchema = z.array(ForgottenKidSchema);
+
+/**
+ * The in-memory signer state: the persisted shape plus the forgotten kids. A retired key that
+ * left the published set stays listed here, by `kid` only, until `until`, while a verifier can
+ * still hold it, so an emergency removal must still reach it and put it on the revocation feed.
+ */
+export type SignerState = StoredSignerState & { forgotten: ForgottenKid[] };
+
+/** The persisted form of a state: the forgotten kids live under their own KV key, never here. */
+export function storedSignerState(state: SignerState): StoredSignerState {
+  return {
+    signer: state.signer,
+    current: state.current,
+    next: state.next,
+    retired: state.retired,
+    removed: state.removed,
+  };
+}
+
+/**
+ * KV key of a signer's `ES384` OIDC key state. It is a record of its own, so `signer-state` keeps
+ * the shape every earlier release parses and a rollback only stops using this one.
+ */
+export const OIDC_ES384_STATE_KEY = 'oidc-es384-state';
+
+const OidcKeyMaterialShape = {
+  kid: UtsOidcKidSchema,
+  publicJwk: Es384PublicJwkSchema,
+  privateJwk: Es384PrivateJwkSchema,
+};
+
+/**
+ * The whole `ES384` OIDC key state: the signer state's shape with its forgotten kids inside. Every
+ * key is a P-384 key under an OIDC kid of this signer, never a token key.
+ */
+export const OidcEs384StateSchema = BaseSignerStateSchema.extend({
+  current: z.strictObject({ ...OidcKeyMaterialShape, activatedAt: TimestampSchema }),
+  next: z.strictObject({
+    ...OidcKeyMaterialShape,
+    publishedAt: TimestampSchema,
+    activatesAt: TimestampSchema,
+  }),
+  retired: z.array(
+    z.strictObject({
+      kid: UtsOidcKidSchema,
+      publicJwk: Es384PublicJwkSchema,
+      retiredAt: TimestampSchema,
+      publishedUntil: TimestampSchema,
+    })
+  ),
+  removed: z.array(KidRemovalSchema.extend({ kid: UtsOidcKidSchema })).default([]),
+  forgotten: z.array(ForgottenKidSchema.extend({ kid: UtsOidcKidSchema })),
+}).refine(
+  state =>
+    [state.current, state.next, ...state.retired].every(
+      key => key.publicJwk.kid === key.kid && signerOfOidcKid(key.kid) === state.signer
+    ) &&
+    [state.current, state.next].every(
+      ({ publicJwk, privateJwk }) => publicJwk.x === privateJwk.x && publicJwk.y === privateJwk.y
+    ),
+  'every key must match its kid, its signer and its private half'
+);
 
 export type GenerateKey = () => Promise<KeyMaterial>;
 
@@ -125,25 +273,28 @@ export async function bootstrapState(
     next: nextKey(next, now, now + ROTATION_INTERVAL_MS),
     retired: [],
     removed: [],
+    forgotten: [],
   };
 }
 
 /**
- * The time the state next changes on its own: a rotation, a retired key leaving, or a removal
- * receipt ending.
+ * The time the state next changes on its own: a rotation, a retired key leaving, a forgotten key
+ * ending, or a removal receipt ending.
  */
 export function nextChangeAt(state: SignerState): number {
   return Math.min(
     state.next.activatesAt,
     ...state.retired.map(key => key.publishedUntil),
-    ...state.removed.map(removal => removal.revokeUntil)
+    ...state.forgotten.map(key => key.until),
+    ...state.removed.map(removal => removalReceiptUntil(removal))
   );
 }
 
 /**
- * Applies every change due at `now`, in order: retired keys past their window and removal
- * receipts past their `revokeUntil` leave, and a due next key becomes current while a new next
- * key is created to sign 30 days later. Returns the same state object when nothing is due.
+ * Applies every change due at `now`, in order: retired keys past their window leave the published
+ * set but stay removable while a verifier can still hold them, forgotten keys and removal receipts
+ * past the window a retry can still read leave, and a due next key becomes current while a new
+ * next key is created to sign 30 days later. Returns the same state object when nothing is due.
  */
 export async function advance(
   state: SignerState,
@@ -153,10 +304,25 @@ export async function advance(
   let result = state;
   const events: SignerKeyEvent[] = [];
   if (result.retired.some(key => key.publishedUntil <= now)) {
-    result = { ...result, retired: result.retired.filter(key => key.publishedUntil > now) };
+    result = {
+      ...result,
+      retired: result.retired.filter(key => key.publishedUntil > now),
+      forgotten: [
+        ...result.forgotten,
+        ...result.retired
+          .filter(key => key.publishedUntil <= now)
+          .map(key => ({ kid: key.kid, until: key.publishedUntil + UTS_SIGNER_KEYS_HOLD_MS })),
+      ],
+    };
   }
-  if (result.removed.some(removal => removal.revokeUntil <= now)) {
-    result = { ...result, removed: result.removed.filter(removal => removal.revokeUntil > now) };
+  if (result.forgotten.some(key => key.until <= now)) {
+    result = { ...result, forgotten: result.forgotten.filter(key => key.until > now) };
+  }
+  if (result.removed.some(removal => removalReceiptUntil(removal) <= now)) {
+    result = {
+      ...result,
+      removed: result.removed.filter(removal => removalReceiptUntil(removal) > now),
+    };
   }
   if (now >= result.next.activatesAt) {
     const { kid, publicJwk, privateJwk } = result.next;
@@ -224,6 +390,10 @@ export async function removeKey(
   if (state.retired.some(key => key.kid === kid)) {
     role = 'retired';
     result = { ...state, retired: state.retired.filter(key => key.kid !== kid) };
+  } else if (state.forgotten.some(key => key.kid === kid)) {
+    // No longer published, but a verifier that read the key set before can still hold it.
+    role = 'retired';
+    result = { ...state, forgotten: state.forgotten.filter(key => key.kid !== kid) };
   } else if (state.next.kid === kid) {
     role = 'next';
     const activatesAt = Math.max(

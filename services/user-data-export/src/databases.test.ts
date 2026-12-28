@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { databaseTypeParsers } from '@kilocode/db/client';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
+import {
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+} from '@kilocode/worker-uts-auth';
 import { createReplicaDatabase, createStateDb } from './databases';
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
@@ -87,6 +92,174 @@ it('releases a claim with a bounded backoff rather than dropping the dispatch', 
   expect(query.sql).toContain('attempt_count = attempt_count + 1');
   expect(query.sql).toContain('outbox.updated_at = $2');
   expect(query.params).toEqual(['outbox-id', 'fixture-version']);
+});
+
+it('claims due outbox rows in one locked, set-based lease statement', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  const rows = [
+    { id: 'outbox-1', export_id: 'export-1', generation: 1, version: 'v1' },
+    { id: 'outbox-2', export_id: 'export-2', generation: 2, version: 'v2' },
+  ];
+  execute.mockResolvedValueOnce({ rows });
+
+  await expect(state.claimPendingOutbox()).resolves.toEqual(rows);
+
+  const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+  expect(query.sql).toContain('FOR UPDATE OF outbox SKIP LOCKED');
+  expect(query.sql).toContain('outbox.sent_at IS NULL');
+  expect(query.sql).toContain("exports.status IN ('queued', 'processing', 'finalizing')");
+  expect(query.sql).toContain('updated_at = GREATEST(clock_timestamp()');
+  expect(query.sql).toContain('RETURNING outbox.id, outbox.export_id, outbox.generation');
+});
+
+it('completes and releases outbox claims in one fenced set-based update each', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  const claims = [
+    { id: 'outbox-1', version: 'v1' },
+    { id: 'outbox-2', version: 'v2' },
+  ];
+
+  await state.completeOutboxClaims(claims);
+  await state.releaseOutboxClaims(claims);
+
+  const dialect = new PgDialect();
+  const completed = dialect.sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+  const released = dialect.sqlToQuery(execute.mock.calls[1]?.[0] as SQL);
+  for (const query of [completed, released]) {
+    expect(query.sql).toContain('unnest($1::uuid[], $2::timestamptz[])');
+    expect(query.sql).toContain('outbox.updated_at = claimed.version');
+    expect(query.sql).toContain('outbox.sent_at IS NULL');
+    expect(query.sql).toContain('outbox.available_at > clock_timestamp()');
+    expect(query.sql).toContain('updated_at = GREATEST(clock_timestamp()');
+    expect(query.params).toEqual([
+      ['outbox-1', 'outbox-2'],
+      ['v1', 'v2'],
+    ]);
+  }
+  expect(completed.sql).toContain('sent_at = clock_timestamp()');
+  expect(released.sql).toContain('attempt_count = attempt_count + 1');
+});
+
+it('queues the archive key in the same statement that fails an export', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  execute.mockResolvedValue({ rows: [] });
+
+  await state.markFailed('export-id', 3);
+  await state.markLeasedExportFailed({
+    exportId: 'export-id',
+    generation: 3,
+    leaseToken: 'lease',
+    failureCode: 'code',
+    redactedMessage: 'message',
+  });
+  await state.reconcile();
+
+  const dialect = new PgDialect();
+  const failing = execute.mock.calls
+    .map(([statement]) => dialect.sqlToQuery(statement as SQL).sql)
+    .filter(statement => statement.includes("SET status = 'failed'"));
+  expect(failing).toHaveLength(3);
+  for (const statement of failing) {
+    expect(statement).toContain('INSERT INTO user_data_export_object_deletions');
+    expect(statement).toContain('ON CONFLICT (object_key) DO UPDATE');
+  }
+});
+
+it('uses the shared leased-status subset and lease-attempt limit in lifecycle queries', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  execute.mockResolvedValue({ rows: [] });
+
+  await state.markLeasedExportFailed({
+    exportId: 'export-id',
+    generation: 3,
+    leaseToken: 'lease',
+    failureCode: 'code',
+    redactedMessage: 'message',
+  });
+  await state.releaseForRetry('export-id', 3, 'lease');
+  await state.reconcile();
+
+  const dialect = new PgDialect();
+  const queries = execute.mock.calls.map(([statement]) => dialect.sqlToQuery(statement as SQL));
+  expect(queries).toHaveLength(4);
+  for (const query of queries) {
+    expect(query.sql).toContain(`status IN (${USER_DATA_EXPORT_LEASED_STATUS_SQL})`);
+  }
+  expect(USER_DATA_EXPORT_LEASED_STATUS_SQL).toBe("'processing', 'finalizing'");
+  expect(USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS).toBe(5);
+  expect(queries[2]?.params).toEqual([USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS]);
+  expect(queries[3]?.params).toContain(USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS);
+  expect(queries[2]?.sql).not.toContain('attempt_count >= 5');
+  expect(queries[3]?.sql).not.toContain('attempt_count < 5');
+});
+
+it('returns without querying when batch outbox or deletion inputs are empty', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+
+  await state.completeOutboxClaims([]);
+  await state.releaseOutboxClaims([]);
+  await state.completeObjectDeletions([]);
+  await state.recordObjectDeletionFailures([]);
+
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it('deletes and backs off object tombstones with set-based ANY statements', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  const keys = ['exports/a/file.gz', 'exports/b/file.gz'];
+
+  await state.completeObjectDeletions(keys);
+  await state.recordObjectDeletionFailures(keys);
+
+  const dialect = new PgDialect();
+  const completed = dialect.sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+  const failed = dialect.sqlToQuery(execute.mock.calls[1]?.[0] as SQL);
+  expect(completed.sql).toContain('DELETE FROM user_data_export_object_deletions');
+  expect(completed.sql).toContain('object_key = ANY($1::text[])');
+  expect(completed.params).toEqual([keys]);
+  expect(failed.sql).toContain('UPDATE user_data_export_object_deletions');
+  expect(failed.sql).toContain('object_key = ANY($1::text[])');
+  expect(failed.sql).toContain('attempt_count = attempt_count + 1');
+  expect(failed.params).toEqual([keys]);
+});
+
+it('shares one bounded retry-backoff expression across all retry updates', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  execute.mockResolvedValue({ rows: [] });
+
+  await state.releaseOutboxClaim({ id: 'outbox-id', version: 'fixture-version' });
+  await state.releaseOutboxClaims([{ id: 'outbox-id', version: 'fixture-version' }]);
+  await state.recordObjectDeletionFailure('exports/a/file.gz');
+  await state.recordObjectDeletionFailures(['exports/a/file.gz']);
+
+  const dialect = new PgDialect();
+  expect(execute).toHaveBeenCalledTimes(4);
+  for (const [statement] of execute.mock.calls) {
+    const normalized = dialect.sqlToQuery(statement as SQL).sql.replace(/\s+/g, ' ');
+    expect(normalized).toContain(
+      'available_at = now() + make_interval( secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer )'
+    );
+  }
+});
+
+it('polls pending notifications through literal single-status branches', async () => {
+  // The Worker database client is mocked, so the binding only needs a placeholder value.
+  const state = createStateDb({ connectionString: 'state-db-fixture' });
+  execute.mockResolvedValueOnce({ rows: [{ id: 'export-1' }] });
+
+  await expect(state.pendingNotifications()).resolves.toEqual([{ id: 'export-1' }]);
+
+  const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+  expect(query.sql).toContain('AND email_attempt_count < $1');
+  expect(query.sql).toContain('AND email_attempt_count < $2');
+  expect(query.sql).toContain("AND email_status = 'pending'");
+  expect(query.sql).toContain("AND email_status = 'sending' AND email_lease_expires_at < now()");
+  expect(query.sql).toContain('UNION ALL');
+  expect(query.sql).not.toMatch(/email_status\s*=\s*'pending'\s+OR\b/);
+  expect(query.params).toEqual([
+    USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+    USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  ]);
 });
 
 describe('replica database lifecycle', () => {

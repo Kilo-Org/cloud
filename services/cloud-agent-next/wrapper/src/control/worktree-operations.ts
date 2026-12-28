@@ -3,17 +3,24 @@ const operations = new Map<string, Set<Promise<unknown>>>();
 const rewriteDirectories = new Set<string>();
 const rewriteQueues = new Map<string, Promise<unknown>>();
 
+export class WorktreeDeletingError extends Error {
+  constructor() {
+    super('worktree_deleting');
+    this.name = 'WorktreeDeletingError';
+  }
+}
+
 export function assertDirectoryActive(directory: string): void {
-  if (deletingDirectories.has(directory)) throw new Error('worktree_deleting');
+  if (deletingDirectories.has(directory)) throw new WorktreeDeletingError();
 }
 
 export function runDirectoryOperation<T>(
   directory: string,
   operation: () => Promise<T>
 ): Promise<T> {
-  if (deletingDirectories.has(directory)) return Promise.reject(new Error('worktree_deleting'));
+  if (deletingDirectories.has(directory)) return Promise.reject(new WorktreeDeletingError());
   const pending = Promise.resolve().then(() => {
-    if (deletingDirectories.has(directory)) throw new Error('worktree_deleting');
+    if (deletingDirectories.has(directory)) throw new WorktreeDeletingError();
     return operation();
   });
   const active = operations.get(directory) ?? new Set<Promise<unknown>>();

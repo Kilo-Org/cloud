@@ -3,7 +3,7 @@ import {
   organizations,
   microdollar_usage,
   exa_usage_log,
-  enkrypt_usage,
+  enkrypt_usage_v2,
   kilo_pass_org_agreements,
   kilo_pass_org_allocation_plan_rows,
   kilo_pass_org_audit_records,
@@ -41,6 +41,84 @@ async function createTestOrg(
     await db.update(organizations).set(overrides).where(eq(organizations.id, org.id));
   }
   return (await db.query.organizations.findFirst({ where: eq(organizations.id, org.id) }))!;
+}
+
+function trackSelectConcurrency() {
+  const originalSelect = db.select.bind(db);
+  let active = 0;
+  let maxActive = 0;
+  let started = 0;
+
+  const wrap = <T extends object>(builder: T): T =>
+    new Proxy(builder, {
+      get(target, prop, receiver) {
+        if (prop === 'then') {
+          const then = Reflect.get(target, prop, receiver);
+          if (typeof then !== 'function') return then;
+          return (onFulfilled?: unknown, onRejected?: unknown) =>
+            new Promise<unknown>((resolve, reject) => {
+              started += 1;
+              active += 1;
+              maxActive = Math.max(maxActive, active);
+              let settled = false;
+              const finish = () => {
+                if (settled) return;
+                settled = true;
+                active -= 1;
+              };
+              try {
+                then.call(
+                  target,
+                  (value: unknown) => {
+                    finish();
+                    try {
+                      resolve(typeof onFulfilled === 'function' ? onFulfilled(value) : value);
+                    } catch (error) {
+                      reject(error);
+                    }
+                  },
+                  (error: unknown) => {
+                    finish();
+                    try {
+                      reject(typeof onRejected === 'function' ? onRejected(error) : error);
+                    } catch (rejection) {
+                      reject(rejection);
+                    }
+                  }
+                );
+              } catch (error) {
+                finish();
+                reject(error);
+              }
+            });
+        }
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value === 'function') {
+          return (...methodArgs: unknown[]) => {
+            const result = value.apply(target, methodArgs);
+            if (result === target) return receiver;
+            if (
+              result !== null &&
+              typeof result === 'object' &&
+              typeof Reflect.get(result, 'then') === 'function'
+            ) {
+              return wrap(result);
+            }
+            return result;
+          };
+        }
+        return value;
+      },
+    });
+
+  const spy = jest.spyOn(db, 'select').mockImplementation(((
+    ...args: Parameters<typeof db.select>
+  ) => {
+    const builder = originalSelect(...args);
+    return wrap(builder);
+  }) as typeof db.select);
+
+  return { spy, stats: () => ({ active, maxActive, started }) };
 }
 
 describe('recomputeOrganizationBalances', () => {
@@ -386,6 +464,51 @@ describe('recomputeOrganizationBalances', () => {
     // Recomputed microdollars_used should be LLM ($2) + Exa ($3) = $5
     expect(updatedOrg!.microdollars_used).toBe(5_000_000);
   });
+
+  it('fetches the five per-organization history queries concurrently', async () => {
+    const org = await createTestOrg(ownerId, {
+      total_microdollars_acquired: 1_000_000,
+      microdollars_used: 0,
+      microdollars_balance: 1_000_000,
+    });
+    orgId = org.id;
+
+    const { spy, stats } = trackSelectConcurrency();
+    try {
+      const result = await recomputeOrganizationBalances({
+        organizationId: org.id,
+        organization: org,
+        dryRun: true,
+      });
+      expect(result.success).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(stats()).toEqual({ active: 0, maxActive: 5, started: 5 });
+  });
+
+  it('does not re-query the organization when the caller supplies it', async () => {
+    const org = await createTestOrg(ownerId, {
+      total_microdollars_acquired: 1_000_000,
+      microdollars_used: 0,
+      microdollars_balance: 1_000_000,
+    });
+    orgId = org.id;
+
+    const findFirst = jest.spyOn(db.query.organizations, 'findFirst');
+    try {
+      const result = await recomputeOrganizationBalances({
+        organizationId: org.id,
+        organization: org,
+        dryRun: true,
+      });
+      expect(result.success).toBe(true);
+      expect(findFirst).not.toHaveBeenCalled();
+    } finally {
+      findFirst.mockRestore();
+    }
+  });
 });
 
 describe('recomputeOrganizationBalances after live usage writes', () => {
@@ -425,7 +548,17 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
       .where(inArray(creditTransactionsTable.organization_id, ids));
     await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
     await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
-    await db.delete(enkrypt_usage).where(inArray(enkrypt_usage.organization_id, ids));
+    await db
+      .delete(enkrypt_usage_v2)
+      .where(
+        inArray(
+          enkrypt_usage_v2.organization_numeric_id,
+          db
+            .select({ id: organizations.organization_numeric_id })
+            .from(organizations)
+            .where(inArray(organizations.id, ids))
+        )
+      );
     await db.delete(organizations).where(inArray(organizations.id, ids));
   });
 
@@ -482,7 +615,9 @@ describe('recomputeOrganizationBalances after live usage writes', () => {
       organizationId,
       kiloUserId,
       sessionId: null,
-      apiKind: 'messages',
+      microdollarUsageId: randomUUID(),
+      requestedModel: 'anthropic/claude-sonnet-4.5',
+      projectId: null,
       decision: 'allowed',
       creditsCost,
       addedLatencyMs: null,

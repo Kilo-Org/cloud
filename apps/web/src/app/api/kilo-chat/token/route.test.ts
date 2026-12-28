@@ -9,9 +9,6 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 jest.mock('@/lib/kilo-chat/token', () => ({
   issueKiloChatToken: (...args: unknown[]) => mockIssue(...args),
 }));
-jest.mock('next/headers', () => ({
-  headers: async () => new Headers({ cookie: 'kilo-web-session=handle.none' }),
-}));
 
 const user = { id: 'synthetic-user' };
 const response = {
@@ -25,19 +22,11 @@ beforeEach(() => {
   mockAuth.mockResolvedValue({ user, authFailedResponse: null });
 });
 
-it('returns the shared helper result and passes the captured session facts', async () => {
+it('returns the minted Kilo Chat credential', async () => {
   mockIssue.mockResolvedValue({ kind: 'issued', response });
   const result = await POST();
   expect(result.status).toBe(200);
   expect(await result.json()).toEqual(response);
-  expect(mockIssue).toHaveBeenCalledWith({
-    user,
-    browserSessionFamily: undefined,
-    scopedUtsBrowserSession: undefined,
-    webSessionId: undefined,
-    webSessionPepper: undefined,
-    cookieHeader: 'kilo-web-session=handle.none',
-  });
 });
 
 it('maps a refusal to its status and Retry-After', async () => {

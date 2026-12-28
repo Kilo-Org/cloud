@@ -14,15 +14,16 @@ import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-
 
 export type AuthSignOutCause = 'user' | 'session_ended' | 'session_unrenewable';
 
-type AuthBranch = 'explicit' | 'refresh_401' | 'refresh_token_absent';
+type AuthBranch = 'explicit' | 'uts_grant_refused' | 'refresh_token_absent';
 
 /**
- * The branch each sign-out cause reports: the person signed out, the server
- * refused the credential set, or the set can never rotate again.
+ * The branch each sign-out cause reports: the person signed out, the UTS
+ * grant refresh was refused so no scope can be minted any more, or the set
+ * can never rotate again.
  */
 const AUTH_BRANCH_BY_CAUSE = {
   user: 'explicit',
-  session_ended: 'refresh_401',
+  session_ended: 'uts_grant_refused',
   session_unrenewable: 'refresh_token_absent',
 } satisfies Readonly<Record<AuthSignOutCause, AuthBranch>>;
 
@@ -31,17 +32,21 @@ const AUTH_BRANCH_BY_CAUSE = {
  * store: only a branch and a cause.
  *
  * A sign-out the user asked for is expected, so it is a breadcrumb for the
- * next event, not an event of its own. An ended session is a breadcrumb only
- * when the refused refresh that ended it already filed this epoch's terminal
- * event (`reportAuthTerminalFailure`, fingerprinted by route and status):
- * that is the one signal for the refusal, and a second event here would count
- * it twice. When this epoch has no such report — the refusal was unclassifiable,
- * or the session moved before the sign-out — the branch event is the only
- * record of the session ending and is kept. A session no credential can renew
- * has no terminal HTTP answer behind it at all, so its branch event is always
- * the only signal: one issue per cause and branch, since without the
- * fingerprint Sentry groups the event by its stack and titles it with the
- * sink's frame name.
+ * next event, not an event of its own. `session_ended` is the UTS grant
+ * refusal path: the mobile grant handler reports that a refresh no longer
+ * mints a scope, and `auth-context` signs out once through this cause, so
+ * the branch is `uts_grant_refused` rather than any native refresh status.
+ * It is a breadcrumb only when a refused refresh already filed this epoch's
+ * terminal event (`reportAuthTerminalFailure`, fingerprinted by route and
+ * status): that is the one signal for the refusal, and a second event here
+ * would count it twice. When this epoch has no such report — the refusal was
+ * unclassifiable, or the session moved before the sign-out — the branch
+ * event is the only record of the session ending and is kept at warning
+ * level so the grant-refusal rollout stays visible under its own tag. A
+ * session no credential can renew has no terminal HTTP answer behind it at
+ * all, so its branch event is always the only signal: one issue per cause
+ * and branch, since without the fingerprint Sentry groups the event by its
+ * stack and titles it with the sink's frame name.
  */
 export function reportAuthBranch(input: { cause: AuthSignOutCause }): void {
   const branch = AUTH_BRANCH_BY_CAUSE[input.cause];

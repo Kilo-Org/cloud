@@ -68,6 +68,17 @@ export function writeToolSummaryTranslationModel(next: ToolSummaryTranslationMod
 }
 
 /**
+ * Drops the opt-in and the model choice at the account boundary. Translation
+ * sends tool summaries to the gateway under the signed-in account, so the next
+ * account must opt in itself. Each clear emits, which returns the runtime
+ * config to disabled through `syncRuntime`.
+ */
+export function clearToolSummaryTranslationPreference(): void {
+  enabledStore.clear();
+  modelStore.clear();
+}
+
+/**
  * True only once both disk reads have settled. The runtime must stay disabled
  * until then: the enabled preference can resolve before the persisted model, and
  * enabling on the default model would translate with a model the user did not

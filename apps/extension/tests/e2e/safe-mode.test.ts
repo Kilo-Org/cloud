@@ -70,6 +70,7 @@ test('safe mode conversation reads the selected tab with safe tools', async () =
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo extension fixture');
 
     await sidePanel.getByLabel('Message agent').fill('What is on this page?');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
 
     await expect(sidePanel.getByText('Page snapshot completed')).toBeVisible();
@@ -136,6 +137,7 @@ test('safe mode conversation completes a tool call streamed with empty arguments
     await expect(sidePanel.getByLabel('Target tab')).toContainText('Kilo extension fixture');
 
     await sidePanel.getByLabel('Message agent').fill('What is on this page?');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
 
     await expect(sidePanel.getByText('Page snapshot completed')).toBeVisible();
@@ -202,6 +204,7 @@ test('viewport screenshot tool output expands to a captured image preview', asyn
     await sidePanel.reload();
 
     await sidePanel.getByLabel('Message agent').fill('Capture this viewport.');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
 
     const screenshotPanel = sidePanel
@@ -281,6 +284,7 @@ test('safe mode can capture a viewport screenshot from a local image file tab', 
     await expect(sidePanel.getByLabel('Target tab')).toContainText('kilo-local-image');
 
     await sidePanel.getByLabel('Message agent').fill('Capture this local image.');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
 
     await expect(sidePanel.getByText('Take a screenshot completed')).toBeVisible();
@@ -344,6 +348,7 @@ test('dangerous mode conversation can use safe read tools', async () => {
     await sidePanel.getByRole('button', { name: /Safe mode/u }).click();
     await sidePanel.getByRole('button', { name: 'Dangerous' }).click();
     await sidePanel.getByLabel('Message agent').fill('Read this page safely first');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
 
     await expect(sidePanel.getByText('Page snapshot completed')).toBeVisible();

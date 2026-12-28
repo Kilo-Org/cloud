@@ -1,7 +1,8 @@
+import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/platforms';
 import { File, UploadType } from 'expo-file-system';
 import { z } from 'zod';
 
-import { API_BASE_URL } from '@/lib/config';
+import { gatewayOrigin } from '@/lib/auth/uts-api';
 
 /**
  * The single Kilo gateway entry point for voice transcription. Every call to
@@ -17,7 +18,8 @@ import { API_BASE_URL } from '@/lib/config';
 
 export const TRANSCRIPTION_REQUEST_TIMEOUT_MS = 30_000;
 
-const GATEWAY_TRANSCRIPTIONS_PATH = '/api/gateway/audio/transcriptions';
+const GATEWAY_TRANSCRIPTIONS_PATH = '/api/v1/audio/transcriptions';
+const FEATURE_VALUE: FeatureValue = 'mobile-voice-input';
 
 /** Wire contract for the transcription response. Untrusted upstream at the entry boundary. */
 const TranscriptionResponseSchema = z.object({ text: z.string() });
@@ -61,7 +63,7 @@ const AUTH_STATUSES = new Set([401, 403]);
  */
 type TranscriptionUploadHeaders = {
   Authorization: string;
-  'X-KILOCODE-FEATURE': string;
+  [FEATURE_HEADER]: string;
   'X-KiloCode-OrganizationId'?: string;
 };
 
@@ -86,7 +88,7 @@ export async function transcribeRecording({
 }: TranscribeRecordingInput): Promise<TranscribeRecordingResult> {
   const headers: TranscriptionUploadHeaders = {
     Authorization: `Bearer ${authToken}`,
-    'X-KILOCODE-FEATURE': 'mobile-voice-input',
+    [FEATURE_HEADER]: FEATURE_VALUE,
   };
   if (organizationId && organizationId !== '') {
     headers['X-KiloCode-OrganizationId'] = organizationId;
@@ -99,7 +101,7 @@ export async function transcribeRecording({
   }
 
   const recordingFile = new File(recordingUri);
-  const task = recordingFile.createUploadTask(`${API_BASE_URL}${GATEWAY_TRANSCRIPTIONS_PATH}`, {
+  const task = recordingFile.createUploadTask(`${gatewayOrigin()}${GATEWAY_TRANSCRIPTIONS_PATH}`, {
     uploadType: UploadType.MULTIPART,
     fieldName: 'file',
     mimeType: 'audio/mp4',

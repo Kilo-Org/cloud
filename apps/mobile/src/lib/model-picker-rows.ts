@@ -2,6 +2,7 @@ import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { i18n } from '@/i18n';
 import { foldForSearch } from '@/i18n/fold-for-search';
 import { autoModelLabel } from '@/lib/auto-model-name';
+import { favoriteKeysForOption } from '@kilocode/app-shared/model-variants';
 
 export type ModelPickerRow =
   | { key: string; title: string; type: 'header' }
@@ -26,95 +27,104 @@ type ModelGroup = {
   models: SessionModelOption[];
 };
 
-export type FavoriteToggleAction =
-  | { type: 'add'; model: string }
-  | { type: 'remove'; models: string[] };
+type PreparedModelGroup = Pick<ModelGroup, 'key' | 'namesProvider' | 'title'>;
 
-// A CLI-catalog option is one with a CLI `modelRef` that is not a legacy
-// Gateway projection. A Gateway or legacy-gateway option is everything else,
-// including an option with no `modelRef`.
-function isCliCatalogOption(model: SessionModelOption): boolean {
-  return Boolean(model.modelRef) && model.overrideSource !== 'legacy-gateway';
-}
+type PreparedModelPickerEntry = {
+  model: SessionModelOption;
+  rowKey: string;
+  searchableText: string;
+  favoriteKeys: readonly string[];
+  group: PreparedModelGroup;
+};
 
-// The stable write id. Favorites are persisted server-side by this key, so it
-// must be stable across sessions and catalog refreshes. CLI catalog options get
-// opaque order-based `id`s (`remote-model-N`), so favorite them by their CLI
-// model identity instead. Kilo CLI options share the Gateway model id; other
-// providers get a `remote:<provider>:<model>` key. Gateway and legacy-gateway
-// options keep `id` — the Gateway model id shared with regular Gateway
-// favorites.
-export function canonicalFavoriteId(model: SessionModelOption): string {
-  const modelRef = isCliCatalogOption(model) ? model.modelRef : undefined;
-  if (modelRef) {
-    return modelRef.providerID === 'kilo'
-      ? modelRef.modelID
-      : `remote:${modelRef.providerID}:${modelRef.modelID}`;
+export type ModelPickerCatalog = {
+  models: readonly SessionModelOption[];
+  language: string;
+  favoritesTitle: string;
+  entries: readonly PreparedModelPickerEntry[];
+  groups: ReadonlyMap<string, PreparedModelGroup>;
+};
+
+// Precomputes everything that depends only on the catalog and active locale:
+// each model's folded search text, favorite identity keys and row key, plus each
+// distinct group's localized title. Search keystrokes and favorite toggles then
+// reuse this catalog instead of repeating Unicode normalization and translation
+// for every model.
+export function prepareModelPickerCatalog(
+  models: readonly SessionModelOption[],
+  language: string = i18n.language
+): ModelPickerCatalog {
+  const groups = new Map<string, PreparedModelGroup>();
+  const entries: PreparedModelPickerEntry[] = [];
+
+  for (const model of models) {
+    entries.push({
+      model,
+      rowKey: `model:${model.id}`,
+      searchableText: searchableText(model, language),
+      favoriteKeys: favoriteKeysForOption(model),
+      group: preparedGroupForModel(model, language, groups),
+    });
   }
-  return model.id;
-}
 
-// Every stored string that marks this option starred. Gateway options accept
-// their Gateway id and the historical `remote:kilo:<id>` alias; kilo CLI options
-// accept the same pair; other-provider CLI options accept only their
-// `remote:<provider>:<model>` key.
-export function favoriteKeysForOption(model: SessionModelOption): string[] {
-  const modelRef = isCliCatalogOption(model) ? model.modelRef : undefined;
-  if (modelRef) {
-    if (modelRef.providerID === 'kilo') {
-      return [modelRef.modelID, `remote:kilo:${modelRef.modelID}`];
-    }
-    return [`remote:${modelRef.providerID}:${modelRef.modelID}`];
-  }
-  return [model.id, `remote:kilo:${model.id}`];
-}
-
-export function isFavoriteOption(
-  model: SessionModelOption,
-  favoriteIds: ReadonlySet<string>
-): boolean {
-  return favoriteKeysForOption(model).some(key => favoriteIds.has(key));
-}
-
-export function favoriteToggleAction(
-  option: SessionModelOption,
-  storedFavorites: readonly string[]
-): FavoriteToggleAction {
-  const stored = new Set(storedFavorites);
-  const matching = favoriteKeysForOption(option).filter(key => stored.has(key));
-  if (matching.length > 0) {
-    return { type: 'remove', models: matching };
-  }
-  return { type: 'add', model: canonicalFavoriteId(option) };
+  return {
+    models,
+    language,
+    favoritesTitle: i18n.t('agentChat.modelPicker.favorites', { lng: language }),
+    entries,
+    groups,
+  };
 }
 
 export function buildModelPickerRows({
   models,
   search,
   favoriteIds,
+  preparedCatalog,
 }: {
   models: SessionModelOption[];
   search: string;
   favoriteIds: Set<string>;
+  preparedCatalog?: ModelPickerCatalog;
 }): ModelPickerRow[] {
-  const query = foldForSearch(search).trim();
-  const filtered = models.filter(model => !query || searchableText(model).includes(query));
+  const catalog = matchesCatalog(preparedCatalog, models, i18n.language)
+    ? preparedCatalog
+    : prepareModelPickerCatalog(models, i18n.language);
 
-  const favorites = filtered.filter(model => isFavoriteOption(model, favoriteIds));
-  const rest = filtered.filter(model => !isFavoriteOption(model, favoriteIds));
+  const query = foldForSearch(search).trim();
+  const favorites: PreparedModelPickerEntry[] = [];
+  const groups = new Map<
+    string,
+    { group: PreparedModelGroup; entries: PreparedModelPickerEntry[] }
+  >();
+
+  for (const entry of catalog.entries) {
+    if (!query || entry.searchableText.includes(query)) {
+      if (entry.favoriteKeys.some(key => favoriteIds.has(key))) {
+        favorites.push(entry);
+      } else {
+        const existing = groups.get(entry.group.key);
+        if (existing) {
+          existing.entries.push(entry);
+        } else {
+          groups.set(entry.group.key, { group: entry.group, entries: [entry] });
+        }
+      }
+    }
+  }
 
   const rows: ModelPickerRow[] = [];
 
   if (favorites.length > 0) {
     rows.push({
       key: 'favorites',
-      title: i18n.t('agentChat.modelPicker.favorites'),
+      title: catalog.favoritesTitle,
       type: 'header',
     });
-    for (const model of favorites) {
+    for (const entry of favorites) {
       rows.push({
-        key: `model:${model.id}`,
-        model,
+        key: entry.rowKey,
+        model: entry.model,
         isFavorite: true,
         showsProvider: true,
         type: 'model',
@@ -122,23 +132,12 @@ export function buildModelPickerRows({
     }
   }
 
-  const groups = new Map<string, ModelGroup>();
-  for (const model of rest) {
-    const group = groupForModel(model);
-    const existing = groups.get(group.key);
-    if (existing) {
-      existing.models.push(model);
-    } else {
-      groups.set(group.key, { ...group, models: [model] });
-    }
-  }
-
-  for (const group of groups.values()) {
+  for (const { group, entries } of groups.values()) {
     rows.push({ key: group.key, title: group.title, type: 'header' });
-    for (const model of group.models) {
+    for (const entry of entries) {
       rows.push({
-        key: `model:${model.id}`,
-        model,
+        key: entry.rowKey,
+        model: entry.model,
         isFavorite: false,
         showsProvider: !group.namesProvider,
         type: 'model',
@@ -149,7 +148,15 @@ export function buildModelPickerRows({
   return rows;
 }
 
-function searchableText(model: SessionModelOption): string {
+function matchesCatalog(
+  catalog: ModelPickerCatalog | undefined,
+  models: readonly SessionModelOption[],
+  language: string
+): catalog is ModelPickerCatalog {
+  return catalog?.models === models && catalog.language === language;
+}
+
+function searchableText(model: SessionModelOption, language: string): string {
   const joined = [
     model.name,
     // The row renders an auto model's catalog name (`Auto Efficiente` in
@@ -159,7 +166,7 @@ function searchableText(model: SessionModelOption): string {
     model.displayId,
     model.provider?.name,
     model.provider?.id,
-    autoModelLabel(model.displayId, model.name),
+    autoModelLabel(model.displayId, model.name, language),
   ]
     .filter(Boolean)
     .join(' ');
@@ -169,19 +176,38 @@ function searchableText(model: SessionModelOption): string {
   return foldForSearch(joined);
 }
 
-function groupForModel(
-  model: SessionModelOption
-): Pick<ModelGroup, 'key' | 'namesProvider' | 'title'> {
+function preparedGroupForModel(
+  model: SessionModelOption,
+  language: string,
+  groups: Map<string, PreparedModelGroup>
+): PreparedModelGroup {
   if (model.provider) {
-    return {
-      key: `provider:${model.provider.id}`,
+    const key = `provider:${model.provider.id}`;
+    const existing = groups.get(key);
+    if (existing) {
+      return existing;
+    }
+    const group: PreparedModelGroup = {
+      key,
       namesProvider: true,
       // Locale-aware: a Turkish provider name uppercases `i` to `İ`.
-      title: model.provider.name.toLocaleUpperCase(i18n.language),
+      title: model.provider.name.toLocaleUpperCase(language),
     };
+    groups.set(key, group);
+    return group;
   }
-  if (model.isPreferred) {
-    return { key: 'recommended', namesProvider: false, title: i18n.t('common.recommended') };
+  const key = model.isPreferred ? 'recommended' : 'all';
+  const existing = groups.get(key);
+  if (existing) {
+    return existing;
   }
-  return { key: 'all', namesProvider: false, title: i18n.t('common.allModels') };
+  const group: PreparedModelGroup = {
+    key,
+    namesProvider: false,
+    title: i18n.t(model.isPreferred ? 'common.recommended' : 'common.allModels', {
+      lng: language,
+    }),
+  };
+  groups.set(key, group);
+  return group;
 }

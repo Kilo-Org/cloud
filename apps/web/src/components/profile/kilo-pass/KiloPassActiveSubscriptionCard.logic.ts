@@ -9,7 +9,8 @@ import {
   KiloPassIssuanceItemKind,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { getTierName } from './utils';
+import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
+import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { RootRouter } from '@/routers/root-router';
 import type { KiloPassSubscription } from './kiloPassSubscription';
@@ -190,12 +191,10 @@ function computeRefillRowModel(params: {
   if (typeof bonusUsd !== 'number' || bonusUsd <= 0) return null;
 
   const changeTierLabel = params.scheduledChange?.toTier
-    ? getTierName(params.scheduledChange.toTier)
+    ? getKiloPassTierDisplayName(params.scheduledChange.toTier)
     : null;
   const changeCadenceLabel = params.scheduledChange?.toCadence
-    ? params.scheduledChange.toCadence === KiloPassCadence.Monthly
-      ? 'Monthly'
-      : 'Yearly'
+    ? formatKiloPassCadenceLabel(params.scheduledChange.toCadence)
     : null;
   const changeSuffix =
     params.subscription.cadence === KiloPassCadence.Monthly && changeTierLabel && changeCadenceLabel

@@ -1,5 +1,5 @@
 import 'server-only';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
@@ -20,6 +20,10 @@ import {
 } from '@kilocode/verify';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
+import {
+  isConfirmedVercelProduction,
+  isLoopbackStsUrl,
+} from '@kilocode/web-shared/lib/sts-deployment';
 
 /**
  * The UTS ports of this deployment's environment, shared by every web verifier of UTS tokens.
@@ -48,16 +52,12 @@ export type UtsEnvironmentTransportConfig =
 
 const FEED_READ_TOKEN = { audience: UTS_FEED_AUDIENCE, scope: UTS_FEED_READ_SCOPE } as const;
 
-/** A bare loopback `http:` origin: the issuer `sts-local` serves. */
-const LOOPBACK_STS_URL = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
-
 /** A preview cannot opt into another environment's issuer or feed. */
 export function utsDeploymentEnvironment(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = env;
-  if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && target === 'staging') return 'staging';
+  if (isConfirmedVercelProduction(env)) return 'production';
   if (
     vercel === undefined &&
     env.NODE_ENV === 'development' &&
@@ -87,8 +87,11 @@ export function workloadFeedFetch(readToken: ReadToken): FeedFetch {
     const onAbort = () => aborted.reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
     let token: string;
+    const reading = readToken();
+    // An abort leaves the read unfinished, so its rejection must stay handled.
+    void reading.catch(() => undefined);
     try {
-      token = await Promise.race([readToken(), aborted.promise]);
+      token = await Promise.race([reading, aborted.promise]);
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
@@ -119,6 +122,37 @@ function feedTokenPrewarm(readToken: ReadToken): (waitUntil: WaitUntil) => void 
 
 const keySetFetch: FetchLike = (url, init) => fetch(url, { ...init, redirect: 'manual' });
 
+export const UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS = 30 * 60_000;
+export const UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES = 16;
+
+type ConfiguredTransport = Extract<UtsEnvironmentTransportConfig, { status: 'configured' }>;
+
+type TransportCacheEntry = {
+  config: ConfiguredTransport;
+  expiresAt: number;
+  lastAccess: number;
+};
+
+const TRANSPORT_CACHE_KEY = Symbol.for('kilocode.utsEnvironmentTransportCache');
+
+function transportCacheEntries(): Map<string, TransportCacheEntry> {
+  const globals = globalThis as unknown as Record<
+    symbol,
+    Map<string, TransportCacheEntry> | undefined
+  >;
+  let entries = globals[TRANSPORT_CACHE_KEY];
+  if (entries === undefined) {
+    entries = new Map();
+    globals[TRANSPORT_CACHE_KEY] = entries;
+  }
+  return entries;
+}
+
+/** Clears every cached transport, so the next lookup builds fresh sources. */
+export function invalidateUtsEnvironmentTransportCache(): void {
+  transportCacheEntries().clear();
+}
+
 export function utsEnvironmentTransportFor(
   environment: UtsEnvironment | null,
   stsUrl: string
@@ -127,21 +161,34 @@ export function utsEnvironmentTransportFor(
     return { status: 'unconfigured', reason: 'no UTS environment for this deploy target' };
   }
   // A local development run names the loopback issuer its own `sts-local` serves, so the local Web
-  // and the local feed share one issuer; every other environment pins the STS issuer of its
-  // environment. All environments require an authenticated feed; only the public key set is
-  // readable without a workload token.
-  const stsEnvironment: StsEnvironment = environment === 'production' ? 'production' : 'staging';
-  const local = environment !== 'production' && LOOPBACK_STS_URL.test(stsUrl);
-  if (!local && stsUrl !== STS_ISSUERS[stsEnvironment]) {
+  // and the local feed share one issuer. Production pins its own issuer. All environments require
+  // an authenticated feed; only the public key set is readable without a workload token.
+  const stsIssuer = STS_ISSUERS[environment];
+  const resolvedStsUrl = environment === 'development' && stsUrl === '' ? stsIssuer : stsUrl;
+  const local = environment === 'development' && isLoopbackStsUrl(resolvedStsUrl);
+  if (!local && resolvedStsUrl !== stsIssuer) {
     return { status: 'unconfigured', reason: `STS_URL is not the ${environment} STS issuer` };
   }
+  const entries = transportCacheEntries();
+  const cacheKey = `${environment}\0${resolvedStsUrl}`;
+  const now = Date.now();
+  const cached = entries.get(cacheKey);
+  if (cached !== undefined && now < cached.expiresAt) {
+    cached.lastAccess = now;
+    // Sliding expiry: active entries keep their source identity, so long-lived verifiers never
+    // lose the trust caches keyed by those sources. Only idle entries expire.
+    cached.expiresAt = now + UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS;
+    return cached.config;
+  }
+  if (cached !== undefined) entries.delete(cacheKey);
+
   const endpoints = UTS_ENDPOINTS[environment];
   const readToken = async () =>
     local
-      ? stsServiceTokenFrom(stsUrl, FEED_READ_TOKEN)
-      : stsServiceToken(stsEnvironment, FEED_READ_TOKEN);
+      ? stsServiceTokenFrom(resolvedStsUrl, FEED_READ_TOKEN)
+      : stsServiceToken(environment, FEED_READ_TOKEN);
   const feed = httpsFeedSources(endpoints.feedOrigin, workloadFeedFetch(readToken));
-  return {
+  const config: ConfiguredTransport = {
     status: 'configured',
     transport: {
       issuer: endpoints.issuer,
@@ -153,10 +200,30 @@ export function utsEnvironmentTransportFor(
       prewarmFeedToken: feedTokenPrewarm(readToken),
     },
   };
+
+  for (const [key, entry] of entries) {
+    if (now >= entry.expiresAt) entries.delete(key);
+  }
+  while (entries.size >= UTS_ENVIRONMENT_TRANSPORT_CACHE_MAX_ENTRIES) {
+    let oldestKey: string | undefined;
+    let oldestAccess = Number.POSITIVE_INFINITY;
+    for (const [key, entry] of entries) {
+      if (entry.lastAccess < oldestAccess) {
+        oldestKey = key;
+        oldestAccess = entry.lastAccess;
+      }
+    }
+    if (oldestKey === undefined) break;
+    entries.delete(oldestKey);
+  }
+  entries.set(cacheKey, {
+    config,
+    expiresAt: now + UTS_ENVIRONMENT_TRANSPORT_CACHE_TTL_MS,
+    lastAccess: now,
+  });
+  return config;
 }
 
-let config: UtsEnvironmentTransportConfig | undefined;
-
 export function utsEnvironmentTransport(): UtsEnvironmentTransportConfig {
-  return (config ??= utsEnvironmentTransportFor(utsDeploymentEnvironment(), STS_URL));
+  return utsEnvironmentTransportFor(utsDeploymentEnvironment(), STS_URL);
 }

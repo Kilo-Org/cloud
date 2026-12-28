@@ -1,19 +1,17 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { ChevronDown, ChevronUp, Settings, Lock } from 'lucide-react';
+import { Settings, Lock } from 'lucide-react';
 import { providerDisplayNames } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/provider-display-names';
-import type { ProviderSelection } from './util';
+import type { ProviderSummary } from '@/lib/organizations/providers-and-models-summary';
 
 interface CondensedProviderAndModelsListProps {
-  selections: ProviderSelection[] | null;
+  providers: ProviderSummary[];
   defaultModel?: string;
   onDefaultModelClick: () => void;
   readonly?: boolean;
+  isLoading?: boolean;
 }
 
 /**
@@ -28,35 +26,14 @@ export function displayNamesBySlug(
 }
 
 export function CondensedProviderAndModelsList({
-  selections,
+  providers,
   defaultModel,
   onDefaultModelClick,
   readonly = false,
+  isLoading = false,
 }: CondensedProviderAndModelsListProps) {
-  const [showAll, setShowAll] = useState(false);
-  const { providers, isLoading } = useOpenRouterModelsAndProviders();
-
-  const providerNamesBySlug = useMemo(() => displayNamesBySlug(providers), [providers]);
-
-  // Filter selections to only include providers with selected models
-  const providersWithSelections = useMemo(() => {
-    if (!selections) return [];
-
-    return selections
-      .filter(selection => selection.models.length > 0)
-      .map(selection => ({
-        slug: selection.slug,
-        displayName: providerNamesBySlug.get(selection.slug) || selection.slug,
-        modelCount: selection.models.length,
-      }))
-      .sort((a, b) => a.displayName.localeCompare(b.displayName));
-  }, [selections, providerNamesBySlug]);
-
-  const maxVisible = 4;
-  const visibleProviders = showAll
-    ? providersWithSelections
-    : providersWithSelections.slice(0, maxVisible);
-  const hasMore = providersWithSelections.length > maxVisible;
+  const visibleProviders = providers.slice(0, 4);
+  const remainingCount = providers.length - visibleProviders.length;
 
   if (isLoading) {
     return <div className="text-muted-foreground text-sm">Loading providers...</div>;
@@ -124,25 +101,10 @@ export function CondensedProviderAndModelsList({
         </div>
       ))}
 
-      {hasMore && (
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() => setShowAll(!showAll)}
-          className="text-muted-foreground hover:text-foreground w-full text-xs"
-        >
-          {showAll ? (
-            <>
-              <ChevronUp className="mr-1 h-3 w-3" />
-              Show less
-            </>
-          ) : (
-            <>
-              <ChevronDown className="mr-1 h-3 w-3" />
-              Show {providersWithSelections.length - maxVisible} more
-            </>
-          )}
-        </Button>
+      {remainingCount > 0 && (
+        <p className="text-muted-foreground px-3 pt-1 text-xs">
+          And {remainingCount} more {remainingCount === 1 ? 'provider' : 'providers'}
+        </p>
       )}
     </div>
   );

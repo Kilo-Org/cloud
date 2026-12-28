@@ -4,25 +4,36 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-04-25",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
   // (services/sts/test/repo/worker-configs.ts).
-  "observability": { "enabled": true, "traces": { "enabled": false } },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false },
+  },
   "logpush": true,
   "placement": { "mode": "smart" },
   "dev": { "port": 8809 },
   "vars": {
-    // Also fixes where every runtime secret read goes (src/secrets.ts): `production` reads the
-    // STS bundle over the `STS` binding and never falls back; `development` (local dev sets it in
-    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
-    "USER_BEARER_ACCEPT": "legacy-and-uts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://events.kiloapps.io",
   },
   "routes": [
     {
       "pattern": "events.kiloapps.io",
       "zone_name": "kiloapps.io",
       "custom_domain": true,
+    },
+  ],
+
+  // Tickets one account may mint per minute, far above any client's reconnect rate.
+  "ratelimits": [
+    {
+      "name": "TICKET_MINT_RATE_LIMITER",
+      "namespace_id": "1040",
+      "simple": { "limit": 120, "period": 60 },
     },
   ],
 
@@ -62,17 +73,6 @@
       "service": "uts-feed",
       "entrypoint": "FeedReader",
       "props": { "caller": "event-service" },
-    },
-  ],
-
-  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
-  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
-  // copy `pnpm dev:env` seeds.
-  "secrets_store_secrets": [
-    {
-      "binding": "NEXTAUTH_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "NEXTAUTH_SECRET_PROD",
     },
   ],
 }

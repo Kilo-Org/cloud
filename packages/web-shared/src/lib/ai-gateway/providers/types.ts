@@ -1,13 +1,16 @@
 import * as z from 'zod';
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { OpenAiChatGptOwner } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  CustomLlmApiKindSchema,
   ReasoningDetailsTransform,
+  type CustomLlmApiKind,
   type CustomLlmAwsBedrockCredentials,
-  type CustomLlmProvider,
+  type GatewayAiSdkProvider,
   type DirectByokModel,
   type ReasoningDetailsTransform as ReasoningDetailsTransformType,
 } from '@kilocode/db/schema-types';
@@ -17,9 +20,8 @@ export { ReasoningDetailsTransform };
 export const ProviderTypeSchema = z.enum([
   'openrouter',
   'direct-byok',
-  'mistral',
   'vercel',
-  'openai-chatgpt',
+  OPENAI_CHATGPT_PROVIDER_ID,
   'claude-billing',
   'custom',
   'custom-public',
@@ -32,6 +34,8 @@ export type ProviderType = z.infer<typeof ProviderTypeSchema>;
 export type BYOKResult = {
   decryptedAPIKey: string;
   providerId: UserByokProviderId;
+  /** A Kilo-installed plan may share its provider ID with pay-as-you-go keys. */
+  managedCodingPlan?: boolean;
   /** Set when the owner reordered their keys; see `BYOK_KEY_ORDER`. */
   priority?: number;
 };
@@ -53,20 +57,37 @@ export type TransformRequestContext = {
   session_id: string | null;
 };
 
-export type GatewayChatApiKind = GatewayRequest['kind'];
+export type GatewayChatApiKind = CustomLlmApiKind;
 
-export const GatewayChatApiKindSchema = z.enum([
-  'chat_completions',
-  'responses',
-  'messages',
-]) satisfies z.ZodType<GatewayChatApiKind>;
+export const GatewayChatApiKindSchema = CustomLlmApiKindSchema;
 
-/** The `opencode.ai_sdk_provider` that tells clients to use each API. */
+/**
+ * The `opencode.ai_sdk_provider` that tells clients to use each API. Clients that do not know a
+ * value, such as `google` in current Kilo clients, use Chat Completions.
+ */
 export const AI_SDK_PROVIDER_FOR_CHAT_API = {
   chat_completions: undefined,
   messages: 'anthropic',
   responses: 'openai',
-} as const satisfies Record<GatewayChatApiKind, CustomLlmProvider | undefined>;
+  generate_content: 'google',
+} as const satisfies Record<GatewayChatApiKind, GatewayAiSdkProvider | undefined>;
+
+/** The API clients use for a model listed with `aiSdkProvider`. */
+export function getChatApiForAiSdkProvider(
+  aiSdkProvider: GatewayAiSdkProvider | undefined
+): GatewayChatApiKind {
+  switch (aiSdkProvider) {
+    case 'anthropic':
+      return 'messages';
+    case 'openai':
+      return 'responses';
+    case 'google':
+      return 'generate_content';
+    case 'openrouter':
+    case undefined:
+      return 'chat_completions';
+  }
+}
 
 export type ProviderApiUrlOverrides = Readonly<Partial<Record<GatewayChatApiKind, string>>>;
 
@@ -109,17 +130,14 @@ export type Provider = {
   /** Anthropic's user profile for `claudeBillingOwner`; every billed request names it. */
   claudeBillingUserProfileId?: string;
   claudeBillingConnectedAt?: string;
+  /** Whether the connection had a stored refusal when routing read it from the replica. */
+  claudeBillingHasRefusal?: boolean;
   /** The caller's key that serves a direct BYOK provider (`getDirectByokKeyLabel`). */
   directByokKeyLabel?: string;
-  /**
-   * The id model-specific request fixes classify the request by, such as the Claude tool schema
-   * repairs, when the requested id does not name the served model: the upstream id of a private
-   * provider model requested under its private provider id, which the organization names freely.
-   */
-  modelFamilyId?: string;
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;
+  refuseRedirects?: true;
   /** A literal key (BYOK, custom, local fake), or the Kilo gateway key read per request. */
   apiKey: string | ServerSecretApiKey;
   /** Uses bearer authorization unless the provider requires an x-api-key header. */
@@ -127,7 +145,7 @@ export type Provider = {
   /**
    * Sends the request through apps/ai-gateway-secure-proxy. `apiUrl` and
    * `disableUrlSuffix` then describe the upstream behind the proxy, and
-   * `apiKey` is the proxy's shared secret.
+   * `apiKey` is unused: the proxy is authenticated with an STS service token.
    */
   secureProxy?: SecureProxyRoute;
   /** Signs each request with AWS SigV4 for Amazon Bedrock; `apiKey` is then unused. */

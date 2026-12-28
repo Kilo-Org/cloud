@@ -11,6 +11,7 @@ import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 import { type LiveSessionManagerHandle } from '@/components/agents/live-session-manager-registry';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
+import { isPermissionNotPendingError } from './permission-not-pending';
 import { resolveAnsweredRaises } from './attention-rows';
 import { type FrontApprovableRow, pickFrontApprovableSession } from './front-approval';
 
@@ -184,6 +185,9 @@ async function answerFrontAsk(
   try {
     await handle.manager.respondToPermission(wait.requestId, 'once');
   } catch (error) {
+    if (isPermissionNotPendingError(error)) {
+      return { kind: 'request-gone' };
+    }
     return { kind: 'failed', retryable: deps.classifyFailure(error) === 'retryable' };
   }
   // The same ack the permission card performs once the wrapper accepted it,
@@ -318,16 +322,10 @@ async function defaultFrontApprovalDeps(): Promise<FrontApprovalDeps> {
   const { createStore } = await import('jotai');
   const { createMobileAgentSessionManager } =
     await import('@/components/agents/mobile-session-manager');
-  const { createUserWebConnection } = await import('@kilocode/cloud-agent-sdk/user-web-connection');
-  const { createNativeUserWebConnectionLifecycleHooks } =
-    await import('@/lib/user-web-connection-lifecycle');
-  const { SESSION_INGEST_WS_URL } = await import('@/lib/config');
+  const { createMobileUserWebConnection } = await import('@/lib/user-web-connection-factory');
   const { getLiveSessionManager } =
     await import('@/components/agents/live-session-manager-registry');
   const { ackSessionAttention } = await import('@/lib/session-attention');
-  const { getActiveToken } = await import('@/lib/auth/token-owner');
-  const { confirmAuthenticatedOwner, getAuthenticatedOwner, isCurrentOwner } =
-    await import('@/lib/context-scope');
 
   return {
     getScope: async () => ({
@@ -341,36 +339,12 @@ async function defaultFrontApprovalDeps(): Promise<FrontApprovalDeps> {
       return response.sessions;
     },
     getLiveSessionManager,
-    // eslint-disable-next-line require-await -- async by contract: its awaits live in getAuthToken
+    // eslint-disable-next-line require-await -- async by contract: ticket await lives in the factory
     createLiveSessionManager: async approvalScope => {
       const store = createStore();
-      // The same connection shape the open screen builds
-      // (`user-web-connection-provider.tsx`), including its owner fencing: the
-      // ticket must never be minted for an account that changed mid-attach.
-      const captured = getAuthenticatedOwner();
-      const connection = createUserWebConnection({
-        websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
-        getAuthToken: async () => {
-          if (!isCurrentOwner(captured) || !getActiveToken()) {
-            throw new Error('Authenticated owner changed');
-          }
-          if (getAuthenticatedOwner().userId === null) {
-            const user = await trpcClient.user.getMe.query();
-            if (!confirmAuthenticatedOwner(captured, user.id)) {
-              throw new Error('Authenticated owner changed');
-            }
-          }
-          if (!isCurrentOwner(captured)) {
-            throw new Error('Authenticated owner changed');
-          }
-          const result = await trpcClient.activeSessions.createWebTicket.mutate();
-          if (!isCurrentOwner(captured)) {
-            throw new Error('Authenticated owner changed');
-          }
-          return result.token;
-        },
-        lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
-      });
+      // A headless launch has no React provider to restore the grant: the
+      // shared factory adopts it before confirming identity or minting.
+      const connection = createMobileUserWebConnection({ restoreGrant: true });
       // Without a retain the connection never opens: `hasLifetime()` is false.
       // The release handle is not kept: teardown destroys the connection.
       connection.retain();

@@ -7,10 +7,6 @@ import '@/lib/cloud-agent-runtime';
 // module's src/index.ts). Imported by path: the module is autolinked from
 // modules/ and intentionally absent from dependencies.
 import '../../modules/active-agents-live-update/src';
-// Registers the iOS Live Activity and widget sink with the glanceable
-// publisher. iOS-only by capability (WidgetKit/ActivityKit): the module loads
-// on Android but registers nothing there.
-import '@/glanceable-ios/register';
 
 import { installE2EWebSocketLatency } from '@/lib/e2e-ws-latency';
 
@@ -20,6 +16,7 @@ import { installE2EWebSocketLatency } from '@/lib/e2e-ws-latency';
 // font bytes. The per-weight subpaths pull only the two used `.ttf` files.
 import { JetBrainsMono_500Medium } from '@expo-google-fonts/jetbrains-mono/500Medium';
 import { JetBrainsMono_600SemiBold } from '@expo-google-fonts/jetbrains-mono/600SemiBold';
+import { RobotoMono_500Medium } from '@expo-google-fonts/roboto-mono/500Medium';
 import { type StartupOutcome } from '@kilocode/app-shared/analytics';
 import * as Sentry from '@sentry/react-native';
 import { reloadAppAsync } from 'expo';
@@ -46,7 +43,7 @@ import {
 } from '@/lib/navigation/login-redirect-latch';
 import { useRootNavigationReady } from '@/lib/navigation-ready';
 import { useTranslation } from 'react-i18next';
-import { View, type ViewInstance } from 'react-native';
+import { Platform, View, type ViewInstance } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
 import { AnimatedSplashOverlay } from '@/components/animated-splash-overlay';
@@ -64,6 +61,7 @@ import { splashContentScale } from '@/components/splash-reveal';
 import { announceForA11y, requestA11yFocus } from '@/lib/a11y/announce';
 import { MotionProvider } from '@/lib/a11y/motion';
 import { isAppLandingSegments } from '@/lib/agent-attachments/picker-launch-restore';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useBlockedAccountFromAccountRead } from '@/lib/auth/account-blocked-read';
 import {
@@ -81,15 +79,19 @@ import {
   shouldShowBootstrapLoadingSurface,
 } from '@/lib/bootstrap-decision';
 import { consentModeForSearchParam } from '@/components/consent/consent-mode';
-import { checkConsentGate } from '@/lib/consent-gate';
-import { subscribeToConsentChanges } from '@/lib/consent';
 import { shouldStartAnalytics } from '@/lib/analytics-consent';
 import { isPostHogReady, subscribeToPostHogReady } from '@/lib/analytics/posthog';
 import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
-import { prefetchCurrentUser } from '@/lib/startup-prefetch';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
+import { useRootConsentGate } from '@/lib/hooks/use-root-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
+import {
+  CONSENT_ROUTE_HREF,
+  FORCE_UPDATE_ROUTE_HREF,
+  isConsentRoutePath,
+  isForceUpdateRoute,
+} from '@/lib/gate-routes';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useRestoredAccountId } from '@/lib/hooks/use-restored-account-id';
@@ -129,7 +131,6 @@ import {
   setupNotificationResponseHandler,
 } from '@/lib/notifications';
 import { restorePersistedCacheOnColdStart } from '@/lib/persist/read-cache';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { queryClient } from '@/lib/query-client';
 import { useTRPC } from '@/lib/trpc';
 import { readNotificationPreviewsIfLoaded } from '@/lib/hooks/agent-push-preference';
@@ -146,6 +147,7 @@ import {
 } from '@/lib/pending-share-navigation';
 import {
   consumeLastRouteForRepair,
+  flushLastRouteMirror,
   getLastRouteHydrationVersion,
   isLastRouteHydrated,
   noteRestoredRouteOpen,
@@ -155,12 +157,10 @@ import {
 import { shouldRepairRestoredRoute } from '@/lib/last-route-repair';
 import { lastRouteHrefFrom } from '@/lib/last-route-recordable';
 import { useRecordLastRoute } from '@/lib/hooks/use-record-last-route';
-import { setSharePersistUserId } from '@/lib/share-payload';
 import { captureSystemSearchLaunch } from '@/lib/system-search-route';
 import { setSentryContext } from '@/lib/sentry-context';
 import { initSentry } from '@/lib/sentry-init';
 import { installErrorReporting } from '@/lib/telemetry/install-error-reporting';
-import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
 import { useSentryConsentSync } from '@/lib/hooks/use-sentry-consent-sync';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -180,7 +180,7 @@ installErrorReporting();
 function preloadStartupFonts(): void {
   void (async () => {
     try {
-      await loadAsync({ JetBrainsMono_500Medium, JetBrainsMono_600SemiBold });
+      await loadAsync({ JetBrainsMono_500Medium, JetBrainsMono_600SemiBold, RobotoMono_500Medium });
     } catch {
       // useFonts stays the owner of fontsError.
     }
@@ -206,7 +206,6 @@ captureLaunchDeepLink();
 // by the mounted layout (useSystemSearchOpenListener below). Both feed the
 // pending deep-link slot the layout already consumes.
 captureSystemSearchLaunch();
-prefetchCurrentUser();
 preloadStartupFonts();
 
 function RootLayoutNav({
@@ -217,7 +216,7 @@ function RootLayoutNav({
   setLanguageReady: (ready: boolean) => void;
 }>) {
   const {
-    token,
+    hasSession,
     utsUserId,
     isLoading: authLoading,
     isSigningOut,
@@ -225,11 +224,11 @@ function RootLayoutNav({
     restoreFailed,
     retryRestore,
   } = useAuth();
-  const hasSession = token != null || utsUserId != null;
   const { updateRequired } = useForceUpdate();
   const [fontsLoaded, fontsError] = useFonts({
     JetBrainsMono_500Medium,
     JetBrainsMono_600SemiBold,
+    RobotoMono_500Medium,
   });
   const segments = useSegments();
   const pathname = usePathname();
@@ -296,11 +295,11 @@ function RootLayoutNav({
     authenticatedOwner.authEpoch,
     authenticatedOwner.restored
   );
-  const offlineUserId =
-    !MOBILE_USES_UTS && userId === undefined && userIdUnreachable ? restoredUserId : null;
+  const offlineUserId = userId === undefined && userIdUnreachable ? restoredUserId : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);
+  const appUnlocked = useAppUnlocked();
   const blockedAccountExplanation = useSyncExternalStore(
     subscribeBlockedAccount,
     getBlockedAccountExplanation
@@ -342,11 +341,13 @@ function RootLayoutNav({
       retryOrganization();
     },
   });
-  const [consentChecked, setConsentChecked] = useState(false);
-  const [needsConsent, setNeedsConsent] = useState(false);
-  const [optionalConsent, setOptionalConsentState] = useState(false);
-  const [consentCheckError, setConsentCheckError] = useState<unknown>(null);
-  const [consentCheckRetryKey, setConsentCheckRetryKey] = useState(0);
+  const {
+    consentChecked,
+    needsConsent,
+    optionalConsent,
+    consentCheckError,
+    retry: retryConsentCheck,
+  } = useRootConsentGate({ hasSession, accountUserId });
   // A recreated activity has no splash once this runtime completed startup.
   const [startupFinished, setStartupFinished] = useState(isStartupComplete);
   // Reactive snapshot so the drain effect re-triggers when the PostHog
@@ -393,9 +394,7 @@ function RootLayoutNav({
   // before the auth gate resolves so allowlisted queries can hydrate under
   // the splash; the authenticated mount abandons or rescopes it on identity.
   useEffect(() => {
-    if (!MOBILE_USES_UTS) {
-      void restorePersistedCacheOnColdStart(queryClient);
-    }
+    void restorePersistedCacheOnColdStart(queryClient);
   }, []);
 
   // Restore a deep-link destination persisted before process death. Waits for
@@ -407,13 +406,6 @@ function RootLayoutNav({
   // signed-out answer, so the hook also holds the restore through the
   // retryable error surface.
   usePendingDeepLinkRestore({ authLoading, restoreFailed });
-
-  // Scope share persistence to the current account (DEC-01): null while signed
-  // out, so a share captured signed out never persists (in-memory only, and a
-  // same-process login can still open the gate).
-  useEffect(() => {
-    setSharePersistUserId(userId ?? null);
-  }, [userId]);
 
   // Reactive hydration version so the relaunch repair below re-runs when the
   // restart read settles (a restored record lands, or reads as absent).
@@ -477,17 +469,20 @@ function RootLayoutNav({
   });
 
   const inAuthGroup = segments[0] === '(auth)';
-  const inForceUpdate = segments[0] === 'force-update';
-  const onConsentRoute = pathname === '/consent' || pathname === '/consent-details';
+  const inForceUpdate = isForceUpdateRoute(segments);
+  const onConsentRoute = isConsentRoutePath(pathname);
   // Groups are not part of `pathname`, so both the (app) and the (auth)
   // legal screen answer to `/legal/<document>`.
   const onLegalRoute = pathname.startsWith('/legal/');
   const onConsentReviewRoute = onConsentRoute && consentModeForSearchParam(mode) === 'review';
   const onGateRoute = (segments as readonly string[]).includes('share-gate');
 
-  // One memoised gate object feeds both the shell-readiness check and the
-  // bootstrap decision, so the two never restate the guards differently.
-  const shellGate = useMemo<ShellReadyForShareInput>(
+  // One memoised gate object carries the shared bootstrap guards, so the
+  // shell-readiness check and the bootstrap decision never restate them
+  // differently. The shell-only overlay guards are composed below, keeping the
+  // decision identity stable across App Lock, sign-out, and blocked-account
+  // transitions.
+  const bootstrapGate = useMemo(
     () => ({
       hasToken: hasSession,
       isLoading,
@@ -501,6 +496,9 @@ function RootLayoutNav({
       needsConsent,
       onConsentRoute,
       onConsentReviewRoute,
+      onLegalRoute,
+      languageReloadFailed,
+      restoreFailed,
     }),
     [
       hasSession,
@@ -515,77 +513,27 @@ function RootLayoutNav({
       needsConsent,
       onConsentRoute,
       onConsentReviewRoute,
+      onLegalRoute,
+      languageReloadFailed,
+      restoreFailed,
     ]
   );
+  const accountBlocked = blockedAccountExplanation !== null;
+  const shellGate = useMemo<ShellReadyForShareInput>(
+    () => ({
+      ...bootstrapGate,
+      appUnlocked,
+      isSigningOut,
+      accountBlocked,
+    }),
+    [bootstrapGate, appUnlocked, isSigningOut, accountBlocked]
+  );
   const isShellReady = isShellReadyForShare(shellGate);
-  const { pendingShareId, releasePendingShare } = usePendingShareIntake({ userId, isShellReady });
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function checkConsent() {
-      if (!hasSession || !accountUserId) {
-        setConsentChecked(false);
-        setNeedsConsent(false);
-        setOptionalConsentState(false);
-        setConsentCheckError(null);
-        return;
-      }
-
-      const result = await checkConsentGate(accountUserId);
-      if (cancelled) {
-        return;
-      }
-
-      if (result.status === 'error') {
-        // A locked device refusing the keychain read is that device state, not
-        // a defect; the gate reports its own retry state below either way.
-        if (!isKeychainInteractionRefused(result.error)) {
-          Sentry.captureException(result.error, {
-            tags: { 'error.subsystem': 'consent', 'error.operation': 'read_decision' },
-          });
-        }
-        setNeedsConsent(false);
-        setOptionalConsentState(false);
-        setConsentChecked(false);
-        setConsentCheckError(result.error);
-        return;
-      }
-
-      if (result.status === 'accepted') {
-        setOptionalConsentState(result.optional);
-      } else {
-        setOptionalConsentState(false);
-      }
-      setConsentCheckError(null);
-      setNeedsConsent(result.status === 'needs-consent');
-      setConsentChecked(true);
-    }
-
-    void checkConsent();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [hasSession, token, utsUserId, accountUserId, consentCheckRetryKey]);
-
-  useEffect(() => {
-    if (!hasSession || !accountUserId) {
-      return undefined;
-    }
-
-    const unsubscribe = subscribeToConsentChanges(change => {
-      if (change.userId !== accountUserId) {
-        return;
-      }
-
-      setNeedsConsent(!change.hasAccepted);
-      setOptionalConsentState(change.optional);
-      setConsentChecked(true);
-    });
-
-    return unsubscribe;
-  }, [hasSession, token, utsUserId, accountUserId]);
+  const { pendingShareId, releasePendingShare } = usePendingShareIntake({
+    userId: accountUserId,
+    hasSession,
+    isShellReady,
+  });
 
   useTrackingPermissionPrompt(
     optionalConsent && shouldStartAnalytics({ hasToken: hasSession, consentChecked, needsConsent })
@@ -608,16 +556,7 @@ function RootLayoutNav({
 
   // Memoized because the repair effect below keys on it: a plain call would
   // hand the effect a new object identity every render and re-run it each time.
-  const decision = useMemo(
-    () =>
-      resolveBootstrapDecision({
-        ...shellGate,
-        onLegalRoute,
-        languageReloadFailed,
-        restoreFailed,
-      }),
-    [shellGate, onLegalRoute, languageReloadFailed, restoreFailed]
-  );
+  const decision = useMemo(() => resolveBootstrapDecision(bootstrapGate), [bootstrapGate]);
 
   // The one-dispatch latch for the sign-out login redirect. The decision comes
   // from `useSegments()`, which only updates after the router commits, so a
@@ -664,7 +603,7 @@ function RootLayoutNav({
         return;
       }
       case 'redirect-force-update': {
-        redirect('/force-update');
+        redirect(FORCE_UPDATE_ROUTE_HREF);
         return;
       }
       case 'settle-force-update': {
@@ -698,7 +637,7 @@ function RootLayoutNav({
         return;
       }
       case 'redirect-consent': {
-        redirect('/(app)/consent' as Href);
+        redirect(CONSENT_ROUTE_HREF as Href);
         return;
       }
       case 'redirect-app': {
@@ -1109,8 +1048,7 @@ function RootLayoutNav({
         primaryLabel={t('common.retry')}
         primaryAccessibilityLabel={t('bootstrap.retryLoadingPrivacy')}
         onPrimaryPress={() => {
-          setConsentCheckError(null);
-          setConsentCheckRetryKey(key => key + 1);
+          retryConsentCheck();
         }}
         secondaryLabel={t('common.signOut')}
         secondaryAccessibilityLabel={t('common.signOut')}
@@ -1265,6 +1203,21 @@ function RootLayout() {
   // A catalog failure still resolves readiness with the existing English fallback.
   const [languageReady, setLanguageReady] = useState(false);
 
+  // Registers the iOS Live Activity and widget sink with the glanceable
+  // publisher. Deferred to mount so the widget/Live Activity graph (SwiftUI
+  // layouts, copy baking, logo copy, activity adoption, subscriptions) stays
+  // off root layout module evaluation on iOS. iOS-only by capability
+  // (WidgetKit/ActivityKit): metro.config.js resolves this module to an empty
+  // module on Android so it stays out of Android bundles. Metro caches the
+  // module, so remounting RootLayout still evaluates its side effects once.
+  useEffect(() => {
+    if (Platform.OS !== 'ios') {
+      return;
+    }
+    // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy platform sink registration after module evaluation
+    require('@/glanceable-ios/register');
+  }, []);
+
   // The warm half of a tap on one of the app's own search results: the native
   // wake-up re-reads the pending slot, so registering it with this tree is
   // enough. Held here rather than at module scope so unmounting releases the
@@ -1293,6 +1246,10 @@ function RootLayout() {
       scheduleCacheMaintenance(() => {
         reapTempFiles();
       });
+    } else if (wasActiveRef.current && !isActive) {
+      // Persist a recently navigated route before the OS may suspend or kill
+      // the process, without waiting for the trailing coalesce window.
+      flushLastRouteMirror();
     }
     wasActiveRef.current = isActive;
   }, [isActive]);

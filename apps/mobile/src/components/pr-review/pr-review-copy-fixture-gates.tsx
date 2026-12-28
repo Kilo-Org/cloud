@@ -5,6 +5,10 @@ import { useState } from 'react';
 import { View } from 'react-native';
 
 import { PrReviewConnectGate } from '@/components/pr-review/pr-review-connect-gate';
+import {
+  fixtureErrorResponse,
+  fixtureResponse,
+} from '@/components/pr-review/pr-review-fixture-http';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 import { TRPCProvider } from '@/lib/trpc';
 
@@ -63,26 +67,12 @@ const gitlabReconnectStatus = {
   integration: null,
 } satisfies inferRouterOutputs<MobileRouter>['organizations']['reviewAgent']['getGitLabStatus'];
 
-function fixtureResponse(data: unknown): Response {
-  // eslint-disable-next-line unicorn/prefer-response-static-json -- React Native's fetch polyfill has no static Response.json.
-  return new Response(JSON.stringify({ result: { data } }), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
-/** A read failure in the shape the tRPC http link raises as its error. */
-function readFailure(path: string): Response {
-  const body = JSON.stringify({
-    error: {
-      message: 'The connection status could not be read',
-      code: -32603,
-      data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500, path, stack: '' },
-    },
-  });
-  return new Response(body, {
-    status: 500,
-    headers: { 'content-type': 'application/json' },
+function gateReadFailure(path: string): Response {
+  return fixtureErrorResponse({
+    path,
+    message: 'The connection status could not be read',
+    code: 'INTERNAL_SERVER_ERROR',
+    httpStatus: 500,
   });
 }
 
@@ -101,16 +91,16 @@ function createFixtureClient(surface: PrReviewGateFixtureSurface) {
           }
           if (url.includes('/githubApps.getUserAuthorization')) {
             return surface === 'gate-github-error'
-              ? readFailure('githubApps.getUserAuthorization')
+              ? gateReadFailure('githubApps.getUserAuthorization')
               : fixtureResponse({ connected: true, revoked: false });
           }
           if (url.includes('/organizations.reviewAgent.getGitLabStatus')) {
             return surface === 'gate-gitlab-error'
-              ? readFailure('organizations.reviewAgent.getGitLabStatus')
+              ? gateReadFailure('organizations.reviewAgent.getGitLabStatus')
               : fixtureResponse(gitlabReconnectStatus);
           }
           if (url.includes('/organizations.reviewAgent.getBitbucketReadiness')) {
-            return readFailure('organizations.reviewAgent.getBitbucketReadiness');
+            return gateReadFailure('organizations.reviewAgent.getBitbucketReadiness');
           }
           if (url.includes('/organizations.list')) {
             return fixtureResponse(memberships);

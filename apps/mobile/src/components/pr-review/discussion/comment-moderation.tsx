@@ -12,6 +12,11 @@
 // row still owns mutations, so a row outside the provider is a bug and the
 // reader throws rather than falling back to a private set of mutations.
 
+import {
+  MODERATION_REASON,
+  MODERATION_SURFACE,
+  MODERATION_TARGET_KIND,
+} from '@kilocode/app-shared/moderation';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { createContext, type ReactNode, useContext, useMemo } from 'react';
@@ -181,16 +186,19 @@ function useCommentModeration(): CommentModeration {
         switch (request.action) {
           case 'report-content': {
             reportContent({
-              surface: 'pr_discussion_content',
-              targetKind: 'comment',
+              surface: MODERATION_SURFACE.pr_discussion_content,
+              targetKind: MODERATION_TARGET_KIND.comment,
               targetId: String(request.commentId),
-              reason: 'other',
+              reason: MODERATION_REASON.other,
               context: { platform: REPORT_PLATFORM },
             });
             break;
           }
           case 'report-user': {
-            reportUser({ targetId: request.githubLogin, reason: 'other' });
+            reportUser({
+              targetId: request.githubLogin,
+              reason: MODERATION_REASON.other,
+            });
             break;
           }
           case 'mute': {

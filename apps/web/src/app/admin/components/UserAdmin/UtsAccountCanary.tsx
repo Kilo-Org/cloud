@@ -16,12 +16,9 @@ export function UtsAccountCanary({ userId }: { userId: string }) {
   const busy = check.isPending || accountImport.isPending;
 
   return (
-    <section className="space-y-2 rounded-md border p-4" aria-label="UTS account canary">
-      <h2 className="font-semibold">UTS account canary</h2>
-      <p>
-        Import only after the rollout operator approves this account. No other accounts are
-        included.
-      </p>
+    <section className="space-y-2 rounded-md border p-4" aria-label="UTS account">
+      <h2 className="font-semibold">UTS account</h2>
+      <p>Check whether this Web user exists in UTS or manually import their account snapshot.</p>
       <div className="flex gap-2">
         <Button variant="outline" disabled={busy} onClick={() => check.mutate({ userId })}>
           Check account

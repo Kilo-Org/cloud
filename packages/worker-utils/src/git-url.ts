@@ -1,3 +1,5 @@
+import { isGitHubOwnerName, isGitHubRepositoryName } from '@kilocode/app-shared/cloud-agent';
+
 /**
  * Shared utilities for parsing, validating, and sanitizing git remote URLs.
  *
@@ -26,8 +28,11 @@ function hostnameOf(urlStr: string): string | null {
 }
 
 function isGitLabHost(host: string, gitlabInstanceUrl?: string): boolean {
-  if (host === 'gitlab.com') return true;
-  if (gitlabInstanceUrl && hostnameOf(gitlabInstanceUrl) === host) return true;
+  const normalizedHost = host.toLowerCase();
+  if (normalizedHost === 'gitlab.com') return true;
+  if (gitlabInstanceUrl && hostnameOf(gitlabInstanceUrl)?.toLowerCase() === normalizedHost) {
+    return true;
+  }
   return false;
 }
 
@@ -84,8 +89,9 @@ export function sanitizeGitUrl(url: string): string {
  * `repo` set to the final path segment.
  */
 export function parseGitUrl(gitUrl: string, gitlabInstanceUrl?: string): RepoCoordinates | null {
-  // Normalize: strip trailing .git and embedded credentials (e.g. https://token@github.com/...)
-  const withoutGitSuffix = gitUrl.endsWith('.git') ? gitUrl.slice(0, -4) : gitUrl;
+  // Normalize: strip trailing .git (case-insensitively) and strip embedded
+  // credentials from HTTP(S) URLs.
+  const withoutGitSuffix = /\.git$/i.test(gitUrl) ? gitUrl.slice(0, -4) : gitUrl;
   const url = stripEmbeddedCredentials(withoutGitSuffix);
 
   const httpsMatch = url.match(/^https?:\/\/([^/]+)\/(.+)/);
@@ -99,6 +105,65 @@ export function parseGitUrl(gitUrl: string, gitlabInstanceUrl?: string): RepoCoo
   }
 
   return null;
+}
+
+/**
+ * Parse a GitHub repository URL into `{ owner, repo }` when both names stay
+ * inside GitHub's charset. Handles https, http, ssh:// and SCP-style URLs,
+ * optional `.git` suffixes and trailing slashes, and `www.github.com`. Returns
+ * `null` for non-GitHub hosts, URLs that are not exactly `owner/repo`, and
+ * invalid owner or repo names.
+ */
+export function parseGitHubOwnerRepo(url: string): { owner: string; repo: string } | null {
+  const sshMatch = url.match(/^git@([^:]+):(.+)$/);
+  let rawHost: string;
+  let path: string;
+  if (sshMatch) {
+    rawHost = sshMatch[1];
+    path = sshMatch[2];
+  } else {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:' && parsed.protocol !== 'ssh:') {
+      return null;
+    }
+    rawHost = parsed.hostname;
+    path = parsed.pathname.replace(/^\/+/, '');
+  }
+
+  const host = rawHost.toLowerCase();
+
+  if (host !== 'github.com' && host !== 'www.github.com') {
+    return null;
+  }
+
+  // Strip trailing slashes first, so `owner/repo.git/` loses its `.git` too.
+  // The raw path must be exactly two non-empty, non-dot segments; only the
+  // final segment may lose its `.git` suffix.
+  const segments = path.replace(/\/+$/, '').split('/');
+  if (segments.length !== 2) {
+    return null;
+  }
+  const [rawOwner, rawRepo] = segments;
+  if (!rawOwner || !rawRepo) {
+    return null;
+  }
+  if (rawOwner === '.' || rawOwner === '..' || rawRepo === '.' || rawRepo === '..') {
+    return null;
+  }
+  const owner = rawOwner;
+  const repo = rawRepo.replace(/\.git$/i, '');
+  if (repo === '' || repo === '.' || repo === '..') {
+    return null;
+  }
+  if (!isGitHubOwnerName(owner) || !isGitHubRepositoryName(repo)) {
+    return null;
+  }
+  return { owner, repo };
 }
 
 function stripEmbeddedCredentials(url: string): string {
@@ -120,7 +185,8 @@ function coordinatesFromHostAndPath(
   fullPath: string,
   gitlabInstanceUrl?: string
 ): RepoCoordinates | null {
-  if (host === 'github.com') {
+  const normalizedHost = host.toLowerCase();
+  if (normalizedHost === 'github.com') {
     // GitHub clone URLs always have exactly two segments (owner/repo).
     const parts = fullPath.split('/');
     if (parts.length >= 2) {
@@ -129,7 +195,7 @@ function coordinatesFromHostAndPath(
     return null;
   }
 
-  if (isGitLabHost(host, gitlabInstanceUrl)) {
+  if (isGitLabHost(normalizedHost, gitlabInstanceUrl)) {
     // GitLab supports subgroups; owner is everything except the last segment.
     const lastSlash = fullPath.lastIndexOf('/');
     if (lastSlash > 0) {
@@ -214,6 +280,6 @@ export function canonicalGitLabCloneUrl(url: string): string | null {
   const pathname = parsed.pathname.replace(/\/+$/, '');
   if (pathname === '') return null;
 
-  const path = pathname.endsWith('.git') ? pathname : `${pathname}.git`;
+  const path = `${pathname.replace(/\.git$/i, '')}.git`;
   return `${parsed.protocol}//${parsed.host.toLowerCase()}${path}`;
 }

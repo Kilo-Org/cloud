@@ -78,12 +78,17 @@ import {
 import { getFindingAnalysisState, toWebTone } from './security-finding-list-presentation';
 import type { SecurityFindingWithRemediation } from '@/lib/security-agent/db/security-remediation';
 import {
+  canRestartSecurityAnalysis,
+  formatRemediationOrigin,
+  formatValidationEvidenceEntry,
   getDismissalReasonLabel,
   getFindingLifecycleStatusPresentation,
   getFindingSeverityPresentation,
   getFindingSourceLabel,
+  getRemediationStatusPresentation,
   getSupersedingFindingId as getSharedSupersedingFindingId,
   hasRegisteredRemediationAttempt as hasRegisteredRemediationAttemptShared,
+  isActiveRemediationStatus,
   isSupersededFinding,
   remediationNeedsAnalysisRefresh as remediationNeedsAnalysisRefreshShared,
 } from '@kilocode/app-shared/security-agent';
@@ -278,29 +283,6 @@ function getSupersedingFindingId(finding: SecurityFinding): string | null {
 
 function getDismissalReason(reason: string | null): string {
   return getDismissalReasonLabel(reason);
-}
-
-function formatRemediationStatus(
-  status: string | null | undefined,
-  cancellationRequestedAt?: string | null
-): string {
-  if (cancellationRequestedAt && isActiveRemediationStatus(status)) return 'Cancellation requested';
-  if (!status) return 'Not started';
-  if (status === 'pr_opened') return 'PR opened';
-  if (status === 'no_changes_needed') return 'No changes needed';
-  if (status === 'launching') return 'Starting';
-  return status.replace(/_/g, ' ');
-}
-
-function formatRemediationOrigin(origin: string): string {
-  if (origin === 'auto_policy') return 'Automatic policy';
-  if (origin === 'bulk_existing') return 'Include existing policy';
-  if (origin === 'manual') return 'Manual';
-  return origin.replace(/_/g, ' ');
-}
-
-function isActiveRemediationStatus(status: string | null | undefined): boolean {
-  return status === 'queued' || status === 'launching' || status === 'running';
 }
 
 function getSeverityStatus(severity: string): StatusValue {
@@ -1516,25 +1498,6 @@ function getAnalysisSteps(
   return steps;
 }
 
-function getRecordString(record: Record<string, unknown>, key: string): string | null {
-  const value = record[key];
-  return typeof value === 'string' && value.trim() ? value : null;
-}
-
-function formatValidationEvidence(record: Record<string, unknown>, index: number): string {
-  const label =
-    getRecordString(record, 'name') ??
-    getRecordString(record, 'title') ??
-    getRecordString(record, 'command') ??
-    getRecordString(record, 'check') ??
-    `Validation check ${index + 1}`;
-  const result =
-    getRecordString(record, 'result') ??
-    getRecordString(record, 'status') ??
-    getRecordString(record, 'summary');
-  return result ? `${label}: ${result}` : label;
-}
-
 function FindingAnalysisPanel({
   finding,
   analysis,
@@ -1559,7 +1522,7 @@ function FindingAnalysisPanel({
   onDismiss,
   onSelectTab,
 }: FindingAnalysisProps) {
-  const canRestartAnalysis = analysisStatus === 'running' && finding.status === 'open';
+  const canRestartAnalysis = canRestartSecurityAnalysis(finding.status, analysisStatus);
   const presentation = getAnalysisPresentation({
     finding,
     analysis,
@@ -1840,7 +1803,60 @@ type RemediationPresentationSummary = {
   blockedReason: string | null;
 };
 
-function getRemediationPresentation({
+const GITHUB_PULL_REQUEST_PATH_PATTERN =
+  /^\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/pull\/([1-9][0-9]*)$/;
+
+export function getVerifiedRemediationPrUrl(
+  status: string | null | undefined,
+  prUrl: string | null | undefined
+): string | null {
+  if (status !== 'pr_opened' || typeof prUrl !== 'string' || prUrl.length === 0) return null;
+  if (prUrl.trim() !== prUrl || /\s/.test(prUrl)) return null;
+  if (!prUrl.startsWith('https://github.com/')) return null;
+
+  const path = prUrl.slice('https://github.com'.length);
+  if (path.includes('?') || path.includes('#') || path.includes('\\')) return null;
+
+  const match = GITHUB_PULL_REQUEST_PATH_PATTERN.exec(path);
+  if (!match) return null;
+  const [, owner, repo] = match;
+  if (
+    owner === '.' ||
+    owner === '..' ||
+    repo === '.' ||
+    repo === '..' ||
+    owner.includes('..') ||
+    repo.includes('..')
+  ) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(prUrl);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.hostname !== 'github.com') return null;
+    if (parsed.port !== '' || parsed.username !== '' || parsed.password !== '') return null;
+    if (parsed.search !== '' || parsed.hash !== '') return null;
+    if (parsed.pathname !== path) return null;
+  } catch {
+    return null;
+  }
+
+  return prUrl;
+}
+
+export function getEffectiveRemediationPrUrl(
+  summary: { status?: string | null; prUrl?: string | null } | null | undefined,
+  latestAttempt: { status?: string | null; prUrl?: string | null } | null | undefined
+): string | null {
+  const status = latestAttempt?.status ?? summary?.status ?? null;
+  return (
+    getVerifiedRemediationPrUrl(status, summary?.prUrl) ??
+    getVerifiedRemediationPrUrl(status, latestAttempt?.prUrl)
+  );
+}
+
+export function getRemediationPresentation({
   status,
   finding,
   latestAttempt,
@@ -1861,7 +1877,9 @@ function getRemediationPresentation({
 }): RemediationPresentation {
   const cancellationRequested = Boolean(latestAttempt?.cancellationRequestedAt);
   const requester = latestAttempt?.origin === 'manual' ? 'User request' : 'Security Agent';
-  const prUrl = latestAttempt?.prUrl ?? summary.prUrl;
+  const prUrl =
+    getVerifiedRemediationPrUrl(status, latestAttempt?.prUrl) ??
+    getVerifiedRemediationPrUrl(status, summary.prUrl);
   const prNumber = latestAttempt?.prNumber ?? summary.prNumber;
   const prDraft = latestAttempt?.prDraft ?? summary.prDraft;
   const failureCode = latestAttempt?.failureCode ?? summary.failureCode;
@@ -2648,14 +2666,14 @@ function getRemediationPresentation({
   return {
     hero: {
       title: 'Review remediation status',
-      description: `Security Agent recorded this remediation as ${formatRemediationStatus(status)}.`,
+      description: `Security Agent recorded this remediation as ${getRemediationStatusPresentation(status).label}.`,
       icon: GitPullRequest,
       tone: 'neutral',
     },
     summary: [
       {
         label: 'Current state',
-        value: formatRemediationStatus(status),
+        value: getRemediationStatusPresentation(status).label,
         detail: 'Review attempt history for more context',
         icon: GitPullRequest,
         tone: 'neutral',
@@ -2686,7 +2704,7 @@ function getRemediationPresentation({
     steps: [
       {
         title: 'Remediation status recorded',
-        detail: formatRemediationStatus(status),
+        detail: getRemediationStatusPresentation(status).label,
         state: 'done',
       },
     ],
@@ -2800,11 +2818,15 @@ function getAttemptTone(attempt: RemediationAttempt): Tone {
   return 'neutral';
 }
 
-function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
+export function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
   const tone = getAttemptTone(attempt);
   const requestedBy = attempt.origin === 'manual' ? 'Kilo user' : 'Security Agent';
   const outcome = attempt.blockedReason || attempt.lastErrorRedacted;
-  const validation = attempt.validationEvidence?.map(formatValidationEvidence) ?? [];
+  const validation =
+    attempt.validationEvidence?.map((record, index) =>
+      formatValidationEvidenceEntry(record, index)
+    ) ?? [];
+  const verifiedPrUrl = getVerifiedRemediationPrUrl(attempt.status, attempt.prUrl);
 
   return (
     <section className="border-border bg-surface-inset rounded-lg border p-4">
@@ -2816,7 +2838,12 @@ function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
           <span
             className={cn('type-label px-status rounded-full border py-1', toneStyles[tone].status)}
           >
-            {formatRemediationStatus(attempt.status, attempt.cancellationRequestedAt)}
+            {
+              getRemediationStatusPresentation(attempt.status, {
+                cancellationRequestedAt: attempt.cancellationRequestedAt,
+                prDraft: attempt.prDraft,
+              }).label
+            }
           </span>
           <span className="text-muted-foreground type-label">
             {formatRemediationOrigin(attempt.origin)}
@@ -2881,9 +2908,9 @@ function AttemptRecord({ attempt }: { attempt: RemediationAttempt }) {
         </div>
       )}
 
-      {attempt.prUrl && (
+      {verifiedPrUrl && (
         <Button variant="link" size="sm" className="h-control-default mt-2 px-0" asChild>
-          <a href={attempt.prUrl} target="_blank" rel="noopener noreferrer">
+          <a href={verifiedPrUrl} target="_blank" rel="noopener noreferrer">
             Open {attempt.prDraft ? 'draft ' : ''}pull request
             {attempt.prNumber ? ` #${attempt.prNumber}` : ''}
             <ExternalLink className="size-3" aria-hidden="true" />
@@ -3072,8 +3099,10 @@ export function FindingDetailDialog({
   const effectiveRemediationStatus =
     latestHistoryAttempt?.status ?? remediationSummary?.status ?? null;
   const isEffectiveRemediationActive = isActiveRemediationStatus(effectiveRemediationStatus);
-  const effectiveRemediationPrUrl =
-    remediationSummary?.prUrl ?? latestHistoryAttempt?.prUrl ?? null;
+  const effectiveRemediationPrUrl = getEffectiveRemediationPrUrl(
+    remediationSummary,
+    latestHistoryAttempt
+  );
   const effectiveRemediationOutcomeSummary = isEffectiveRemediationActive
     ? null
     : (remediationSummary?.outcomeSummary ?? null);

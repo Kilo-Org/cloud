@@ -15,12 +15,21 @@ export const CORS_HEADERS = {
 const CACHE_TTL_SECONDS = 300;
 const IN_MEMORY_CACHE_TTL_MS = CACHE_TTL_SECONDS * 1000;
 
-type PublicReportOptions<Usage> = {
-  errorMessage: string;
+export type PublicReportOptions<Usage> = {
   /** Loads the report from its source. Throws when the source fails. */
   load: () => Promise<Usage>;
   schema: ZodType<Usage>;
   source: string;
+};
+
+export type PublicReportLoader<Usage> = {
+  /** Returns the cached report, or `null` when no report has been loaded yet. */
+  loadCached: () => Promise<Usage | null>;
+};
+
+export type PublicReport<Usage> = {
+  errorMessage: string;
+  loader: PublicReportLoader<Usage>;
 };
 
 function successResponse<Usage>(usage: Usage): NextResponse {
@@ -48,14 +57,17 @@ async function fetchReport<Usage>(options: PublicReportOptions<Usage>): Promise<
 }
 
 /**
- * Builds a cached GET handler for a public report.
+ * Builds the cached report loader shared by the public REST handler and the
+ * tRPC procedure.
  *
  * Caching cascades through two layers: the Vercel edge cache (`s-maxage`) and
  * an in-process `createCachedFetch`, both expiring after five minutes.
  * The in-process cache is created once per report (module scope) and stores
  * pure data, so it is safe to share across requests.
  */
-export function createPublicReport<Usage>(options: PublicReportOptions<Usage>) {
+export function createPublicReportLoader<Usage>(
+  options: PublicReportOptions<Usage>
+): PublicReportLoader<Usage> {
   const getCachedReport = createCachedFetch<Usage | null>(
     () => fetchReport(options),
     IN_MEMORY_CACHE_TTL_MS,
@@ -63,11 +75,20 @@ export function createPublicReport<Usage>(options: PublicReportOptions<Usage>) {
     { name: `publicReport[${options.source}]` }
   );
 
+  return {
+    loadCached: () => getCachedReport(),
+  };
+}
+
+/**
+ * Builds a cached GET handler for a public report from its shared loader.
+ */
+export function createPublicReportHandler<Usage>(report: PublicReport<Usage>) {
   return async function GET(): Promise<NextResponse> {
-    const usage = await getCachedReport();
+    const usage = await report.loader.loadCached();
     if (usage === null) {
       return NextResponse.json(
-        { error: options.errorMessage },
+        { error: report.errorMessage },
         {
           status: 502,
           headers: { ...CORS_HEADERS, 'Cache-Control': 'no-store' },

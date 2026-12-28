@@ -3,11 +3,14 @@ import {
   BedrockCredentialsSchema,
   DirectUserByokInferenceProviderIdSchema,
   GatewayUserByokProviderIdSchema,
+  canonicalInferenceProviderId,
+  compileProviderPreferences,
+  filterAllowedInferenceProviders,
+  getRequestIgnoredVercelProviderIds,
   getVercelUserByokProviderIdForEndpoint,
   isGatewayUserByokProviderId,
   isVercelUserByokProviderAllowed,
   UserByokProviderIdSchema,
-  UserByokTestModels,
   normalizeInferenceProviderIds,
   normalizeVercelInferenceProviderIdForRouting,
   openRouterToVercelInferenceProviderId,
@@ -130,8 +133,20 @@ describe('inference provider ids', () => {
     expect(isGatewayUserByokProviderId('anthropic')).toBe(false);
   });
 
+  test('keeps perplexity as an OpenRouter and Vercel provider but not as a user BYOK provider', () => {
+    expect(OpenRouterInferenceProviderIdSchema.parse('perplexity')).toBe('perplexity');
+    expect(VercelNonUserByokInferenceProviderIdSchema.parse('perplexity')).toBe('perplexity');
+    expect(UserByokProviderIdSchema.safeParse('perplexity').success).toBe(false);
+  });
+
   test('maps the OpenRouter Claude AWS provider to its Vercel provider id', () => {
     expect(openRouterToVercelInferenceProviderId('claude-on-aws')).toBe('claudeaws');
+  });
+
+  test('maps the OpenRouter Pareto Inference provider to its Vercel provider id', () => {
+    expect(OpenRouterInferenceProviderIdSchema.parse('pareto-inference')).toBe('pareto-inference');
+    expect(VercelNonUserByokInferenceProviderIdSchema.parse('pareto')).toBe('pareto');
+    expect(openRouterToVercelInferenceProviderId('pareto-inference')).toBe('pareto');
   });
 
   test('maps the OpenRouter Particle AI provider to its Vercel provider id', () => {
@@ -157,13 +172,12 @@ describe('inference provider ids', () => {
     expect(openRouterToVercelInferenceProviderId('google-vertex')).toBe('vertex');
   });
 
-  test('promotes Cohere to a user BYOK provider with a Vercel-supported test model', () => {
+  test('promotes Cohere to a user BYOK provider', () => {
     expect(UserByokProviderIdSchema.parse('cohere')).toBe('cohere');
     expect(VercelUserByokInferenceProviderIdSchema.safeParse('cohere').success).toBe(true);
     expect(VercelNonUserByokInferenceProviderIdSchema.safeParse('cohere').success).toBe(false);
     expect(getVercelUserByokProviderIdForEndpoint('cohere')).toBe('cohere');
     expect(openRouterToVercelInferenceProviderId('cohere')).toBe('cohere');
-    expect(UserByokTestModels.cohere).toBe('cohere/command-a');
   });
 
   test('promotes Azure to a user BYOK provider', () => {
@@ -177,6 +191,7 @@ describe('inference provider ids', () => {
     expect(getVercelUserByokProviderIdForEndpoint('vertexAnthropic')).toBe('vertex');
     expect(getVercelUserByokProviderIdForEndpoint('vertex')).toBe('vertex');
     expect(getVercelUserByokProviderIdForEndpoint('unsupported')).toBeUndefined();
+    expect(openRouterToVercelInferenceProviderId('vertexAnthropic')).toBe('vertex');
   });
 
   test('lowercases allow-list entries', () => {
@@ -222,7 +237,6 @@ describe('isVercelUserByokProviderAllowed', () => {
     expect(isVercelUserByokProviderAllowed('bedrock', allowed)).toBe(true);
     expect(isVercelUserByokProviderAllowed('vertex', allowed)).toBe(true);
     expect(isVercelUserByokProviderAllowed('zai', allowed)).toBe(true);
-    expect(isVercelUserByokProviderAllowed('codestral', allowed)).toBe(true);
     expect(isVercelUserByokProviderAllowed('anthropic', allowed)).toBe(false);
     expect(isVercelUserByokProviderAllowed('moonshotai', new Set())).toBe(false);
   });
@@ -244,5 +258,56 @@ describe('isVercelUserByokProviderAllowed', () => {
   test('does not restrict direct BYOK or gateway keys', () => {
     expect(isVercelUserByokProviderAllowed('synthetic', new Set())).toBe(true);
     expect(isVercelUserByokProviderAllowed('openrouter', new Set())).toBe(true);
+  });
+});
+
+describe('canonical provider preference matching', () => {
+  test('treats an absent or empty only list as no restriction', () => {
+    for (const preferences of [undefined, {}, { only: [] }]) {
+      const matcher = compileProviderPreferences(preferences);
+      expect(matcher.allows('openai')).toBe(true);
+      expect(matcher.allows('amazon-bedrock')).toBe(true);
+      expect(matcher.allows('bedrock')).toBe(true);
+    }
+  });
+
+  test('matches case, whitespace, model-shaped entries, and aliases symmetrically', () => {
+    expect(canonicalInferenceProviderId(' Amazon-Bedrock/fp8 ')).toBe('bedrock');
+    expect(canonicalInferenceProviderId(' BEDROCK ')).toBe('bedrock');
+    expect(canonicalInferenceProviderId(' TYPESAFE ')).toBe('typesafe-ai');
+    expect(canonicalInferenceProviderId('vertexAnthropic')).toBe('vertex');
+    expect(canonicalInferenceProviderId(' GOOGLE-VERTEX ')).toBe('vertex');
+
+    const onlyVercel = compileProviderPreferences({ only: ['bedrock'] });
+    expect(onlyVercel.allows('amazon-bedrock')).toBe(true);
+    const onlyOpenRouter = compileProviderPreferences({ only: ['amazon-bedrock'] });
+    expect(onlyOpenRouter.allows('bedrock')).toBe(true);
+    expect(onlyOpenRouter.allows(' BEDROCK ')).toBe(true);
+  });
+
+  test('ignore wins over only and endpoint-scoped ignores leave the provider eligible', () => {
+    const matcher = compileProviderPreferences({
+      only: ['amazon-bedrock', 'openai'],
+      ignore: ['bedrock', 'openai/turbo'],
+    });
+    expect(matcher.allows('amazon-bedrock')).toBe(false);
+    expect(matcher.allows('openai')).toBe(true);
+  });
+
+  test('filters provider ids in input order while preserving declared strings', () => {
+    const providers = ['OpenAI', 'Amazon-Bedrock', 'google-vertex', 'azure'];
+    expect(
+      filterAllowedInferenceProviders(
+        providers,
+        { only: ['bedrock', 'openai', 'vertex'], ignore: ['azure'] },
+        { ignore: ['openai/turbo'] }
+      )
+    ).toEqual(['OpenAI', 'Amazon-Bedrock', 'google-vertex']);
+  });
+
+  test('translates whole-provider ignores to Vercel ids and drops endpoint ignores', () => {
+    expect(
+      getRequestIgnoredVercelProviderIds({ ignore: [' Google-Vertex ', 'openai/turbo'] })
+    ).toEqual(new Set(['vertex']));
   });
 });

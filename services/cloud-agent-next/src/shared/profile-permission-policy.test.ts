@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildBuiltinAgentEntries } from './runtime-profile-config.js';
 import { RuntimeBuiltinAgentsSchema } from './runtime-profile.js';
 import {
   buildCommandGuardBashPermissions,
+  getCommandGuardPermissions,
   getCommandGuardPolicy,
 } from '../session/command-guard.js';
 import {
@@ -19,6 +20,30 @@ function resolve(session: PermissionMap, composed: PermissionMap, tool: string, 
       : typeof value === 'object'
         ? Object.entries(value).map(([pattern, action]) => ({ pattern, action }))
         : []
+  );
+  let action: string | undefined;
+  for (const rule of rules) {
+    if (matchesKiloPermissionPattern(command, rule.pattern)) action = rule.action;
+  }
+  return action;
+}
+
+function resolveWithToolGlobs(
+  session: PermissionMap,
+  composed: PermissionMap,
+  tool: string,
+  command: string
+) {
+  const rules = [session, composed].flatMap(permission =>
+    Object.entries(permission)
+      .filter(([toolKey]) => matchesKiloPermissionPattern(tool, toolKey))
+      .flatMap(([, value]) =>
+        typeof value === 'string'
+          ? [{ pattern: '*', action: value }]
+          : typeof value === 'object' && value !== null
+            ? Object.entries(value).map(([pattern, action]) => ({ pattern, action }))
+            : []
+      )
   );
   let action: string | undefined;
   for (const rule of rules) {
@@ -597,14 +622,274 @@ describe('narrowProfilePermission', () => {
     ).toEqual({ bash: { '*': 'allow', 'rm *': 'deny' } });
   });
 
-  it('keeps a flat ask action only where the session denies nothing', () => {
+  it('composes a flat ask action with session denials instead of dropping it', () => {
     expect(narrowProfilePermission({}, 'ask')).toBe('ask');
     expect(narrowProfilePermission({ todowrite: 'allow' }, 'ask')).toBe('ask');
-    // A prompt where the session refuses a tool would be wider than the session.
-    expect(narrowProfilePermission({ edit: 'deny' }, 'ask')).toBeUndefined();
-    expect(narrowProfilePermission({ bash: { '*': 'deny' } }, 'ask')).toBeUndefined();
+    // When the session denies any tool, flat `'ask'` composes into a map that
+    // preserves every session denial while converting allowances and the default
+    // catch-all to `'ask'`.
+    expect(narrowProfilePermission({ edit: 'deny' }, 'ask')).toEqual({
+      '*': 'ask',
+      edit: 'deny',
+    });
+    expect(narrowProfilePermission({ bash: { '*': 'deny' } }, 'ask')).toEqual({
+      '*': 'ask',
+      bash: { '*': 'deny' },
+    });
     expect(narrowProfilePermission({ edit: 'deny' }, 'allow')).toBeUndefined();
     expect(narrowProfilePermission({}, 'allow')).toBe('allow');
+  });
+
+  it('preserves session denials and downgrades session allowances to ask for flat ask across nested and wildcard maps', () => {
+    const composedReview = narrowProfilePermission(reviewSession, 'ask') as PermissionMap;
+    expect(composedReview).toEqual({
+      '*': 'ask',
+      edit: 'deny',
+      bash: {
+        '*': 'deny',
+        'gh pr diff': 'ask',
+        'gh pr diff *': 'ask',
+        'git log': 'ask',
+        'git log *': 'ask',
+        'git push': 'deny',
+        'git push *': 'deny',
+      },
+      webfetch: 'deny',
+      todowrite: 'ask',
+    });
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'edit', 'a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'webfetch', 'https://x')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'todowrite', 'x')).toBe('ask');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'read', 'a.ts')).toBe('ask');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'git log --oneline')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'gh pr diff 1')).toBe('ask');
+    expect(
+      resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'git push origin main')
+    ).toBe('deny');
+    expect(resolveWithToolGlobs(reviewSession, composedReview, 'bash', 'rm -rf /')).toBe('deny');
+
+    // Session with catch-all wildcard tool key before an allow.
+    const wildcardDenyFirst: PermissionMap = { '*': 'deny', todowrite: 'allow' };
+    const composedDenyFirst = narrowProfilePermission(wildcardDenyFirst, 'ask') as PermissionMap;
+    expect(resolveWithToolGlobs(wildcardDenyFirst, composedDenyFirst, 'edit', 'x')).toBe('deny');
+    expect(resolveWithToolGlobs(wildcardDenyFirst, composedDenyFirst, 'todowrite', 'x')).toBe(
+      'ask'
+    );
+
+    // Session with catch-all wildcard deny AFTER an allow (effective verdict is deny for all).
+    const wildcardDenyLast: PermissionMap = { todowrite: 'allow', '*': 'deny' };
+    const composedDenyLast = narrowProfilePermission(wildcardDenyLast, 'ask') as PermissionMap;
+    expect(resolveWithToolGlobs(wildcardDenyLast, composedDenyLast, 'todowrite', 'x')).toBe('deny');
+    expect(resolveWithToolGlobs(wildcardDenyLast, composedDenyLast, 'edit', 'x')).toBe('deny');
+
+    // Session with non-`*` wildcard tool key + narrower tool pattern map.
+    const globDenySession: PermissionMap = {
+      'ba*': 'deny',
+      bash: { 'git log *': 'allow' },
+    };
+    const composedGlobDeny = narrowProfilePermission(globDenySession, 'ask') as PermissionMap;
+    expect(resolveWithToolGlobs(globDenySession, composedGlobDeny, 'bash', 'rm -rf /')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(globDenySession, composedGlobDeny, 'bash', 'git log -1')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(globDenySession, composedGlobDeny, 'read', 'a.ts')).toBe('ask');
+
+    // Session with partial wildcard pattern map (no catch-all `*` rule inside `session['*']`).
+    const partialWildcardSession: PermissionMap = {
+      edit: 'deny',
+      todowrite: 'allow',
+      bash: { '*': 'deny', 'git log *': 'allow' },
+      '*': { 'git *': 'deny', 'rm *': 'deny' },
+    };
+    const composedPartial = narrowProfilePermission(partialWildcardSession, 'ask') as PermissionMap;
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'edit', 'a.ts')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'todowrite', 'rm x')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'todowrite', 'ls')).toBe(
+      'ask'
+    );
+    expect(
+      resolveWithToolGlobs(partialWildcardSession, composedPartial, 'bash', 'git log -1')
+    ).toBe('deny');
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'bash', 'ls')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'read', 'rm x')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialWildcardSession, composedPartial, 'read', 'ls')).toBe('ask');
+
+    // Partial wildcard with later allow override AND earlier tool glob deny:
+    // precedence must stay exact for every tool and command.
+    const partialOverrideSession: PermissionMap = {
+      'to*': 'deny',
+      todowrite: 'allow',
+      edit: 'deny',
+      bash: { '*': 'deny', 'git *': 'allow' },
+      '*': { 'git *': 'deny', 'git log': 'allow', 'rm *': 'deny', 'rm safe': 'allow' },
+    };
+    const composedOverride = narrowProfilePermission(
+      partialOverrideSession,
+      'ask'
+    ) as PermissionMap;
+    expect(resolveWithToolGlobs(partialOverrideSession, composedOverride, 'todowrite', 'ls')).toBe(
+      'ask'
+    );
+    expect(
+      resolveWithToolGlobs(partialOverrideSession, composedOverride, 'todowrite', 'rm x')
+    ).toBe('deny');
+    expect(
+      resolveWithToolGlobs(partialOverrideSession, composedOverride, 'todowrite', 'rm safe')
+    ).toBe('ask');
+    expect(resolveWithToolGlobs(partialOverrideSession, composedOverride, 'edit', 'ls')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialOverrideSession, composedOverride, 'edit', 'rm safe')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(partialOverrideSession, composedOverride, 'bash', 'git log')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(partialOverrideSession, composedOverride, 'bash', 'git push')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialOverrideSession, composedOverride, 'bash', 'ls')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialOverrideSession, composedOverride, 'read', 'rm x')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(partialOverrideSession, composedOverride, 'read', 'rm safe')).toBe(
+      'ask'
+    );
+
+    // Trailing catch-all allow after an earlier denial: Pass 2 must keep
+    // `'*': 'ask'` so unmentioned tools never widen back to `'allow'`.
+    const trailingWildcardAllow: PermissionMap = { edit: 'deny', '*': 'allow' };
+    const composedTrailingAllow = narrowProfilePermission(
+      trailingWildcardAllow,
+      'ask'
+    ) as PermissionMap;
+    expect(resolveWithToolGlobs(trailingWildcardAllow, composedTrailingAllow, 'read', 'a.ts')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(trailingWildcardAllow, composedTrailingAllow, 'edit', 'a.ts')).toBe(
+      'ask'
+    );
+
+    const trailingWildcardWithDeny: PermissionMap = {
+      edit: 'deny',
+      '*': { '*': 'allow', 'rm *': 'deny' },
+    };
+
+    // Narrowing must be strictly idempotent across repeated application
+    // (`registration.ts` + `runtime-profile.ts`).
+    for (const session of [
+      reviewSession,
+      { edit: 'deny' } as PermissionMap,
+      { bash: { '*': 'deny' } } as PermissionMap,
+      wildcardDenyFirst,
+      wildcardDenyLast,
+      trailingWildcardAllow,
+      trailingWildcardWithDeny,
+      globDenySession,
+      partialWildcardSession,
+      partialOverrideSession,
+    ]) {
+      const pass1 = narrowProfilePermission(session, 'ask') as PermissionMap;
+      const pass2 = narrowProfilePermission(session, pass1) as PermissionMap;
+      expect(pass2).toEqual(pass1);
+    }
+  });
+
+  it('never allows a wildcard tool map with allow rules to widen session asks or denials', () => {
+    const session: PermissionMap = {
+      edit: 'deny',
+      webfetch: 'ask',
+      bash: { '*': 'allow', 'git push': 'ask' },
+    };
+    const composed = narrowProfilePermission(session, {
+      '*': { dummy: 'ask', '*': 'allow' },
+      edit: 'deny',
+    }) as PermissionMap;
+    expect(composed).toEqual({ edit: 'deny' });
+    expect(resolveWithToolGlobs(session, composed, 'edit', 'a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(session, composed, 'webfetch', 'https://x')).toBe('ask');
+    expect(resolveWithToolGlobs(session, composed, 'bash', 'git push')).toBe('ask');
+
+    // A wildcard map that places an overlapping `'ask'` rule AFTER `'*': 'deny'`
+    // must not be accepted as preserving session denials.
+    const denySession: PermissionMap = {
+      edit: 'deny',
+      bash: { 'git push *': 'deny' },
+    };
+    const narrowedDeny = narrowProfilePermission(denySession, {
+      '*': { '*': 'deny', 'src/*': 'ask', 'git push *': 'ask' },
+    }) as PermissionMap;
+    expect(narrowedDeny).toEqual({ '*': { '*': 'deny' } });
+    expect(resolveWithToolGlobs(denySession, narrowedDeny, 'edit', 'src/a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(denySession, narrowedDeny, 'bash', 'git push origin main')).toBe(
+      'deny'
+    );
+  });
+
+  it('composes per-tool flat ask against session pattern maps that retain non-denied commands', () => {
+    const composedReviewBash = narrowProfilePermission(reviewSession, {
+      bash: 'ask',
+    }) as PermissionMap;
+    expect(resolve(reviewSession, composedReviewBash, 'bash', 'git log --oneline')).toBe('ask');
+    expect(resolve(reviewSession, composedReviewBash, 'bash', 'gh pr diff 1')).toBe('ask');
+    expect(resolve(reviewSession, composedReviewBash, 'bash', 'git push origin main')).toBe('deny');
+    expect(resolve(reviewSession, composedReviewBash, 'bash', 'rm -rf /')).toBe('deny');
+    expect(narrowProfilePermission(reviewSession, composedReviewBash)).toEqual(composedReviewBash);
+
+    const partialDenySession: PermissionMap = { bash: { 'rm *': 'deny' } };
+    const composedPartialBash = narrowProfilePermission(partialDenySession, {
+      bash: 'ask',
+    }) as PermissionMap;
+    expect(resolve(partialDenySession, composedPartialBash, 'bash', 'ls')).toBe('ask');
+    expect(resolve(partialDenySession, composedPartialBash, 'bash', 'rm -rf /')).toBe('deny');
+
+    // Real code-review bash policy uses `allowedAfterDenied` for git reads and
+    // heredoc publication; per-tool `{ bash: 'ask' }` must preserve those as
+    // `'ask'` rather than flipping them to `'deny'`.
+    const realCodeReviewSession = getCommandGuardPermissions(
+      getCommandGuardPolicy('code-review', 'github')!,
+      '/workspace'
+    );
+    const composedRealBash = narrowProfilePermission(realCodeReviewSession, {
+      bash: 'ask',
+    }) as PermissionMap;
+    const heredocReview =
+      'gh api repos/o/r/pulls/7/reviews --input - << \'EOF\'\n{"body":"> finding"}\nEOF';
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', 'git diff')).toBe('ask');
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', 'git log --oneline')).toBe(
+      'ask'
+    );
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', 'git status')).toBe('ask');
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', heredocReview)).toBe('ask');
+    expect(resolve(realCodeReviewSession, composedRealBash, 'bash', 'git push origin main')).toBe(
+      'deny'
+    );
+    expect(
+      resolve(realCodeReviewSession, composedRealBash, 'bash', 'git diff --output=/tmp/x')
+    ).toBe('deny');
+    expect(narrowProfilePermission(realCodeReviewSession, composedRealBash)).toEqual(
+      composedRealBash
+    );
+
+    // A tool completely denied by the session stays dropped so the session deny governs.
+    expect(narrowProfilePermission({ edit: 'deny' }, { edit: 'ask' })).toBeUndefined();
+    expect(narrowProfilePermission({ bash: { '*': 'deny' } }, { bash: 'ask' })).toBeUndefined();
   });
 
   it('ignores a rule value that carries no action and keeps the rest of the tool', () => {
@@ -682,6 +967,381 @@ describe('narrowProfilePermission', () => {
     expect((composed['bash'] as Record<string, string>)['*']).toBe('deny');
     expect(resolve(session, composed, 'bash', 'gh pr diff 1')).toBe('deny');
   });
+
+  it('preserves a leading wildcard ask when a narrowed default-deny tool keeps a session allowance', () => {
+    const session: PermissionMap = {
+      bash: { '*': 'deny', 'git *': 'allow', 'git status': 'allow' },
+      read: 'allow',
+    };
+    const composed = narrowProfilePermission(session, {
+      '*': 'ask',
+      bash: { '*': 'deny', 'git status': 'allow' },
+    }) as PermissionMap;
+    expect(composed['*']).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git status')).toBe('allow');
+    expect(resolve(session, composed, 'bash', 'npm test')).toBe('deny');
+    expect(resolveWithToolGlobs(session, composed, 'read', 'readme.md')).toBe('ask');
+  });
+
+  it('preserves narrower agent exceptions when replaying a prior agent denial', () => {
+    const session: PermissionMap = {
+      bash: { 'git push': 'allow', '* status': 'allow', 'git*status': 'ask' },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'git *': 'deny',
+        'git push': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'git push')).toBe('allow');
+    expect(resolve(session, composed, 'bash', 'git pull')).toBe('deny');
+  });
+
+  it('preserves a carried session denial when replaying a narrower agent exception', () => {
+    const session: PermissionMap = {
+      bash: {
+        'git push *': 'allow',
+        'git push --force': 'deny',
+        '* status': 'allow',
+        'git*status': 'ask',
+      },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'git *': 'deny',
+        'git push *': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'git push --force')).toBe('deny');
+    expect(resolve(session, composed, 'bash', 'git push origin main')).toBe('ask');
+  });
+
+  it('preserves an overlapping session ask when replaying a prior agent denial', () => {
+    const session: PermissionMap = {
+      bash: {
+        '* status': 'allow',
+        '* status*': 'ask',
+        'git push *': 'allow',
+      },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'git *': 'deny',
+        'git push *': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'git push statusx')).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git push origin main')).toBe('allow');
+    expect(resolve(session, composed, 'bash', 'git pull')).toBe('deny');
+  });
+
+  it('preserves a prior agent denial after replaying a narrower exception under a carried ask', () => {
+    const session: PermissionMap = {
+      bash: { '* status': 'allow', '* status*': 'ask', 'git push *': 'allow' },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'npm *': 'deny',
+        'git *': 'deny',
+        'git push *': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'npm status')).toBe('deny');
+    expect(resolve(session, composed, 'bash', 'git push statusx')).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git push origin main')).toBe('allow');
+    expect(resolve(session, composed, 'bash', 'git pull')).toBe('deny');
+  });
+
+  it('preserves a carried session denial after replaying a narrower exception under a carried ask', () => {
+    const session: PermissionMap = {
+      bash: {
+        '* status': 'allow',
+        '* status*': 'ask',
+        'npm status': 'deny',
+        'git push *': 'allow',
+      },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: {
+        'git *': 'deny',
+        'git push *': 'allow',
+        '* status': 'allow',
+      },
+    }) as PermissionMap;
+    expect(resolve(session, composed, 'bash', 'npm status')).toBe('deny');
+    expect(resolve(session, composed, 'bash', 'git push statusx')).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git push origin main')).toBe('allow');
+  });
+
+  it('downgrades a narrower agent allowance when a carried session ask extends past a covering agent denial', () => {
+    const session: PermissionMap = {
+      bash: { 'git status': 'allow', '*': 'ask' },
+    };
+    const composed = narrowProfilePermission(session, {
+      bash: { 'git *': 'deny', 'git status': 'allow' },
+    }) as PermissionMap;
+    expect(composed['bash']).toEqual({ 'git *': 'deny', 'git status': 'ask' });
+    expect(resolve(session, composed, 'bash', 'git status')).toBe('ask');
+    expect(resolve(session, composed, 'bash', 'git push')).toBe('deny');
+  });
+});
+
+describe('wildcard tool keys', () => {
+  it('narrows a flat allow or ask against a session tool key it overlaps', () => {
+    const session: PermissionMap = { bash: 'deny' };
+    for (const tool of ['*', 'ba*', 'b?sh', 'bash *']) {
+      expect(narrowProfilePermission(session, { [tool]: 'allow' })).toBeUndefined();
+      expect(narrowProfilePermission(session, { [tool]: 'ask' })).toBeUndefined();
+    }
+  });
+
+  it('downgrades a flat allow to ask for an overlapping session ask', () => {
+    expect(narrowProfilePermission({ bash: 'ask' }, { 'ba*': 'allow' })).toEqual({
+      'ba*': 'ask',
+    });
+    expect(narrowProfilePermission({ bash: { '*': 'ask' } }, { 'b?sh': 'allow' })).toEqual({
+      'b?sh': 'ask',
+    });
+  });
+
+  it('preserves flat denials and wildcard keys that overlap no session key', () => {
+    const session: PermissionMap = { bash: 'deny' };
+    expect(narrowProfilePermission(session, { '*': 'deny', 'cron_*': 'allow' })).toEqual({
+      '*': 'deny',
+      'cron_*': 'allow',
+    });
+    expect(narrowProfilePermission(session, { 'cron_*': { '*': 'ask' } })).toEqual({
+      'cron_*': { '*': 'ask' },
+    });
+  });
+
+  it('keeps only refusals in a pattern map under a wildcard key overlapping a session restriction', () => {
+    const session: PermissionMap = {
+      bash: { '*': 'deny', 'git log *': 'allow' },
+    };
+    expect(
+      narrowProfilePermission(session, {
+        'ba*': { 'git log *': 'allow', 'rm *': 'deny' },
+      })
+    ).toEqual({ 'ba*': { 'rm *': 'deny' } });
+    expect(
+      narrowProfilePermission(session, {
+        'b?sh': { 'git log *': 'allow', 'rm *': 'ask' },
+      })
+    ).toBeUndefined();
+    expect(
+      narrowProfilePermission(session, {
+        'bash *': { 'git log *': 'deny', '*': 'allow' },
+      })
+    ).toEqual({ 'bash *': { 'git log *': 'deny' } });
+  });
+
+  it('narrows an exact-key pattern map against an unrelated session glob tool key', () => {
+    const session: PermissionMap = {
+      'mcp_*': 'deny',
+      bash: { '*': 'deny', 'git log *': 'allow' },
+    };
+    expect(
+      narrowProfilePermission(session, {
+        bash: { '*': 'deny', 'git log *': 'allow' },
+      })
+    ).toEqual({ bash: { '*': 'deny', 'git log *': 'allow' } });
+
+    const allowSession: PermissionMap = {
+      'mcp_*': 'deny',
+      bash: { '*': 'allow', 'rm *': 'deny' },
+    };
+    const composed = narrowProfilePermission(allowSession, {
+      bash: { '*': 'ask' },
+    }) as PermissionMap;
+    expect(composed).toEqual({ bash: { '*': 'ask', 'rm *': 'deny' } });
+    expect(resolve(allowSession, composed, 'bash', 'git status')).toBe('ask');
+    expect(resolve(allowSession, composed, 'bash', 'rm -rf /')).toBe('deny');
+  });
+
+  it('keeps only refusals under a cron wildcard overlapping a session wildcard', () => {
+    const session: PermissionMap = { 'cron_*': 'deny' };
+    expect(narrowProfilePermission(session, { 'cron_*': 'allow' })).toBeUndefined();
+    expect(
+      narrowProfilePermission(session, {
+        'cron_*': { '*': 'allow', 'cron_delete *': 'deny' },
+      })
+    ).toEqual({ 'cron_*': { 'cron_delete *': 'deny' } });
+  });
+
+  it('preserves ask rules in overlapping glob tool maps idempotently across repeated narrowing', () => {
+    const scenarios: Array<{
+      name: string;
+      session: PermissionMap;
+      verdicts: Array<[tool: string, command: string, expected: string]>;
+    }> = [
+      {
+        name: 'glob tool map overlapping a narrower tool denial',
+        session: {
+          'mcp_*': { '*': 'deny', 'read *': 'allow' },
+          mcp_a: 'deny',
+        },
+        verdicts: [
+          ['mcp_b', 'read file', 'ask'],
+          ['mcp_b', 'rm file', 'deny'],
+          ['mcp_a', 'read file', 'deny'],
+        ],
+      },
+      {
+        name: 'two mutually overlapping glob tool maps',
+        session: {
+          'mcp_a*': { '*': 'deny', 'read *': 'allow' },
+          'mcp_*_b': { '*': 'deny', 'write *': 'allow' },
+        },
+        verdicts: [
+          ['mcp_a_x', 'read file', 'ask'],
+          ['mcp_a_x', 'rm file', 'deny'],
+          ['mcp_q_b', 'write file', 'ask'],
+          ['mcp_q_b', 'rm file', 'deny'],
+        ],
+      },
+      {
+        name: 'restricted tool preceding a glob tool entry',
+        session: {
+          mcp_a: { 'read *': 'deny' },
+          'mcp_*': { 'write *': 'allow' },
+        },
+        verdicts: [
+          ['mcp_a', 'write file', 'ask'],
+          ['mcp_a', 'read file', 'deny'],
+          ['mcp_b', 'write file', 'ask'],
+        ],
+      },
+      {
+        name: 'partial wildcard map combined with overlapping glob tool entries',
+        session: {
+          mcp_a: { 'read *': 'deny' },
+          'mcp_*': { 'write *': 'allow' },
+          '*': { 'git *': 'deny', 'rm *': 'deny' },
+        },
+        verdicts: [
+          ['mcp_a', 'write file', 'ask'],
+          ['mcp_a', 'read file', 'deny'],
+          ['mcp_a', 'git status', 'deny'],
+          ['mcp_b', 'write file', 'ask'],
+        ],
+      },
+      {
+        name: 'all-ask downgraded exact-key map overlapping a session glob denial',
+        session: {
+          'mcp_*': { '*': 'deny', 'read *': 'allow' },
+          mcp_a: 'allow',
+        },
+        verdicts: [
+          ['mcp_a', 'read file', 'ask'],
+          ['mcp_b', 'rm file', 'deny'],
+        ],
+      },
+    ];
+
+    for (const { name, session, verdicts } of scenarios) {
+      const pass1 = narrowProfilePermission(session, 'ask') as PermissionMap;
+      const pass2 = narrowProfilePermission(session, pass1) as PermissionMap;
+      expect(pass2, name).toEqual(pass1);
+      for (const [tool, command, expected] of verdicts) {
+        expect(
+          resolveWithToolGlobs(session, pass2, tool, command),
+          `${name}: ${tool} ${command}`
+        ).toBe(expected);
+      }
+    }
+  });
+
+  it('fails closed when an agent reorders or omits overlapping glob tool denials', () => {
+    const session: PermissionMap = {
+      'mcp_*': { '*': 'deny', 'read *': 'allow' },
+      mcp_a: 'deny',
+    };
+    const reordered = narrowProfilePermission(session, {
+      '*': 'ask',
+      mcp_a: 'deny',
+      'mcp_*': 'ask',
+    }) as PermissionMap;
+    expect(resolveWithToolGlobs(session, reordered, 'mcp_a', 'read file')).toBe('deny');
+    expect(resolveWithToolGlobs(session, reordered, 'mcp_b', 'rm file')).toBe('deny');
+
+    const omitted = narrowProfilePermission(session, {
+      '*': { '*': 'ask' },
+      'mcp_*': { '*': 'deny', 'read *': 'ask' },
+    }) as PermissionMap;
+    expect(resolveWithToolGlobs(session, omitted, 'mcp_a', 'read file')).toBe('deny');
+    expect(resolveWithToolGlobs(session, omitted, 'mcp_b', 'rm file')).toBe('deny');
+  });
+
+  it('does not let a narrow session allow clear an earlier glob denial across the glob intersection', () => {
+    const session: PermissionMap = {
+      'mcp_a*': 'deny',
+      'mcp_*': { 'read *': 'allow' },
+      mcp_ab: 'allow',
+    };
+    const narrowed = (narrowProfilePermission(session, { 'mcp_*': 'ask' }) ?? {}) as PermissionMap;
+    expect(resolveWithToolGlobs(session, narrowed, 'mcp_ax', 'rm file')).toBe('deny');
+    expect(resolveWithToolGlobs(session, narrowed, 'mcp_ax', 'read file')).toBe('allow');
+    expect(resolveWithToolGlobs(session, narrowed, 'mcp_ab', 'rm file')).toBe('allow');
+  });
+
+  it('keeps a wildcard pattern map when every overlapping session entry is a flat allow', () => {
+    const session: PermissionMap = { bash: 'allow', edit: 'allow' };
+    const agent = { '*': { '*': 'allow' as const, 'rm *': 'deny' as const } };
+    const narrowed = narrowProfilePermission(session, agent) as PermissionMap;
+    expect(narrowed).toEqual(agent);
+    expect(resolveWithToolGlobs(session, narrowed, 'bash', 'git status')).toBe('allow');
+    expect(resolveWithToolGlobs(session, narrowed, 'bash', 'rm -rf /')).toBe('deny');
+    expect(resolveWithToolGlobs(session, narrowed, 'edit', 'x')).toBe('allow');
+  });
+
+  it('narrows entries against wildcard tool keys in the session map', () => {
+    const denySession: PermissionMap = { 'ba*': 'deny' };
+    expect(narrowProfilePermission(denySession, { bash: 'allow' })).toBeUndefined();
+    expect(narrowProfilePermission(denySession, { cron_list: 'allow' })).toEqual({
+      cron_list: 'allow',
+    });
+    expect(narrowProfilePermission(denySession, { bash: { 'rm *': 'deny' } })).toEqual({
+      bash: { 'rm *': 'deny' },
+    });
+    expect(
+      narrowProfilePermission(denySession, { bash: { 'git log *': 'allow', 'rm *': 'deny' } })
+    ).toEqual({ bash: { 'rm *': 'deny' } });
+
+    const askSession: PermissionMap = { 'b?sh': 'ask' };
+    expect(narrowProfilePermission(askSession, { bash: 'allow' })).toEqual({ bash: 'ask' });
+
+    const patternSession: PermissionMap = { 'bash *': { '*': 'deny' } };
+    expect(narrowProfilePermission(patternSession, { bash: 'ask' })).toBeUndefined();
+    expect(narrowProfilePermission(patternSession, { bash: 'deny' })).toEqual({ bash: 'deny' });
+
+    const allowSession: PermissionMap = { 'ba*': 'allow' };
+    const composed = narrowProfilePermission(allowSession, {
+      bash: { '*': 'ask', 'rm *': 'deny' },
+    }) as PermissionMap;
+    expect(composed).toEqual({ bash: { '*': 'ask', 'rm *': 'deny' } });
+    expect(resolveWithToolGlobs(allowSession, composed, 'bash', 'git status')).toBe('ask');
+    expect(resolveWithToolGlobs(allowSession, composed, 'bash', 'rm -rf /')).toBe('deny');
+  });
+
+  it('orders an exact-key pattern map broadest first when an unrelated session glob key exists', () => {
+    const session: PermissionMap = { 'mcp_*': 'deny', bash: 'allow' };
+    const agent = { bash: { 'git log *': 'deny' as const, '*': 'allow' as const } };
+    const narrowed = narrowProfilePermission(session, agent) as PermissionMap;
+    expect(Object.keys(narrowed['bash'] as Record<string, string>)).toEqual(['*', 'git log *']);
+    expect(resolveWithToolGlobs(session, narrowed, 'bash', 'git log --oneline')).toBe('deny');
+    expect(resolveWithToolGlobs(session, narrowed, 'bash', 'git status')).toBe('allow');
+
+    const emptyOverlap: PermissionMap = { 'mcp_*': 'deny' };
+    const composed = narrowProfilePermission(emptyOverlap, agent) as PermissionMap;
+    expect(Object.keys(composed['bash'] as Record<string, string>)).toEqual(['*', 'git log *']);
+    expect(resolveWithToolGlobs(emptyOverlap, composed, 'bash', 'git log --oneline')).toBe('deny');
+    expect(resolveWithToolGlobs(emptyOverlap, composed, 'bash', 'git status')).toBe('allow');
+  });
 });
 
 describe('narrowProfileAgents', () => {
@@ -707,8 +1367,438 @@ describe('narrowProfileAgents', () => {
     expect(narrowed?.config.permission).toEqual({ edit: 'deny', todowrite: 'allow' });
   });
 
+  it('preserves flat ask on a profile agent idempotently across repeated narrowing passes', () => {
+    const pass1 = narrowProfileAgents(reviewSession, [
+      { ...agent, config: { ...agent.config, permission: 'ask' } },
+    ]);
+    const pass2 = narrowProfileAgents(reviewSession, pass1);
+    const permission = pass2[0]?.config.permission as PermissionMap | undefined;
+    expect(permission).toBeDefined();
+    expect(permission).toEqual(pass1[0]?.config.permission);
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'edit', 'a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'todowrite', 'x')).toBe('ask');
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'bash', 'git log --oneline')).toBe(
+      'ask'
+    );
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'bash', 'git push origin main')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(reviewSession, permission!, 'read', 'a.ts')).toBe('ask');
+
+    // Full 2-pass idempotency against the real code-review and
+    // security-remediation command-guard permission maps without exhausting NFA
+    // work budgets or flipping `allowedAfterDenied` rules to `'deny'`.
+    const codeReviewFull = getCommandGuardPermissions(
+      getCommandGuardPolicy('code-review', 'github')!,
+      '/workspace'
+    );
+    const crPass1 = narrowProfileAgents(codeReviewFull, [
+      { ...agent, config: { ...agent.config, permission: 'ask' } },
+    ]);
+    const crPass2 = narrowProfileAgents(codeReviewFull, crPass1);
+    const crPerm = crPass2[0]?.config.permission as PermissionMap;
+    expect(crPerm).toEqual(crPass1[0]?.config.permission);
+    const heredocReview =
+      'gh api repos/o/r/pulls/7/reviews --input - << \'EOF\'\n{"body":"> finding"}\nEOF';
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'git diff')).toBe('ask');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'git log --oneline')).toBe('ask');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'git status')).toBe('ask');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', heredocReview)).toBe('ask');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'git push origin main')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'bash', 'rg --pre sh src')).toBe('deny');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'edit', 'src/a.ts')).toBe('deny');
+    expect(resolveWithToolGlobs(codeReviewFull, crPerm, 'todowrite', 'x')).toBe('ask');
+
+    const secRemFull = getCommandGuardPermissions(
+      getCommandGuardPolicy('security-remediation', 'github')!,
+      '/workspace'
+    );
+    const srPass1 = narrowProfileAgents(secRemFull, [
+      { ...agent, config: { ...agent.config, permission: 'ask' } },
+    ]);
+    const srPass2 = narrowProfileAgents(secRemFull, srPass1);
+    const srPerm = srPass2[0]?.config.permission as PermissionMap;
+    expect(srPerm).toEqual(srPass1[0]?.config.permission);
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'bash', 'git push origin main')).toBe('ask');
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'bash', 'git push --force origin main')).toBe(
+      'deny'
+    );
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'bash', 'git switch -c fix/a')).toBe('ask');
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'edit', 'src/a.ts')).toBe('ask');
+    expect(resolveWithToolGlobs(secRemFull, srPerm, 'edit', '.git/config')).toBe('deny');
+  });
+
   it('returns the agents unchanged for a session without a policy', () => {
     expect(narrowProfileAgents({}, [agent])).toEqual([agent]);
+  });
+});
+
+describe('glob coverage edge cases', () => {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  function adversarialPair(offset: number) {
+    const sequence = [...alphabet.slice(offset, offset + 50)].map(char => `${char}?`).join('');
+    const refusal = `a*${sequence}*${'?'.repeat(10)}`;
+    return { refusal, coveringAllow: `*${refusal}` };
+  }
+
+  it('treats equivalent patterns with single-character wildcards as covering each other', () => {
+    // `*?` and `?*` both match every non-empty command, so the session's later
+    // allow covers the refusal and the refusal is dropped.
+    expect(
+      narrowProfilePermission(
+        { bash: { '??': 'allow', '*?': 'deny', '?*': 'allow' } },
+        { bash: { '??': 'allow' } }
+      )
+    ).toEqual({ bash: { '??': 'allow' } });
+  });
+
+  it('does not treat differently ordered single-character wildcards as covering', () => {
+    // `a?b*c` matches `aXbc`, which `a*b?c` cannot match, so the refusal stays.
+    expect(
+      narrowProfilePermission(
+        { bash: { 'a*c': 'allow', 'a?b*c': 'deny', 'a*b?c': 'allow' } },
+        { bash: { 'a*c': 'allow' } }
+      )
+    ).toEqual({ bash: { 'a*c': 'allow', 'a?b*c': 'deny' } });
+  });
+
+  it('handles patterns longer than a 64-bit mask', () => {
+    const refusal = `a${'x'.repeat(68)}zb`;
+    const coveringAllow = `a${'?'.repeat(68)}*b`;
+    expect(
+      narrowProfilePermission(
+        { bash: { 'a*b': 'allow', [refusal]: 'deny', [coveringAllow]: 'allow' } },
+        { bash: { 'a*b': 'allow' } }
+      )
+    ).toEqual({ bash: { 'a*b': 'allow' } });
+  });
+
+  it('composes multi-agent profiles against a full command-guard policy', () => {
+    const session: PermissionMap = {
+      bash: buildCommandGuardBashPermissions(getCommandGuardPolicy('code-review', 'github')!),
+    };
+    const agents = [
+      {
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: {
+          mode: 'primary' as const,
+          permission: { edit: 'allow' as const, bash: { 'git *': 'ask' as const } },
+        },
+      },
+      {
+        slug: 'finder',
+        name: 'Finder',
+        config: { mode: 'primary' as const, permission: { bash: { 'find *': 'allow' as const } } },
+      },
+    ];
+    const [reviewer, finder] = narrowProfileAgents(session, agents);
+    const reviewerPermission = reviewer!.config.permission as PermissionMap;
+    const finderPermission = finder!.config.permission as PermissionMap;
+    expect(reviewerPermission['edit']).toBe('allow');
+    expect(resolve(session, reviewerPermission, 'bash', 'git log --oneline')).toBe('ask');
+    expect(resolve(session, reviewerPermission, 'bash', 'git status')).toBe('ask');
+    expect(resolve(session, reviewerPermission, 'bash', 'git diff')).toBe('ask');
+    expect(resolve(session, reviewerPermission, 'bash', 'rm -rf /')).toBe('deny');
+    expect(resolve(session, finderPermission, 'bash', 'find . -name x')).toBe('allow');
+    expect(resolve(session, finderPermission, 'bash', 'find . -name x -delete')).toBe('deny');
+  });
+
+  it('composes multi-wildcard profiles across agents with bounded glob-state work', () => {
+    const base = 'b*?*?a???b??**?*??*b??????????***???';
+    const refusal = base.slice(0, 28);
+    let coveringAllow = '*';
+    for (const char of refusal) coveringAllow += `${char}*`;
+    const session: PermissionMap = {
+      bash: { '*': 'allow', [refusal]: 'deny', [coveringAllow]: 'allow' },
+    };
+    const agents = Array.from({ length: 2 }, (_, index) => ({
+      slug: `agent-${index}`,
+      name: `Agent ${index}`,
+      config: { mode: 'primary' as const, permission: { bash: { '*': 'allow' as const } } },
+    }));
+    // Determinising both globs in a powerset exploration records millions of
+    // state writes in Set instances for this pair; the NFA-by-DFA walk does not
+    // allocate those sets at all. Count the structural work rather than time it.
+    const addSpy = vi.spyOn(Set.prototype, 'add');
+    let narrowed: ReturnType<typeof narrowProfileAgents> | undefined;
+    let addCalls = 0;
+    try {
+      narrowed = narrowProfileAgents(session, agents);
+      addCalls = addSpy.mock.calls.length;
+    } finally {
+      addSpy.mockRestore();
+    }
+    expect(narrowed!.map(agent => agent.config.permission)).toEqual(
+      agents.map(() => ({ bash: { '*': 'allow' } }))
+    );
+    expect(addCalls).toBeLessThan(1000);
+  });
+
+  it('bounds NFA subset search for wide-class adversarial glob coverage pairs', () => {
+    const { refusal, coveringAllow } = adversarialPair(0);
+    const session: PermissionMap = {
+      bash: { '*': 'allow', [refusal]: 'deny', [coveringAllow]: 'allow' },
+    };
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfilePermission> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, { bash: { '*': 'allow' } });
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    // Coverage cannot be proven within the work bound, so the refusal stays.
+    expect(narrowed).toEqual({ bash: { '*': 'allow', [refusal]: 'deny' } });
+    expect(popCalls).toBeLessThan(5_000);
+  });
+
+  it('fails closed on patterns whose trimmed NFA exceeds the token cap', () => {
+    const tail = '?'.repeat(300);
+    const refusal = `?*a${tail}`;
+    const coveringAllow = `*a${tail}`;
+    const session: PermissionMap = {
+      bash: { '*': 'allow', [refusal]: 'deny', [coveringAllow]: 'allow' },
+    };
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfilePermission> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, { bash: { '*': 'allow' } });
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    expect(narrowed).toEqual({ bash: { '*': 'allow', [refusal]: 'deny' } });
+    expect(popCalls).toBeLessThan(100);
+  });
+
+  it('keeps a narrow deny last when coverage exceeds the work budget', () => {
+    const { refusal, coveringAllow } = adversarialPair(0);
+    const session: PermissionMap = { bash: { [coveringAllow]: 'allow' } };
+    const narrowed = narrowProfilePermission(session, {
+      bash: { [refusal]: 'deny', [coveringAllow]: 'allow' },
+    }) as PermissionMap;
+    const bashRules = narrowed['bash'] as Record<string, string>;
+    expect(Object.keys(bashRules)).toEqual([coveringAllow, refusal]);
+    const middle = [...alphabet.slice(0, 50)].map(char => `${char}x`).join('');
+    const command = `a${middle}${'y'.repeat(10)}`;
+    expect(resolve(session, narrowed, 'bash', command)).toBe('deny');
+  });
+
+  it('keeps a narrow deny last when coverage exceeds the token cap', () => {
+    const tail = '?'.repeat(260);
+    const refusal = `a?b${tail}`;
+    const coveringAllow = `a*b${tail}`;
+    const session: PermissionMap = { bash: { [coveringAllow]: 'allow' } };
+    const narrowed = narrowProfilePermission(session, {
+      bash: { [refusal]: 'deny', [coveringAllow]: 'allow' },
+    }) as PermissionMap;
+    const bashRules = narrowed['bash'] as Record<string, string>;
+    expect(Object.keys(bashRules)).toEqual([coveringAllow, refusal]);
+    const command = `axb${'y'.repeat(260)}`;
+    expect(resolve(session, narrowed, 'bash', command)).toBe('deny');
+  });
+
+  it('keeps a narrow deny last after the shared work budget is exhausted', () => {
+    const session: PermissionMap = { tool: { 'a?b*': 'allow' } };
+    const agentRules: PermissionMap = {};
+    for (let index = 0; index < 6; index++) {
+      const { refusal, coveringAllow } = adversarialPair(index);
+      session[`burn${index}`] = {
+        '*': 'allow',
+        [refusal]: 'deny',
+        [coveringAllow]: 'allow',
+      };
+      agentRules[`burn${index}`] = { '*': 'allow' };
+    }
+    agentRules['tool'] = { 'a*b*': 'deny', 'a?b*': 'allow' };
+    const narrowed = narrowProfilePermission(session, agentRules) as PermissionMap;
+    const toolRules = narrowed['tool'] as Record<string, string>;
+    expect(Object.keys(toolRules)).toEqual(['a?b*', 'a*b*']);
+    expect(resolve(session, narrowed, 'tool', 'axb')).toBe('deny');
+  });
+
+  it('bounds multi-rule adversarial agent maps and keeps session refusals', () => {
+    const pairs = [0, 1, 2, 3].map(adversarialPair);
+    const sessionBash: Record<string, 'allow' | 'deny'> = { '*': 'allow' };
+    for (const { refusal, coveringAllow } of pairs) {
+      sessionBash[refusal] = 'deny';
+      sessionBash[coveringAllow] = 'allow';
+    }
+    const session: PermissionMap = { bash: sessionBash };
+    const agents = [0, 1].map(index => {
+      const rules: Record<string, 'ask'> = {};
+      for (const { refusal, coveringAllow } of pairs.slice(index * 2, index * 2 + 2)) {
+        rules[refusal] = 'ask';
+        rules[coveringAllow] = 'ask';
+      }
+      return {
+        slug: `agent-${index}`,
+        name: `Agent ${index}`,
+        config: { mode: 'primary' as const, permission: { bash: rules } },
+      };
+    });
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    let narrowed: ReturnType<typeof narrowProfileAgents> | undefined;
+    let popCalls = 0;
+    try {
+      narrowed = narrowProfileAgents(session, agents);
+      popCalls = popSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+    }
+    expect(popCalls).toBeLessThan(33_000);
+    narrowed!.forEach((agent, index) => {
+      const bash = (agent.config.permission as PermissionMap)['bash'] as Record<string, string>;
+      for (const { refusal } of pairs.slice(index * 2, index * 2 + 2)) {
+        expect(bash[refusal]).toBe('deny');
+      }
+    });
+  });
+
+  it('handles single-run prefix/suffix coverage edge cases without entering the NFA walk', () => {
+    // `aba` cannot satisfy `ab*ba` because the fixed prefix and suffix overlap.
+    expect(
+      narrowProfilePermission(
+        { bash: { 'a*a': 'allow', aba: 'deny', abba: 'deny', abxba: 'deny', 'ab*ba': 'allow' } },
+        { bash: { 'a*a': 'allow' } }
+      )
+    ).toEqual({ bash: { 'a*a': 'allow', aba: 'deny' } });
+
+    const coveringAllow = 'git-abcdefghijklmnopqrstuvwxyz-*--0123456789';
+    const sessionBash: Record<string, 'allow' | 'deny'> = { '*': 'allow' };
+    for (let index = 0; index < 10; index++) {
+      sessionBash[`git-abcdefghijklmnopqrstuvwxyz-sub-${index}--0123456789`] = 'deny';
+    }
+    sessionBash[coveringAllow] = 'allow';
+    const popSpy = vi.spyOn(Array.prototype, 'pop');
+    const setSpy = vi.spyOn(Map.prototype, 'set');
+    let narrowed: ReturnType<typeof narrowProfilePermission>;
+    let popCalls = 0;
+    let mapSetCalls = 0;
+    try {
+      narrowed = narrowProfilePermission({ bash: sessionBash }, { bash: { '*': 'allow' } });
+      popCalls = popSpy.mock.calls.length;
+      mapSetCalls = setSpy.mock.calls.length;
+    } finally {
+      popSpy.mockRestore();
+      setSpy.mockRestore();
+    }
+    expect(narrowed).toEqual({ bash: { '*': 'allow' } });
+    // The single-run fast path decides coverage before entering the NFA walk,
+    // so no search state is popped. Deleting only the fast path would walk each
+    // of the 10 denials and pop two states apiece even though prefix/suffix
+    // trimming keeps the literal-class Maps small.
+    expect(popCalls).toBe(0);
+    expect(mapSetCalls).toBeLessThan(100);
+  });
+
+  it('skips session deny-override analysis when an agent only writes denials', () => {
+    const bashPolicy = buildCommandGuardBashPermissions(
+      getCommandGuardPolicy('code-review', 'github')!
+    );
+    const session: PermissionMap = { bash: bashPolicy };
+    const setSpy = vi.spyOn(Map.prototype, 'set');
+    let narrowed: ReturnType<typeof narrowProfilePermission>;
+    let mapSetCalls = 0;
+    try {
+      narrowed = narrowProfilePermission(session, { bash: { 'git push *': 'deny' } });
+      mapSetCalls = setSpy.mock.calls.length;
+    } finally {
+      setSpy.mockRestore();
+    }
+    expect(narrowed).toEqual({ bash: { 'git push *': 'deny' } });
+    expect(mapSetCalls).toBeLessThanOrEqual(Object.keys(bashPolicy).length + 10);
+  });
+
+  it('preserves session ask rules during multi-entry tool composition and glob fast path', () => {
+    const multiEntrySession: PermissionMap = {
+      '*': 'allow',
+      bash: { '*': 'allow', 'rm *': 'ask' },
+    };
+    const multiEntryNarrowed = narrowProfilePermission(multiEntrySession, {
+      bash: { '*': 'allow' },
+    });
+    expect(multiEntryNarrowed).toEqual({
+      bash: { '*': 'allow', 'rm *': 'ask' },
+    });
+
+    const globSession: PermissionMap = {
+      'mcp_*': 'allow',
+      mcp_a: 'ask',
+    };
+    const globNarrowed = narrowProfilePermission(globSession, {
+      'mcp_*': { '*': 'allow' },
+    });
+    expect(globNarrowed).toBeUndefined();
+
+    // Later session allow overrides earlier session ask.
+    const overriddenAskSession: PermissionMap = {
+      bash: { '*': 'allow', 'git log *': 'ask', 'git *': 'allow' },
+    };
+    expect(narrowProfilePermission(overriddenAskSession, { bash: { '*': 'allow' } })).toEqual({
+      bash: { '*': 'allow' },
+    });
+
+    // Carried session ask must not lift a later session deny or an earlier agent deny.
+    const sessionDenyAfterAsk: PermissionMap = {
+      bash: { '*': 'allow', 'git *': 'allow', '* --verbose': 'ask', 'rm *': 'deny' },
+    };
+    const narrowedSessionDeny = narrowProfilePermission(sessionDenyAfterAsk, {
+      bash: { 'git *': 'allow' },
+    });
+    expect(narrowedSessionDeny).toEqual({
+      bash: { 'git *': 'allow', '* --verbose': 'ask', 'rm *': 'deny' },
+    });
+
+    const agentDenyBeforeAllow: PermissionMap = {
+      bash: { '*': 'allow', '* --force*': 'allow', 'git *': 'ask' },
+    };
+    const narrowedAgentDeny = narrowProfilePermission(agentDenyBeforeAllow, {
+      bash: { 'git push *': 'deny', '* --force*': 'allow' },
+    });
+    expect(narrowedAgentDeny).toEqual({
+      bash: { '* --force*': 'allow', 'git *': 'ask', 'git push *': 'deny' },
+    });
+
+    // Narrower allow exceptions under a broader agent deny must not be wiped out by covered asks.
+    const defaultDenyAgentSession: PermissionMap = {
+      bash: { 'find *': 'allow', 'find *-delete*': 'ask' },
+    };
+    expect(
+      narrowProfilePermission(defaultDenyAgentSession, {
+        bash: { '*': 'deny', 'find *': 'allow' },
+      })
+    ).toEqual({
+      bash: { '*': 'deny', 'find *': 'allow', 'find *-delete*': 'ask' },
+    });
+
+    // Earlier carried session denies must not be replayed after later session asks or narrower allows.
+    const sessionDenyThenAsk: PermissionMap = {
+      bash: { '*': 'allow', 'git *': 'allow', 'git push *': 'deny', 'git push origin *': 'ask' },
+    };
+    expect(
+      narrowProfilePermission(sessionDenyThenAsk, {
+        bash: { '*': 'allow', 'git *': 'allow' },
+      })
+    ).toEqual({
+      bash: { '*': 'allow', 'git *': 'allow', 'git push *': 'deny', 'git push origin *': 'ask' },
+    });
+
+    const sessionDenyThenNarrowAllow: PermissionMap = {
+      bash: { '*': 'allow', 'git *': 'deny', 'git status *': 'allow', '* --verbose': 'ask' },
+    };
+    expect(
+      narrowProfilePermission(sessionDenyThenNarrowAllow, {
+        bash: { '*': 'allow', 'git status *': 'allow' },
+      })
+    ).toEqual({
+      bash: { '*': 'allow', 'git *': 'deny', 'git status *': 'allow', '* --verbose': 'ask' },
+    });
   });
 });
 

@@ -11,6 +11,8 @@ import { resolveNewSessionPromptForCreate } from '@/components/agents/new-sessio
 import { replaceWithAgentSession } from '@/components/agents/session-detail-routes';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { invalidateAgentSessionQueries } from '@/lib/agent-session-cache';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { captureEvent, SESSION_CREATED_EVENT } from '@/lib/analytics/posthog';
 import { useHoistedOperationKey } from '@/lib/operation-key';
 import { useMutationOutbox } from '@/lib/persist/use-mutation-outbox';
@@ -133,6 +135,8 @@ export function useNewSessionCreator({
   } = useMutationOutbox();
 
   const createSessionFromDraft = useCallback(async () => {
+    const authEpoch = currentAuthEpoch();
+    const isStale = (): boolean => !isCurrentAuthEpoch(authEpoch) || isSignOutActive();
     // Read the live, post-settlement draft (see `settleVoiceInputBeforeSubmit`
     // in `useNewSessionCreator` callers). An interim voice transcript can be
     // replaced by an empty final transcript when no speech was recognized;
@@ -160,10 +164,27 @@ export function useNewSessionCreator({
     // describing chips the user can no longer see.
     const submittedAttachments = attachmentDraftRef.current;
 
+    if (isStale()) {
+      setIsCreating(false);
+      return;
+    }
     // Upload pending attachments now so the create body carries the real
     // payload. A failed or in-flight chip (including a strip-fail) blocks
     // inside `uploadPending`; `{ ok: false }` is truthy, so test `ok`.
-    const uploaded = await attachments.uploadPending();
+    let uploaded: Awaited<ReturnType<typeof attachments.uploadPending>> = { ok: false };
+    try {
+      uploaded = await attachments.uploadPending();
+    } catch (error) {
+      if (!isStale()) {
+        throw error;
+      }
+      setIsCreating(false);
+      return;
+    }
+    if (isStale()) {
+      setIsCreating(false);
+      return;
+    }
     if (!uploaded.ok) {
       setIsCreating(false);
       return;
@@ -228,12 +249,18 @@ export function useNewSessionCreator({
           // before the mutate and abandons an unsent intent whose payload
           // changed.
           shouldAbort: () => promptChanged() || attachmentsChanged(),
+          authEpoch,
           // Cache invalidation is React Query's; the core owns when it runs.
           invalidate: async () => {
             await invalidateAgentSessionQueries(queryClient, trpc);
           },
         }
       );
+      // The account that started this draft is gone: no uploads, request data,
+      // or navigation from the prior account may land under the new one.
+      if (isStale()) {
+        return;
+      }
 
       if (!outcome.ok) {
         if (outcome.reason === 'aborted') {

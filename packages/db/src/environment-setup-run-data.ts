@@ -1,5 +1,134 @@
 import { z } from 'zod';
 
+export const ENVIRONMENT_SETUP_RUN_STATUSES = [
+  'starting',
+  'running',
+  'needs_input',
+  'verifying',
+  'publish_conflict',
+  'failed',
+  'published',
+  'reverted',
+  'cancelled',
+] as const;
+
+export type EnvironmentSetupRunStatus = (typeof ENVIRONMENT_SETUP_RUN_STATUSES)[number];
+
+export interface EnvironmentSetupRunStatusMetadata {
+  lifecycle: 'open' | 'terminal';
+  abandonable: boolean;
+  agentWritable: boolean;
+  agentActive: boolean;
+  resumable: boolean;
+  staleDraftEligible: boolean;
+  /** Explicit ordering for the stale-draft partial-index predicate, kept stable for SQL parity. */
+  staleDraftOrder: number | null;
+}
+
+function setupRunStatusMetadata(
+  lifecycle: 'open' | 'terminal',
+  abandonable: boolean,
+  agentWritable: boolean,
+  agentActive: boolean,
+  resumable: boolean,
+  staleDraftEligible: boolean,
+  staleDraftOrder: number | null
+): EnvironmentSetupRunStatusMetadata {
+  return {
+    lifecycle,
+    abandonable,
+    agentWritable,
+    agentActive,
+    resumable,
+    staleDraftEligible,
+    staleDraftOrder,
+  };
+}
+
+/**
+ * The single source of truth for how each setup-run status is classified. The
+ * exhaustive `satisfies` check makes adding or removing a status in
+ * `ENVIRONMENT_SETUP_RUN_STATUSES` a compile error until it is classified here.
+ * Columns: lifecycle, abandonable, agentWritable, agentActive, resumable,
+ * staleDraftEligible, staleDraftOrder.
+ */
+export const ENVIRONMENT_SETUP_RUN_STATUS_METADATA = {
+  starting: setupRunStatusMetadata('open', true, false, true, false, false, null),
+  running: setupRunStatusMetadata('open', true, true, true, true, false, null),
+  needs_input: setupRunStatusMetadata('open', true, true, true, false, false, null),
+  verifying: setupRunStatusMetadata('open', true, true, true, false, false, null),
+  publish_conflict: setupRunStatusMetadata('open', true, false, false, false, false, null),
+  failed: setupRunStatusMetadata('open', false, false, false, true, true, 2),
+  published: setupRunStatusMetadata('terminal', false, false, false, false, false, null),
+  reverted: setupRunStatusMetadata('terminal', false, false, false, false, true, 3),
+  cancelled: setupRunStatusMetadata('terminal', false, false, false, false, true, 1),
+} as const satisfies Record<EnvironmentSetupRunStatus, EnvironmentSetupRunStatusMetadata>;
+
+function statusesWhere(
+  predicate: (metadata: EnvironmentSetupRunStatusMetadata) => boolean
+): EnvironmentSetupRunStatus[] {
+  return ENVIRONMENT_SETUP_RUN_STATUSES.filter(status =>
+    predicate(ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status])
+  );
+}
+
+export const OPEN_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.lifecycle === 'open'
+);
+
+export const TERMINAL_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.lifecycle === 'terminal'
+);
+
+export const ABANDONABLE_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.abandonable
+);
+
+export const AGENT_WRITABLE_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] =
+  statusesWhere(metadata => metadata.agentWritable);
+
+export const AGENT_ACTIVE_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.agentActive
+);
+
+export const RESUMABLE_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.resumable
+);
+
+export const STALE_DRAFT_SETUP_RUN_STATUSES: readonly EnvironmentSetupRunStatus[] = statusesWhere(
+  metadata => metadata.staleDraftEligible
+).sort((left, right) => {
+  const leftOrder =
+    ENVIRONMENT_SETUP_RUN_STATUS_METADATA[left].staleDraftOrder ?? Number.MAX_SAFE_INTEGER;
+  const rightOrder =
+    ENVIRONMENT_SETUP_RUN_STATUS_METADATA[right].staleDraftOrder ?? Number.MAX_SAFE_INTEGER;
+  return leftOrder - rightOrder;
+});
+
+export function isOpenSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.lifecycle === 'open';
+}
+
+export function isTerminalSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.lifecycle === 'terminal';
+}
+
+export function isAgentWritableSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.agentWritable === true;
+}
+
+export function isAgentActiveSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.agentActive === true;
+}
+
+export function isResumableSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.resumable === true;
+}
+
+export function isStaleDraftSetupRunStatus(status: EnvironmentSetupRunStatus): boolean {
+  return ENVIRONMENT_SETUP_RUN_STATUS_METADATA[status]?.staleDraftEligible === true;
+}
+
 const targetSettingsSchema = z.object({
   sandboxAllocation: z.string().nullable(),
   egressMode: z.enum(['unrestricted', 'allowlist']).nullable(),
@@ -59,6 +188,7 @@ const verificationSchema = z.object({
   egressAllowlist: z.array(z.string()).nullable().optional(),
   checks: z.array(checkSchema),
   results: z.array(z.object({ name: z.string(), passed: z.boolean(), evidence: z.string() })),
+  resultsAttested: z.boolean().optional(),
   recordedAt: z.string(),
 });
 
@@ -71,7 +201,16 @@ const previousConfigurationSchema = z.object({
   egressMode: z.string().nullable(),
   egressAllowlist: z.array(z.string()).nullable(),
   egressRequiredHosts: z.array(z.string()).nullable(),
-  vars: z.array(z.object({ key: z.string(), value: z.string(), isSecret: z.boolean() })),
+  vars: z.array(
+    z.object({
+      key: z.string(),
+      value: z.string(),
+      isSecret: z.boolean(),
+      delivery: z.enum(['env', 'network']).default('env'),
+      allowedHosts: z.array(z.string()).nullable().default(null),
+      injectionLocations: z.array(z.string()).nullable().default(null),
+    })
+  ),
 });
 
 export const environmentSetupRunDataSchema = z.object({

@@ -18,7 +18,10 @@ import {
   updateIntegrationMetadataForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
-import { uninstallExclusiveGitHubInstallation } from '@/lib/integrations/db/github-installations';
+import {
+  GitHubAppInstallationNotFoundError,
+  uninstallExclusiveGitHubInstallation,
+} from '@/lib/integrations/db/github-installations';
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import {
   deleteGitHubInstallation,
@@ -217,6 +220,13 @@ export async function uninstallApp(
       },
     });
   } catch (error) {
+    if (error instanceof GitHubAppInstallationNotFoundError) {
+      throw new TRPCError({
+        code: 'NOT_FOUND',
+        message: 'GitHub App installation not found',
+        cause: error,
+      });
+    }
     if (error instanceof GitHubAppInstallationProtectedError) {
       throw new TRPCError({ code: 'CONFLICT', message: error.message, cause: error });
     }
@@ -341,35 +351,61 @@ export async function listRepositories(
  * owner is refused rather than replaced by another matching row.
  */
 export async function cancelPendingInstallation(owner: Owner, integrationId: string) {
-  const ownershipCondition = ownerCondition(owner);
-
-  const [integration] = await db
-    .select()
-    .from(platform_integrations)
+  const [removed] = await db
+    .delete(platform_integrations)
     .where(
       and(
-        ownershipCondition,
+        ownerCondition(owner),
         eq(platform_integrations.id, integrationId),
         eq(platform_integrations.platform, 'github'),
         eq(platform_integrations.integration_status, INTEGRATION_STATUS.PENDING),
-        isNull(platform_integrations.platform_installation_id)
+        isNull(platform_integrations.platform_installation_id),
+        isNull(platform_integrations.github_installation_id)
       )
     )
-    .limit(1);
+    .returning({ id: platform_integrations.id });
 
-  if (!integration) {
+  if (!removed) {
     throw new TRPCError({
       code: 'NOT_FOUND',
       message: 'Pending installation not found',
     });
   }
 
-  // Delete the pending installation record
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
-
-  // TODO: Add audit log when integration audit actions are defined
-
   return { success: true };
+}
+
+const REPOSITORY_FULL_NAME_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+/**
+ * An installation token reads any public repository, so the repository must be
+ * one this integration lists. A cached snapshot can be stale, so a miss is
+ * decided by a fresh listing.
+ */
+async function assertIntegrationListsRepository(
+  integration: PlatformIntegration,
+  installationId: string,
+  repositoryFullName: string,
+  purpose: 'workflow' | 'agent'
+): Promise<void> {
+  const wanted = repositoryFullName.toLowerCase();
+  if (REPOSITORY_FULL_NAME_PATTERN.test(repositoryFullName)) {
+    if (integration.repositories?.some(repo => repo.full_name.toLowerCase() === wanted)) return;
+    const repositories = await readListingWithinBudget(() =>
+      fetchGitHubRepositories(
+        installationId,
+        integration.github_app_type || 'standard',
+        integration.id,
+        purpose
+      )
+    );
+    await updateRepositoriesForIntegration(integration.id, repositories);
+    if (repositories.some(repo => repo.full_name.toLowerCase() === wanted)) return;
+  }
+  throw new TRPCError({
+    code: 'NOT_FOUND',
+    message: 'This repository is not available to the connected GitHub installation',
+  });
 }
 
 /**
@@ -412,6 +448,7 @@ export async function listBranches(
 
   const appType = integration.github_app_type || 'standard';
   const installationId = integration.platform_installation_id;
+  await assertIntegrationListsRepository(integration, installationId, repositoryFullName, purpose);
   const branches = await readListingWithinBudget(() =>
     fetchGitHubBranches(installationId, repositoryFullName, appType, integration.id, purpose)
   );

@@ -6,8 +6,10 @@ const RELATIVE_IMPORT = /(?:\bfrom\s+|\bimport\s*\(?\s*)'(\.{1,2}\/[^']+)'/g;
 
 function resolveModule(fromFile: string, specifier: string): string {
   const base = resolve(dirname(fromFile), specifier);
-  for (const candidate of [base, `${base}.ts`, resolve(base, 'index.ts')]) {
-    if (candidate.endsWith('.ts') && existsSync(candidate)) return candidate;
+  for (const candidate of [base, `${base}.ts`, `${base}.json`, resolve(base, 'index.ts')]) {
+    if ((candidate.endsWith('.ts') || candidate.endsWith('.json')) && existsSync(candidate)) {
+      return candidate;
+    }
   }
   throw new Error(`${fromFile}: cannot resolve ${specifier}`);
 }

@@ -1,3 +1,4 @@
+import { errorName } from './error-name';
 import { timedFetch } from './timed-fetch';
 
 /** A bounded post never extends the hourly check beyond its own deadline. */
@@ -5,6 +6,17 @@ export const SLACK_PAGE_TIMEOUT_MS = 3_000;
 
 /** The caller's deadline and cancellation, and the remaining time it leaves for this post. */
 export type PageSlackOptions = { signal?: AbortSignal; timeoutMs?: number };
+
+type SlackPageFailure = {
+  event: 'audit_relay.slack_page_failed';
+  reason: 'http_status' | 'timeout' | 'aborted' | 'network';
+  status?: number;
+  error?: string;
+};
+
+function logPageFailure(details: Omit<SlackPageFailure, 'event'>): void {
+  console.error(JSON.stringify({ event: 'audit_relay.slack_page_failed', ...details }));
+}
 
 /**
  * Posts to the paging webhook. House rule: a message an automation posts starts with `bot: `.
@@ -23,7 +35,17 @@ export async function pageSlack(
   options: PageSlackOptions = {}
 ): Promise<boolean> {
   const timeoutMs = Math.min(SLACK_PAGE_TIMEOUT_MS, options.timeoutMs ?? SLACK_PAGE_TIMEOUT_MS);
-  if (timeoutMs <= 0 || options.signal?.aborted) return false;
+  if (timeoutMs <= 0) {
+    logPageFailure({ reason: 'timeout', error: 'TimeoutError' });
+    return false;
+  }
+  if (options.signal?.aborted) {
+    logPageFailure({
+      reason: 'aborted',
+      error: options.signal.reason === undefined ? 'AbortError' : errorName(options.signal.reason),
+    });
+    return false;
+  }
   try {
     return await timedFetch(
       http,
@@ -38,10 +60,24 @@ export async function pageSlack(
       'Slack page',
       async response => {
         await response.body?.cancel();
+        if (!response.ok) {
+          logPageFailure({ reason: 'http_status', status: response.status });
+        }
         return response.ok;
       }
     );
-  } catch {
+  } catch (error) {
+    const name = errorName(error);
+    if (name === 'TimeoutError') {
+      logPageFailure({ reason: 'timeout', error: name });
+    } else if (options.signal?.aborted || name === 'AbortError') {
+      logPageFailure({
+        reason: 'aborted',
+        error: options.signal?.reason === undefined ? name : errorName(options.signal.reason),
+      });
+    } else {
+      logPageFailure({ reason: 'network', error: name });
+    }
     return false;
   }
 }

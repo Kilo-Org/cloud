@@ -1,5 +1,4 @@
 import { describe, expect, it } from '@jest/globals';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import {
   getGatewaySettingsRefusal,
   getManagedGatewayFromUrl,
@@ -42,11 +41,9 @@ describe('getManagedGatewayFromUrl', () => {
 });
 
 describe('getOrganizationGatewaySettings', () => {
-  const enabled = { ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: [organizationId] };
-
-  it('applies the settings of an enterprise organization while the feature is enabled', () => {
-    const settings = getOrganizationGatewaySettings(enabled, {
-      id: organizationId.toUpperCase(),
+  it('applies the settings of any enterprise organization', () => {
+    const settings = getOrganizationGatewaySettings({
+      id: organizationId,
       plan: 'enterprise',
       settings: { disable_openrouter: true, data_region: 'eu' },
     });
@@ -56,7 +53,7 @@ describe('getOrganizationGatewaySettings', () => {
 
   it('disables OpenRouter without an inference region when only that setting is on', () => {
     expect(
-      getOrganizationGatewaySettings(enabled, {
+      getOrganizationGatewaySettings({
         id: organizationId,
         plan: 'enterprise',
         settings: { disable_openrouter: true },
@@ -66,7 +63,7 @@ describe('getOrganizationGatewaySettings', () => {
 
   it('applies neither setting when the organization set none', () => {
     expect(
-      getOrganizationGatewaySettings(enabled, {
+      getOrganizationGatewaySettings({
         id: organizationId,
         plan: 'enterprise',
         settings: {},
@@ -76,7 +73,7 @@ describe('getOrganizationGatewaySettings', () => {
 
   it('implies a disabled OpenRouter from an inference region', () => {
     expect(
-      getOrganizationGatewaySettings(enabled, {
+      getOrganizationGatewaySettings({
         id: organizationId,
         plan: 'enterprise',
         settings: { disable_openrouter: false, data_region: 'jp' },
@@ -88,7 +85,7 @@ describe('getOrganizationGatewaySettings', () => {
     'ignores the settings of an organization on the %s plan',
     plan => {
       expect(
-        getOrganizationGatewaySettings(enabled, {
+        getOrganizationGatewaySettings({
           id: organizationId,
           plan,
           settings: { disable_openrouter: true, data_region: 'eu' },
@@ -97,10 +94,10 @@ describe('getOrganizationGatewaySettings', () => {
     }
   );
 
-  it('ignores the settings while the feature is not enabled for the organization', () => {
+  it('ignores enterprise settings on a personal request without an organization', () => {
     expect(
-      getOrganizationGatewaySettings(DEFAULT_ORGANIZATION_FEATURES, {
-        id: organizationId,
+      getOrganizationGatewaySettings({
+        id: undefined,
         plan: 'enterprise',
         settings: { disable_openrouter: true, data_region: 'us' },
       })
@@ -109,7 +106,7 @@ describe('getOrganizationGatewaySettings', () => {
 
   it('ignores an organization without settings', () => {
     expect(
-      getOrganizationGatewaySettings(enabled, {
+      getOrganizationGatewaySettings({
         id: organizationId,
         plan: 'enterprise',
         settings: undefined,

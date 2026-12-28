@@ -1,6 +1,24 @@
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 
 import { formatPrefixedMoney, formatPrefixedUsd } from '@/lib/format';
+import { computeHourlyUsdFromCentsPerSecond } from '@/lib/session-compute-total';
+
+/**
+ * A compute charge in web's six-digit precision. Sub-cent segments are real
+ * charges, so the row keeps all six fraction digits instead of rounding a real
+ * charge to a zero balance.
+ */
+export function formatComputeAmount(microdollars: number, locale: string): string {
+  return formatPrefixedUsd(fromMicrodollars(microdollars), locale, {
+    minimumFractionDigits: 6,
+    maximumFractionDigits: 6,
+  });
+}
+
+/** The hourly rate a compute charge row was billed at, matching the session compute sheet. */
+export function formatComputeHourlyRate(rateCentsPerSecond: number, locale: string): string {
+  return formatPrefixedMoney(computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond), locale);
+}
 
 /**
  * A cost in the shape its own scale reads: the warehouse stores microdollars

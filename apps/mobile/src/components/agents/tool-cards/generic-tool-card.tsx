@@ -8,15 +8,13 @@ import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 import { ltrValueTextStyle } from '@/lib/rtl-text';
 
-import { FixedPartRow } from '../fixed-part-row';
 import { MonoScrollBlock } from '../mono-scroll-block';
-import { useOpenPartDetail } from '../open-part-detail-context';
 import { getToolFileAttachments, getToolImageAttachments } from '../tool-card-attachments';
-import { toolPartHasDetails } from '../tool-card-display';
 import { toolFieldLabel } from '../tool-field-label';
-import { toolStatusLabel } from '../tool-status-label';
-import { useToolDisplay } from '../use-tool-display';
+import { withToolPartInput } from '../tool-part-input';
+import { ToolCardRow } from './tool-card-row';
 import { TOOL_VALUE_SURFACE_CLASS } from './value-surface';
+import { ToolErrorText } from './tool-error-text';
 
 /**
  * Sheet body for a generic tool part (including unknown tools): one labelled
@@ -41,7 +39,7 @@ export function GenericToolCardBody({
   inputMaxLength,
 }: Readonly<{ part: ToolPart; inputMaxLength?: number }>) {
   const { t } = useTranslation();
-  const detail = buildToolDetail(part, { valueMaxLength: inputMaxLength });
+  const detail = buildToolDetail(withToolPartInput(part), { valueMaxLength: inputMaxLength });
   // Attachments render above this body in the dispatcher and are themselves
   // output, so their presence keeps the `No output.` line off. Pending and
   // running parts already carry the dispatcher's status line, so only a
@@ -82,9 +80,7 @@ export function GenericToolCardBody({
       {detail.output ? (
         <MonoScrollBlock content={detail.output.text} textClassName="text-foreground" />
       ) : null}
-      {errorText ? (
-        <SelectableText className="text-xs text-destructive">{errorText}</SelectableText>
-      ) : null}
+      <ToolErrorText error={errorText} />
       {showEmptyState ? (
         <SelectableText className="text-sm text-muted-foreground">
           {t('agentChat.toolCard.noOutput')}
@@ -95,28 +91,5 @@ export function GenericToolCardBody({
 }
 
 export function GenericToolCard({ part }: Readonly<{ part: ToolPart }>) {
-  const openPartDetail = useOpenPartDetail();
-  const { t } = useTranslation();
-  const display = useToolDisplay(part);
-  const hasDetails = toolPartHasDetails(part);
-
-  return (
-    <FixedPartRow
-      icon={Plug}
-      label={display.subtitle ?? display.title}
-      translatable={display.translatable}
-      status={part.state.status}
-      accessibilityLabel={t('agentChat.toolCard.accessibilityLabel', {
-        name: display.subtitle ?? display.title,
-        status: toolStatusLabel(t, part.state.status),
-      })}
-      onPress={
-        hasDetails && openPartDetail
-          ? () => {
-              openPartDetail(part.id);
-            }
-          : undefined
-      }
-    />
-  );
+  return <ToolCardRow part={part} icon={Plug} />;
 }

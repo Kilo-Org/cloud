@@ -29,7 +29,9 @@ vi.mock('@/lib/trpc', async () => {
     }),
   };
 });
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => authState }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...authState, hasSession: authState.token != null }),
+}));
 // The permission read reaches the edit guard's bounce; expo-router is the native
 // runtime this node environment cannot load, and the guarded destination is
 // asserted on the settled-swap hook instead (its own suite covers the deferral).
@@ -93,6 +95,11 @@ function PersonalScopeProbe({ holder }: ProbeProps) {
  */
 function EditGuardProbe() {
   useReviewerEditGuard(SCOPE, 'github');
+  return null;
+}
+
+function UnvalidatedScopeEditGuardProbe({ scope }: Readonly<{ scope: string }>) {
+  useReviewerEditGuard(scope, 'github');
   return null;
 }
 
@@ -297,6 +304,24 @@ describe('code reviewer edit guard', () => {
     queryClientRef.current = queryClient;
     return renderWithProviders(<EditGuardProbe />, { queryClient, wrapper });
   }
+
+  it('encodes an unvalidated scope when bouncing a non-editor to the overview', async () => {
+    membershipRole = 'member';
+    const scope = '../agent-chat/new?prompt=hi';
+    respondWithMembership(scope);
+    const queryClient = createTestQueryClient();
+    queryClientRef.current = queryClient;
+    const view = await renderWithProviders(<UnvalidatedScopeEditGuardProbe scope={scope} />, {
+      queryClient,
+      wrapper,
+    });
+    await waitFor(() => guardReplace.mock.calls.length > 0);
+
+    expect(guardReplace).toHaveBeenCalledExactlyOnceWith(
+      '/(app)/code-reviewer/..%2Fagent-chat%2Fnew%3Fprompt%3Dhi/github'
+    );
+    view.unmount();
+  });
 
   it('bounces a non-editor off a nested reviewer route to the overview', async () => {
     // The nested routes are reachable by URL, so a plain member lands on one

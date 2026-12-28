@@ -239,8 +239,8 @@
     "NSSpeechRecognitionUsageDescription": "Ba Kilo damar amfani da gane magana don mayar da muryarka zuwa rubutu.",
     "NSFaceIDUsageDescription": "Ba Kilo damar amfani da Face ID don buɗe manhajar.",
     "NSUserTrackingUsageDescription": "Ana amfani da wannan mai ganowa don auna tasirin kamfen ɗin talla.",
-    "NSCameraUsageDescription": "Kilo yana amfani da kyamararka don ɗaukar hotunan da kake haɗawa da tattaunawa da mataimakin rubuta lamba na basirar wucin gadi. Misali, raba hoton wani zane domin mataimakinka ya taimaka wajen aiwatar da shi.",
-    "NSPhotoLibraryUsageDescription": "Kilo yana amfani da ɗakin ajiyar hotunanka don haɗa hotuna da tattaunawa da mataimakin rubuta lamba na basirar wucin gadi. Misali, raba hoton allo domin mataimakinka ya taimaka wajen gyara matsala a fuskar mai amfani."
+    "NSCameraUsageDescription": "Kilo yana amfani da kyamararka don ɗaukar hotunan da kake haɗawa da tattaunawar wakilin basirar wucin gadi. Misali, raba hoton wani zane domin wakilinka ya taimaka wajen aiwatar da shi.",
+    "NSPhotoLibraryUsageDescription": "Kilo yana amfani da ɗakin ajiyar hotunanka don haɗa hotuna da tattaunawar wakilin basirar wucin gadi. Misali, raba hoton allo domin wakilinka ya taimaka wajen gyara matsala a fuskar mai amfani."
   },
   "he": {
     "NSLocalNetworkUsageDescription": "אפשר ל-Kilo להתחבר לשרת המודל המקומי שאתה מגדיר לצ'אט.",

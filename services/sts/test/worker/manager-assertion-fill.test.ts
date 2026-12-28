@@ -1,17 +1,16 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { decodeJwt } from 'jose';
 import { afterEach, expect, it } from 'vitest';
-import { BundleDO } from '../../src/dos/BundleDO';
-import { RefresherDO } from '../../src/dos/RefresherDO';
+import { BundleDO, RefresherDO } from '../fixtures/worker';
 import type { SignerDO } from '../../src/dos/SignerDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 afterEach(stubOfflineNetwork);
 
-it('recovers the manager assertion during a cold fill without repeating login or delivery', async () => {
+it('does not replay a manager assertion whose reply was lost', async () => {
   stubOfflineNetwork();
   await resetRefresherObject(getRefresherStub(env, config));
   await resetBundleObject(getBundleStub(env, config, 'o11y'));
@@ -64,16 +63,50 @@ it('recovers the manager assertion during a cold fill without repeating login or
     },
   });
 
-  const result = await runInDurableObject(bundle, (_instance, state) =>
-    new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle('o11y', 'staging', {})
-  );
-  expect(result).toMatchObject({
+  // One application attempt: a retryable transport failure is not replayed. The refresher records
+  // the manager failure and reports unavailable, so the empty object waits the manager interval.
+  expect(
+    await runInDurableObject(bundle, (_instance, state) =>
+      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
+        'o11y',
+        'development',
+        {},
+        null,
+        workerBindingDigest
+      )
+    )
+  ).toEqual({
+    status: 'unavailable',
+    reason: 'manager_unreachable_no_copy',
+    retryAfterSeconds: 60,
+  });
+  expect(attempts).toHaveLength(1);
+  expect(manager.loginBodies).toHaveLength(0);
+  expect(manager.reads).toHaveLength(0);
+
+  // The failed read recorded the refresher's backoff; the next read after it is a new fill, and
+  // its assertion is a fresh identity rather than a replay of the lost one.
+  await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+    state.storage.sql.exec(
+      'UPDATE refresher_state SET failures = 0, next_refresh_at = 0 WHERE id = 1'
+    );
+  });
+  expect(
+    await runInDurableObject(bundle, (_instance, state) =>
+      new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
+        'o11y',
+        'development',
+        {},
+        null,
+        workerBindingDigest
+      )
+    )
+  ).toMatchObject({
     status: 'ok',
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'test-value', version: 1 } },
   });
   expect(attempts).toHaveLength(2);
-  expect(attempts[1]?.stub).not.toBe(attempts[0]?.stub);
-  expect(attempts[1]?.assertion).toEqual(attempts[0]?.assertion);
+  expect(attempts[1]?.assertion.jti).not.toBe(attempts[0]?.assertion.jti);
   expect(manager.loginBodies).toHaveLength(1);
   const login = manager.loginBodies[0];
   if (
@@ -85,10 +118,10 @@ it('recovers the manager assertion during a cold fill without repeating login or
     throw new Error('expected the manager login to carry an assertion');
   }
   expect(decodeJwt(login.jwt)).toMatchObject({
-    jti: attempts[0]?.assertion.jti,
-    iat: attempts[0]?.assertion.issuedAt,
+    jti: attempts[1]?.assertion.jti,
+    iat: attempts[1]?.assertion.issuedAt,
   });
-  expect(manager.reads).toHaveLength(3);
+  expect(manager.reads).toHaveLength(2);
   expect(
     await runInDurableObject(
       bundle,

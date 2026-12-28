@@ -1,5 +1,6 @@
 import { readKilo2Messages } from './kilo2-source-messages';
 import { buildToolDetail } from '@kilocode/app-shared/tool-detail';
+import type * as SessionIngestContracts from '@kilocode/session-ingest-contracts';
 
 const session = {
   id: 'ses_root',
@@ -74,4 +75,25 @@ test('native shell lifecycle records do not add a second result', () => {
       { id: 'msg_shell_record', type: 'shell', time: { created: 2 }, shellID: 'sh_example' },
     ])
   ).toEqual([]);
+});
+
+test('projects a subagent result using the canonical session ID prefix', async () => {
+  await jest.isolateModulesAsync(async () => {
+    jest.doMock('@kilocode/session-ingest-contracts', () => ({
+      ...jest.requireActual<typeof SessionIngestContracts>('@kilocode/session-ingest-contracts'),
+      KILO_SESSION_ID_PREFIX_PATTERN: 'session_',
+    }));
+    const { projectKilo2SubagentNotification } = await import('./kilo2-subagent-notification');
+    const projected = projectKilo2SubagentNotification({
+      ...notification('completed'),
+      metadata: {
+        source: 'subagent',
+        childID: 'session_child',
+        agent: 'explore',
+        state: 'completed',
+      },
+      text: '<subagent sessionID="session_child" state="completed" description="Inspect commands">\n## Result\nChecked commands\n</subagent>',
+    });
+    expect(projected.type).toBe('assistant');
+  });
 });

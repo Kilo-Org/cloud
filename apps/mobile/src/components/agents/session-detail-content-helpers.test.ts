@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- retry-target, pre-indexed lookup, and prompt-transcript suites share the StoredMessage fixtures. */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -7,6 +8,7 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import {
   countInFlightMessages,
+  indexMessagesById,
   resolveRetryPrompt,
   resolveRetryTarget,
   retryFailedMessage,
@@ -269,6 +271,102 @@ describe('resolveRetryTarget', () => {
     // Order alone must not pair the response with an unrelated later prompt.
     const other = userMessage('m-other');
     expect(resolveRetryTarget(withParent(assistant, 'm-missing'), [other, assistant])).toBeNull();
+  });
+});
+
+describe('indexMessagesById', () => {
+  it('keeps the first row for a duplicate id, matching Array.prototype.find', () => {
+    const first = userMessage('dup');
+    first.parts = [
+      { id: 'dup-text', sessionID: 'ses_1', messageID: 'dup', type: 'text', text: 'first' },
+    ];
+    const second = userMessage('dup');
+    second.parts = [
+      { id: 'dup-text', sessionID: 'ses_1', messageID: 'dup', type: 'text', text: 'second' },
+    ];
+
+    const byId = indexMessagesById([first, second]);
+    expect(byId.size).toBe(1);
+    expect(byId.get('dup')).toBe(first);
+    const assistant = withParent(assistantMessage('m-reply'), 'dup');
+    expect(resolveRetryPrompt(assistant, byId)).toBe('first');
+    expect(resolveRetryPrompt(assistant, [first, second])).toBe('first');
+  });
+});
+
+describe('pre-indexed retry lookups', () => {
+  class CountingMessageMap extends Map<string, StoredMessage> {
+    getCalls = 0;
+
+    override get(id: string): StoredMessage | undefined {
+      this.getCalls += 1;
+      return super.get(id);
+    }
+  }
+
+  function countingIndex(messages: StoredMessage[]): CountingMessageMap {
+    return new CountingMessageMap(indexMessagesById(messages));
+  }
+
+  it('matches array resolution for user, assistant, attachment, missing and non-user parents', () => {
+    const user = userMessage('m1');
+    const assistant = withParent(assistantMessage('m2'), 'm1');
+    expect(resolveRetryTarget(assistant, countingIndex([user, assistant]))).toEqual(
+      resolveRetryTarget(assistant, [user, assistant])
+    );
+
+    const userRow = userMessage('m3');
+    expect(resolveRetryTarget(userRow, countingIndex([userRow]))).toEqual(
+      resolveRetryTarget(userRow, [userRow])
+    );
+
+    const attached = userMessage('m4');
+    attached.parts = [
+      ...attached.parts,
+      {
+        id: 'm4-file',
+        sessionID: 'ses_1',
+        messageID: 'm4',
+        type: 'file',
+        mime: 'text/plain',
+        url: 'x',
+      },
+    ] as typeof attached.parts;
+    const attachedReply = withParent(assistantMessage('m5'), 'm4');
+    expect(resolveRetryTarget(attachedReply, countingIndex([attached, attachedReply]))).toEqual(
+      resolveRetryTarget(attachedReply, [attached, attachedReply])
+    );
+
+    const missingParent = withParent(assistantMessage('m6'), 'm-missing');
+    expect(resolveRetryTarget(missingParent, countingIndex([user, missingParent]))).toBeNull();
+    expect(resolveRetryTarget(missingParent, [user, missingParent])).toBeNull();
+
+    const parentAssistant = assistantMessage('m7');
+    const childAssistant = withParent(assistantMessage('m8'), 'm7');
+    expect(
+      resolveRetryTarget(childAssistant, countingIndex([parentAssistant, childAssistant]))
+    ).toBeNull();
+    expect(resolveRetryTarget(childAssistant, [parentAssistant, childAssistant])).toBeNull();
+  });
+
+  it('performs a single map lookup per retry resolution regardless of transcript size', () => {
+    const user = userMessage('m-prompt');
+    const rows: StoredMessage[] = [user];
+    for (let i = 0; i < 500; i += 1) {
+      rows.push(assistantMessage(`m-other-${i}`));
+    }
+    const assistant = withParent(assistantMessage('m-reply'), 'm-prompt');
+    rows.push(assistant);
+    const byId = countingIndex(rows);
+
+    expect(resolveRetryTarget(assistant, byId)).toEqual({
+      prompt: 'hi',
+      replacedMessageIds: ['m-reply', 'm-prompt'],
+    });
+    expect(byId.getCalls).toBe(1);
+    byId.getCalls = 0;
+    expect(resolveRetryPrompt(assistant, byId)).toBe('hi');
+    expect(byId.getCalls).toBe(1);
   });
 });
 

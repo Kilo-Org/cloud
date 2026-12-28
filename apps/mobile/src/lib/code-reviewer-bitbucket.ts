@@ -3,6 +3,10 @@
 // connect and refresh actions render. Pure so every branch is unit-tested
 // without mounting a screen.
 
+import {
+  BITBUCKET_ROLE_REFUSAL_MESSAGES,
+  BITBUCKET_TOKEN_MAX_LENGTH,
+} from '@kilocode/app-shared/integrations-errors';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type TFunction } from 'i18next';
 import { z } from 'zod';
@@ -16,7 +20,7 @@ export type BitbucketReadiness =
   RouterOutputs['organizations']['reviewAgent']['getBitbucketReadiness'];
 
 /** The longest token the server's `AccessTokenSchema` accepts. */
-export const BITBUCKET_TOKEN_MAX_LENGTH = 8_192;
+export { BITBUCKET_TOKEN_MAX_LENGTH };
 
 /**
  * What the token field holds. `empty` is the form's first state and disables
@@ -144,23 +148,14 @@ const TOKEN_REFUSED_COPY_KEY = {
 } as const satisfies Record<BitbucketTokenRefusal, string>;
 
 /**
- * The server's denial sentences for a caller who may not manage organization
- * billing. `organizationBillingProcedure` refuses with `UNAUTHORIZED` for both
- * (unlike the token procedures, which answer `UNAUTHORIZED`/`FORBIDDEN` for a
- * token Bitbucket itself refused), so the sentence is what separates a lost
- * role from a bad token. The third sentence is the membership re-check the
- * connect transaction runs, which refuses the same way when a role changed
- * between the gate and the write.
+ * Whether the sentence is one of the shared organization role-denial sentences.
+ * `organizationBillingProcedure` refuses with `UNAUTHORIZED` for both (unlike
+ * the token procedures, which answer `UNAUTHORIZED`/`FORBIDDEN` for a token
+ * Bitbucket itself refused), so the sentence is what separates a lost role from
+ * a bad token.
  */
-const ROLE_REFUSAL_MESSAGES = {
-  'You do not have the required organizational role to access this feature': true,
-  'You do not have access to this organization': true,
-  'The current user cannot manage this organization integration': true,
-} satisfies Record<string, true>;
-
-/** Whether the sentence is one of the denials above. */
 function isRoleRefusal(message: string): boolean {
-  return Object.hasOwn(ROLE_REFUSAL_MESSAGES, message);
+  return BITBUCKET_ROLE_REFUSAL_MESSAGES.includes(message);
 }
 
 function failureKind(error: unknown): BitbucketFailure['kind'] {

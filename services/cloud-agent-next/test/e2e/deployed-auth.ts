@@ -219,6 +219,16 @@ function requireHttpsUrl(env: Record<string, string | undefined>, key: string): 
   return value;
 }
 
+function requireBackendOrigin(env: Record<string, string | undefined>): string {
+  const url = new URL(requireHttpsUrl(env, 'E2E_BACKEND_URL'));
+  if (url.href !== `${url.origin}/`) {
+    throw new Error(
+      'E2E_BACKEND_URL must be an HTTPS origin without credentials, a path, query, or fragment'
+    );
+  }
+  return url.origin;
+}
+
 /**
  * Validate an already-selected fake-LLM `/test/*` admin bearer. It never
  * consults the environment or chooses a source: `assertDeployedProfileEnv` owns
@@ -289,8 +299,11 @@ export function assertDeployedProfileEnv(env: Record<string, string | undefined>
   auth: DeployedAuth;
 } {
   const workerUrl = requireHttpsUrl(env, 'WORKER_URL');
-  const backendUrl = requireHttpsUrl(env, 'E2E_BACKEND_URL');
+  const backendUrl = requireBackendOrigin(env);
   const fakeLlmUrl = requireHttpsUrl(env, 'FAKE_LLM_URL');
+  if ([workerUrl, fakeLlmUrl].some(value => new URL(value).origin === backendUrl)) {
+    throw new Error('E2E_BACKEND_URL must be separate from WORKER_URL and FAKE_LLM_URL');
+  }
 
   const envUserToken = present(env.E2E_USER_TOKEN);
   const envAdminToken = present(env.FAKE_LLM_ADMIN_TOKEN);
@@ -419,10 +432,11 @@ export async function fetchStreamTicket(input: {
   timeoutMs?: number;
 }): Promise<string> {
   const timeoutMs = input.timeoutMs ?? STREAM_TICKET_TIMEOUT_MS;
-  const url = `${input.backendUrl.replace(/\/$/, '')}/api/cloud-agent-next/sessions/stream-ticket`;
+  const url = new URL('/api/cloud-agent-next/sessions/stream-ticket', input.backendUrl).href;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const response = await fetch(url, {
     method: 'POST',
+    redirect: 'manual',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${input.token}`,
@@ -431,7 +445,7 @@ export async function fetchStreamTicket(input: {
     signal: timeoutSignal,
   });
   if (!response.ok) {
-    throw new Error(`Failed to fetch stream ticket: ${response.status} ${response.statusText}`);
+    throw new Error(`Failed to fetch stream ticket: HTTP ${response.status}`);
   }
 
   let body: unknown;
@@ -447,8 +461,8 @@ export async function fetchStreamTicket(input: {
     throw new Error('Stream ticket response was not a JSON object');
   }
   const ticket = (body as Record<string, unknown>).ticket;
-  if (typeof ticket !== 'string' || ticket.length === 0) {
-    throw new Error('Stream ticket response did not contain a non-empty string "ticket"');
+  if (typeof ticket !== 'string' || !ticket || ticket.trim() !== ticket || ticket === input.token) {
+    throw new Error('Stream ticket response did not contain a distinct ticket');
   }
   return ticket;
 }
@@ -476,10 +490,11 @@ export async function exchangeControlToken(input: {
 }): Promise<{ token: string; expiresAtMs: number }> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const timeoutMs = input.timeoutMs ?? CONTROL_TOKEN_TIMEOUT_MS;
-  const url = `${input.backendUrl.replace(/\/$/, '')}/api/cloud-agent-next/token`;
+  const url = new URL('/api/cloud-agent-next/token', input.backendUrl).href;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const response = await fetchImpl(url, {
     method: 'POST',
+    redirect: 'manual',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${input.sourceToken}`,
@@ -488,7 +503,7 @@ export async function exchangeControlToken(input: {
     signal: timeoutSignal,
   });
   if (!response.ok) {
-    throw new Error(`Control token exchange failed: ${response.status} ${response.statusText}`);
+    throw new Error(`Control token exchange failed: HTTP ${response.status}`);
   }
 
   let body: unknown;
@@ -505,8 +520,13 @@ export async function exchangeControlToken(input: {
   }
   const record = body as Record<string, unknown>;
   const token = record.token;
-  if (typeof token !== 'string' || token.length === 0) {
-    throw new Error('Control token exchange response did not contain a non-empty string "token"');
+  if (
+    typeof token !== 'string' ||
+    !token ||
+    token.trim() !== token ||
+    token === input.sourceToken
+  ) {
+    throw new Error('Control token exchange did not return a distinct token');
   }
   const expiresAt = record.expiresAt;
   if (typeof expiresAt !== 'string' || expiresAt.length === 0) {

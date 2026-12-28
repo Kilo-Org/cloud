@@ -1,47 +1,21 @@
 # Cloud Agent compute billing operations
 
 The meter owns paid enrollment, rate snapshots and wallet settlement. Cloud Agent always requests
-billing admission. Runtime configuration cannot disable meter charges.
+billing admission. Enrollment controls new intervals.
 
-Compute requires at least $5 in remaining credit. Exactly $5 permits admission and continued compute.
+Charged compute requires at least $5 in remaining credit. Exactly $5 permits admission and continued compute.
 A lower balance rejects admission or stops running compute. Automatic top-up does not guarantee continuation below this floor.
 The meter does not initiate payments. The separate $1 model preflight, $3 capacity threshold and $10 warning retain their owners.
 
 ## Release order and activation
 
-1. Keep the admission, capacity and billing-fix changes in one coordinated release. Do not merge or deploy from this runbook without release authorization.
-2. Deploy the web/shared billing rules and compatible customer contracts before their Worker consumers.
-3. Deploy strict Cloud Agent admission (#8273), the meter capacity contract (#8401), then atomic Cloud Agent capacity (#8274).
-   The meter validates RPC inputs strictly. Do not send `enforceCapacity` before the receiving meter supports it.
-4. Deploy the reviewed billing fixes before enrolling general traffic. Confirm `billing_unavailable` bounds native admission failures.
-5. Create the native SKU catalog entries before starting local or production paid compute. Use the checked-in SKU mapping.
-6. Configure `CONTAINER_BILLING_SERVICES` to include `cloud-agent-next`. Set both Cloud Agent payer lists explicitly.
-   `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS` is checked in. `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS` is a Worker secret.
-   An empty list enrolls nobody. Explicit IDs enroll only those payers. `*` enrolls every payer of that type.
-   Wildcards apply only to the Cloud Agent payer lists. The service list must still enroll the service.
-   Both Cloud Agent payer lists are validated together, so a deployment without the personal list secret leaves every
-   Cloud Agent payer in shadow mode until the secret exists. Personal and organization enrollment remain independent.
-   Gastown retains its existing list semantics. Leave the Gastown service and payer settings unchanged.
-
-   A merge to main deploys the meter automatically (`deploy-production.yml`). `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS`
-   is already a secret in production. To move another checked-in variable to a secret, use this order:
-
-   1. Before merging the change that removes the variable from `wrangler.jsonc`, open the Cloudflare dashboard:
-      Workers & Pages, `container-usage-meter`, Settings, Variables and Secrets. Change the variable's type to Secret
-      and keep its value. Secrets survive later deploys.
-      `wrangler secret put` cannot do this step: it fails with error 10053 while a plain variable of the same name exists.
-   2. Merge right after the conversion. Confirm no other meter deploy from main runs in between: main still declares
-      the plain variable, which conflicts with the new secret.
-   3. Alternative: merge first and accept a short gap. Copy the current value from the dashboard before merging.
-      After the automatic deploy removes the plain variable, run
-      `wrangler secret put <NAME> --name container-usage-meter` with that value.
-      For a Cloud Agent payer list, intervals opened during the gap stay in shadow mode.
-   4. Verify on a new isolate after the deploy: `container_billing_configuration` logs `enabled: true` with the
-      expected enrollment booleans, and no `container_billing_configuration_invalid` event follows.
-7. Read one `container_billing_configuration` event from a new isolate. Confirm service names, enrollment booleans and warning threshold.
-   Investigate `container_billing_configuration_invalid` before activation. Its field names identify the invalid configuration; logs contain no payer IDs.
-8. Verify a paid start, a heartbeat and a controlled stop. Compare the interval, segments, charge rows and wallet delta.
-   Replay the same segment and confirm there is no additional debit.
+1. Deploy compatible admission and pricing consumers before the meter. Confirm that status, selection and starts agree.
+2. Verify pilot membership and confirm no personal enrollment needs migration. The meter no longer reads the personal enrollment secret. Retain its grant for rollback.
+3. Keep `CONTAINER_BILLING_SERVICES` enabled for the exact `cloud-agent-next` family. Leave Gastown settings unchanged.
+4. Configure approved contract owners in `CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS`. Review live parents, paid seat coverage and renewal gaps. Verify acting member attribution for bot and review sessions. Resolve gaps before expansion. Never edit stored interval context.
+5. Use `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS` in config/env/workers.yaml. An empty value enrolls nobody. Explicit organization IDs enroll only those payers. Paid seat and contract exemptions apply to the pilot too.
+6. At the approved launch time, add `*` to that same list. This enrolls all personal and organization payers. Run pnpm env:sync, review the generated diff and deploy the meter through the approved release process. The effective deployment time controls new starts.
+7. Verify the configuration event, status and fresh starts for each payer type. Compare segments, charge rows and wallet deltas after heartbeat and stop. Replay must add no debit. Included usage must have no charge. Stop expansion on unexplained differences.
 
 ### Migration and spend-alert preparation
 
@@ -58,40 +32,60 @@ Schedule this migration during a low-traffic release window. If partitions have 
 prepare a separate migration that builds each partition index concurrently and attaches it to the parent.
 Do not run a parent partitioned index build concurrently.
 
-Immediately after deploying the web code, rebuild the 720-hour threshold window and anomaly baseline:
+Spend alerts read `compute_usage_charge` directly for the requested payer and window.
+Settled charges, including historical ones, are included on the next read without a backfill.
 
-```sh
-pnpm --filter web script src/scripts/backfill-compute-spend-alerts.ts
+### When to roll up compute spend
+
+Use the work per read, not total ledger size. In Axiom's `vercel` dataset, filter
+`vercel.projectName` to `kilocode-app` and `vercel.environment` to `production`.
+Parse `message` as JSON and match `type`:
+
+- `spend_alert_sweep`: one summary per completed run. Check `outcome` first. `cappedScopes`
+  rotate to another tick; `budgetSkippedScopes` ran out of time; `failedReadScopes` belong
+  to failed batches. Compare `candidateMs`, `readMs`, `slowestBatchReadMs` and `persistMs`.
+  A failure before the run finishes includes `stage` and, when available, `postgresCode`.
+- `spend_alert_read`: one combined spend query. Group `source = sweep` by `asOf` to match a
+  run; keep `source = settings` separate. `computeRows`, `liveRows` and `hourlyRows` count
+  contributing ledger charges, raw model requests and rollup rows, not physical pages scanned.
+  A rise in `liveRows` can mean missing hourly coverage or pending repairs. Failed queries
+  have no row counts; check `postgresCode` (`57014` includes statement timeouts).
+
+For example, to spot high-volume sweeps:
+
+```kusto
+['vercel']
+| where ['vercel.projectName'] == 'kilocode-app' and ['vercel.environment'] == 'production'
+| where message contains 'spend_alert_read'
+| extend r = parse_json(message)
+| where r.type == 'spend_alert_read' and r.source == 'sweep' and r.outcome == 'ok'
+| extend run = tostring(r.asOf)
+| summarize charges = sum(tolong(r.computeRows)), largestPayer = max(tolong(r.maxComputeRowsPerPayer)), combinedReadMs = sum(tolong(r.durationMs)) by run
+| sort by run desc
 ```
 
-This command sets `IS_SCRIPT=true` and connects through **`POSTGRES_SCRIPT_URL`**, not `POSTGRES_URL`.
-Confirm that target in the web environment before execution. Local verification must set it to this worktree's isolated database.
-The script selects only payers with compute charges in the window. It rebuilds their model and compute totals,
-one payer per statement, releasing bucket locks between payers. It does not deliver alerts. Reruns cannot double count charges.
-The cron remains active. Until the backfill finishes, earlier compute charges are missing from some baselines:
-anomaly alerts can fire from an incomplete baseline, and threshold alerts can arrive late.
-The current sweep can briefly wait on the payer being rebuilt. If this gap is unacceptable,
-do not activate this release until a separate cron pause mechanism is implemented.
+Treat these as investigation triggers, not capacity limits:
 
-Normal sweeps rebuild three hours and cannot repair older buckets. This step applies to existing canary charges too.
+1. Recheck query plans around 100,000 charges for one payer in a 30-day read, or
+   500,000–1,000,000 charges across a sweep. The standard read covers the 14-day
+   baseline; only monthly rules request 30 days.
+2. `durationMs` includes both model and compute spend. Isolate the compute branch of
+   `apps/web/src/lib/spend-alerts/spend.ts` with read-only `EXPLAIN (ANALYZE, BUFFERS)`
+   using representative payer batches and time bounds. Check partition pruning, payer/time
+   indexes, and cache reads before attributing latency to compute.
+3. Consider an hourly compute rollup if compute alone consistently costs more than a second
+   per sweep, adds over 250 ms to a single settings read, or causes sustained database I/O.
+   Aggregate by payer and UTC hour. Preserve live reads for open hours and repair late
+   settlements before relying on completed totals.
 
 ## Rollback
 
-Roll back consumers before the meter: #8274, #8401, then #8273. Preserve strict input compatibility.
-Removing an account from enrollment affects new intervals only. It does not change an open interval's paid mode.
-Use the emergency procedure when existing charges must stop.
+Restore the prior organization list and deploy the meter. Verify fresh personal and nonpilot starts incur no charges.
+Removing enrollment never changes open intervals. Use the emergency procedure for active charges.
 
 ## Emergency stop of Cloud Agent charges
 
-An authorized operator performs this procedure. Do not change Gastown billing.
-
-1. Delete the `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS` secret and empty `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`, then deploy the meter:
-
-   ```sh
-   wrangler secret delete CONTAINER_BILLING_CLOUD_AGENT_USER_IDS --name container-usage-meter
-   ```
-
-   New Cloud Agent intervals open in shadow mode after activation.
+1. With authorization, set the Cloud Agent organization list to an empty string. Sync and deploy the meter. Verify new Cloud Agent starts use shadow mode before touching open intervals.
 2. Confirm the target database and the Cloud Agent service scope. Record the count before changing rows:
 
    ```sql
@@ -143,13 +137,11 @@ An organization top-up does not restore a member's allowance. An owner or admin 
 One heartbeat per running container can exceed the remaining wallet or member allowance before compute stops.
 
 Deploy the web internal balance-alert endpoint before the meter, then deploy the native producer.
-The meter uses `KILOCODE_BACKEND_BASE_URL` and reads `INTERNAL_API_SECRET` from the source `WORKER_ENV` fixes.
-Production (`WORKER_ENV=production`) reads only the `/shared` value from the STS bundle over the `STS` binding, with no
-fallback to the `INTERNAL_API_SECRET_PROD` Secrets Store binding. A refused bundle read sends no alert and logs the
-failure below. The first non-empty read in an isolate logs one `container_usage_meter_secret_source_read` line with
-`source: "sts"`, never a value. Local development (`WORKER_ENV=development`, pinned in `.dev.vars.example`) reads the
-Secrets Store binding; any other `WORKER_ENV` refuses every read. The binding stays configured, so reverting the change
-that fixed production on STS needs no binding change.
+The meter uses `KILOCODE_BACKEND_BASE_URL` and, in production, sends a `web:compute-balance-alert.send`
+STS token over the `STS` binding instead of the shared secret. A refused mint sends no alert and logs the
+failure below. The local stack mints the same token from its loopback STS. A standalone development
+run (`WORKER_ENV=development`, pinned in `.dev.vars.example`, without the loopback STS) reads the
+`INTERNAL_API_SECRET` Secrets Store binding instead; any other `WORKER_ENV` refuses every read. The binding stays configured, so a rollback needs no binding change.
 After commit, a minimum-balance crossing sends one best-effort authenticated request with a three-second HTTP timeout.
 The endpoint uses existing configured email and push recipients. Segment replay sends no additional request.
 Monitor `organization_compute_balance_alert_failed`; delivery has no durable outbox or automatic retry.

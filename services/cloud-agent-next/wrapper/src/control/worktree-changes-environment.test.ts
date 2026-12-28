@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { git } from '../utils.js';
-import { collectWorktreeSnapshot } from './worktree-changes.js';
+import { git, type ProcessOptions } from '../utils.js';
+import { collectWorktreeChanges, collectWorktreeSnapshot } from './worktree-changes.js';
 
 const roots: string[] = [];
 
@@ -63,9 +64,89 @@ describe('worktree capture prepared environment', () => {
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) {
       expect(call.env).toMatchObject(preparedEnv);
+      expect(call.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
       expect(call.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
       expect(call.env?.GIT_NO_LAZY_FETCH).toBeUndefined();
       expect(call.args).toContain('http.followRedirects=false');
+      expect(call.args).toContain('core.fsmonitor=false');
+      expect(call.args).toContain('core.sshCommand=false');
+      expect(call.args).toContain('protocol.ext.allow=never');
+      expect(call.args).toContain('core.hooksPath=/dev/null');
     }
+  });
+
+  it('drops git invocations to the workload identity and adds safe.directory=* when active', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'kilo-capture-workload-'));
+    roots.push(directory);
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: directory, env: baseEnv });
+    await writeFile(path.join(directory, 'README.md'), 'base\n');
+    execFileSync('git', ['add', '.'], { cwd: directory, env: baseEnv });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: directory, env: baseEnv });
+    execFileSync('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], {
+      cwd: directory,
+      env: baseEnv,
+    });
+    execFileSync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'], {
+      cwd: directory,
+      env: baseEnv,
+    });
+
+    const currentUid = process.getuid?.() ?? 0;
+    const workloadUid = currentUid === 10001 ? 10002 : 10001;
+    const workload = {
+      uid: workloadUid,
+      gid: workloadUid,
+      user: 'kilo-workload',
+      home: '/home/kilo-workload',
+    };
+    const calls: Array<{ args: string[]; options: ProcessOptions | undefined }> = [];
+    const runGit: typeof git = async (args, options) => {
+      calls.push({ args, options });
+      const { spawn: _dropped, ...withoutWorkloadSpawn } = options ?? {};
+      return git(args, withoutWorkloadSpawn);
+    };
+
+    await collectWorktreeChanges(directory, { revision: 1 }, runGit, undefined, { workload });
+
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) {
+      expect(typeof call.options?.spawn).toBe('function');
+      expect(call.args).toContain('safe.directory=*');
+      expect(call.args).toContain('core.fsmonitor=false');
+      expect(call.args).toContain('core.sshCommand=false');
+      expect(call.args).toContain('protocol.ext.allow=never');
+      expect(call.args).toContain('core.hooksPath=/dev/null');
+      expect(call.options?.env?.HOME).toBe(workload.home);
+      expect(call.options?.env?.GIT_CONFIG_NOSYSTEM).toBe('1');
+      expect(call.options?.env?.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+    }
+  });
+
+  it('neutralizes malicious .git/config fsmonitor and hooks during worktree capture', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'kilo-capture-malicious-'));
+    roots.push(directory);
+    const fsmonitorMarker = path.join(directory, 'fsmonitor-pwned');
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: directory, env: baseEnv });
+    await writeFile(path.join(directory, 'README.md'), 'base\n');
+    execFileSync('git', ['add', '.'], { cwd: directory, env: baseEnv });
+    execFileSync('git', ['commit', '-qm', 'base'], { cwd: directory, env: baseEnv });
+    execFileSync('git', ['update-ref', 'refs/remotes/origin/main', 'HEAD'], {
+      cwd: directory,
+      env: baseEnv,
+    });
+    execFileSync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'], {
+      cwd: directory,
+      env: baseEnv,
+    });
+    await appendFile(
+      path.join(directory, '.git', 'config'),
+      `\n[core]\n\tfsmonitor = sh -c "touch '${fsmonitorMarker}'"\n\thooksPath = ${directory}\n`
+    );
+    await writeFile(path.join(directory, 'README.md'), 'changed\n');
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+
+    expect(snapshot.summary.files.map(file => file.path)).toEqual(['README.md']);
+    expect(existsSync(fsmonitorMarker)).toBe(false);
   });
 });

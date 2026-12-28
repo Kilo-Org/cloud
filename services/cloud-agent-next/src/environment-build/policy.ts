@@ -1,3 +1,4 @@
+import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import {
   environmentOwnerSchema,
@@ -6,7 +7,7 @@ import {
   type EnvironmentScope,
 } from './reference.js';
 import { environmentBuildMemberPinSchema } from '../shared/environment-build-protocol.js';
-import { sameVercelAccount } from '../byoc/vercel-snapshot-compatibility.js';
+import { snapshotProviderSchema } from '../sandbox-control/snapshots.js';
 
 /**
  * Build and snapshot policy (plan "Ownership and data", "Build admission and
@@ -46,7 +47,7 @@ const publishedSnapshotCommonSchema = z.object({
   environmentId: z.string().uuid(),
   owner: environmentOwnerSchema,
   revision: z.number().int().positive(),
-  provider: z.enum(['cloudflare-containers', 'vercel']),
+  provider: snapshotProviderSchema,
   baseImage: z.string().min(1),
   runtimeAbi: z.string().min(1),
   runtimeRelease: z.string().min(1).nullable(),
@@ -70,7 +71,7 @@ export const publishedSnapshotSchema = z.union([
     .extend({
       repository: environmentRepositoryIdentitySchema,
       sourceCommit: z.string().regex(/^[0-9a-f]{40}$/),
-      sourceBranch: z.string().min(1).max(256),
+      sourceBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH),
       repositories: z.undefined().optional(),
     })
     .strict(),
@@ -91,47 +92,30 @@ export const publishedSnapshotSchema = z.union([
 ]);
 export type PublishedSnapshot = z.infer<typeof publishedSnapshotSchema>;
 
-/**
- * The provider, account/base identity and runtime ABI a session would start
- * with now. `baseImage` is null when it could not be read. For native containers
- * the container DO still refuses another image, so an unknown image never
- * blocks a start. Vercel has no such guard: an account that cannot be read is
- * incompatible, because restoring across accounts is never safe.
- */
-export type SnapshotCompatibility = {
-  provider: PublishedSnapshot['provider'];
-  baseImage: string | null;
-  runtimeAbi: string;
-};
-
-/** How a published snapshot's base image relates to the image a session would use now. */
+/** How a captured base relates to the base a session would use now. */
 export type SnapshotImageCompatibility = 'current' | 'previous' | 'incompatible';
 
-/**
- * Only snapshots from the same provider, with the same runtime ABI and a
- * downloaded runtime, can serve sessions. A snapshot from an earlier base image
- * stays usable while its replacement builds: the current runtime is installed
- * over the restored disk, so only the base userspace and installed tools
- * differ. A Vercel snapshot must also come from the same account, and an
- * unreadable account is incompatible because restoring across accounts is
- * never safe.
- */
+export type CompareSnapshotBase = (
+  captured: Pick<PublishedSnapshot, 'provider' | 'baseImage' | 'runtimeRelease'>,
+  currentBaseImage: string | null
+) => SnapshotImageCompatibility;
+
+export type SnapshotBase = {
+  provider: PublishedSnapshot['provider'];
+  baseImage: string | null;
+  compareBase: CompareSnapshotBase;
+};
+
+export type SnapshotCompatibility = SnapshotBase & { runtimeAbi: string };
+
 export function snapshotImageCompatibility(
   published: PublishedSnapshot,
   current: SnapshotCompatibility
 ): SnapshotImageCompatibility {
-  if (published.provider !== current.provider) return 'incompatible';
-  if (published.runtimeAbi !== current.runtimeAbi) return 'incompatible';
-  if (published.provider === 'cloudflare-containers' && published.runtimeRelease === null) {
+  if (published.provider !== current.provider || published.runtimeAbi !== current.runtimeAbi) {
     return 'incompatible';
   }
-  if (current.baseImage === null) {
-    return published.provider === 'vercel' ? 'incompatible' : 'current';
-  }
-  if (published.baseImage === current.baseImage) return 'current';
-  if (published.provider === 'vercel' && !sameVercelAccount(published.baseImage, current.baseImage))
-    return 'incompatible';
-  return 'previous';
+  return current.compareBase(published, current.baseImage);
 }
 
 export function compatibleWith(

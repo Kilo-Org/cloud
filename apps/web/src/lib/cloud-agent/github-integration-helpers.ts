@@ -17,9 +17,12 @@ import {
 } from '@/lib/integrations/platforms/github/listing-budget';
 import { DEMO_SOURCE_OWNER, DEMO_SOURCE_REPO_NAME } from '@/components/cloud-agent/demo-config';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { listGitHubReviewRepositoryAssignmentsForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import {
+  GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES,
+  getGitHubIntegrationUnavailableReason,
   isPlatformIntegrationHealthy,
-  isPlatformIntegrationSuspended,
+  type GitHubIntegrationUnavailableReason,
 } from '@/lib/integrations/core/health';
 import {
   requireNumericPlatformRepositories,
@@ -33,11 +36,7 @@ import {
  * "not connected" state, because the installation exists but needs an admin
  * action before it can list anything.
  */
-export type GitHubRepositoriesUnavailableReason =
-  | 'suspended'
-  | 'disconnected'
-  | 'reauth_required'
-  | 'not_configured';
+export type GitHubRepositoriesUnavailableReason = GitHubIntegrationUnavailableReason;
 
 type GitHubRepositoriesResult = {
   integrationInstalled: boolean;
@@ -111,34 +110,10 @@ const missingIntegrationResponse = (message: string): GitHubRepositoriesResult =
   errorMessage: message,
 });
 
-const UNAVAILABLE_REASON_MESSAGES: Record<GitHubRepositoriesUnavailableReason, string> = {
-  suspended: 'GitHub integration is suspended',
-  disconnected: 'GitHub integration is disconnected',
-  reauth_required: 'GitHub integration requires reauthorization',
-  not_configured: 'GitHub integration is not properly configured',
-};
-
-/**
- * Why a stored installation cannot list repositories. A locally disconnected
- * row is reported before a suspension because disconnecting sets both, and the
- * person who disconnected needs the reconnect step, not a suspension notice.
- */
-const unavailableReasonForIntegration = (integration: {
-  integration_status: string | null;
-  suspended_at: string | null;
-  auth_invalid_at: string | null;
-  github_disconnected_at?: string | null;
-}): GitHubRepositoriesUnavailableReason => {
-  if (integration.github_disconnected_at) return 'disconnected';
-  if (isPlatformIntegrationSuspended(integration)) return 'suspended';
-  if (integration.auth_invalid_at) return 'reauth_required';
-  return 'not_configured';
-};
-
 const unavailableIntegrationResponse = (
   reason: GitHubRepositoriesUnavailableReason
 ): GitHubRepositoriesResult => ({
-  ...missingIntegrationResponse(UNAVAILABLE_REASON_MESSAGES[reason]),
+  ...missingIntegrationResponse(GITHUB_INTEGRATION_UNAVAILABLE_REASON_MESSAGES[reason]),
   unavailableReason: reason,
 });
 
@@ -220,7 +195,7 @@ export async function getGitHubInstallationIdForUser(userId: string): Promise<st
 export async function fetchAllGitHubRepositoriesForOrganization(
   organizationId: string,
   forceRefresh: boolean = false,
-  purpose: 'workflow' | 'agent' = 'workflow'
+  purpose: 'workflow' | 'agent' | 'code_review' = 'workflow'
 ): Promise<GitHubRepositoriesResult> {
   // Every stored installation is passed through: an unhealthy one explains why
   // the list is short, and dropping it before aggregation made a suspended
@@ -230,7 +205,38 @@ export async function fetchAllGitHubRepositoriesForOrganization(
     PLATFORM.GITHUB,
     purpose
   );
-  return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
+  if (purpose !== 'code_review') {
+    return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
+  }
+
+  // An installation holder keeps the full repository list of its workflow
+  // installations: an unassigned repository is still reviewed on its behalf.
+  // Its allowlisted agent-only links on other installations serve other
+  // automations and never contribute Code Review repositories.
+  const workflowIntegrations = integrations.filter(
+    integration => integration.github_connection_role === 'workflow'
+  );
+  if (workflowIntegrations.length > 0) {
+    return fetchRepositoriesForIntegrations(workflowIntegrations, forceRefresh, purpose);
+  }
+
+  // A delegated organization reviews only the repositories assigned to it, and
+  // only when it has its own link to the installation.
+  if (integrations.length === 0) {
+    return fetchRepositoriesForIntegrations([], forceRefresh, purpose);
+  }
+  const assignments = await listGitHubReviewRepositoryAssignmentsForOrganization(organizationId);
+  if (assignments.length === 0) {
+    return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
+  }
+  const assignedRepositoryIds = new Set(assignments.map(assignment => assignment.repository_id));
+  const result = await fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
+  return {
+    ...result,
+    repositories: result.repositories.filter(repository =>
+      assignedRepositoryIds.has(repository.id)
+    ),
+  };
 }
 
 type IntegrationRepositoriesOutcome =
@@ -245,7 +251,7 @@ type IntegrationRepositoriesOutcome =
 async function readIntegrationRepositories(
   integration: PlatformIntegration,
   forceRefresh: boolean,
-  purpose: 'workflow' | 'agent'
+  purpose: 'workflow' | 'agent' | 'code_review'
 ): Promise<IntegrationRepositoriesOutcome> {
   if (!integration.platform_installation_id) {
     return { status: 'unavailable', reason: 'not_configured' };
@@ -262,7 +268,7 @@ async function readIntegrationRepositories(
       integration.platform_installation_id,
       integration.github_app_type || 'standard',
       integration.id,
-      purpose
+      purpose === 'code_review' ? 'agent' : purpose
     );
     await updateRepositoriesForIntegration(integration.id, repositories);
     return {
@@ -281,7 +287,7 @@ async function readIntegrationRepositories(
 async function fetchRepositoriesForIntegrations(
   integrations: PlatformIntegration[],
   forceRefresh: boolean,
-  purpose: 'workflow' | 'agent'
+  purpose: 'workflow' | 'agent' | 'code_review'
 ): Promise<GitHubRepositoriesResult> {
   if (integrations.length === 0) {
     return missingIntegrationResponse('No GitHub integration found for this organization');
@@ -291,7 +297,10 @@ async function fetchRepositoriesForIntegrations(
     const outcomes = await Promise.all(
       integrations.map(async (integration): Promise<IntegrationRepositoriesOutcome> => {
         if (!isPlatformIntegrationHealthy(integration)) {
-          return { status: 'unavailable', reason: unavailableReasonForIntegration(integration) };
+          return {
+            status: 'unavailable',
+            reason: getGitHubIntegrationUnavailableReason(integration),
+          };
         }
         try {
           return await readIntegrationRepositories(integration, forceRefresh, purpose);
@@ -373,7 +382,7 @@ export async function fetchGitHubRepositoriesForUser(
   }
 
   if (!isPlatformIntegrationHealthy(integration)) {
-    return unavailableIntegrationResponse(unavailableReasonForIntegration(integration));
+    return unavailableIntegrationResponse(getGitHubIntegrationUnavailableReason(integration));
   }
 
   if (!integration.platform_installation_id) {

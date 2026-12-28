@@ -2,23 +2,48 @@ import { Hono } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkerUtils from '@kilocode/worker-utils';
+import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as WorkspacePullRequest from './session/workspace-pull-request.js';
+import { assertHostedTenant } from './hosted-tenant.js';
 import type { HonoContext } from './hono-context.js';
 import type { Env } from './types.js';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+// The PG reads in this suite are only tenant predicates; the real queries have their own tests.
+vi.mock('./db/pg.js', () => ({
+  getPgDb: () => ({
+    select: () => {
+      const chain: Record<string, unknown> = {
+        from: () => chain,
+        leftJoin: () => chain,
+        where: () => chain,
+        limit: async () => [],
+        orderBy: () => chain,
+        then: (resolve: (value: unknown) => unknown) => resolve([]),
+      };
+      return chain;
+    },
+  }),
+}));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
 // The caller is a member of both organizations: membership alone must never admit a request.
 vi.mock('@kilocode/worker-utils', async importOriginal => ({
   ...(await importOriginal<typeof WorkerUtils>()),
   hasOrganizationAccess: vi.fn(async () => true),
 }));
+// The hosted CLI answers the live organization SSO policy from the real database; this suite
+// fixes its answer so the tenant isolation stays the subject. SSO itself has its own tests.
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSso>()),
+  admitsInteractiveOrganizationCredential: vi.fn(async () => true),
+  readInteractiveOrganizationAccess: vi.fn(async () => 'admitted'),
+}));
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentProfile>()),
-  listProfiles: vi.fn(async (_db: unknown, owner: { type: string }) => [
+  listProfileMetadata: vi.fn(async (_db: unknown, owner: { type: string }) => [
     {
       id:
         owner.type === 'user'
@@ -41,7 +66,7 @@ const { appRouter } = await import('./router.js');
 const { createTrpcContext } = await import('./trpc-context.js');
 const { handleKiloFacadeRequest } = await import('./kilo-facade/user-kilo-facade.js');
 const { hasOrganizationAccess } = await import('@kilocode/worker-utils');
-const { listProfiles } = await import('@kilocode/cloud-agent-profile');
+const { listProfileMetadata } = await import('@kilocode/cloud-agent-profile');
 
 const fixture = createUtsFixture();
 const userId = 'user-in-two-organizations';
@@ -93,16 +118,38 @@ function sessionIngest() {
 
 async function harness() {
   const ingest = sessionIngest();
+  const sessionSyncTenants: unknown[] = [];
   const env = {
     NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
     INTERNAL_API_SECRET: { get: async () => 'synthetic-internal-secret' },
-    PR_REFRESH_SENDER_AUTH: 'legacy',
     KILOCODE_BACKEND_BASE_URL: 'https://web.test',
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     SESSION_INGEST: ingest,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    STS: {
+      mintTokens: async () => ({
+        status: 'ok',
+        tokens: [
+          {
+            status: 'issued',
+            audience: 'session-sync',
+            scope: 'session-sync:summaries.read',
+            token: 'summary-token',
+            jti: 'summary-jti',
+            expiresAt: 9_999_999_999,
+          },
+        ],
+      }),
+    },
+    SESSION_SYNC: {
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+        if (body?.tenant !== undefined) sessionSyncTenants.push(body.tenant);
+        return Response.json({ summaries: [], nextCursor: null });
+      },
+    },
   } as unknown as Env;
   const app = new Hono<HonoContext>();
   app.use('/trpc/*', authMiddleware);
@@ -140,7 +187,7 @@ async function harness() {
       },
       env
     );
-  return { ingest, call };
+  return { ingest, call, sessionSyncTenants };
 }
 
 const fetchSpy = vi.fn(async (_url: string, _init: RequestInit) =>
@@ -204,7 +251,7 @@ describe('hosted CLI tenant', () => {
   });
 
   it('reads workspaces and sessions only in the bound tenant', async () => {
-    const { ingest, call } = await harness();
+    const { ingest, call, sessionSyncTenants } = await harness();
     const boundA = await mint('read', organizationA);
 
     const detail = await call(
@@ -227,14 +274,22 @@ describe('hosted CLI tenant', () => {
     ]);
 
     expect((await call(boundA, '/kilo/session', { org: organizationA })).status).toBe(200);
-    expect(ingest.listTenantCloudAgentRootSessions.mock.calls.map(([org]) => org)).toEqual([
-      organizationA,
-    ]);
+    // The bound read addresses the token's tenant, not the caller's personal index.
+    expect(sessionSyncTenants).toEqual([{ type: 'organization', id: organizationA }]);
     expect((await call(boundA, `/kilo/session/${rootB}`, { org: organizationA })).status).toBe(404);
     expect(ingest.resolveTenantCloudAgentRootSession).toHaveBeenCalledWith(organizationA, {
       kiloUserId: userId,
       kiloSessionId: rootB,
     });
+  });
+
+  it('compares organization ids case-insensitively and still rejects personal scope', () => {
+    const tenant = { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
+    expect(() => assertHostedTenant(tenant, tenant.organizationId.toUpperCase())).not.toThrow();
+    expect(() => assertHostedTenant(tenant, null)).toThrow();
+    expect(() => assertHostedTenant(tenant, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')).toThrow();
+    expect(() => assertHostedTenant({ organizationId: null }, null)).not.toThrow();
+    expect(() => assertHostedTenant({ organizationId: null }, tenant.organizationId)).toThrow();
   });
 
   it('shows an organization-bound token only organization profiles', async () => {
@@ -255,6 +310,6 @@ describe('hosted CLI tenant', () => {
         },
       },
     });
-    expect(listProfiles).toHaveBeenCalledTimes(1);
+    expect(listProfileMetadata).toHaveBeenCalledTimes(1);
   });
 });

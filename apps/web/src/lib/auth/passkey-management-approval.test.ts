@@ -12,7 +12,14 @@ import {
   approvePasskeyManagementSsoRequest,
   createPasskeyManagementSsoRequest,
 } from './passkey-management';
-import { evaluatePasskeyManagementApproval } from './passkey-management-approval';
+import {
+  buildPasskeyApprovalPath,
+  buildPasskeyApprovalUrl,
+  evaluatePasskeyManagementApproval,
+  PASSKEY_APPROVAL_ACTION_PATH,
+  PASSKEY_APPROVAL_PATH,
+  PASSKEY_APPROVAL_REQUEST_PARAM,
+} from './passkey-management-approval';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   ...(jest.requireActual(
@@ -39,7 +46,7 @@ async function startRequest(kiloUserId: string): Promise<string> {
   const deviceSessionId = await insertNativeSession(kiloUserId);
   const started = await createPasskeyManagementSsoRequest({
     userId: kiloUserId,
-    deviceSessionId,
+    binding: { kind: 'device-session', deviceSessionId: deviceSessionId } as const,
     operation: 'remove',
     ssoOrganizationId: ORGANIZATION_ID,
   });
@@ -55,6 +62,31 @@ function freshSession(userId: string, email: string, ssoSourceOrganizationId: st
   };
 }
 
+describe('passkey approval route helpers', () => {
+  it('keeps the public route and parameter names stable', () => {
+    expect(PASSKEY_APPROVAL_PATH).toBe('/passkey-approval');
+    expect(PASSKEY_APPROVAL_ACTION_PATH).toBe('/api/auth/passkey/management/approve');
+    expect(PASSKEY_APPROVAL_REQUEST_PARAM).toBe('request');
+  });
+
+  it('builds a single-segment path encoding the request id', () => {
+    expect(buildPasskeyApprovalPath('req-1')).toBe('/passkey-approval?request=req-1');
+    expect(buildPasskeyApprovalPath('a/b c')).toBe('/passkey-approval?request=a%2Fb%20c');
+  });
+
+  it('builds an absolute URL with optional request id and extra params', () => {
+    expect(buildPasskeyApprovalUrl('https://app.example', 'req-1')).toBe(
+      'https://app.example/passkey-approval?request=req-1'
+    );
+    expect(buildPasskeyApprovalUrl('https://app.example', '')).toBe(
+      'https://app.example/passkey-approval'
+    );
+    expect(buildPasskeyApprovalUrl('https://app.example', 'req-1', { error: 'sign_in' })).toBe(
+      'https://app.example/passkey-approval?request=req-1&error=sign_in'
+    );
+  });
+});
+
 describe('evaluatePasskeyManagementApproval', () => {
   const domain = 'example.com';
 
@@ -64,6 +96,7 @@ describe('evaluatePasskeyManagementApproval', () => {
       status: 'required',
       domain,
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 
@@ -120,6 +153,21 @@ describe('evaluatePasskeyManagementApproval', () => {
     expect(state).toEqual({ status: 'stale' });
   });
 
+  it('refuses a session whose fresh authenticatedAt came from a passkey step-up', async () => {
+    const user = await insertTestUser();
+    const requestId = await startRequest(user.id);
+
+    const state = await evaluatePasskeyManagementApproval({
+      requestId,
+      session: {
+        ...freshSession(user.id, user.google_user_email, ORGANIZATION_ID),
+        authTimeFromStepUp: true,
+      },
+    });
+
+    expect(state).toEqual({ status: 'stale' });
+  });
+
   it('refuses a fresh session that did not sign in through the required SSO', async () => {
     const user = await insertTestUser();
     const requestId = await startRequest(user.id);
@@ -136,6 +184,24 @@ describe('evaluatePasskeyManagementApproval', () => {
     const user = await insertTestUser();
     const requestId = await startRequest(user.id);
     mockResolveAuthority.mockResolvedValue({ status: 'not_required', domain });
+
+    await expect(
+      evaluatePasskeyManagementApproval({
+        requestId,
+        session: freshSession(user.id, user.google_user_email, ORGANIZATION_ID),
+      })
+    ).resolves.toEqual({ status: 'organization_not_required' });
+  });
+
+  it('refuses once the domain requires another organization', async () => {
+    const user = await insertTestUser();
+    const requestId = await startRequest(user.id);
+    mockResolveAuthority.mockResolvedValue({
+      status: 'required',
+      domain,
+      sourceOrganizationId: 'org_other',
+      workosOrganizationId: null,
+    });
 
     await expect(
       evaluatePasskeyManagementApproval({

@@ -49,3 +49,41 @@ export function useStatusAnnouncement(message: string | null): void {
     }
   }, [message]);
 }
+
+type TransitionAnnouncementOptions = {
+  /** Whether this status source is live. A historical mount stays silent. */
+  active: boolean;
+  /** Identity of the source; a change re-seeds silently for a recycled row. */
+  resetKey: string;
+};
+
+/**
+ * Announce title transitions of a live event source on both platforms without
+ * mounting a polite live region. The first message for an identity, and every
+ * message for a source that mounted inactive, is silent; only a real change
+ * after a live mount speaks. Once a source has been live it stays live for its
+ * identity, so the transition that ends it (running -> completed/failed) is
+ * announced too.
+ */
+export function useTransitionAnnouncement(
+  message: string | null,
+  { active, resetKey }: TransitionAnnouncementOptions
+): void {
+  const previousRef = useRef<{ key: string; active: boolean; message: string | null } | null>(null);
+
+  useEffect(() => {
+    const previous = previousRef.current;
+    if (previous === null || previous.key !== resetKey) {
+      previousRef.current = { key: resetKey, active, message };
+      return;
+    }
+    previousRef.current = { key: resetKey, active: previous.active || active, message };
+    if (!previous.active) {
+      return;
+    }
+    const next = nextAnnouncement(previous.message, message);
+    if (next !== null) {
+      announceForA11y(next);
+    }
+  }, [active, message, resetKey]);
+}

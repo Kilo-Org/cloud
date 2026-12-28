@@ -10,12 +10,15 @@
 import { randomUUID } from 'crypto';
 import { and, eq, sql } from 'drizzle-orm';
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { analytics_event_outbox, operation_ledgers } from '@kilocode/db/schema';
 import type { OperationLedgerRow } from '@kilocode/db/schema';
 import type { AnalyticsEventMap } from '@kilocode/app-shared/analytics';
+import { purgeExpired } from '@kilocode/db/analytics-outbox';
 import {
   admitOperation,
+  formatSandboxV1OperationKey,
+  getOperation,
   settleOperation,
   markReconcilePending,
   recordOperationProgress,
@@ -23,10 +26,32 @@ import {
   computeEventUuid,
   CanonicalResultTooLargeError,
   OutboxEventValidationError,
+  MAX_CANONICAL_RESULT_BYTES,
   type OutboxEventInput,
+  type AdmitOperationInput,
 } from '@kilocode/db/operation-ledger';
 
 const SESSION_DOMAIN = 'session' as const;
+
+function sandboxOperation(orgId: string | null = null) {
+  return {
+    userId: 'user-1',
+    orgId,
+    domain: 'sandbox_v1',
+    intent: 'create_sandbox',
+    operationKey: formatSandboxV1OperationKey({
+      orgId,
+      operation: 'create_sandbox',
+      idempotencyKey: 'key-1',
+    }),
+    taxonomy: 'safe-retry',
+    leaseSeconds: 60,
+    retentionSeconds: 86_400,
+    initialCanonicalResult: { requestSha256: 'a'.repeat(64) },
+    expectedCanonicalField: { key: 'requestSha256', value: 'a'.repeat(64) },
+    claimToken: 'claim-a',
+  } satisfies AdmitOperationInput;
+}
 
 function terminalSessionEvent(
   properties?: Partial<AnalyticsEventMap['session_create_settled']>
@@ -81,6 +106,31 @@ async function admitScopedSession(params: {
   return result.row;
 }
 
+/**
+ * Counts every statement sent through the shared pool, including the BEGIN/COMMIT/ROLLBACK
+ * statements of Drizzle's implicit transactions, so tests assert real round-trip structure.
+ */
+async function measureStatements<T>(
+  work: () => Promise<T>
+): Promise<{ result: T; statements: number }> {
+  type QueryFn = (this: unknown, ...args: unknown[]) => unknown;
+
+  // Every pool-level query and every transaction statement reaches Client.prototype.query.
+  const originalQuery = Client.prototype.query as unknown as QueryFn;
+  let statements = 0;
+  Client.prototype.query = function (this: unknown, ...args: unknown[]) {
+    statements += 1;
+    return Reflect.apply(originalQuery, this, args);
+  } as typeof Client.prototype.query;
+
+  try {
+    const result = await work();
+    return { result, statements };
+  } finally {
+    Client.prototype.query = originalQuery as typeof Client.prototype.query;
+  }
+}
+
 describe('operation ledger (integration)', () => {
   beforeEach(async () => {
     await db.delete(analytics_event_outbox).where(sql`true`);
@@ -90,6 +140,352 @@ describe('operation ledger (integration)', () => {
   afterAll(async () => {
     await db.delete(analytics_event_outbox).where(sql`true`);
     await db.delete(operation_ledgers).where(sql`true`);
+  });
+
+  it('admits independently for personal and organization scopes using the same key', async () => {
+    const operations = [sandboxOperation(), sandboxOperation('org-1'), sandboxOperation('org-2')];
+    const admissions = await Promise.all(operations.map(input => admitOperation(db, input)));
+    expect(admissions.map(result => result.admission)).toEqual([
+      'admitted',
+      'admitted',
+      'admitted',
+    ]);
+    expect(await db.select().from(operation_ledgers)).toHaveLength(3);
+    expect(
+      formatSandboxV1OperationKey({
+        orgId: 'org-1',
+        operation: 'create',
+        parentId: 'workspace/a:b',
+        idempotencyKey: 'c',
+      })
+    ).not.toBe(
+      formatSandboxV1OperationKey({
+        orgId: 'org-1',
+        operation: 'create',
+        parentId: 'workspace/a',
+        idempotencyKey: 'b:c',
+      })
+    );
+  });
+
+  it('expires a sandbox receipt after 24 hours and admits the key again with a new body', async () => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    expect(Date.parse(original.row.expires_at) - Date.parse(original.row.admitted_at)).toBe(
+      86_400_000
+    );
+    await db
+      .update(operation_ledgers)
+      .set({
+        expires_at: sql`now() - interval '1 second'`,
+        lease_expires_at: sql`now() - interval '1 second'`,
+      })
+      .where(eq(operation_ledgers.id, original.row.id));
+    expect(await getOperation(db, input)).toBeNull();
+
+    const requestSha256 = 'b'.repeat(64);
+    const fresh = await admitOperation(db, {
+      ...input,
+      initialCanonicalResult: { requestSha256 },
+      expectedCanonicalField: { key: 'requestSha256', value: requestSha256 },
+      claimToken: 'claim-b',
+    });
+    if (fresh.admission !== 'admitted') throw new Error('Expected admission after expiry');
+    expect(fresh.row.id).not.toBe(original.row.id);
+    expect(fresh.row.canonical_result).toEqual({ requestSha256, _claimToken: 'claim-b' });
+  });
+
+  it.each([
+    ['admitted', 'duplicate_in_flight'],
+    ['reconcile_pending', 'duplicate_reconcile_in_progress'],
+  ] as const)('keeps a live %s sandbox claim after receipt expiry', async (status, admission) => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    const [expired] = await db
+      .update(operation_ledgers)
+      .set({
+        status,
+        expires_at: sql`now() - interval '1 second'`,
+        lease_expires_at: sql`now() + interval '1 minute'`,
+      })
+      .where(eq(operation_ledgers.id, original.row.id))
+      .returning();
+
+    const retry = { ...input, retryFailed: true, claimToken: 'claim-b' };
+    await expect(admitOperation(db, retry)).resolves.toEqual({ admission, row: expired });
+    await expect(
+      admitOperation(db, {
+        ...retry,
+        expectedCanonicalField: { key: 'requestSha256', value: 'b'.repeat(64) },
+      })
+    ).resolves.toEqual({ admission: 'canonical_mismatch', row: expired });
+    await expect(
+      settleOperation(db, {
+        rowId: original.row.id,
+        status: 'completed',
+        expectedClaimToken: 'claim-a',
+      })
+    ).resolves.toMatchObject({ settled: true });
+  });
+
+  it.each([
+    ['admitted', 'duplicate_in_flight'],
+    ['reconcile_pending', 'duplicate_reconcile_in_progress'],
+  ] as const)(
+    'keeps an expired %s receipt when the lease equals admission time',
+    async (status, admission) => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const now = new Date('2026-01-02T00:00:00.000Z');
+      const [expired] = await db
+        .update(operation_ledgers)
+        .set({
+          status,
+          expires_at: '2026-01-01T00:00:00.000Z',
+          lease_expires_at: now.toISOString(),
+        })
+        .where(eq(operation_ledgers.id, original.row.id))
+        .returning();
+
+      jest.useFakeTimers({
+        now,
+        doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+      });
+      try {
+        await expect(admitOperation(db, { ...input, claimToken: 'claim-b' })).resolves.toEqual({
+          admission,
+          row: expired,
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    }
+  );
+
+  it.each(['admitted', 'reconcile_pending'] as const)(
+    'purges an expired %s receipt only after its lease ends',
+    async status => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const row = eq(operation_ledgers.id, original.row.id);
+      await db.transaction(async tx => {
+        const [expired] = await tx
+          .update(operation_ledgers)
+          .set({
+            status,
+            expires_at: sql`now() - interval '1 second'`,
+            lease_expires_at: sql`now()`,
+          })
+          .where(row)
+          .returning();
+        // PostgreSQL's now() stays fixed throughout this transaction.
+        await purgeExpired(tx);
+        expect(await tx.select().from(operation_ledgers).where(row)).toEqual([expired]);
+
+        await tx
+          .update(operation_ledgers)
+          .set({ lease_expires_at: sql`now() - interval '1 microsecond'` })
+          .where(row);
+        await purgeExpired(tx);
+        expect(await tx.select().from(operation_ledgers).where(row)).toEqual([]);
+      });
+    }
+  );
+
+  it.each([0, -1, Infinity, NaN])('rejects invalid retentionSeconds %s', async retentionSeconds => {
+    await expect(admitOperation(db, { ...sandboxOperation(), retentionSeconds })).rejects.toThrow(
+      RangeError
+    );
+  });
+
+  it('requires a token for the first sandbox admission', async () => {
+    const input = sandboxOperation();
+    await expect(admitOperation(db, { ...input, claimToken: undefined })).rejects.toMatchObject({
+      code: 'claim_token_required',
+    });
+    expect(await getOperation(db, input)).toBeNull();
+  });
+
+  it.each(['admitted', 'reconcile_pending', 'failed'])(
+    'requires a fresh token to claim a sandbox row in %s status',
+    async status => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const [before] = await db
+        .update(operation_ledgers)
+        .set({ status, lease_expires_at: sql`now() - interval '1 second'` })
+        .where(eq(operation_ledgers.id, original.row.id))
+        .returning();
+
+      await expect(
+        admitOperation(db, { ...input, retryFailed: true, claimToken: undefined })
+      ).rejects.toMatchObject({ code: 'claim_token_required' });
+      await expect(admitOperation(db, { ...input, retryFailed: true })).rejects.toMatchObject({
+        code: 'claim_token_reused',
+      });
+      expect(await getOperation(db, input)).toEqual(before);
+    }
+  );
+
+  it('refuses sandbox settlement and reconciliation without the current token', async () => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    const rowId = original.row.id;
+
+    expect(await settleOperation(db, { rowId, status: 'failed' })).toEqual({
+      settled: false,
+      row: original.row,
+    });
+    expect(await markReconcilePending(db, { rowId })).toBeNull();
+    expect(await getOperation(db, input)).toEqual(original.row);
+  });
+
+  it.each(['admitted', 'reconcile_pending', 'failed'])(
+    'rejects a mismatched sandbox body without changing a claimable %s row',
+    async status => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const [before] = await db
+        .update(operation_ledgers)
+        .set({ status, lease_expires_at: sql`now() - interval '1 second'` })
+        .where(eq(operation_ledgers.id, original.row.id))
+        .returning();
+      expect(
+        await admitOperation(db, {
+          ...input,
+          expectedCanonicalField: { key: 'requestSha256', value: 'b'.repeat(64) },
+          claimToken: 'claim-b',
+          retryFailed: true,
+        })
+      ).toEqual({ admission: 'canonical_mismatch', row: before });
+      expect(await getOperation(db, input)).toEqual(before);
+    }
+  );
+
+  it.each([
+    ['admitted', 'takeover'],
+    ['reconcile_pending', 'duplicate_reconcile_pending'],
+  ] as const)(
+    'fences a stale sandbox claimant after %s lease takeover',
+    async (status, admission) => {
+      const input = sandboxOperation();
+      const original = await admitOperation(db, input);
+      if (original.admission !== 'admitted') throw new Error('Expected first admission');
+      const rowId = original.row.id;
+      if (status === 'reconcile_pending') {
+        expect(
+          await markReconcilePending(db, { rowId, expectedClaimToken: 'claim-a' })
+        ).toMatchObject({ status });
+      }
+      await db
+        .update(operation_ledgers)
+        .set({ lease_expires_at: sql`now() - interval '1 second'` })
+        .where(eq(operation_ledgers.id, rowId));
+
+      const successor = await admitOperation(db, { ...input, claimToken: 'claim-b' });
+      expect(successor).toMatchObject({
+        admission,
+        row: {
+          id: rowId,
+          canonical_result: { requestSha256: 'a'.repeat(64), _claimToken: 'claim-b' },
+        },
+      });
+      expect(await markReconcilePending(db, { rowId, expectedClaimToken: 'claim-a' })).toBeNull();
+      expect(
+        await settleOperation(db, { rowId, status: 'failed', expectedClaimToken: 'claim-a' })
+      ).toMatchObject({ settled: false, row: { status } });
+      expect(
+        await settleOperation(db, {
+          rowId,
+          status: 'completed',
+          canonicalResult: { resourceId: 'resource-1', responseStatus: 201 },
+          expectedClaimToken: 'claim-b',
+        })
+      ).toMatchObject({ settled: true, row: { status: 'completed' } });
+    }
+  );
+
+  it('allows one retry of a failed sandbox claim and preserves its expiration', async () => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    const rowId = original.row.id;
+    expect(
+      await settleOperation(db, {
+        rowId,
+        status: 'failed',
+        outcomeCode: 'retryable_error',
+        expectedClaimToken: 'claim-a',
+      })
+    ).toMatchObject({ settled: true });
+    expect(await admitOperation(db, input)).toMatchObject({ admission: 'duplicate_settled' });
+    const results = await Promise.all(
+      ['claim-b', 'claim-c'].map(claimToken =>
+        admitOperation(db, { ...input, retryFailed: true, claimToken })
+      )
+    );
+    expect(results.map(result => result.admission).sort()).toEqual([
+      'duplicate_in_flight',
+      'takeover',
+    ]);
+    expect(results.find(result => result.admission === 'takeover')).toMatchObject({
+      row: {
+        id: rowId,
+        status: 'admitted',
+        expires_at: original.row.expires_at,
+        outcome_code: null,
+        settled_at: null,
+        canonical_result: {
+          requestSha256: 'a'.repeat(64),
+          _claimToken: expect.stringMatching(/^claim-[bc]$/),
+        },
+      },
+    });
+  });
+
+  it('allows only the current sandbox claimant to record progress and acceptance after takeover', async () => {
+    const input = sandboxOperation();
+    const original = await admitOperation(db, input);
+    if (original.admission !== 'admitted') throw new Error('Expected first admission');
+    const rowId = original.row.id;
+    await db
+      .update(operation_ledgers)
+      .set({ lease_expires_at: sql`now() - interval '1 second'` })
+      .where(eq(operation_ledgers.id, rowId));
+    const successor = await admitOperation(db, { ...input, claimToken: 'claim-b' });
+    expect(successor.admission).toBe('takeover');
+
+    expect(
+      await recordOperationProgress(db, rowId, { resourceId: 'resource-2' }, 'claim-b')
+    ).toMatchObject({ canonical_result: { resourceId: 'resource-2' } });
+    const current = await recordOperationAcceptance(db, {
+      rowId,
+      expectedClaimToken: 'claim-b',
+      providerRef: 'provider-ref-2',
+      canonicalResult: { responseBody: { state: 'ready' } },
+    });
+    expect(current).toMatchObject({
+      canonical_result: { resourceId: 'resource-2', responseBody: { state: 'ready' } },
+      provider_ref: 'provider-ref-2',
+    });
+
+    const staleResult = { resourceId: 'resource-1', responseBody: { state: 'stale' } };
+    const staleAcceptance = { rowId, providerRef: 'provider-ref-1', canonicalResult: staleResult };
+    const refusal = { settled: false, row: current };
+    expect(await recordOperationProgress(db, rowId, staleResult, 'claim-a')).toEqual(refusal);
+    expect(
+      await recordOperationAcceptance(db, { ...staleAcceptance, expectedClaimToken: 'claim-a' })
+    ).toEqual(refusal);
+    expect(await recordOperationProgress(db, rowId, staleResult)).toBeNull();
+    expect(await recordOperationAcceptance(db, staleAcceptance)).toBeNull();
+    expect(await getOperation(db, input)).toEqual(current);
   });
 
   it('admits a fresh operation and settles it to a terminal status', async () => {
@@ -765,5 +1161,549 @@ describe('operation ledger (integration)', () => {
     expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     const other = await computeEventUuid(rowId, 'pr_operation_settled');
     expect(other).not.toBe(first);
+  });
+
+  it('hashes the stored canonical UUID for fast-path outbox events', async () => {
+    const settleAdmitted = await admitSession('canonical-outbox-settle-user');
+    if (settleAdmitted.admission !== 'admitted') throw new Error('Expected admission');
+    const settleRowId = settleAdmitted.row.id;
+    const settleEvent = terminalSessionEvent();
+    const expectedSettleUuid = await computeEventUuid(settleRowId, settleEvent.eventName);
+
+    const settled = await settleOperation(db, {
+      rowId: `{${settleRowId.toUpperCase()}}`,
+      status: 'completed',
+      outboxEvent: settleEvent,
+    });
+    expect(settled.settled).toBe(true);
+    expect(settled.row?.id).toBe(settleRowId);
+
+    const reconcileAdmitted = await admitSession('canonical-outbox-reconcile-user');
+    if (reconcileAdmitted.admission !== 'admitted') throw new Error('Expected admission');
+    const reconcileRowId = reconcileAdmitted.row.id;
+    const reconcileEvent = terminalSessionEvent({ outcome: 'ambiguous' });
+    const expectedReconcileUuid = await computeEventUuid(
+      reconcileRowId,
+      `${reconcileEvent.eventName}:ambiguous`
+    );
+
+    const reconciled = await markReconcilePending(db, {
+      rowId: reconcileRowId.replaceAll('-', '').toUpperCase(),
+      outboxEvent: reconcileEvent,
+    });
+    expect(reconciled?.status).toBe('reconcile_pending');
+    expect(reconciled?.id).toBe(reconcileRowId);
+
+    const outboxRows = await db.select().from(analytics_event_outbox);
+    expect(outboxRows.map(row => row.event_uuid).sort()).toEqual(
+      [expectedSettleUuid, expectedReconcileUuid].sort()
+    );
+  });
+
+  it('uses one statement for fresh admissions and eligible fast transitions', async () => {
+    const fresh = await measureStatements(() =>
+      admitOperation(db, {
+        userId: 'statement-user',
+        domain: SESSION_DOMAIN,
+        intent: 'create_cloud',
+        operationKey: randomUUID(),
+        taxonomy: 'safe-retry',
+        leaseSeconds: 60,
+      })
+    );
+    expect(fresh.result.admission).toBe('admitted');
+    expect(fresh.statements).toBe(1);
+    if (fresh.result.admission !== 'admitted') throw new Error('Expected admission');
+    const rowId = fresh.result.row.id;
+
+    const progress = await measureStatements(() =>
+      recordOperationProgress(db, rowId, { phase: 'started' })
+    );
+    expect(progress.result?.canonical_result).toMatchObject({ phase: 'started' });
+    expect(progress.statements).toBe(1);
+
+    const acceptance = await measureStatements(() =>
+      recordOperationAcceptance(db, {
+        rowId,
+        providerRef: 'msg-1',
+        canonicalResult: { commandId: 'cmd-1' },
+      })
+    );
+    expect(acceptance.result).toMatchObject({
+      provider_ref: 'msg-1',
+      canonical_result: { phase: 'started', commandId: 'cmd-1' },
+    });
+    expect(acceptance.statements).toBe(1);
+
+    const settled = await measureStatements(() =>
+      settleOperation(db, { rowId, status: 'completed' })
+    );
+    expect(settled.result.settled).toBe(true);
+    expect(settled.statements).toBe(1);
+    const [settledReloaded] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, rowId));
+    expect(settled.result.row).toEqual(settledReloaded);
+
+    const withOutboxRow = await admitSession('statement-outbox-user');
+    if (withOutboxRow.admission !== 'admitted') throw new Error('Expected admission');
+    const settledWithOutbox = await measureStatements(() =>
+      settleOperation(db, {
+        rowId: withOutboxRow.row.id,
+        status: 'completed',
+        outboxEvent: terminalSessionEvent(),
+      })
+    );
+    expect(settledWithOutbox.result.settled).toBe(true);
+    expect(settledWithOutbox.statements).toBe(1);
+
+    const reconcileRow = await admitSession('statement-reconcile-user');
+    if (reconcileRow.admission !== 'admitted') throw new Error('Expected admission');
+    const reconciled = await measureStatements(() =>
+      markReconcilePending(db, { rowId: reconcileRow.row.id })
+    );
+    expect(reconciled.result?.status).toBe('reconcile_pending');
+    expect(reconciled.statements).toBe(1);
+    const [reconciledReloaded] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, reconcileRow.row.id));
+    expect(reconciled.result).toEqual(reconciledReloaded);
+
+    const reconcileOutboxRow = await admitSession('statement-reconcile-outbox-user');
+    if (reconcileOutboxRow.admission !== 'admitted') throw new Error('Expected admission');
+    const reconciledWithOutbox = await measureStatements(() =>
+      markReconcilePending(db, {
+        rowId: reconcileOutboxRow.row.id,
+        outboxEvent: terminalSessionEvent({ outcome: 'ambiguous' }),
+      })
+    );
+    expect(reconciledWithOutbox.result?.status).toBe('reconcile_pending');
+    expect(reconciledWithOutbox.statements).toBe(1);
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(2);
+  });
+
+  it('classifies duplicate admissions without inserting uninsertable initial canonical data', async () => {
+    const first = await admitSession('duplicate-invalid-user');
+    if (first.admission !== 'admitted') throw new Error('Expected admission');
+
+    const oversizedRetry = await admitOperation(db, {
+      userId: 'duplicate-invalid-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: first.row.operation_key,
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      initialCanonicalResult: { pad: 'x'.repeat(5000) },
+    });
+    expect(oversizedRetry).toEqual({ admission: 'duplicate_in_flight', row: first.row });
+
+    const unserializableRetry = await admitOperation(db, {
+      userId: 'duplicate-invalid-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: first.row.operation_key,
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+      initialCanonicalResult: { bad: BigInt(1) },
+    });
+    expect(unserializableRetry).toEqual({ admission: 'duplicate_in_flight', row: first.row });
+
+    await expect(
+      admitOperation(db, {
+        userId: 'duplicate-invalid-user',
+        domain: SESSION_DOMAIN,
+        intent: 'create_cloud',
+        operationKey: randomUUID(),
+        taxonomy: 'safe-retry',
+        leaseSeconds: 60,
+        initialCanonicalResult: { pad: 'x'.repeat(5000) },
+      })
+    ).rejects.toBeInstanceOf(CanonicalResultTooLargeError);
+  });
+
+  it('does not read initial canonical accessors when classifying a duplicate', async () => {
+    const input = sandboxOperation();
+    const first = await admitOperation(db, input);
+    expect(first.admission).toBe('admitted');
+
+    let reads = 0;
+    const initialCanonicalResult = {
+      get value() {
+        reads += 1;
+        return 'initial';
+      },
+    };
+    const duplicate = await admitOperation(db, {
+      ...input,
+      claimToken: 'claim-b',
+      initialCanonicalResult,
+    });
+    expect(duplicate.admission).toBe('duplicate_in_flight');
+    expect(reads).toBe(0);
+
+    const fresh = await admitOperation(db, {
+      ...input,
+      operationKey: `${input.operationKey}-fresh`,
+      initialCanonicalResult,
+    });
+    expect(fresh.admission).toBe('admitted');
+    if (fresh.admission !== 'admitted') throw new Error('Expected admission');
+    expect(fresh.row.canonical_result).toEqual({ value: 'initial', _claimToken: 'claim-a' });
+    expect(reads).toBe(1);
+  });
+
+  it('serializes concurrent competing settles and canonical progress merges', async () => {
+    const settleRow = await admitSession('concurrent-settle-fast-user');
+    if (settleRow.admission !== 'admitted') throw new Error('Expected admission');
+    const settleEvent = terminalSessionEvent();
+    const settleResults = await Promise.all([
+      settleOperation(db, {
+        rowId: settleRow.row.id,
+        status: 'completed',
+        outcomeCode: 'completed',
+        outboxEvent: settleEvent,
+      }),
+      settleOperation(db, {
+        rowId: settleRow.row.id,
+        status: 'failed',
+        outcomeCode: 'failed',
+        outboxEvent: settleEvent,
+      }),
+    ]);
+    expect(settleResults.filter(result => result.settled)).toHaveLength(1);
+    const winner = settleResults.find(result => result.settled);
+    const loser = settleResults.find(result => !result.settled);
+    expect(winner?.row?.id).toBe(settleRow.row.id);
+    expect(loser?.row?.status).toBe(winner?.row?.status);
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(1);
+
+    const progressRow = await admitSession('concurrent-progress-fast-user');
+    if (progressRow.admission !== 'admitted') throw new Error('Expected admission');
+    const progressResults = await Promise.all([
+      recordOperationProgress(db, progressRow.row.id, { left: 'one' }),
+      recordOperationProgress(db, progressRow.row.id, { right: 'two' }),
+      recordOperationAcceptance(db, {
+        rowId: progressRow.row.id,
+        providerRef: 'ref-concurrent',
+        canonicalResult: { accepted: true },
+      }),
+    ]);
+    expect(progressResults.every(result => result !== null)).toBe(true);
+    const [merged] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, progressRow.row.id));
+    expect(merged?.provider_ref).toBe('ref-concurrent');
+    expect(merged?.canonical_result).toMatchObject({
+      left: 'one',
+      right: 'two',
+      accepted: true,
+    });
+  });
+
+  it('returns missing and stale-claim outcomes without writing', async () => {
+    const missingId = '00000000-0000-4000-8000-000000000001';
+    expect(await settleOperation(db, { rowId: missingId, status: 'completed' })).toEqual({
+      settled: false,
+      row: null,
+    });
+    expect(await markReconcilePending(db, { rowId: missingId })).toBeNull();
+    expect(await recordOperationProgress(db, missingId, { late: true })).toBeNull();
+    expect(
+      await recordOperationAcceptance(db, {
+        rowId: missingId,
+        providerRef: 'missing-ref',
+        canonicalResult: { late: true },
+      })
+    ).toBeNull();
+
+    const admitted = await admitScopedSession({
+      userId: 'stale-claim-user',
+      operationKey: randomUUID(),
+    });
+    // Non-sandbox progress/acceptance ignore an expected token, while settle and reconcile fence on it.
+    const progressed = await recordOperationProgress(
+      db,
+      admitted.id,
+      { progressWithToken: true },
+      'stale-token'
+    );
+    expect(progressed).toMatchObject({
+      canonical_result: { progressWithToken: true },
+    });
+    const accepted = await recordOperationAcceptance(db, {
+      rowId: admitted.id,
+      expectedClaimToken: 'stale-token',
+      providerRef: 'stale-ref',
+      canonicalResult: { acceptedWithToken: true },
+    });
+    expect(accepted).toMatchObject({
+      provider_ref: 'stale-ref',
+      canonical_result: { progressWithToken: true, acceptedWithToken: true },
+    });
+    const [afterAcceptance] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, admitted.id));
+    expect(
+      await settleOperation(db, {
+        rowId: admitted.id,
+        status: 'failed',
+        expectedClaimToken: 'stale-token',
+      })
+    ).toEqual({ settled: false, row: afterAcceptance });
+    expect(
+      await markReconcilePending(db, {
+        rowId: admitted.id,
+        expectedClaimToken: 'stale-token',
+      })
+    ).toBeNull();
+
+    const [after] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, admitted.id));
+    expect(after).toEqual(afterAcceptance);
+  });
+
+  it('validates outbox events only for eligible transitions and preserves error precedence', async () => {
+    const admitted = await admitSession('event-eligibility-user');
+    if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+    const rowId = admitted.row.id;
+    const invalidEvent = terminalSessionEvent({ duration_ms: -5 });
+
+    await expect(
+      markReconcilePending(db, { rowId, outboxEvent: invalidEvent })
+    ).rejects.toBeInstanceOf(OutboxEventValidationError);
+    const [stillAdmitted] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, rowId));
+    expect(stillAdmitted?.status).toBe('admitted');
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
+
+    await expect(
+      settleOperation(db, {
+        rowId,
+        status: 'completed',
+        canonicalResult: { pad: 'x'.repeat(5000) },
+        outboxEvent: invalidEvent,
+      })
+    ).rejects.toBeInstanceOf(CanonicalResultTooLargeError);
+
+    const settled = await settleOperation(db, { rowId, status: 'completed' });
+    expect(settled.settled).toBe(true);
+    await expect(
+      settleOperation(db, { rowId, status: 'failed', outboxEvent: invalidEvent })
+    ).resolves.toMatchObject({ settled: false, row: { status: 'completed' } });
+    await expect(
+      markReconcilePending(db, { rowId, outboxEvent: invalidEvent })
+    ).resolves.toMatchObject({ status: 'completed' });
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
+  });
+
+  it('rolls back fast transitions when the outbox insert fails in PostgreSQL', async () => {
+    const settledRow = await admitSession('outbox-constraint-settle-user');
+    const reconciledRow = await admitSession('outbox-constraint-reconcile-user');
+    if (settledRow.admission !== 'admitted' || reconciledRow.admission !== 'admitted') {
+      throw new Error('Expected admissions');
+    }
+    const settledId = settledRow.row.id;
+    const reconciledId = reconciledRow.row.id;
+    const event = { ...terminalSessionEvent(), distinctId: 'blocked-event' };
+    const rollback = new Error('rollback test constraint');
+
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`ALTER TABLE analytics_event_outbox ADD CONSTRAINT test_outbox_distinct_id
+          CHECK (distinct_id <> 'blocked-event')`);
+        for (const action of ['settle', 'reconcile'] as const) {
+          let statements = 0;
+          await expect(
+            tx.transaction(async savepoint => {
+              const measured = await measureStatements(async () => {
+                try {
+                  if (action === 'settle') {
+                    await settleOperation(savepoint, {
+                      rowId: settledId,
+                      status: 'completed',
+                      canonicalResult: { phase: 'finished' },
+                      outboxEvent: event,
+                    });
+                  } else {
+                    await markReconcilePending(savepoint, {
+                      rowId: reconciledId,
+                      outboxEvent: event,
+                    });
+                  }
+                  return null;
+                } catch (error) {
+                  return error;
+                }
+              });
+              statements = measured.statements;
+              throw measured.result;
+            })
+          ).rejects.toMatchObject({ cause: { code: '23514' } });
+          expect(statements).toBe(1);
+        }
+        const rows = await tx.select().from(operation_ledgers);
+        expect(rows).toEqual(expect.arrayContaining([settledRow.row, reconciledRow.row]));
+        expect(await tx.select().from(analytics_event_outbox)).toHaveLength(0);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  it('enforces exact serialized byte boundaries across multibyte and shallow merges', async () => {
+    const jsonBytes = (value: Record<string, unknown>) =>
+      new TextEncoder().encode(JSON.stringify(value)).length;
+    const admitted = await admitSession('size-boundary-user');
+    if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+    const padded = 'x'.repeat(MAX_CANONICAL_RESULT_BYTES - 10);
+    const exact = await recordOperationProgress(db, admitted.row.id, { pad: padded });
+    expect(jsonBytes(exact?.canonical_result ?? {})).toBe(MAX_CANONICAL_RESULT_BYTES);
+    await expect(
+      recordOperationProgress(db, admitted.row.id, { overflow: true })
+    ).rejects.toBeInstanceOf(CanonicalResultTooLargeError);
+
+    const multibyteAdmitted = await admitSession('size-boundary-multibyte-user');
+    if (multibyteAdmitted.admission !== 'admitted') throw new Error('Expected admission');
+    const multibytePadded = 'é'.repeat((MAX_CANONICAL_RESULT_BYTES - 10) / 2);
+    const multibyteExact = await recordOperationProgress(db, multibyteAdmitted.row.id, {
+      pad: multibytePadded,
+    });
+    expect(jsonBytes(multibyteExact?.canonical_result ?? {})).toBe(MAX_CANONICAL_RESULT_BYTES);
+    await expect(
+      recordOperationProgress(db, multibyteAdmitted.row.id, { overflow: true })
+    ).rejects.toBeInstanceOf(CanonicalResultTooLargeError);
+
+    const mergeAdmitted = await admitSession('shallow-merge-user');
+    if (mergeAdmitted.admission !== 'admitted') throw new Error('Expected admission');
+    await recordOperationProgress(db, mergeAdmitted.row.id, {
+      nested: { keep: 1 },
+      retained: true,
+    });
+    const merged = await recordOperationProgress(db, mergeAdmitted.row.id, {
+      nested: { replaced: 2 },
+    });
+    expect(merged?.canonical_result).toEqual({
+      nested: { replaced: 2 },
+      retained: true,
+    });
+  });
+
+  it('uses the locked merge for accessor and non-enumerable toJSON patches', async () => {
+    const admitted = await admitSession('merge-serialization-user');
+    if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+
+    const patchWithToJson: Record<string, unknown> = { safe: 1 };
+    Object.defineProperty(patchWithToJson, 'toJSON', {
+      value: () => ({ _claimToken: 'injected' }),
+      enumerable: false,
+    });
+    const progressed = await recordOperationProgress(db, admitted.row.id, patchWithToJson);
+    expect(progressed?.canonical_result).toEqual({ safe: 1 });
+
+    let reads = 0;
+    const patchWithGetter: Record<string, unknown> = {};
+    Object.defineProperty(patchWithGetter, 'value', {
+      enumerable: true,
+      get: () => (reads++ === 0 ? { safe: true } : { _claimToken: 'injected' }),
+    });
+    const settled = await settleOperation(db, {
+      rowId: admitted.row.id,
+      status: 'completed',
+      canonicalResult: patchWithGetter,
+    });
+    expect(settled.settled).toBe(true);
+    if (!settled.settled) return;
+    expect(settled.row.canonical_result).toEqual({ safe: 1, value: { safe: true } });
+    expect(reads).toBe(1);
+  });
+
+  it('preserves sandbox claim tokens when a progress patch attempts to replace them', async () => {
+    const admitted = await admitOperation(db, sandboxOperation());
+    if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+    const updated = await recordOperationProgress(
+      db,
+      admitted.row.id,
+      { _claimToken: 'claim-evil', progress: true },
+      'claim-a'
+    );
+    expect(updated).toMatchObject({
+      canonical_result: {
+        requestSha256: 'a'.repeat(64),
+        _claimToken: 'claim-a',
+        progress: true,
+      },
+    });
+    expect(await settleOperation(db, { rowId: admitted.row.id, status: 'failed' })).toEqual({
+      settled: false,
+      row: updated,
+    });
+  });
+
+  it('keeps caller-owned transaction commit and rollback behavior', async () => {
+    const rollbackSentinel = new Error('rollback operation ledger transaction');
+    const rollbackInput = {
+      userId: 'transaction-rollback-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+    } satisfies AdmitOperationInput;
+    await expect(
+      db.transaction(async tx => {
+        const admitted = await admitOperation(tx, rollbackInput);
+        if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+        await recordOperationProgress(tx, admitted.row.id, { phase: 'rolled-back' });
+        await settleOperation(tx, {
+          rowId: admitted.row.id,
+          status: 'completed',
+          outboxEvent: terminalSessionEvent(),
+        });
+        throw rollbackSentinel;
+      })
+    ).rejects.toBe(rollbackSentinel);
+    expect(
+      await db
+        .select()
+        .from(operation_ledgers)
+        .where(eq(operation_ledgers.kilo_user_id, rollbackInput.userId))
+    ).toHaveLength(0);
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(0);
+
+    const commitInput = {
+      userId: 'transaction-commit-user',
+      domain: SESSION_DOMAIN,
+      intent: 'create_cloud',
+      operationKey: randomUUID(),
+      taxonomy: 'safe-retry',
+      leaseSeconds: 60,
+    } satisfies AdmitOperationInput;
+    const committedRowId = await db.transaction(async tx => {
+      const admitted = await admitOperation(tx, commitInput);
+      if (admitted.admission !== 'admitted') throw new Error('Expected admission');
+      const replay = await admitOperation(tx, commitInput);
+      expect(replay.admission).toBe('duplicate_in_flight');
+      await recordOperationProgress(tx, admitted.row.id, { phase: 'committed' });
+      await settleOperation(tx, {
+        rowId: admitted.row.id,
+        status: 'completed',
+        outboxEvent: terminalSessionEvent(),
+      });
+      return admitted.row.id;
+    });
+    const [committed] = await db
+      .select()
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.id, committedRowId));
+    expect(committed?.status).toBe('completed');
+    expect(committed?.canonical_result).toMatchObject({ phase: 'committed' });
+    expect(await db.select().from(analytics_event_outbox)).toHaveLength(1);
   });
 });

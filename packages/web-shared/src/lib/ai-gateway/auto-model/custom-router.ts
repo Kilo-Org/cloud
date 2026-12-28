@@ -24,12 +24,13 @@ export const CUSTOM_ROUTER_NOT_FOUND = {
 } as const satisfies CustomRouterResolution;
 
 // The gateway path considers gateway entries only, and a custom router never routes outside its
-// pool: the worker owns null decisions, and the gateway serves exactly the entry it picked. Only
-// flagged owners can create routers, so a router's existence is the rollout gate (ADR 0005).
+// pool: the worker owns null decisions, and the gateway serves exactly the entry it picked.
 export async function decideCustomRouter(params: {
   reference: CustomRouterReference;
   userId: string;
   organizationId: string | null;
+  /** An organization bot key: organization-scoped routers only. */
+  organizationBot?: boolean;
   deniedModelIds: (candidateModelIds: ReadonlyArray<string>) => Promise<string[]>;
   decide: (
     router: CustomRouterDefinition,
@@ -40,7 +41,9 @@ export async function decideCustomRouter(params: {
 }): Promise<CustomRouterResolution> {
   const owner: CustomRouterOwner | null =
     params.reference.scope === 'user'
-      ? { type: 'user', id: params.userId }
+      ? params.organizationBot === true
+        ? null
+        : { type: 'user', id: params.userId }
       : params.organizationId
         ? { type: 'org', id: params.organizationId }
         : null;

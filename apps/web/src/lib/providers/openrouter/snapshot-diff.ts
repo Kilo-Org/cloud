@@ -3,14 +3,11 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import { getKiloRouteProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 
 export type SnapshotDiff = {
-  /** providerSlug -> sorted list of normalized model ids newly offered by that provider */
-  addedByProvider: Map<string, string[]>;
-  /** providerSlug -> sorted list of normalized model ids no longer offered by that provider */
-  removedByProvider: Map<string, string[]>;
-  /** modelId -> set of providerSlugs that offered it in the OLD snapshot */
-  oldModelProvidersIndex: Map<string, Set<string>>;
-  /** modelId -> set of providerSlugs that offer it in the NEW snapshot */
-  newModelProvidersIndex: Map<string, Set<string>>;
+  /** Models added, removed, or offered by a different set of providers. */
+  readonly changedModelIds: ReadonlySet<string>;
+  /** The first snapshot serves as its own baseline, so both indexes are shared then. */
+  readonly oldModelProvidersIndex: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly newModelProvidersIndex: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 /**
@@ -35,88 +32,24 @@ function buildModelProvidersIndex(
   return index;
 }
 
-function emptyDiff(
-  oldIndex: Map<string, Set<string>>,
-  newIndex: Map<string, Set<string>>
-): SnapshotDiff {
-  return {
-    addedByProvider: new Map(),
-    removedByProvider: new Map(),
-    oldModelProvidersIndex: oldIndex,
-    newModelProvidersIndex: newIndex,
-  };
-}
-
-/**
- * Compare two OpenRouter snapshots and produce the set of provider→model
- * additions and removals implied by the diff.
- *
- * A `(provider, model)` pair is "added" when the NEW snapshot contains that
- * pair and the OLD snapshot did not. This naturally covers two scenarios:
- *   1. A brand-new model on an existing provider (e.g. `z-ai/glm-5.1` appears
- *      under `z-ai`).
- *   2. An existing model newly offered by an additional provider.
- *
- * Similarly, a `(provider, model)` pair is "removed" when the OLD snapshot
- * contained it and the NEW snapshot does not.
- *
- * When `oldSnapshot` is null (first run / fresh database), returns empty
- * add/remove maps so callers produce no audit log flood.
- */
+/** Compare provider sets once per sync. A first snapshot establishes the baseline silently. */
 export function computeSnapshotDiff(
   oldSnapshot: NormalizedOpenRouterResponse | null,
   newSnapshot: NormalizedOpenRouterResponse
 ): SnapshotDiff {
-  const newIndex = buildModelProvidersIndex(newSnapshot);
-
-  if (oldSnapshot === null) {
-    return emptyDiff(new Map(), newIndex);
-  }
-
-  const oldIndex = buildModelProvidersIndex(oldSnapshot);
-
-  const addedByProvider = new Map<string, string[]>();
-  const removedByProvider = new Map<string, string[]>();
-
-  for (const [modelId, newProviders] of newIndex) {
-    const oldProviders = oldIndex.get(modelId);
-    for (const providerSlug of newProviders) {
-      if (!oldProviders || !oldProviders.has(providerSlug)) {
-        const list = addedByProvider.get(providerSlug);
-        if (list) {
-          list.push(modelId);
-        } else {
-          addedByProvider.set(providerSlug, [modelId]);
-        }
-      }
+  const newModelProvidersIndex = buildModelProvidersIndex(newSnapshot);
+  const oldModelProvidersIndex = oldSnapshot
+    ? buildModelProvidersIndex(oldSnapshot)
+    : newModelProvidersIndex;
+  const changedModelIds = new Set<string>();
+  for (const [id, providers] of newModelProvidersIndex) {
+    const previous = oldModelProvidersIndex.get(id);
+    if (!previous || previous.size !== providers.size || !previous.isSubsetOf(providers)) {
+      changedModelIds.add(id);
     }
   }
-
-  for (const [modelId, oldProviders] of oldIndex) {
-    const newProviders = newIndex.get(modelId);
-    for (const providerSlug of oldProviders) {
-      if (!newProviders || !newProviders.has(providerSlug)) {
-        const list = removedByProvider.get(providerSlug);
-        if (list) {
-          list.push(modelId);
-        } else {
-          removedByProvider.set(providerSlug, [modelId]);
-        }
-      }
-    }
+  for (const id of oldModelProvidersIndex.keys()) {
+    if (!newModelProvidersIndex.has(id)) changedModelIds.add(id);
   }
-
-  for (const list of addedByProvider.values()) {
-    list.sort((a, b) => a.localeCompare(b));
-  }
-  for (const list of removedByProvider.values()) {
-    list.sort((a, b) => a.localeCompare(b));
-  }
-
-  return {
-    addedByProvider,
-    removedByProvider,
-    oldModelProvidersIndex: oldIndex,
-    newModelProvidersIndex: newIndex,
-  };
+  return { changedModelIds, oldModelProvidersIndex, newModelProvidersIndex };
 }

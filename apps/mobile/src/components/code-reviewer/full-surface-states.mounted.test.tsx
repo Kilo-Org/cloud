@@ -98,7 +98,9 @@ const state = vi.hoisted(() => ({
 
 // The reviewer permission hook now observes the shared memberships read, whose
 // owner gates it on the auth token; this suite drives the surface states.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => ({}),
   useRouter: () => ({ push: state.push }),
@@ -169,7 +171,7 @@ vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   FadeOut: { duration: vi.fn() },
 }));
-vi.mock('sonner-native', () => ({ toast: { error: state.toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: state.toastError } }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 // The token recovery card is a host node here, so a read-only case can assert
 // its absence; an unmocked component's source text never matches a node name.
@@ -291,7 +293,12 @@ vi.mock('@/lib/hooks/use-bitbucket', () => ({
 vi.mock('@/lib/hooks/use-code-reviewer-repo-sync', () => ({
   useReviewerRepositoriesResync: () => ({ resync: state.resync, resyncing: false }),
 }));
-vi.mock('@/lib/hooks/use-code-reviews', () => ({ useReviewList: () => state.reviews }));
+vi.mock('@/lib/hooks/use-code-reviews', () => ({
+  useReviewList: () => state.reviews,
+}));
+vi.mock('@/lib/hooks/use-review-list-first-page-refresh', () => ({
+  useReviewListFirstPageRefresh: () => vi.fn(),
+}));
 // The screen reads the role from this module directly. The real hook is a thin
 // react-query wrapper, so the mock answers from the same membership rows and the
 // real classifier, and `permissionOverride` stands in for a read that has not

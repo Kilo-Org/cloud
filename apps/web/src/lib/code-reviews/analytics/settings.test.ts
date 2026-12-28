@@ -10,6 +10,7 @@ import {
   isReviewAnalyticsEnabled,
   setReviewAnalyticsEnabled,
 } from './settings';
+import { createDefaultCodeReviewConfig } from '@/lib/code-reviews/core/default-config';
 
 describe('Code Reviewer analytics settings', () => {
   it('treats missing and malformed settings as disabled', () => {
@@ -24,6 +25,14 @@ describe('Code Reviewer analytics settings', () => {
         unrelated_setting: 'preserved',
       })
     ).toBe(true);
+  });
+
+  it('uses the canonical default when the field is absent', () => {
+    const defaultConfig = createDefaultCodeReviewConfig();
+    expect(defaultConfig.review_analytics_enabled).toBe(false);
+    expect(getReviewAnalyticsEnabledFromConfig({ review_style: defaultConfig.review_style })).toBe(
+      defaultConfig.review_analytics_enabled
+    );
   });
 
   describe('database settings', () => {

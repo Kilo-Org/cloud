@@ -2,17 +2,25 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import { AUDIT_QUEUES, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  FEED_DEPLOYMENTS,
   UTS_ENDPOINTS,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
   UTS_MINT_DEPLOYMENTS,
   UTS_SIGNER_KEYS_ENTRYPOINT,
+  UTS_WIDGET_GRANT_READS_ENTRYPOINT,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { FEED_DEPLOYMENTS } from '../../src/env';
+import {
+  CLOUDFLARE_ACCOUNT_ID,
+  HYPERDRIVE_CONFIG_IDS,
+  IMPORT_HYPERDRIVE_CONFIG_IDS,
+  OPERATOR_HYPERDRIVE_CONFIG_IDS,
+} from '../../src/rotation/config';
+import { compatibilityOf, sameCompatibilityFlags } from '../../scripts/wrangler-compat';
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 
@@ -25,6 +33,7 @@ export const MINT_DEV_CONFIG = 'services/uts/wrangler.dev.jsonc';
 export const MINT_TEST_CONFIG = 'services/uts/wrangler.test.jsonc';
 export const FEED_CONFIG = 'services/uts-feed/wrangler.jsonc';
 export const FEED_TEST_CONFIG = 'services/uts-feed/wrangler.test.jsonc';
+export const FEED_E2E_CONFIG = 'services/uts-feed/test/fixtures/e2e/wrangler.jsonc';
 const SESSION_SYNC_CONFIG = 'services/session-sync/wrangler.jsonc';
 const UTS_CONFIGS = new Set([
   MINT_CONFIG,
@@ -57,6 +66,7 @@ export const UTS_DURABLE_OBJECT_CLASSES: ReadonlyMap<string, ReadonlySet<string>
 export const MINT_ENTRYPOINTS: readonly string[] = [
   UTS_SIGNER_KEYS_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  UTS_WIDGET_GRANT_READS_ENTRYPOINT,
 ];
 
 /** The one mint entrypoint a ticket-taking service binds; it answers `redeem` and nothing else. */
@@ -106,34 +116,28 @@ export const MINT_DEV_BUILD_COMMAND =
 /** Environment names in Wrangler (`env.<name>`) for each UTS environment; null is the top level. */
 const WRANGLER_ENVIRONMENTS: ReadonlyMap<string | null, UtsEnvironment> = new Map([
   [null, 'production'],
-  ['staging', 'staging'],
   ['local', 'development'],
 ]);
 
 /** The UTS audit queue of each environment; only the mint Worker of that environment sends to it. */
 const UTS_AUDIT_QUEUES: Readonly<Record<UtsEnvironment, string>> = {
-  production: 'kilo-audit-uts',
-  staging: 'kilo-audit-uts-staging',
-  development: 'kilo-audit-uts-local',
+  production: AUDIT_QUEUES.uts.production,
+  development: AUDIT_QUEUES.uts.development,
 };
 
 /**
- * The identity store's three Hyperdrive configs in each deployed environment (README "Deploys"):
- * the primary, the PAT lookup config and the read replica. A deployed block binds exactly these,
- * never a local connection string.
+ * The identity store's deployed Hyperdrive configs (README "Deploys"). Each deployed block binds
+ * exactly these, never a local connection string.
  */
 export const IDENTITY_STORE_HYPERDRIVE: Readonly<
-  Record<'production' | 'staging', Readonly<Record<string, string>>>
+  Record<'production', Readonly<Record<string, string>>>
 > = {
   production: {
-    IDENTITY_STORE: '314ea5eee7314e09b59728ff5453e9d9',
-    IDENTITY_STORE_PAT: 'f041609cd77043d7b81bdd9265f46cec',
-    IDENTITY_STORE_REPLICA: '4194e3ece2b442e381ec6d82f9bc0dcf',
-  },
-  staging: {
-    IDENTITY_STORE: '5dd523ea0fa447ebaf442a0300d8f848',
-    IDENTITY_STORE_PAT: '48227f1c669742618bb7bc6adf9a416c',
-    IDENTITY_STORE_REPLICA: '5fa4d303a52e4274a9750b20e2f507f0',
+    IDENTITY_STORE: HYPERDRIVE_CONFIG_IDS.production.app,
+    IDENTITY_STORE_PAT: HYPERDRIVE_CONFIG_IDS.production.pat,
+    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
+    IDENTITY_STORE_REPLICA: HYPERDRIVE_CONFIG_IDS.production.reader,
+    IDENTITY_STORE_OPERATOR: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
   },
 };
 
@@ -208,7 +212,12 @@ const BindingsShape = {
   observability: z
     .looseObject({
       head_sampling_rate: z.number().optional(),
-      logs: z.looseObject({ head_sampling_rate: z.number().optional() }).optional(),
+      logs: z
+        .looseObject({
+          head_sampling_rate: z.number().optional(),
+          destinations: z.array(z.string()).optional(),
+        })
+        .optional(),
       traces: z.looseObject({ enabled: z.boolean().optional() }).optional(),
       redact_query_string: z.boolean().optional(),
     })
@@ -218,11 +227,14 @@ const BindingsShape = {
 const EnvironmentSchema = z.looseObject({
   ...BindingsShape,
   name: z.string().optional(),
+  account_id: z.string().optional(),
   main: z.string().optional(),
   compatibility_date: z.string().optional(),
   compatibility_flags: z.array(z.string()).optional(),
   build: z.looseObject({ command: z.string().optional() }).optional(),
   workers_dev: z.boolean().optional(),
+  preview_urls: z.boolean().optional(),
+  logpush: z.boolean().optional(),
   route: RouteSchema.optional(),
   routes: z.array(RouteSchema).optional(),
   placement: z
@@ -645,7 +657,7 @@ function auditQueueProblems(
 function hyperdriveProblems(
   where: string,
   bindings: Bindings,
-  environment: 'production' | 'staging'
+  environment: 'production'
 ): string[] {
   const bound = (bindings.hyperdrive ?? [])
     .map(config =>
@@ -665,18 +677,15 @@ function hyperdriveProblems(
 }
 
 /** The STS deployment whose bundle each deployed mint block reads. */
-const STS_SERVICES = { production: 'sts', staging: 'sts-staging' } as const;
+const STS_SERVICES = { production: 'sts' } as const;
 
 /** A deployed mint block keeps login rotation separate from runtime secret access. */
 function stsBindingProblems(
   where: string,
   bindings: Bindings,
-  environment: 'production' | 'staging'
+  environment: 'production'
 ): string[] {
   const expectedBindings = [{ name: 'STS', caller: 'uts' }];
-  if (environment === 'production') {
-    expectedBindings.push({ name: 'STS_ROTATION', caller: 'uts-login-rotation' });
-  }
   return expectedBindings.flatMap(({ name, caller }) => {
     const bound = (bindings.services ?? [])
       .filter(binding => binding.binding === name)
@@ -710,28 +719,42 @@ function devConfigProblems(dev: WorkerConfig): string[] {
     );
   }
   if (config.workers_dev !== false) problems.push(`${MINT_DEV_CONFIG}: workers_dev must be false`);
+  if (config.preview_urls !== false)
+    problems.push(`${MINT_DEV_CONFIG}: preview_urls must be false`);
   if (config.route !== undefined || (config.routes ?? []).length > 0) {
     problems.push(`${MINT_DEV_CONFIG}: the development config has no routes`);
   }
   problems.push(...auditQueueProblems(MINT_DEV_CONFIG, config, 'development'));
+  const expectedHyperdrive = {
+    IDENTITY_STORE: HYPERDRIVE_CONFIG_IDS.development.app,
+    IDENTITY_STORE_PAT: HYPERDRIVE_CONFIG_IDS.development.pat,
+    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.development,
+    IDENTITY_STORE_REPLICA: HYPERDRIVE_CONFIG_IDS.development.reader,
+  };
+  const boundHyperdrive = (config.hyperdrive ?? [])
+    .map(({ binding, id }) => `${binding}=${id}`)
+    .sort()
+    .join(', ');
+  const expectedBoundHyperdrive = Object.entries(expectedHyperdrive)
+    .map(([binding, id]) => `${binding}=${id}`)
+    .sort()
+    .join(', ');
+  if (boundHyperdrive !== expectedBoundHyperdrive) {
+    problems.push(
+      `${MINT_DEV_CONFIG}: binds Hyperdrive ${boundHyperdrive || 'nothing'}; expected ${expectedBoundHyperdrive}`
+    );
+  }
   return problems;
 }
 
 /**
- * The feed Worker's HTTPS switch and STS issuer in one block: `FEED_HTTPS_ENABLED` is absent (off)
- * or exactly `true`, and `STS_URL`, when set, is the STS issuer of the block's own environment, so
- * a deployed block can never accept another environment's service tokens. The local block alone may
- * name the loopback stand-in its end-to-end runs serve, never a deployed one.
+ * The feed Worker's STS issuer in one block: `STS_URL`, when set, is the STS issuer of the block's
+ * own environment, so a deployed block can never accept another environment's service tokens. The
+ * local block alone may name the loopback stand-in its end-to-end runs serve, never a deployed one.
  */
 function feedHttpsProblems(block: Block): string[] {
   const problems: string[] = [];
   const vars = block.bindings.vars ?? {};
-  const enabled = vars.FEED_HTTPS_ENABLED;
-  if (enabled !== undefined && enabled !== 'true') {
-    problems.push(
-      `${block.where}: FEED_HTTPS_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`
-    );
-  }
   const stsUrl = vars.STS_URL;
   const environment = WRANGLER_ENVIRONMENTS.get(block.env);
   if (
@@ -747,47 +770,18 @@ function feedHttpsProblems(block: Block): string[] {
   return problems;
 }
 
-/**
- * The STS issuer each UTS environment's feed blocks name; a deployed development Worker (none
- * exists) would name staging's. The local block names the local issuer `sts-local` serves.
- */
-const FEED_STS_ISSUERS: Readonly<Record<UtsEnvironment, string>> = {
-  development: STS_ISSUERS.staging,
-  staging: STS_ISSUERS.staging,
-  production: STS_ISSUERS.production,
-};
-
-/** The issuer `block` must name: the local block's own loopback issuer, else its environment's. */
-function feedStsIssuer(block: Block, environment: UtsEnvironment): string {
-  return block.env === 'local' ? LOCAL_STS_ISSUER : FEED_STS_ISSUERS[environment];
-}
-
 /** A bare loopback origin, the stand-in issuer of the local end-to-end runs. */
 const LOOPBACK_STS_URL = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
 
-/** Whether `stsUrl` is the STS issuer of `environment`, or the local block's loopback stand-in. */
+/**
+ * Whether `stsUrl` is the STS issuer of `environment` (the local block's is the one `sts-local`
+ * serves), or the local block's loopback stand-in.
+ */
 function stsUrlAccepted(block: Block, environment: UtsEnvironment, stsUrl: string): boolean {
-  if (stsUrl === feedStsIssuer(block, environment)) return true;
+  if (stsUrl === STS_ISSUERS[environment]) return true;
   if (block.env !== 'local') return false;
   const loopback = LOOPBACK_STS_URL.safeParse(stsUrl);
   return loopback.success && new URL(loopback.data).origin === stsUrl;
-}
-
-/**
- * The home-widget exchange's switch in one mint block: `HOME_WIDGET_GRANT_ENABLED` is absent (off)
- * or exactly `true`, and production keeps it off until the widget moves to UTS (phase 4).
- */
-function homeWidgetSwitchProblems(block: Block, environment: UtsEnvironment | undefined): string[] {
-  const enabled = block.bindings.vars?.HOME_WIDGET_GRANT_ENABLED;
-  if (enabled === undefined) return [];
-  if (enabled !== 'true') {
-    return [
-      `${block.where}: HOME_WIDGET_GRANT_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`,
-    ];
-  }
-  return environment === 'production'
-    ? [`${block.where}: HOME_WIDGET_GRANT_ENABLED stays off in production`]
-    : [];
 }
 
 /**
@@ -820,13 +814,11 @@ export const JOSE_UNHANDLED_REJECTION_FLAG = 'unhandled_rejection_after_microtas
  * behaves the same whether or not the date carries it: before `JOSE_UNHANDLED_REJECTION_DATE` the
  * flag is what keeps a caught verification failure from surfacing as an unhandled rejection, and
  * from that date on the flag is the default, listed or not, and workerd refuses an explicit listing.
- * Dates and flags are inherited from the top level, as Wrangler inherits them into an env block.
  */
 function joseCompatibilityProblems({ path, config }: WorkerConfig): string[] {
   const problems: string[] = [];
   for (const block of blocksOf({ path, config })) {
-    const date = block.block?.compatibility_date ?? config.compatibility_date;
-    const flags = block.block?.compatibility_flags ?? config.compatibility_flags ?? [];
+    const { date, flags } = compatibilityOf(config, block.block);
     const listed = flags.includes(JOSE_UNHANDLED_REJECTION_FLAG);
     if (date === undefined) {
       problems.push(
@@ -848,6 +840,48 @@ function joseCompatibilityProblems({ path, config }: WorkerConfig): string[] {
 }
 
 /**
+ * Problems with the feed Worker's runtime compatibility settings across its configs. Wrangler JSONC
+ * configs inherit only within a file, so the production config's top level is the canonical source
+ * of truth, and every non-preview block of the production, test, and end-to-end fixture configs
+ * resolves the same `compatibility_date` and `compatibility_flags` multiset as that top level. An
+ * env block that omits either inherits its own file's top level, as Wrangler does.
+ */
+export function feedCompatibilityParityProblems(configs: readonly WorkerConfig[]): string[] {
+  const byPath = new Map(configs.map(worker => [worker.path, worker]));
+  const feed = byPath.get(FEED_CONFIG);
+  if (feed === undefined) return [`${FEED_CONFIG} is missing`];
+  const baseline = compatibilityOf(feed.config, null);
+  const problems: string[] = [];
+  if (baseline.date === undefined) {
+    problems.push(
+      `${FEED_CONFIG} (top level): compatibility_date resolves to undefined; set one, so it can be the feed Worker's canonical compatibility date`
+    );
+  }
+  for (const path of [FEED_CONFIG, FEED_TEST_CONFIG, FEED_E2E_CONFIG]) {
+    const worker = byPath.get(path);
+    if (worker === undefined) {
+      if (path !== FEED_CONFIG) problems.push(`${path} is missing`);
+      continue;
+    }
+    for (const block of blocksOf(worker)) {
+      if (block.preview) continue;
+      const { date, flags } = compatibilityOf(worker.config, block.block);
+      if (baseline.date !== undefined && date !== baseline.date) {
+        problems.push(
+          `${block.where}: compatibility_date resolves to ${String(date)}; expected ${baseline.date} from ${FEED_CONFIG} (top level)`
+        );
+      }
+      if (!sameCompatibilityFlags(flags, baseline.flags)) {
+        problems.push(
+          `${block.where}: compatibility_flags resolves to ${JSON.stringify(flags)}; expected ${JSON.stringify(baseline.flags)} from ${FEED_CONFIG} (top level)`
+        );
+      }
+    }
+  }
+  return problems;
+}
+
+/**
  * The largest head sample of the feed Worker's logs: each HTTPS feed read is one invocation, so the
  * approved log budget allows 1 to 5 percent of them.
  */
@@ -860,15 +894,14 @@ export const FEED_MAX_LOG_SAMPLING_RATE = 0.05;
  * could only look like a rollback to the legacy Worker secrets, which is a revert instead; every
  * mint block of `wrangler.jsonc` runs the deployed entry, keeps its objects in the `eu`
  * jurisdiction, places its fetch handler next to the identity store, keeps query strings (a
- * provider callback's authorization code) out of its logs, binds its own environment's STS as
- * caller `uts`, and offers the home-widget exchange only with `HOME_WIDGET_GRANT_ENABLED` exactly
- * `true`, never in production;
+ * provider callback's authorization code) out of its logs, and binds its own environment's STS as
+ * caller `uts`;
  * the development config is one block that runs the development entry under the development name,
  * unrouted, behind the build command that fails every command but `dev`; the feed Worker runs
  * without placement, binds no Durable Object, binds each mint entrypoint once, keeps at most a
- * `FEED_MAX_LOG_SAMPLING_RATE` head sample of its logs, and turns its HTTPS feed on only with
- * `FEED_HTTPS_ENABLED` exactly `true` and the STS issuer of its own environment, the local block
- * alone naming its loopback stand-in; and every jose-verifying config lists
+ * `FEED_MAX_LOG_SAMPLING_RATE` head sample of its logs, and names the STS issuer of its own
+ * environment, the local block alone naming its loopback stand-in; and every jose-verifying config
+ * lists
  * `unhandled_rejection_after_microtask_checkpoint` exactly when its compatibility date is before
  * 2026-03-03, the date the flag became workerd's default (jose#892).
  */
@@ -896,16 +929,24 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
   }
   const mint = byPath.get(MINT_CONFIG);
   if (mint !== undefined) {
-    const expected = expectedDeployments(UTS_MINT_DEPLOYMENTS, ['production', 'staging']);
+    const expected = expectedDeployments(UTS_MINT_DEPLOYMENTS, ['production']);
     if (deployments(mint) !== expected)
       problems.push(`${MINT_CONFIG} deploys ${deployments(mint)}; expected ${expected}`);
     for (const block of blocksOf(mint)) {
       const environment = WRANGLER_ENVIRONMENTS.get(block.env);
+      if (!block.preview) {
+        const accountId = block.block?.account_id ?? mint.config.account_id;
+        if (accountId !== CLOUDFLARE_ACCOUNT_ID) {
+          problems.push(
+            `${block.where}: account_id resolves to ${String(accountId)}; expected ${CLOUDFLARE_ACCOUNT_ID}`
+          );
+        }
+      }
       // Each block produces only to its own environment's UTS audit queue, the one queue whose
       // batches the audit relay reads as UTS streams (services/audit-relay/src/relay).
       if (environment !== undefined && !block.preview) {
         problems.push(...auditQueueProblems(block.where, block.bindings, environment));
-        if (environment === 'production' || environment === 'staging') {
+        if (environment === 'production') {
           problems.push(...hyperdriveProblems(block.where, block.bindings, environment));
           problems.push(...stsBindingProblems(block.where, block.bindings, environment));
         }
@@ -932,18 +973,41 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
           `${block.where}: observability.redact_query_string resolves to ${String(redacted)}; it must be true`
         );
       }
-      problems.push(...homeWidgetSwitchProblems(block, environment));
+      // Workers Trace Events Logpush ignores `observability.redact_query_string` and exports raw
+      // `Event.Request.URL` query strings, so the mint Worker must keep logpush explicitly off.
+      const logpush = block.block?.logpush ?? mint.config.logpush;
+      if (logpush !== false) {
+        problems.push(`${block.where}: logpush resolves to ${String(logpush)}; it must be false`);
+      }
+      // Production exports redacted Observability logs strictly to the pinned Axiom destination.
+      const logDestinations =
+        (block.block?.observability ?? mint.config.observability)?.logs?.destinations ?? [];
+      const expectedDestinations =
+        environment === 'production' && !block.preview ? ['axiom-uts-logs'] : [];
+      if (
+        logDestinations.length !== expectedDestinations.length ||
+        logDestinations.some((dest, i) => dest !== expectedDestinations[i])
+      ) {
+        problems.push(
+          `${block.where}: observability.logs.destinations resolves to ${JSON.stringify(logDestinations)}; expected ${JSON.stringify(expectedDestinations)}`
+        );
+      }
     }
   }
   const dev = byPath.get(MINT_DEV_CONFIG);
   if (dev !== undefined) problems.push(...devConfigProblems(dev));
+  // The test config runs the production entry with synthetic bindings: an accidental deploy
+  // must never publish it on workers.dev or a preview URL.
+  const test = byPath.get(MINT_TEST_CONFIG);
+  if (test !== undefined) {
+    if (test.config.workers_dev !== false)
+      problems.push(`${MINT_TEST_CONFIG}: workers_dev must be false`);
+    if (test.config.preview_urls !== false)
+      problems.push(`${MINT_TEST_CONFIG}: preview_urls must be false`);
+  }
   const feed = byPath.get(FEED_CONFIG);
   if (feed !== undefined) {
-    const expected = expectedDeployments(FEED_DEPLOYMENTS, [
-      'production',
-      'staging',
-      'development',
-    ]);
+    const expected = expectedDeployments(FEED_DEPLOYMENTS, ['production', 'development']);
     if (deployments(feed) !== expected)
       problems.push(`${FEED_CONFIG} deploys ${deployments(feed)}; expected ${expected}`);
     for (const block of blocksOf(feed)) {

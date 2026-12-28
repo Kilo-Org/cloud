@@ -26,7 +26,7 @@ export function LocalChatFailure({
         <span className="font-medium">
           {session.firstMessage ? 'This session was not created.' : 'This chat was not created.'}
         </span>{' '}
-        <span className="text-muted-foreground">{session.sync.message}</span>
+        <span className="text-muted-foreground">{session.sync.reason ?? session.sync.message}</span>
       </p>
       <div className="flex gap-2">
         <Button type="button" size="sm" variant="secondary" onClick={onRetry}>

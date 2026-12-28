@@ -45,11 +45,6 @@ export const HYPERDRIVE_CONFIG_IDS: Readonly<
     pat: 'f041609cd77043d7b81bdd9265f46cec',
     reader: '4194e3ece2b442e381ec6d82f9bc0dcf',
   },
-  staging: {
-    app: '5dd523ea0fa447ebaf442a0300d8f848',
-    pat: '48227f1c669742618bb7bc6adf9a416c',
-    reader: '5fa4d303a52e4274a9750b20e2f507f0',
-  },
   development: {
     app: 'uts-local-identity-store',
     pat: 'uts-local-identity-store-pat',
@@ -57,12 +52,23 @@ export const HYPERDRIVE_CONFIG_IDS: Readonly<
   },
 };
 
+// The single import login is provisioned separately and is not switched by the rotation job.
+export const IMPORT_HYPERDRIVE_CONFIG_IDS = {
+  production: '2aae2941dad84879ba75a7a03057c718',
+  development: 'uts-local-identity-store-import',
+} as const;
+
+// The operator config serves emergency signing-key removal and is deployed in production only.
+export const OPERATOR_HYPERDRIVE_CONFIG_IDS = {
+  production: '124aebc4100a4237a10ecdb44ff70264',
+} as const;
+
 /**
  * The origin each pool's config must hold before the job sends it a password: the primary's direct
  * endpoint for app and pat, the replica's for reader. The job refuses to `ALTER` through, or `PATCH`,
  * a config whose origin differs, so a config edited to another host never receives a login's
- * password. Staging and production stay `null` until the rotation phase pins their identity-store
- * hosts here in a reviewed change; until then the job reports them misconfigured. Development
+ * password. Production stays `null` until the rotation phase pins its identity-store
+ * hosts here in a reviewed change; until then the job reports it misconfigured. Development
  * accepts only a loopback host.
  */
 export type OriginPin =
@@ -73,7 +79,6 @@ export const ORIGIN_PINS: Readonly<
   Record<UtsEnvironment, Readonly<Record<RotationPool, OriginPin>> | null>
 > = {
   production: null,
-  staging: null,
   development: {
     app: { kind: 'loopback' },
     pat: { kind: 'loopback' },
@@ -81,12 +86,16 @@ export const ORIGIN_PINS: Readonly<
   },
 };
 
+export function isLoopbackHost(host: string): boolean {
+  return host === '127.0.0.1' || host === 'localhost';
+}
+
 export function originMatches(
   pin: OriginPin,
   origin: { host: string; port: number; database: string }
 ): boolean {
   return pin.kind === 'loopback'
-    ? origin.host === '127.0.0.1' || origin.host === 'localhost'
+    ? isLoopbackHost(origin.host)
     : origin.host === pin.host && origin.port === pin.port && origin.database === pin.database;
 }
 
@@ -117,8 +126,11 @@ export type RotationTiming = {
   offPeakUtcHours: { start: number; end: number } | null;
 };
 
+/** 30 days, the code default period of a deployed rotation, and of development unless it names its own. */
+export const DEFAULT_ROTATION_PERIOD_MS = 30 * DAY_MS;
+
 export const DEPLOYED_TIMING: RotationTiming = {
-  periodMs: 30 * DAY_MS,
+  periodMs: DEFAULT_ROTATION_PERIOD_MS,
   switchSpacingMs: 5 * MINUTE_MS,
   approvalCheckMs: HOUR_MS,
   approvalAlertMs: DAY_MS,

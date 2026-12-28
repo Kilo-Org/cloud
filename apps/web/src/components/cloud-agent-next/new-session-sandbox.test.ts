@@ -7,7 +7,7 @@ import { newSessionSandboxDestination } from './new-session-sandbox';
 
 const medium = getSandboxAllocationRequest('cloudflare-containers-standard-3');
 const large = getSandboxAllocationRequest('cloudflare-containers-standard-4');
-const vercel = getSandboxAllocationRequest('vercel-small');
+const aws = getSandboxAllocationRequest('aws-ec2-4g');
 
 function capabilities(
   overrides: Partial<SandboxSelectionCapabilities> = {}
@@ -25,7 +25,7 @@ describe('newSessionSandboxDestination', () => {
     expect(
       newSessionSandboxDestination(
         'cloudflare-containers-standard-4',
-        capabilities({ effectiveDestination: vercel })
+        capabilities({ effectiveDestination: aws })
       )
     ).toEqual(large);
   });

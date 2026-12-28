@@ -1,5 +1,36 @@
-export type ExportStatus = 'queued' | 'processing' | 'finalizing' | 'ready' | 'failed' | 'expired';
-export type ExportEmailStatus = 'pending' | 'sending' | 'sent' | 'failed';
+import { sql, type SQL } from 'drizzle-orm';
+import {
+  isActiveUserDataExportStatus,
+  isLeasedUserDataExportStatus,
+  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
+  USER_DATA_EXPORT_LEASED_STATUS_SQL,
+  USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS,
+  USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS,
+  type UserDataExportEmailStatus,
+  type UserDataExportStatus,
+} from '@kilocode/uts-contracts';
+
+export const EXPORT_LEASE_MAX_ATTEMPTS = USER_DATA_EXPORT_MAX_LEASE_ATTEMPTS;
+export const EXPORT_EMAIL_MAX_ATTEMPTS = USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS;
+
+export type LegacyGeneratorStateInput = {
+  currentSource: string | null;
+  hasSourceCursor: boolean;
+  nextPartNumber: number;
+  hasPersistedParts: boolean;
+};
+
+export function hasLegacyGeneratorState(input: LegacyGeneratorStateInput): boolean {
+  return (
+    input.currentSource !== null ||
+    input.hasSourceCursor ||
+    input.nextPartNumber !== 1 ||
+    input.hasPersistedParts
+  );
+}
+
+export type ExportStatus = UserDataExportStatus;
+export type ExportEmailStatus = UserDataExportEmailStatus;
 export type WorkloadSeverity = 'ok' | 'degraded' | 'error';
 export type ExecutionHealth =
   | 'waiting_dispatch'
@@ -59,8 +90,6 @@ export type ExportHealth = {
   };
 };
 
-const ACTIVE_STATUSES: ExportStatus[] = ['queued', 'processing', 'finalizing'];
-
 function before(value: string | null, now: number): boolean {
   return value !== null && new Date(value).getTime() < now;
 }
@@ -71,19 +100,18 @@ function after(value: string | null, now: number): boolean {
 
 export function classifyExportHealth(input: ExportHealthInput, asOf: string): ExportHealth {
   const now = new Date(asOf).getTime();
-  const active = ACTIVE_STATUSES.includes(input.status);
+  const active = isActiveUserDataExportStatus(input.status);
   const expiredLease = before(input.leaseExpiresAt, now);
   const unexpiredReady = input.status === 'ready' && after(input.expiresAt, now);
   const expiryDue = input.status === 'ready' && !after(input.expiresAt, now) && input.hasR2Object;
   const emailLeaseExpired = before(input.emailLeaseExpiresAt, now);
+  const emailAwaitingDelivery =
+    unexpiredReady &&
+    (input.emailStatus === 'pending' || (input.emailStatus === 'sending' && emailLeaseExpired));
   const emailStranded =
-    unexpiredReady &&
-    input.emailAttemptCount >= 4 &&
-    (input.emailStatus === 'pending' || (input.emailStatus === 'sending' && emailLeaseExpired));
+    emailAwaitingDelivery && input.emailAttemptCount >= USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS;
   const emailRetryDue =
-    unexpiredReady &&
-    input.emailAttemptCount < 4 &&
-    (input.emailStatus === 'pending' || (input.emailStatus === 'sending' && emailLeaseExpired));
+    emailAwaitingDelivery && input.emailAttemptCount < USER_DATA_EXPORT_MAX_EMAIL_ATTEMPTS;
 
   let execution: ExecutionHealth;
   if (input.status === 'failed') execution = 'failed';
@@ -91,12 +119,12 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
   else if (expiryDue) execution = 'expiry_due';
   else if (input.status === 'ready') execution = 'ready';
   else if (
-    (input.status === 'processing' || input.status === 'finalizing') &&
+    isLeasedUserDataExportStatus(input.status) &&
     expiredLease &&
-    input.attemptCount >= 5
+    input.attemptCount >= EXPORT_LEASE_MAX_ATTEMPTS
   )
     execution = 'lease_attempts_exhausted';
-  else if ((input.status === 'processing' || input.status === 'finalizing') && expiredLease)
+  else if (isLeasedUserDataExportStatus(input.status) && expiredLease)
     execution = 'lease_recovery_due';
   else if (input.status === 'processing' && !input.hasWorkerLease) execution = 'inconsistent';
   else if (input.status === 'processing') execution = 'processing';
@@ -171,13 +199,13 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
     automaticWork: {
       workerClaim: active && (!input.leaseExpiresAt || expiredLease),
       reconcileToQueued:
-        (input.status === 'processing' || input.status === 'finalizing') &&
+        isLeasedUserDataExportStatus(input.status) &&
         expiredLease &&
-        input.attemptCount < 5,
+        input.attemptCount < EXPORT_LEASE_MAX_ATTEMPTS,
       reconcileToFailed:
-        (input.status === 'processing' || input.status === 'finalizing') &&
+        isLeasedUserDataExportStatus(input.status) &&
         expiredLease &&
-        input.attemptCount >= 5,
+        input.attemptCount >= EXPORT_LEASE_MAX_ATTEMPTS,
       dispatchCurrentOutbox:
         input.currentOutboxSentAt === null &&
         input.currentOutboxAvailableAt !== null &&
@@ -187,5 +215,66 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
       sendOrReclaimEmail: emailRetryDue,
       downloadAvailable: unexpiredReady && input.hasR2Object,
     },
+  };
+}
+
+const activeStatusesSql = sql.raw(USER_DATA_EXPORT_ACTIVE_STATUS_SQL);
+const leasedStatusesSql = sql.raw(USER_DATA_EXPORT_LEASED_STATUS_SQL);
+
+export function buildExportHealthSql(asOf: SQL) {
+  const active = sql`(e.status IN (${activeStatusesSql}))`;
+  const staleLease = sql`(e.status IN (${leasedStatusesSql}) AND e.lease_expires_at IS NOT NULL AND e.lease_expires_at < ${asOf})`;
+  const pendingDispatch = sql`(e.status IN (${activeStatusesSql}) AND o.id IS NOT NULL AND o.sent_at IS NULL AND o.available_at IS NOT NULL AND o.available_at <= ${asOf})`;
+  const failed = sql`(e.status = 'failed')`;
+  const failedMultipartCleanupDue = sql`(e.status = 'failed' AND e.multipart_upload_id IS NOT NULL)`;
+  const expiryCleanupDue = sql`(e.status = 'ready' AND (e.expires_at IS NULL OR e.expires_at <= ${asOf}) AND e.r2_object_key IS NOT NULL)`;
+  const legacyGeneratorState = sql`(
+    e.current_source IS NOT NULL
+    OR e.source_cursor IS NOT NULL
+    OR COALESCE(e.next_part_number <> 1, false)
+    OR EXISTS (SELECT 1 FROM user_data_export_parts legacy_parts WHERE legacy_parts.export_id = e.id)
+  )`;
+  const emailUnhealthy = sql`(
+    e.status = 'ready' AND e.expires_at IS NOT NULL AND e.expires_at > ${asOf} AND (
+      e.email_status = 'failed'
+      OR (
+        e.email_attempt_count > 0
+        AND (
+          e.email_status = 'pending'
+          OR (
+            e.email_status = 'sending'
+            AND e.email_lease_expires_at IS NOT NULL
+            AND e.email_lease_expires_at < ${asOf}
+          )
+        )
+      )
+    )
+  )`;
+  const cleanupDue = sql`(${failedMultipartCleanupDue} OR ${expiryCleanupDue})`;
+  const needsAttention = sql`(${sql.join(
+    [
+      failed,
+      staleLease,
+      sql`(e.status = 'processing' AND e.lease_token IS NULL)`,
+      sql`(e.status IN (${activeStatusesSql}) AND o.id IS NULL)`,
+      sql`(e.status IN (${activeStatusesSql}) AND COALESCE(o.attempt_count, 0) > 0)`,
+      failedMultipartCleanupDue,
+      legacyGeneratorState,
+      expiryCleanupDue,
+      emailUnhealthy,
+      sql`(e.status = 'finalizing' AND e.lease_token IS NULL)`,
+      sql`(e.status = 'queued' AND e.lease_token IS NOT NULL)`,
+      sql`(e.status NOT IN (${activeStatusesSql}) AND e.lease_token IS NOT NULL)`,
+    ],
+    sql` OR `
+  )})`;
+  return {
+    needsAttention,
+    active,
+    staleLease,
+    pendingDispatch,
+    failed,
+    cleanupDue,
+    emailUnhealthy,
   };
 }

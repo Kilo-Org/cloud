@@ -4,11 +4,14 @@
 // a render tree.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
+import { useAuth } from '@/lib/auth/auth-context';
 import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
+import { personalSessionDiffQuery } from '@/lib/session-ingest-diff';
+import { SessionDiffReauthorizationRequiredError } from '@/lib/session-ingest-diff-errors';
 import { sessionDiffFileToPrReviewFile } from '@/lib/session-changes';
 import { type SessionChangesSnapshot } from '@/lib/session-changes-review';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -20,37 +23,38 @@ type RefreshFailure = {
   readonly atRevision: number | null;
 };
 
-export function useSessionChangesData(sessionId: string) {
+export function useSessionChangesData(
+  sessionId: string,
+  initialScope?: {
+    readonly initialCloudAgentSessionId?: string | null;
+    readonly initialOrganizationId?: string;
+  }
+) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { t } = useTranslation();
+  const { utsUserId, signInWithUts } = useAuth();
+  const personalDiffAvailable = utsUserId !== undefined;
 
-  const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
-  const cloudAgentSessionId = parseCloudAgentSessionId(sessionQuery.data?.cloud_agent_session_id);
-  const organizationId = parseOrganizationScope(sessionQuery.data?.organization_id);
+  const initialCloudAgentSessionId = parseCloudAgentSessionId(
+    initialScope?.initialCloudAgentSessionId
+  );
+  const initialOrganizationId = parseOrganizationScope(initialScope?.initialOrganizationId);
+
+  const sessionQuery = useQuery(
+    trpc.cliSessionsV2.getWithRuntimeState.queryOptions({ session_id: sessionId })
+  );
+  // Route params let the worktree capture start beside the metadata read. Once
+  // the session read settles, its scope is authoritative over the route.
+  const cloudAgentSessionId = sessionQuery.isSuccess
+    ? parseCloudAgentSessionId(sessionQuery.data.cloud_agent_session_id)
+    : initialCloudAgentSessionId;
+  const organizationId = sessionQuery.isSuccess
+    ? parseOrganizationScope(sessionQuery.data.organization_id)
+    : initialOrganizationId;
   const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
-
-  const cloudSessionKey = [
-    'session-changes',
-    'cloud-session',
-    cloudAgentSessionId,
-    organizationId ?? null,
-  ] as const;
-  const cloudSessionQuery = useQuery({
-    queryKey: cloudSessionKey,
-    queryFn: () => {
-      if (cloudAgentSessionId === null) {
-        throw new Error('No Cloud Agent session');
-      }
-      return organizationId
-        ? trpcClient.organizations.cloudAgentNext.getSession.query({
-            cloudAgentSessionId,
-            organizationId,
-          })
-        : trpcClient.cloudAgentNext.getSession.query({ cloudAgentSessionId });
-    },
-    enabled: cloudAgentSessionId !== null,
-  });
+  const cloudSessionQuery = sessionQuery;
+  const cloudSession = sessionQuery.data?.runtimeState ?? undefined;
 
   const changesKey = [
     'session-changes',
@@ -75,10 +79,18 @@ export function useSessionChangesData(sessionId: string) {
   });
   const snapshot = changesQuery.data?.snapshot ?? null;
 
-  const legacyDiffQuery = useQuery({
-    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
-    enabled: readOnly,
+  // A signed-in app holds `session-ingest:sessions.diff`, so the read-only change view reads
+  // Session Ingest directly. A session with a Cloud Agent keeps its worktree capture, and a
+  // build without a UTS identity keeps the Web procedure it has always called.
+  const directDiffQuery = useQuery({
+    ...personalSessionDiffQuery(utsUserId, sessionId),
+    enabled: readOnly && personalDiffAvailable,
   });
+  const webDiffQuery = useQuery({
+    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
+    enabled: readOnly && !personalDiffAvailable,
+  });
+  const legacyDiffQuery = personalDiffAvailable ? directDiffQuery : webDiffQuery;
 
   const refreshMutation = useMutation({
     mutationFn: () => {
@@ -152,19 +164,44 @@ export function useSessionChangesData(sessionId: string) {
         : null,
     [legacyDiffQuery.data]
   );
+  // A restored grant may predate the diff scope. Retrying the read cannot mint it, so the
+  // screen offers a new authorization instead of a retry that would loop forever.
+  const legacyReauthorizationRequired =
+    legacyDiffQuery.error instanceof SessionDiffReauthorizationRequiredError;
+  const [reauthorizing, setReauthorizing] = useState(false);
+  const [reauthorizeError, setReauthorizeError] = useState<string | null>(null);
+  const reauthorize = useCallback(async () => {
+    if (reauthorizing) {
+      return;
+    }
+    setReauthorizing(true);
+    setReauthorizeError(null);
+    try {
+      await signInWithUts(new AbortController().signal);
+    } catch {
+      setReauthorizeError(t('login.couldNotCompleteSignIn'));
+    } finally {
+      setReauthorizing(false);
+    }
+  }, [reauthorizing, signInWithUts, t]);
 
   return {
     sessionQuery,
+    personalDiffAvailable,
     cloudAgentSessionId,
     organizationId,
     readOnly,
     cloudSessionQuery,
-    cloudSession: cloudSessionQuery.data,
+    cloudSession,
     changesQuery,
     changesKey,
     snapshot,
     legacyDiffQuery,
     legacyFiles,
+    legacyReauthorizationRequired,
+    reauthorizing,
+    reauthorizeError,
+    reauthorize,
     feedback,
     failure,
     refresh,

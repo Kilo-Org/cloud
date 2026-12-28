@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import { decodeJwt } from 'jose';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { testSts } from './sts-test-fixture';
-import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
+import {
+  STS_ISSUERS,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
+} from '@kilocode/sts-contracts';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  USER_DATA_EXPORT_DISPATCH_SCOPE,
+  USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+  createUtsUserGate,
+  type UtsUserGate,
+} from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_REVOKED_SESSION,
@@ -20,33 +31,69 @@ import {
 } from './uts-route';
 import type { ExportEnv } from './worker';
 
-const INTERNAL_KEY = 'fixture-internal-key';
 const NEXTAUTH_SECRET = 'fixture-nextauth-secret-that-is-long-enough';
 const DISPATCH_SCOPE = USER_DATA_EXPORT_UTS_ROUTES.dispatch.scope;
 const DOWNLOAD_SCOPE = USER_DATA_EXPORT_UTS_ROUTES.download.scope;
+const ORIGIN = 'https://user-data-export.kilosessions.ai';
 /** The web BFF: the one client the shipped registry lets hold either export scope. */
 const WEB_CLIENT = 'kilo-web';
 /** The CLI: a real first-party client the shipped registry does not allow on these routes. */
 const CLI_CLIENT = 'kilo-cli';
 
-function exportEnv(fixture: UtsFixture, mode: string | undefined): ExportEnv {
+const serviceTokens: Record<'dispatch' | 'download', string> = { dispatch: '', download: '' };
+
+beforeAll(async () => {
+  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
+  const key = await exportJWK(publicKey);
+  const kid = await calculateJwkThumbprint(key);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    const url = input instanceof Request ? input.url : String(input);
+    return url === `${STS_ISSUERS.production}/.well-known/jwks.json`
+      ? Response.json({ keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] })
+      : new Response('unexpected', { status: 599 });
+  });
+  const now = Math.floor(Date.now() / 1000);
+  for (const [route, scope] of [
+    ['dispatch', STS_USER_DATA_EXPORT_DISPATCH.scope],
+    ['download', STS_USER_DATA_EXPORT_DOWNLOAD.scope],
+  ] as const) {
+    serviceTokens[route] = await new SignJWT({
+      iss: STS_ISSUERS.production,
+      aud: STS_USER_DATA_EXPORT_DISPATCH.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      exp: now + 300,
+      iat: now,
+      jti: crypto.randomUUID(),
+      scope,
+      req: 'web',
+      env: 'production',
+    })
+      .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
+      .sign(privateKey);
+  }
+});
+
+function exportEnv(fixture: UtsFixture): ExportEnv {
   return {
-    STS: testSts({ INTERNAL_API_SECRET: INTERNAL_KEY, NEXTAUTH_SECRET }),
-    ...(mode !== undefined && { USER_BEARER_ACCEPT: mode }),
+    STS: testSts({ NEXTAUTH_SECRET }),
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-user-data-export-test-broker-key',
     WORKER_ENV: fixture.environment,
     UTS_FEED: fixture.feed,
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: ORIGIN,
   } as unknown as ExportEnv;
 }
 
 function request(
   path: string,
   bearer: string | null,
-  internalKey: string | null = INTERNAL_KEY
+  service: string | null = path === DOWNLOAD ? serviceTokens.download : serviceTokens.dispatch
 ): Request {
   const headers = new Headers();
-  if (internalKey !== null) headers.set('x-internal-api-key', internalKey);
+  if (service !== null) headers.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${service}`);
   if (bearer !== null) headers.set('authorization', `Bearer ${bearer}`);
-  return new Request(`https://user-data-export.kilosessions.ai${path}`, {
+  return new Request(`${ORIGIN}${path}`, {
     method: 'POST',
     headers,
   });
@@ -78,20 +125,18 @@ function withBrokenSignature(token: string): string {
 }
 
 /**
- * `mode` is required, never defaulted: `undefined` must reach the env as an unset
- * `USER_BEARER_ACCEPT`. The default gate is built exactly as `userDataExportGate` is (the shipped
- * scope registry and resource origins, nothing injected), fresh because each fixture has its own
- * keys. Tokens default to the web BFF's dispatch token with a live session.
+ * The default gate is built exactly as `userDataExportGate` is (the shipped scope registry and
+ * resource origins, nothing injected), fresh because each fixture has its own keys. Tokens default
+ * to the web BFF's dispatch token with a live session.
  */
 async function setup(
-  mode: string | undefined,
   gate: UtsUserGate<UserDataExportUtsRouteName> = createUtsUserGate({
     audience: USER_DATA_EXPORT_AUDIENCE,
     routes: USER_DATA_EXPORT_UTS_ROUTES,
   })
 ) {
   const fixture = await createUtsFixture();
-  const env = exportEnv(fixture, mode);
+  const env = exportEnv(fixture);
   const now = Math.floor(Date.now() / 1000);
   const mint = (claims: Partial<Parameters<UtsFixture['mint']>[0]> = {}) =>
     fixture.mint({
@@ -120,6 +165,23 @@ function expectRefused(
 }
 
 describe('user-data-export UTS routes', () => {
+  it('keeps the canonical route paths and scopes aligned', () => {
+    expect(USER_DATA_EXPORT_UTS_ROUTES).toEqual({
+      dispatch: {
+        path: '/internal/exports/dispatch',
+        scope: USER_DATA_EXPORT_DISPATCH_SCOPE,
+        requiresSession: true,
+        org: 'forbidden',
+      },
+      download: {
+        path: '/internal/exports/download',
+        scope: USER_DATA_EXPORT_DOWNLOAD_SCOPE,
+        requiresSession: true,
+        org: 'forbidden',
+      },
+    });
+  });
+
   it('maps only the two POST user routes', () => {
     expect(userDataExportUtsRouteName('POST', DISPATCH)).toBe('dispatch');
     expect(userDataExportUtsRouteName('POST', DOWNLOAD)).toBe('download');
@@ -137,12 +199,8 @@ describe('user-data-export UTS routes', () => {
 });
 
 describe('user-data-export authentication', () => {
-  it('in the default mode sends every bearer to the legacy check and reads no feed', async () => {
-    const { fixture, env, mint, authenticate } = await setup(undefined);
-    expect('USER_BEARER_ACCEPT' in env).toBe(false);
-    await expect(authenticate(request(DISPATCH, await mint()))).resolves.toEqual({
-      status: 'unauthorized',
-    });
+  it('sends a legacy assertion to the legacy check and reads no feed', async () => {
+    const { fixture, authenticate } = await setup();
     await expect(authenticate(request(DISPATCH, await legacyAssertion()))).resolves.toEqual({
       status: 'authenticated',
       userId: 'legacy-user',
@@ -152,7 +210,7 @@ describe('user-data-export authentication', () => {
 
   // The one test on the module's own gate: its verifier keeps the first fixture's keys.
   it('admits the web BFF on both routes through the shipped gate and refuses the CLI', async () => {
-    const { mint, authenticate } = await setup('legacy-and-uts', userDataExportGate);
+    const { mint, authenticate } = await setup(userDataExportGate);
     for (const [path, scope] of [
       [DISPATCH, DISPATCH_SCOPE],
       [DOWNLOAD, DOWNLOAD_SCOPE],
@@ -176,7 +234,7 @@ describe('user-data-export authentication', () => {
   });
 
   it('admits a UTS token for the route scope and keeps the legacy assertion', async () => {
-    const { mint, authenticate } = await setup('legacy-and-uts');
+    const { mint, authenticate } = await setup();
     const token = await mint();
     await expect(authenticate(request(DISPATCH, token))).resolves.toEqual({
       status: 'authenticated',
@@ -189,20 +247,16 @@ describe('user-data-export authentication', () => {
     });
   });
 
-  it('checks the internal API key first, whatever the bearer', async () => {
-    const { fixture, mint, authenticate } = await setup('legacy-and-uts');
+  it('checks the service token first, whatever the bearer', async () => {
+    const { fixture, mint, authenticate } = await setup();
     const token = await mint();
-    await expect(authenticate(request(DISPATCH, token, null))).resolves.toEqual({
-      status: 'unauthorized',
-    });
-    await expect(authenticate(request(DISPATCH, token, 'wrong-key'))).resolves.toEqual({
-      status: 'unauthorized',
-    });
+    expectRefused(await authenticate(request(DISPATCH, token, null)), 401);
+    expectRefused(await authenticate(request(DISPATCH, token, 'wrong-key')), 401);
     expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
   });
 
   it('refuses a UTS token that lives longer than the 5-minute assertion', async () => {
-    const { mint, authenticate, now } = await setup('legacy-and-uts');
+    const { mint, authenticate, now } = await setup();
     // The shipped registry caps both scopes at 300 s, so the gate refuses first.
     expectRefused(
       await authenticate(request(DISPATCH, await mint({ exp: now + 301 }))),
@@ -216,7 +270,7 @@ describe('user-data-export authentication', () => {
   });
 
   it('never retries a refused UTS token as a legacy assertion', async () => {
-    const { fixture, mint, authenticate, now } = await setup('legacy-and-uts');
+    const { fixture, mint, authenticate, now } = await setup();
     const cases = [
       { token: await mint({ scope: DOWNLOAD_SCOPE }), status: 403 },
       { token: await mint({ aud: 'kilo-api', scope: 'kilo-api:profile.read' }), status: 403 },
@@ -243,7 +297,7 @@ describe('user-data-export authentication', () => {
   });
 
   it('answers 503 with Retry-After while the feed is unavailable', async () => {
-    const { fixture, mint, authenticate } = await setup('legacy-and-uts');
+    const { fixture, mint, authenticate } = await setup();
     fixture.setAvailable(false);
     const result = await authenticate(request(DISPATCH, await mint()));
     expect(result.status).toBe('refused');
@@ -251,15 +305,5 @@ describe('user-data-export authentication', () => {
       expect(result.response.status).toBe(503);
       expect(result.response.headers.get('retry-after')).not.toBeNull();
     }
-  });
-
-  it('refuses a legacy assertion in uts-only mode and every bearer under an unknown mode', async () => {
-    const legacy = await setup('uts-only');
-    const refusedLegacy = await legacy.authenticate(request(DISPATCH, await legacyAssertion()));
-    expect(refusedLegacy.status).toBe('refused');
-    const unknown = await setup('legacy-and-sts');
-    const refusedUnknown = await unknown.authenticate(request(DISPATCH, await legacyAssertion()));
-    expect(refusedUnknown.status).toBe('refused');
-    if (refusedUnknown.status === 'refused') expect(refusedUnknown.response.status).toBe(500);
   });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -17,7 +17,11 @@ import type { OrganizationSettings } from '@kilocode/web-shared/lib/organization
 import { Loader2, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useUpdateMinimumBalanceAlert } from '@/app/api/organizations/hooks';
-import { isValidEmail, resolveNotificationEmails } from './spending-alerts-form';
+import {
+  isSpendingAlertsEnabled,
+  isValidEmail,
+  resolveNotificationEmails,
+} from './spending-alerts-form';
 
 type SpendingAlertsModalProps = {
   open: boolean;
@@ -32,11 +36,7 @@ export function SpendingAlertsModal({
   organizationId,
   settings,
 }: SpendingAlertsModalProps) {
-  // Determine if alerts are currently enabled based on settings
-  const currentlyEnabled =
-    settings?.minimum_balance !== undefined &&
-    settings?.minimum_balance_alert_email !== undefined &&
-    settings.minimum_balance_alert_email.length > 0;
+  const currentlyEnabled = isSpendingAlertsEnabled(settings);
 
   const [enabled, setEnabled] = useState(currentlyEnabled);
   const [minimumBalance, setMinimumBalance] = useState<string>(
@@ -47,22 +47,33 @@ export function SpendingAlertsModal({
   const [emailError, setEmailError] = useState<string | null>(null);
 
   const updateMinimumBalanceAlertMutation = useUpdateMinimumBalanceAlert();
+  const formDirtyRef = useRef(false);
+  const wasOpenRef = useRef(false);
+  const markDirty = () => {
+    formDirtyRef.current = true;
+  };
 
-  // Sync form state with settings when dialog opens
+  // Sync form state when the dialog opens, or when untouched settings refresh.
   useEffect(() => {
-    if (open) {
-      const isEnabled =
-        settings?.minimum_balance !== undefined &&
-        settings?.minimum_balance_alert_email !== undefined &&
-        settings.minimum_balance_alert_email.length > 0;
-      setEnabled(isEnabled);
-      setMinimumBalance(
-        settings?.minimum_balance !== undefined ? settings.minimum_balance.toString() : ''
-      );
-      setEmails(settings?.minimum_balance_alert_email ?? []);
-      setNewEmail('');
-      setEmailError(null);
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
     }
+
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (!justOpened && formDirtyRef.current) {
+      return;
+    }
+
+    setEnabled(isSpendingAlertsEnabled(settings));
+    setMinimumBalance(
+      settings?.minimum_balance !== undefined ? settings.minimum_balance.toString() : ''
+    );
+    setEmails(settings?.minimum_balance_alert_email ?? []);
+    setNewEmail('');
+    setEmailError(null);
+    formDirtyRef.current = false;
   }, [open, settings]);
 
   const handleAddEmail = () => {
@@ -81,12 +92,14 @@ export function SpendingAlertsModal({
       return;
     }
 
+    markDirty();
     setEmails([...emails, trimmedEmail]);
     setNewEmail('');
     setEmailError(null);
   };
 
   const handleRemoveEmail = (emailToRemove: string) => {
+    markDirty();
     setEmails(emails.filter(email => email !== emailToRemove));
   };
 
@@ -165,7 +178,10 @@ export function SpendingAlertsModal({
             <Checkbox
               id="enableAlerts"
               checked={enabled}
-              onCheckedChange={checked => setEnabled(checked === true)}
+              onCheckedChange={checked => {
+                markDirty();
+                setEnabled(checked === true);
+              }}
             />
             <Label htmlFor="enableAlerts" className="cursor-pointer">
               Enable minimum balance alerts
@@ -188,7 +204,10 @@ export function SpendingAlertsModal({
                     step="0.01"
                     placeholder="100.00"
                     value={minimumBalance}
-                    onChange={e => setMinimumBalance(e.target.value)}
+                    onChange={e => {
+                      markDirty();
+                      setMinimumBalance(e.target.value);
+                    }}
                     className={`pl-8 ${!isBalanceValid ? 'border-red-500 focus:border-red-500' : ''}`}
                   />
                 </div>
@@ -206,6 +225,7 @@ export function SpendingAlertsModal({
                     placeholder="email@example.com"
                     value={newEmail}
                     onChange={e => {
+                      markDirty();
                       setNewEmail(e.target.value);
                       setEmailError(null);
                     }}

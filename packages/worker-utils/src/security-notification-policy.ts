@@ -1,17 +1,20 @@
-import { SecuritySeverity } from '@kilocode/db/schema-types';
+import { SecuritySeverity, type SecurityFindingNotificationKind } from '@kilocode/db/schema-types';
 import * as z from 'zod';
+import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
+import {
+  SECURITY_SEVERITIES,
+  SECURITY_SEVERITY_RANKS,
+  SecuritySeveritySchema,
+  getSecuritySeverityRank,
+  type SecuritySeverityRank,
+} from './security-severity';
 
-export const SECURITY_NOTIFICATION_SEVERITIES = [
-  SecuritySeverity.CRITICAL,
-  SecuritySeverity.HIGH,
-  SecuritySeverity.MEDIUM,
-  SecuritySeverity.LOW,
-] as const;
+export const SECURITY_NOTIFICATION_SEVERITIES = SECURITY_SEVERITIES;
 
-export const SecurityNotificationSeveritySchema = z.enum(SECURITY_NOTIFICATION_SEVERITIES);
+export const SecurityNotificationSeveritySchema = SecuritySeveritySchema;
 export type SecurityNotificationSeverity = z.infer<typeof SecurityNotificationSeveritySchema>;
 
-export const SecurityNotificationWarningDaysSchema = z.number().int().min(1).max(365);
+export const SecurityNotificationWarningDaysSchema = SlaDayCountSchema;
 
 export const DEFAULT_SECURITY_NOTIFICATION_POLICY = {
   sla_enabled: true,
@@ -42,7 +45,9 @@ export type SecurityNotificationPolicy = {
   new_finding_notification_min_severity: SecurityNotificationSeverity;
 };
 
-export type SlaNotificationKind = 'sla_warning' | 'sla_breach';
+export type SlaNotificationKind =
+  | typeof SecurityFindingNotificationKind.SlaWarning
+  | typeof SecurityFindingNotificationKind.SlaBreach;
 
 export type OpenFindingNotificationParams = {
   wasInserted: boolean;
@@ -67,33 +72,19 @@ export type SlaNotificationEligibilityParams = {
   isSuperseded?: boolean;
 };
 
-type SecuritySeverityRank = 0 | 1 | 2 | 3;
-
-const SEVERITY_RANKS = {
-  [SecuritySeverity.CRITICAL]: 0,
-  [SecuritySeverity.HIGH]: 1,
-  [SecuritySeverity.MEDIUM]: 2,
-  [SecuritySeverity.LOW]: 3,
-} as const satisfies Record<SecurityNotificationSeverity, SecuritySeverityRank>;
-
-function isNotificationSeverity(value: string): value is SecurityNotificationSeverity {
-  return SECURITY_NOTIFICATION_SEVERITIES.includes(value as SecurityNotificationSeverity);
-}
-
 export function getSecurityNotificationSeverityRank(
   severity: string | null
 ): SecuritySeverityRank | null {
-  if (!severity || !isNotificationSeverity(severity)) return null;
-  return SEVERITY_RANKS[severity];
+  return getSecuritySeverityRank(severity);
 }
 
 export function meetsSecurityNotificationSeverityMinimum(
   severity: string | null,
   minimumSeverity: SecurityNotificationSeverity
 ): boolean {
-  const severityRank = getSecurityNotificationSeverityRank(severity);
+  const severityRank = getSecuritySeverityRank(severity);
   if (severityRank === null) return false;
-  return severityRank <= SEVERITY_RANKS[minimumSeverity];
+  return severityRank <= SECURITY_SEVERITY_RANKS[minimumSeverity];
 }
 
 export function calculateSlaWarningBoundary(slaDueAt: string | Date, warningDays: number): Date {
@@ -130,6 +121,72 @@ export function isOpenFindingEligibleForNewFindingNotification(
     !params.isSuperseded &&
     meetsSecurityNotificationSeverityMinimum(params.severity, params.minimumSeverity)
   );
+}
+
+export const SecurityNotificationDispatchCancelledReasonSchema = z.enum([
+  'not_sending',
+  'finding_ineligible',
+  'security_agent_disabled',
+  'recipient_not_authorized',
+  'notification_kind_ineligible',
+]);
+export type SecurityNotificationDispatchCancelledReason = z.infer<
+  typeof SecurityNotificationDispatchCancelledReasonSchema
+>;
+
+export const SecurityNotificationDispatchRetryableFailureReasonSchema = z.enum([
+  'provider_unavailable',
+  'endpoint_timeout',
+  'unexpected_response',
+]);
+export type SecurityNotificationDispatchRetryableFailureReason = z.infer<
+  typeof SecurityNotificationDispatchRetryableFailureReasonSchema
+>;
+
+export const SecurityNotificationDispatchPermanentFailureReasonSchema = z.enum([
+  'no_usable_email',
+  'email_verification_rejected',
+]);
+export type SecurityNotificationDispatchPermanentFailureReason = z.infer<
+  typeof SecurityNotificationDispatchPermanentFailureReasonSchema
+>;
+
+export const SecurityNotificationDispatchResponseSchema = z.discriminatedUnion('outcome', [
+  z.object({ outcome: z.literal('sent') }),
+  z.object({
+    outcome: z.literal('cancelled'),
+    reason: SecurityNotificationDispatchCancelledReasonSchema,
+  }),
+  z.object({
+    outcome: z.literal('deferred'),
+    reason: z.literal('invalid_notification_config'),
+  }),
+  z.object({
+    outcome: z.literal('retryable_failure'),
+    reason: SecurityNotificationDispatchRetryableFailureReasonSchema,
+  }),
+  z.object({
+    outcome: z.literal('permanent_failure'),
+    reason: SecurityNotificationDispatchPermanentFailureReasonSchema,
+  }),
+]);
+export type SecurityNotificationDispatchResponse = z.infer<
+  typeof SecurityNotificationDispatchResponseSchema
+>;
+export type SecurityNotificationDispatchOutcome = SecurityNotificationDispatchResponse['outcome'];
+
+export const SECURITY_NOTIFICATION_DISPATCH_STATUS_BY_OUTCOME = {
+  sent: 200,
+  cancelled: 200,
+  deferred: 200,
+  retryable_failure: 503,
+  permanent_failure: 422,
+} as const satisfies Record<SecurityNotificationDispatchOutcome, number>;
+
+export function getSecurityNotificationDispatchStatus(
+  outcome: SecurityNotificationDispatchOutcome
+): number {
+  return SECURITY_NOTIFICATION_DISPATCH_STATUS_BY_OUTCOME[outcome];
 }
 
 export function getEligibleSlaNotificationKind(

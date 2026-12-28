@@ -14,8 +14,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
-import { modelAccessModeLabels } from '@/components/organizations/groups/policies/model-access/model-access.definition.client';
 import {
+  modelAccessModeLabels,
+  type ModelAccessPolicyTarget,
+} from '@/components/organizations/groups/policies/model-access/model-access.definition.client';
+import {
+  NAMED_POLICY_KINDS,
   namedPolicyKindLabels,
   newNamedPolicy,
   organizationLockChange,
@@ -41,11 +45,13 @@ import type { OrganizationGroupsDrawerRef } from './types';
 
 const EMPTY_GROUP_ID = '00000000-0000-0000-0000-000000000000';
 
-const NAMED_POLICY_KINDS = ['agent_permissions', 'client_configuration'] as const;
-
 type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data']['mode'];
 type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;
 type PolicyDraft = NamedPolicyEditorValue & { id: string; isNew: boolean };
+
+function isIncompatiblePolicy(policy: object): policy is { compatible: false } {
+  return 'compatible' in policy && policy.compatible === false;
+}
 
 function modelPolicyForMode(
   mode: Exclude<GroupModelAccessMode, 'default'>
@@ -68,6 +74,7 @@ export function GroupDetailsPanel({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const isDefaults = entry.mode === 'defaults';
+  const modelAccessTarget: ModelAccessPolicyTarget = isDefaults ? 'default' : 'group';
   const canEdit = !isDefaults || entry.canEdit;
   const { showNamedPolicies } = entry;
   const organizationQuery = useOrganizationWithMembers(organizationId, { enabled: !isDefaults });
@@ -165,12 +172,16 @@ export function GroupDetailsPanel({
   }
 
   async function invalidate() {
-    await queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() }),
+      queryClient.invalidateQueries({ queryKey: trpc.models.selectorList.pathKey() }),
+    ]);
   }
 
   function openModelEditor() {
     helpers.push({
       type: 'model-access-draft',
+      target: modelAccessTarget,
       policy: selectedModelPolicy,
       onApply: setDraftModelSelection,
     });
@@ -198,19 +209,30 @@ export function GroupDetailsPanel({
     const id = crypto.randomUUID();
     setPolicyDrafts(current => [
       ...current,
-      { ...newNamedPolicy(kind, policyOptions), id, isNew: true },
+      {
+        ...newNamedPolicy(kind, policyOptions),
+        id,
+        isNew: true,
+      },
     ]);
     selectNamedPolicy(kind, id);
   }
 
-  function openNamedPolicyEditor(policy: NamedPolicyEditorValue & { id: string }) {
+  function openNamedPolicyEditor(policyId: string) {
+    const localDraft = policyDrafts.find(draft => draft.id === policyId);
+    let draftPolicy: (NamedPolicyEditorValue & { id: string }) | undefined;
+    if (localDraft) {
+      const { isNew: _isNew, ...rest } = localDraft;
+      draftPolicy = rest;
+    }
     helpers.push({
       type: 'named-policy-draft',
-      policy,
+      policyId,
+      ...(draftPolicy ? { policy: draftPolicy } : {}),
       onApply: edited =>
         setPolicyDrafts(current => {
-          const previous = current.find(draft => draft.id === policy.id);
-          const draft = { ...edited, id: policy.id, isNew: previous?.isNew ?? false };
+          const previous = current.find(draft => draft.id === policyId);
+          const draft = { ...edited, id: policyId, isNew: previous?.isNew ?? false };
           return previous
             ? current.map(item => (item.id === draft.id ? draft : item))
             : [...current, draft];
@@ -228,7 +250,15 @@ export function GroupDetailsPanel({
           : modelPolicyForMode(modelMode);
     const organizationLocksEnabled = namedPoliciesQuery.data?.organizationLocksEnabled === true;
     const namedPolicyDrafts = policyDrafts.map(
-      ({ isNew, id, kind, name, document, restrictToOrganization }): NamedPolicyDraft => {
+      ({
+        isNew,
+        id,
+        kind,
+        name,
+        document,
+        restrictToOrganization,
+        schema_version: _schemaVersion,
+      }): NamedPolicyDraft => {
         const changes = {
           id,
           name,
@@ -394,7 +424,7 @@ export function GroupDetailsPanel({
                 <SelectContent className="z-[70]">
                   <SelectItem value="default">Use defaults</SelectItem>
                   <SelectSeparator />
-                  {Object.entries(modelAccessModeLabels).map(([mode, label]) => (
+                  {Object.entries(modelAccessModeLabels(modelAccessTarget)).map(([mode, label]) => (
                     <SelectItem key={mode} value={mode}>
                       {label}
                     </SelectItem>
@@ -420,8 +450,13 @@ export function GroupDetailsPanel({
               const draftPolicyId = draftNamedPolicies[kind];
               const policyId =
                 draftPolicyId === undefined ? savedNamedPolicyId(kind) : draftPolicyId;
-              const options = policyOptions.filter(policy => policy.kind === kind);
+              const options = policyOptions.filter(
+                policy =>
+                  policy.kind === kind && (!isIncompatiblePolicy(policy) || policy.id === policyId)
+              );
               const selected = options.find(policy => policy.id === policyId);
+              const editableSelected =
+                selected && !isIncompatiblePolicy(selected) ? selected : undefined;
               const disabled = !canEdit || isSaving || !namedPoliciesQuery.data?.writesEnabled;
               return (
                 <div key={kind} className="grid gap-1.5">
@@ -445,22 +480,28 @@ export function GroupDetailsPanel({
                         </SelectItem>
                         {options.length > 0 && <SelectSeparator />}
                         {options.map(policy => (
-                          <SelectItem key={policy.id} value={policy.id}>
+                          <SelectItem
+                            key={policy.id}
+                            value={policy.id}
+                            disabled={isIncompatiblePolicy(policy)}
+                          >
                             {policy.name}
+                            {isIncompatiblePolicy(policy) && ` (schema ${policy.schema_version})`}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
-                    {selected && (
+                    {editableSelected && (
                       <Button
                         type="button"
                         variant="outline"
                         aria-label={`Configure ${label.toLowerCase()} policy`}
                         disabled={
                           disabled ||
-                          (atDraftLimit && !policyDrafts.some(draft => draft.id === selected.id))
+                          (atDraftLimit &&
+                            !policyDrafts.some(draft => draft.id === editableSelected.id))
                         }
-                        onClick={() => openNamedPolicyEditor(selected)}
+                        onClick={() => openNamedPolicyEditor(editableSelected.id)}
                       >
                         Configure
                       </Button>

@@ -9,7 +9,7 @@ import {
   type GatewayChatApiKind,
   type Provider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { deleteAtPath } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
+import { removeConfiguredRequestFields } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
@@ -17,7 +17,7 @@ import { applyMistralDefaultReasoningEffort } from '@kilocode/web-shared/lib/ai-
 
 export type DirectUpstreamAuth =
   | { type: 'api_key'; apiKey: string; apiKeyHeader: 'x-api-key' | null }
-  | { type: 'secure_proxy'; credentials: Pick<CustomLlmSecureProxyCredentials, 'type' | 'config'> }
+  | { type: 'secure_proxy'; credentials: CustomLlmSecureProxyCredentials }
   | { type: 'aws_bedrock'; credentials: CustomLlmAwsBedrockCredentials };
 
 function resolveRouting(
@@ -66,11 +66,7 @@ export function buildDirectProvider(
       }
       applyReasoningEffortMap(context.request, upstream.reasoning_effort_map);
       const body = context.request.body as Record<string, unknown>;
-      if (upstream.remove_from_body) {
-        for (const path of upstream.remove_from_body) {
-          deleteAtPath(body, path);
-        }
-      }
+      removeConfiguredRequestFields(body, upstream.remove_from_body);
       Object.assign(body, upstream.extra_body ?? {});
       if (upstream.extra_headers) {
         Object.assign(context.extraHeaders, upstream.extra_headers);

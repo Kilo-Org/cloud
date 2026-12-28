@@ -7,6 +7,7 @@ import { inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import type { CollaboratorPermission } from '@/lib/integrations/platforms/github/adapter';
 import {
   FIX_REVIEW_COMMENT_BODY_MAX_LENGTH,
@@ -95,8 +96,15 @@ describe('selectFixReviewComments', () => {
           authorType: 'Bot',
           authorId: 240665456,
         }),
-        comment({ id: 12, authorLogin: 'kilo-code-bot[bot]', authorType: 'Bot', authorId: 1 }),
+        comment({
+          id: 12,
+          authorLogin: 'kiloconnect-lite[bot]',
+          authorType: 'Bot',
+          authorId: 257753004,
+        }),
         comment({ id: 13, authorLogin: 'some-app[bot]', authorType: 'Bot', authorId: 2 }),
+        // Another app that took over a Kilo login has a different immutable user id.
+        comment({ id: 14, authorLogin: 'kilo-code-bot[bot]', authorType: 'Bot', authorId: 1 }),
       ],
       initiator: null,
       settledCommentIds: NO_SETTLED,
@@ -107,15 +115,36 @@ describe('selectFixReviewComments', () => {
   });
 
   it('rejects a human account that imitates a Kilo bot login', async () => {
-    const lookupPermission = jest.fn(permissionTable({ 'kiloconnect[bot]': 'read' }));
+    const lookupPermission = jest.fn(permissionTable({ 'kilo-code-bot[bot]': 'read' }));
 
     const selected = await selectFixReviewComments({
       comments: [
         comment({
           id: 21,
-          authorLogin: 'kiloconnect[bot]',
+          authorLogin: 'kilo-code-bot[bot]',
           authorType: 'User',
           authorId: 999,
+        }),
+      ],
+      initiator: null,
+      settledCommentIds: NO_SETTLED,
+      lookupPermission,
+    });
+
+    expect(selected).toEqual([]);
+    expect(lookupPermission).toHaveBeenCalledWith('kilo-code-bot[bot]');
+  });
+
+  it('requires repository permission for the reassigned third-party kiloconnect[bot]', async () => {
+    const lookupPermission = jest.fn(permissionTable({ 'kiloconnect[bot]': 'read' }));
+
+    const selected = await selectFixReviewComments({
+      comments: [
+        comment({
+          id: 22,
+          authorLogin: 'kiloconnect[bot]',
+          authorType: 'Bot',
+          authorId: 280893899,
         }),
       ],
       initiator: null,
@@ -329,6 +358,7 @@ function depsFixture(
     getInitiatorIdentity: async () => ({ login: 'initiator', githubUserId: null }),
     getUserAccessToken: async () => connectedCredential('initiator'),
     generateInstallationToken: async () => ({ token: 'installation-token' }),
+    getEgressFetch: async () => null,
     createCommentClient: () => client,
     ...overrides,
   };
@@ -433,12 +463,51 @@ describe('selectFixReviewCommentsForReview', () => {
 
     expect(selected.comments.map(entry => entry.id)).toEqual([1]);
     expect(selected.omittedCount).toBe(0);
-    expect(createCommentClient).toHaveBeenCalledWith('installation-token', {
-      owner: 'owner',
-      repo: 'repo',
-      pullNumber: 123,
-    });
+    expect(createCommentClient).toHaveBeenCalledWith(
+      'installation-token',
+      {
+        owner: 'owner',
+        repo: 'repo',
+        pullNumber: 123,
+      },
+      null
+    );
     expect(getUserAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('passes the installation egress client to the comment client', async () => {
+    const egress: GitHubEgressFetch = async () => Response.json({});
+    const client = clientFixture({
+      listComments: async () => ({
+        comments: [comment({ id: 1, authorLogin: 'initiator' })],
+        unreadCount: 0,
+      }),
+      lookupPermission: async () => 'read',
+      listSettledCommentIds: async () => new Set(),
+    });
+    const createCommentClient = jest.fn<FixReviewSelectionDeps['createCommentClient']>(
+      () => client
+    );
+
+    await selectFixReviewCommentsForReview({
+      ...baseInput,
+      integration: {
+        id: 'integration-1',
+        platform_installation_id: '42',
+        github_app_type: 'standard',
+      },
+      deps: depsFixture(client, {
+        createCommentClient,
+        generateInstallationToken: async () => ({ token: 'installation-token' }),
+        getEgressFetch: async () => egress,
+      }),
+    });
+
+    expect(createCommentClient).toHaveBeenCalledWith(
+      'installation-token',
+      { owner: 'owner', repo: 'repo', pullNumber: 123 },
+      egress
+    );
   });
 
   it('falls back to the initiator user token when the review has no integration', async () => {
@@ -463,11 +532,15 @@ describe('selectFixReviewCommentsForReview', () => {
     });
 
     expect(selected.comments.map(entry => entry.id)).toEqual([5]);
-    expect(createCommentClient).toHaveBeenCalledWith('user-token', {
-      owner: 'owner',
-      repo: 'repo',
-      pullNumber: 123,
-    });
+    expect(createCommentClient).toHaveBeenCalledWith(
+      'user-token',
+      {
+        owner: 'owner',
+        repo: 'repo',
+        pullNumber: 123,
+      },
+      null
+    );
   });
 
   it('trusts no login when the user token has no usable binding behind it', async () => {

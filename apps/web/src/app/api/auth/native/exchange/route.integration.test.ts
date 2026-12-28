@@ -42,6 +42,7 @@ jest.mock('@/lib/auth/native-admission', () => ({
 // the 429 answer and that no session row is written.
 jest.mock('@/lib/auth/native-token-rate-limit', () => ({
   isNativeTokenAddressRateLimited: (request: Request) => mockAddressRateLimited(request),
+  checkNativeTokenUserRateLimit: async () => 'allowed' as const,
 }));
 
 import { NextRequest } from 'next/server';
@@ -216,7 +217,7 @@ describe('POST /api/auth/native/exchange integration', () => {
     expectNoCredentialsIssued();
   });
 
-  test('does not issue credentials for a same-origin blocked session', async () => {
+  test('does not issue credentials for a same-origin request holding only the retired cookie', async () => {
     const user = await insertTestUser({ blocked_reason: 'blocked for integration test' });
     setCurrentSession(user.id, null);
 
@@ -227,7 +228,7 @@ describe('POST /api/auth/native/exchange integration', () => {
       })
     );
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(401);
     expectNoCredentialsIssued();
   });
 

@@ -2,9 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NextRequest } from 'next/server';
 import { privilegedGuardTiers } from '@kilocode/web-shared/lib/admin/privileged-inventory';
+import {
+  browserSessionCookieNames,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { rootRouter } from '@/routers/root-router';
-import type { NextFetchEvent } from 'next/server';
+import {
+  REPO_ROOT,
+  importedRouteFactoryGuardProblem,
+} from '@/routers/privileged-inventory-test-helpers';
+import type { NextFetchEvent, NextMiddleware } from 'next/server';
 import type { JWT } from 'next-auth/jwt';
 import type {
   NextAuthMiddlewareOptions,
@@ -82,8 +90,14 @@ const TOKENS: Record<Session, JWT | null> = {
 
 const NEXT_MIDDLEWARE_BODY = 'next-middleware';
 
-function requestWithSession(pathname: string, session: Session): NextRequestWithAuth {
-  const request = new NextRequest(`http://localhost${pathname}`);
+function requestWithSession(
+  pathname: string,
+  session: Session,
+  cookie?: string
+): NextRequestWithAuth {
+  const request = new NextRequest(`http://localhost${pathname}`, {
+    ...(cookie === undefined ? {} : { headers: { cookie } }),
+  });
   // `withAuth` adds this property at runtime; the test supplies the same shape.
   return Object.assign(request, { nextauth: { token: TOKENS[session] } });
 }
@@ -96,12 +110,12 @@ function nextFetchEvent(): NextFetchEvent {
   return {} as NextFetchEvent;
 }
 
-async function callMiddleware(pathname: string, session: Session) {
-  const nextMiddleware: NextMiddlewareWithAuth = jest.fn(
+async function callMiddleware(pathname: string, session: Session, cookie?: string) {
+  const nextMiddleware: NextMiddleware = jest.fn(
     async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 })
   );
   const middleware = withAuthenticatedAdminApiRoutes(nextMiddleware);
-  const result = await middleware(requestWithSession(pathname, session), nextFetchEvent());
+  const result = await middleware(requestWithSession(pathname, session, cookie), nextFetchEvent());
   if (!(result instanceof Response)) {
     throw new Error(`Middleware answered without a response for ${pathname}`);
   }
@@ -126,6 +140,37 @@ const MIDDLEWARE_CHECKED_PATHS = [
   '/admin/api/enrichment-data/upsert-v2',
   '/admin/api/abuse/blacklisted-domains',
 ];
+
+// The NextAuth claim layer serves only where the deployment serves no UTS browser sessions.
+const savedDeployment = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
+const UNREGISTERED_DEPLOYMENT = {
+  VERCEL: '1',
+  VERCEL_ENV: 'preview',
+  VERCEL_TARGET_ENV: 'preview',
+} as const;
+const DEVELOPMENT_DEPLOYMENT = {
+  VERCEL: undefined,
+  VERCEL_ENV: undefined,
+  VERCEL_TARGET_ENV: undefined,
+} as const;
+function setVercelDeployment(env: Readonly<Record<string, string | undefined>>): void {
+  if (env.VERCEL === '1') process.env.VERCEL = '1';
+  else delete process.env.VERCEL;
+  if (env.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = env.VERCEL_ENV;
+  if (env.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = env.VERCEL_TARGET_ENV;
+}
+beforeEach(() => {
+  setVercelDeployment(UNREGISTERED_DEPLOYMENT);
+});
+afterEach(() => {
+  setVercelDeployment(savedDeployment);
+});
 
 test('uses NextAuth’s legacy AUTH_SECRET fallback without a selected reader', async () => {
   const env = jest.replaceProperty(process, 'env', {
@@ -241,15 +286,21 @@ const MOUNTED_PROCEDURES = rootRouter._def.procedures as Record<string, MountedP
 
 /**
  * A handler proves admin access either by calling
- * `getUserFromAuth({ adminOnly: true })` itself or by reaching a mounted tRPC
- * procedure that carries a privileged guard. Every privileged guard tier chains
- * on `adminProcedure`, so any tier proves the admin check.
+ * `getUserFromAuth({ adminOnly: true })` itself, by importing a guarded route
+ * factory, or by reaching a mounted tRPC procedure that carries a privileged
+ * guard. Every privileged guard tier chains on `adminProcedure`, so any tier
+ * proves the admin check.
  */
-function hasAdminCheck(handler: Handler): boolean {
+function hasAdminCheck(routeFile: string, handler: Handler): boolean {
   if (/getUserFromAuth\(\s*\{\s*adminOnly:\s*true/.test(handler.body)) return true;
   const calls = handler.body.matchAll(/\bcaller\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*\(/g);
-  return [...calls].some(
-    call => privilegedGuardTiers(MOUNTED_PROCEDURES[call[1]]?._def?.middlewares ?? []).length > 0
+  const factory = /^export\s+const\s+\w+\s*=\s*([A-Za-z_$][\w$]*)/.exec(handler.body);
+  return (
+    importedRouteFactoryGuardProblem(path.relative(REPO_ROOT, routeFile), factory?.[1] ?? '') ===
+      null ||
+    [...calls].some(
+      call => privilegedGuardTiers(MOUNTED_PROCEDURES[call[1]]?._def?.middlewares ?? []).length > 0
+    )
   );
 }
 
@@ -258,7 +309,7 @@ function unguardedHandlerNames(routeFile: string): string[] {
   const handlers = exportedHandlers(fs.readFileSync(routeFile, 'utf8'));
   if (handlers.length === 0) return [`${route} exports no HTTP handler`];
   return handlers
-    .filter(handler => !hasAdminCheck(handler))
+    .filter(handler => !hasAdminCheck(routeFile, handler))
     .map(handler => `${handler.method} ${route}`);
 }
 
@@ -291,6 +342,42 @@ describe('withAuthenticatedAdminApiRoutes', () => {
     expect(admin.result.status).toBe(200);
     expect(await admin.result.text()).toBe(NEXT_MIDDLEWARE_BODY);
     expect(admin.nextMiddleware).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(MIDDLEWARE_CHECKED_PATHS)(
+    'leaves %s to the handler’s staff admission where the browser holds a UTS session',
+    async pathname => {
+      setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
+      const environment = utsBrowserSessionEnvironment();
+      if (environment === null) throw new Error('expected a serving deployment');
+      const utsCookie = `${browserSessionCookieNames(environment).session}=handle`;
+      // A UTS staff browser carries the session cookie and no NextAuth claim; the handler admits
+      // staff for either family.
+      for (const session of ['anonymous', 'non-admin', 'admin'] as const) {
+        const { result, nextMiddleware } = await callMiddleware(pathname, session, utsCookie);
+        expect(result.status).toBe(200);
+        expect(nextMiddleware).toHaveBeenCalledTimes(1);
+      }
+    }
+  );
+
+  it('leaves the admin API to the handler where the browser holds only a scoped authority', async () => {
+    setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
+    const environment = utsBrowserSessionEnvironment();
+    if (environment === null) throw new Error('expected a serving deployment');
+    const prefix = environment === 'development' ? '' : '__Host-';
+    const scoped = `${prefix}kilo-web-authority-0f0e0d0c-0000-4000-8000-000000000000=credential`;
+    const anonymous = await callMiddleware('/admin/api/users-export', 'anonymous', scoped);
+    expect(anonymous.result.status).toBe(200);
+    expect(anonymous.nextMiddleware).toHaveBeenCalledTimes(1);
+  });
+
+  it('still applies the NextAuth admin check to a browser without a UTS session', async () => {
+    setVercelDeployment(DEVELOPMENT_DEPLOYMENT);
+    const anonymous = await callMiddleware('/admin/api/users-export', 'anonymous');
+    expect(anonymous.result.status).toBe(307);
+    expect(anonymous.result.headers.get('location')).toContain('/api/auth/signin');
+    expect(anonymous.nextMiddleware).not.toHaveBeenCalled();
   });
 
   it('leaves paths outside the admin API alone', async () => {

@@ -8,16 +8,19 @@ import {
 } from 'react-native-android-widget';
 
 import { darkColors, lightColors } from '@/lib/hooks/theme-colors.generated';
+import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
 import { small } from './active-agents-widget-card';
 import { large } from './active-agents-widget-large';
 import { medium } from './active-agents-widget-medium';
-import { type Copy, type Frame, type Paint, type Palette } from './active-agents-widget-parts';
+import { type Frame, type Paint, type Palette } from './active-agents-widget-parts';
 import { row } from './active-agents-widget-row';
 import { landscape, narrow } from './active-agents-widget-short';
 import { type AndroidWidgetProps } from './widget-props';
 
-export const WIDGET_NAME = 'ActiveAgentsWidget';
+import { ANDROID_WIDGET_NAME } from '../../plugins/android-widget-contract.js';
+
+export const WIDGET_NAME = ANDROID_WIDGET_NAME;
 
 /** The approved widget palettes; three surfaces have no app theme token. */
 const LIGHT: Palette = {
@@ -65,49 +68,11 @@ export function sizeClassFor(width: number, height: number): SizeClass {
 
 const LAYOUTS = { small, medium, large, row, narrow, landscape } as const;
 
-// Old persisted props have no Home presentation. They get the same hierarchy;
-// fresh producers always provide shared Home policy and translated Home copy.
-function copyFor(props: AndroidWidgetProps): Copy {
-  if (props.homeCopy !== undefined) {
-    return props.homeCopy;
-  }
-  // The pre-Home persisted shape only: it was written before the whole count
-  // sentence existed, so this branch has no translator and pastes the stored
-  // numeral onto its stored noun. Every fresh render goes through Home copy.
-  const primary = props.countLines.find(line => line.label === props.primaryLabel);
-  return {
-    statusKind: primary === undefined ? 'signed_out' : 'content',
-    primaryKind: primary?.kind ?? null,
-    primaryCount: primary?.count ?? '',
-    primaryLabel: primary?.label ?? null,
-    status: props.statusLine,
-    emptyShort: props.statusLine ?? '',
-    title: null,
-    wake: null,
-    wakePassed: false,
-    footer: null,
-    actionLine: null,
-    approveFailed: '',
-    headings: { recent: '', waitingForYou: '', nextScheduled: '' },
-    secondaryCounts: props.countLines
-      .filter(line => line !== primary && line.count !== '0')
-      .map(line => ({
-        label: line.label,
-        kind: line.kind,
-        count: line.count,
-        text: `${line.count} ${line.label}`,
-      })),
-    waitingAgents: [],
-    scheduledAgents: [],
-    accessibilityLabel: props.accessibilityLabel,
-  };
-}
-
 function draw(props: AndroidWidgetProps, info: WidgetInfo, paint: Paint) {
   const { palette } = paint;
   const frame: Frame = {
     props,
-    copy: copyFor(props),
+    copy: props.homeCopy,
     paint,
     width: info.width,
     height: info.height,
@@ -116,7 +81,7 @@ function draw(props: AndroidWidgetProps, info: WidgetInfo, paint: Paint) {
   return (
     <OverlapWidget
       clickAction="OPEN_URI"
-      clickActionData={{ uri: 'kiloapp:///cloud/sessions' }}
+      clickActionData={{ uri: LAUNCHER_SESSION_URL_PREFIX }}
       accessibilityLabel={frame.copy.accessibilityLabel}
       style={{
         width: 'match_parent',

@@ -210,7 +210,8 @@
         "links": "リンク",
         "images": "画像"
       }
-    }
+    },
+    "deleteTitle": "{{label}}を削除しますか?"
   },
   "language": {
     "restarting": "言語設定を適用するために再起動中",
@@ -225,15 +226,8 @@
   },
   "login": {
     "welcome": "ようこそ",
-    "retrySignIn": "サインインを再試行",
+    "subtitle": "Kilo に続けるためにサインインしてください。",
     "logo": "Kiloのロゴ",
-    "continuingSignIn": "サインインを続行しています。",
-    "signInCode": "サインインコード：",
-    "signInCodeAccessibility": "サインインコード：{{code}}",
-    "openSignInPageInBrowser": "ブラウザーでサインインページを開く",
-    "copySignInLink": "サインインリンクをコピー",
-    "cancelSignIn": "サインインをキャンセル",
-    "startingSignIn": "サインインを開始中…",
     "organizationUsesSso": "組織はシングルサインオンを使用しています。",
     "continueWithSso": "SSOで続行",
     "useDifferentEmail": "別のメールアドレスを使用",
@@ -247,11 +241,6 @@
     "codeArrivalHint": "このアドレスが対象の場合、コードは1分以内に届きます。",
     "verifyCode": "コードを確認",
     "resendCode": "コードを再送信",
-    "termsPrefix": "続行すると、",
-    "termsInSentence": "利用規約",
-    "terms": "利用規約",
-    "termsConnector": "および",
-    "termsSuffix": "に同意したことになります。",
     "moreSignInOptions": "その他のサインイン方法",
     "passkeyCancelled": "パスキーでのサインインがキャンセルされました。もう一度お試しください。",
     "passkeyNotFound": "このデバイスに保存されたパスキーはありません。代わりに Apple、Google、またはメールでサインインしてください。",
@@ -263,9 +252,9 @@
     "accessDenied": "アクセスが拒否されました。",
     "codeSent": "コードを送信しました。",
     "signInCodeField": "サインインコード",
-    "accountCreated": "アカウントを作成しました。Kiloへようこそ。",
     "pleaseEnterEmail": "メールアドレスを入力してください。",
-    "or": "または"
+    "or": "または",
+    "termsLeadIn": "続行すると、以下に同意したことになります："
   },
   "pendingLink": {
     "description": "{{email}} を使用するアカウントがすでにあります。{{provider}} を追加するには、そのアカウントのいずれかの方法でサインインしてください。",
@@ -273,14 +262,7 @@
     "continueInBrowser": "ブラウザーで続行",
     "startAgain": "最初からやり直す",
     "expired": "{{provider}} を追加するこのリクエストは期限切れです。",
-    "noMethods": "このアカウントには他のサインイン方法がないため、{{provider}} を追加できません。",
-    "linked": "{{provider}} がアカウントに追加されました。",
-    "failedExpired": "リクエストの期限が切れたため、{{provider}} は追加されませんでした。",
-    "failedWrongAccount": "別のアカウントにサインインしたため、{{provider}} は追加されませんでした。",
-    "failedAccountAlreadyLinked": "{{provider}} はすでに別のアカウントにリンクされているため、追加されませんでした。",
-    "failedProviderAlreadyLinked": "アカウントにすでに別の {{provider}} サインインがあるため、{{provider}} は追加されませんでした。",
-    "failedLinking": "{{provider}} をアカウントに追加できませんでした。",
-    "notAdded": "サインインしました。{{provider}} はアカウントに追加されませんでした。"
+    "noMethods": "このアカウントには他のサインイン方法がないため、{{provider}} を追加できません。"
   },
   "profile": {
     "creditHistorySubtitle": "購入、領収書、クレジットのアクティビティ",
@@ -384,13 +366,6 @@
     },
     "signInMethods": {
       "title": "サインイン方法",
-      "unlink": "連携を解除",
-      "unlinkProvider": "{{provider}}の連携を解除",
-      "unlinkTitle": "{{provider}}の連携を解除しますか？",
-      "unlinkMessage": "{{provider}}でサインインできなくなります。他のサインイン方法はそのまま残ります。",
-      "unlinked": "{{provider}}の連携を解除しました",
-      "lastMethod": "唯一のサインイン方法の連携を解除することはできません。先に別のサインイン方法を連携してください。",
-      "notLinked": "{{provider}}はアカウントに連携されなくなりました。",
       "linkAnother": "別のプロバイダーを連携",
       "linkAnotherSubtitle": "kilo.aiの連携済みアカウントページを開きます",
       "emptyTitle": "サインイン方法がありません",
@@ -438,7 +413,6 @@
       "testIncomplete": "プロバイダーがテストを完了する前に終了しました。もう一度お試しください。",
       "testUnsupportedProvider": "このプロバイダーは今後サポートされません。キーを削除してください。",
       "testUnreadableKey": "保存されたキーを読み取れませんでした。後でもう一度お試しください。",
-      "testDeprecatedProvider": "このプロバイダーは非推奨のため、そのキーはテストできません。",
       "keyManagedByCodingPlan": "このプロバイダーのキーはコーディングプランで管理されているため、読み取り専用です。独自のキーを追加するには、コーディングプランをキャンセルしてください。",
       "providerUnavailable": "このプロバイダーはまだ利用できないため、キーを追加できません。",
       "testFailed": "キーテストに失敗しました。もう一度お試しください。",
@@ -455,7 +429,6 @@
       "privateKeyBlockRequired": "BEGINの行からENDの行まで、キーブロック全体を貼り付けてください。",
       "privateKeyEncrypted": "このキーブロックはパスフレーズで保護されています。パスフレーズが設定されていないサービスアカウントの秘密鍵を貼り付けてください。",
       "names": {
-        "codestral": "レガシーCodestral専用",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（ChatGPTでサインイン）",
         "xiaomi": "Xiaomi（従量課金）",
@@ -467,7 +440,17 @@
       "mappingGatewayModel": "ゲートウェイモデルのスラッグ",
       "mappingCustomModel": "デプロイ名",
       "addMapping": "マッピングを追加",
-      "removeMapping": "マッピング{{number}}を削除"
+      "removeMapping": "マッピング{{number}}を削除",
+      "kiloCreditsFallback": {
+        "title": "Kiloクレジットにフォールバック",
+        "descriptionEnabled": "組織のBYOKキー、メンバーのChatGPT接続、またはClaudeリンクで処理できないリクエスト（レート制限、クォータ超過、または失敗）は、Kilo独自のプロバイダーで継続され、組織のKiloクレジットに課金されます。",
+        "descriptionDisabled": "組織のBYOKキー、メンバーのChatGPT接続、またはClaudeリンクで処理できないリクエスト（レート制限、クォータ超過、または失敗）は、代わりにエラーで失敗します。それらに組織のKiloクレジットが使用されることはありません。",
+        "scopeNote": "BYOKルートがないモデル、またはキーと接続が切断されているかすべてオフになっているモデルへのリクエストは、常にKiloクレジットを使用します。自動モデルは常にKiloクレジットにフォールバックします。",
+        "readOnly": "この設定を変更できるのは組織のオーナーと管理者のみです。",
+        "loadFailed": "この設定を読み込めませんでした。",
+        "personalDescriptionEnabled": "BYOKキー、ChatGPT接続、またはClaude連携で処理できないリクエスト（レート制限、クォータ超過、または失敗）は、Kilo自身のプロバイダーで続行され、Kiloクレジットに課金されます。",
+        "personalDescriptionDisabled": "BYOKキー、ChatGPT接続、またはClaude連携で処理できないリクエスト（レート制限、クォータ超過、または失敗）は、代わりにエラーになります。Kiloクレジットがこれらのリクエストに使用されることはありません。"
+      }
     },
     "dataExport": {
       "title": "あなたのデータ",
@@ -570,6 +553,10 @@
       "chat": "チャット",
       "notifications": "通知",
       "integrations": "連携"
+    },
+    "personalAccessTokens": {
+      "title": "パーソナルアクセストークン",
+      "rowSubtitle": "kilo.aiのパーソナルアクセストークンページを開きます"
     }
   },
   "preferences": {
@@ -677,6 +664,7 @@
       "replied": "返信を送信しました",
       "empty": "回答を入力してから送信してください。",
       "failed": "回答できませんでした。もう一度タップして再試行してください。",
+      "locked": "Kiloを開いてロックを解除し、回答してください。",
       "unavailable": "このリクエストは待機中ではなくなりました。"
     }
   },
@@ -1805,9 +1793,6 @@
       "saveAsProfile": "プロフィールとして保存",
       "saveProfileDescription": "現在の環境変数とセットアップコマンドを再利用可能なプロフィールとして保存します。",
       "profileSaved": "プロフィール「{{name}}」が保存されました",
-      "organizationProfiles": "組織プロフィール",
-      "personalProfiles": "個人プロフィール",
-      "yourProfiles": "あなたのプロフィール",
       "nameTooLong": "プロフィール名が長すぎます",
       "descriptionTooLong": "説明が長すぎます",
       "secretsEncrypted": "シークレットは保存前に暗号化されます。",
@@ -2458,7 +2443,12 @@
       "discardReviewTitle": "このレビューを破棄しますか？",
       "discardReviewMessage": "コメントは失われます。",
       "readOnlyReason": "このセッションには Cloud Agent がないため、レビューコメントは無効です。",
-      "noAgentModelReason": "このセッションにはレビューを受け取る agent とモデルがありません。"
+      "noAgentModelReason": "このセッションにはレビューを受け取る agent とモデルがありません。",
+      "commentVerifying": "このコメントを最新の差分と照合しています…",
+      "commentUnapplied": "このコメントは最新の差分と一致しなくなりました。送信する前に削除するか更新してください。",
+      "commentUnverified": "このコメントを最新の差分と照合できませんでした。",
+      "commentsNotApplied": "最新の差分と一致しなくなったコメントは、送信する前に削除するか更新してください。",
+      "commentsUnverified": "すべてのコメントを最新の差分と照合できませんでした。送信する前に再試行してください。"
     },
     "autoApprove": {
       "title": "自動承認",
@@ -2503,6 +2493,9 @@
       "sheetTitle": "ツール呼び出し",
       "condensedLabel": "{{itemCount}}件の項目; {{last}}",
       "condensedLabel_other": "{{itemCount}}件の項目; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "結果は切り捨てられました。"
     }
   },
   "bootstrap": {
@@ -2716,7 +2709,8 @@
     "couldNotConnectToPlay": "Google Playに接続できませんでした。接続を確認して、もう一度お試しください。",
     "productsUnavailablePlay": "Google Play製品を利用できません",
     "purchaseDifferentAccountPlay": "このGoogle Play購入はKiloアカウントにリンクされていません。購入に使用したGoogle Accountにサインインして、もう一度お試しください。",
-    "purchaseMissingPurchaseToken": "Google Playの購入に購入トークンが含まれていませんでした。"
+    "purchaseMissingPurchaseToken": "Google Playの購入に購入トークンが含まれていませんでした。",
+    "shareReferral": "紹介を共有"
   },
   "consent": {
     "kilo": "Kilo",
@@ -2748,11 +2742,9 @@
     "aiProvidersTitle": "AIモデルプロバイダー",
     "gatewayTitle": "Kilo Gateway（当社のバックエンド）",
     "crashReportingTitle": "クラッシュレポート",
-    "crashReportingNote": "任意の共有をオンにした場合（下記参照）を除き、クラッシュレポートに画面のキャプチャは含まれません。画面のビュー階層は一切収集しません。",
+    "crashReportingNote": "クラッシュレポートに画面のキャプチャや画面のビュー階層は一切含まれません。",
     "productAnalyticsTitle": "利用状況の分析",
     "productAnalyticsNote": "利用状況の分析のために、プロンプトや会話の内容を送信することはありません。",
-    "errorScreenshotsTitle": "エラー発生時のスクリーンショットとセッションリプレイ",
-    "errorScreenshotsNote": "送信前に、テキストと画像はデバイス上でマスクされます。",
     "installAttributionTitle": "インストール元の特定",
     "voiceTranscriptionTitle": "音声文字起こし",
     "retentionPrefix": "データの保存期間、利用者の権利、問い合わせ先の詳細はこちら：",
@@ -2790,12 +2782,6 @@
     "productAnalyticsWhat": "アプリの操作記録（起動、画面の閲覧、機能の利用）、デバイスの種類、アプリのバージョン",
     "productAnalyticsWhy": "アプリの性能を測定し、機能の利用状況を把握するため",
     "productAnalyticsWho": "PostHog",
-    "errorScreenshotsWhat": "エラー発生時のマスク済みスクリーンショットと、一部のセッションのマスク済み録画",
-    "errorScreenshotsWhy": "問題が発生したときに、アプリに何が表示されていたかを確認するため",
-    "performanceProfilingTitle": "パフォーマンスプロファイリング",
-    "performanceProfilingWhat": "一部のセッションをサンプリングしたCPUプロファイル（関数名と呼び出しスタックを含む）",
-    "performanceProfilingWhy": "アプリを遅くしているコードを見つけて修正するため",
-    "performanceProfilingNote": "プロファイルには関数名と呼び出しスタックのみが含まれ、プロンプトや会話の内容は含まれません。",
     "installAttributionWhat": "インストール元とキャンペーンの識別子",
     "installAttributionWhy": "新しいユーザーがどの経路でアプリを知ったかを把握するため",
     "installAttributionWho": "AppsFlyer",
@@ -3485,7 +3471,7 @@
         "dataCollection": {
           "allowed": "許可",
           "denied": "拒否",
-          "followSetting": "拡張機能の設定に従う"
+          "followSetting": "Kilo のデフォルト"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3630,7 +3616,8 @@
       "alreadyMember": "このユーザーはすでにこの組織のメンバーです。",
       "seatsFull": "すべてのシートが使用中です（{{used}}/{{total}}）。さらにメンバーを招待する前に、組織のオーナーにシートの追加を依頼してください。",
       "seatsFullCanInviteBilling": "すべてのシートが使用中です（{{used}}/{{total}}）。請求管理者はシートを消費しないため、引き続き招待できます。",
-      "noSeatsAvailable": "すべてのシートが使用中です。さらにメンバーを招待する前に、組織のオーナーにシートの追加を依頼してください。"
+      "noSeatsAvailable": "すべてのシートが使用中です。さらにメンバーを招待する前に、組織のオーナーにシートの追加を依頼してください。",
+      "oneTimeLinkNote": "閉じる前に、この招待リンクを共有するかコピーしてください。"
     },
     "invoices": {
       "downloadA11y": "請求書{{number}}をダウンロード、{{amount}}、{{date}}、{{status}}",
@@ -3706,7 +3693,8 @@
       "ownerAuthority": "組織のオーナーのみがオーナーを管理できます。",
       "ownRoleChange": "自分の役割は変更できません。",
       "inviteExpired": "この招待は有効期限が切れています。",
-      "inviteAccepted": "この招待はすでに承諾されています。"
+      "inviteAccepted": "この招待はすでに承諾されています。",
+      "childTeamsSummary": "子チーム: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Webでの組織設定",
@@ -3807,6 +3795,14 @@
       "processingBlocked": "処理がブロックされています",
       "processingNeedsReview": "処理内容の確認が必要",
       "retryHint": "Kilo Passのステータスの読み込みを再試行します。"
+    },
+    "memberChildOrgs": {
+      "description": "この親メンバーを子チームに割り当てます。",
+      "emptyDescription": "この組織にはまだ子チームがありません。",
+      "emptyTitle": "子チームはありません",
+      "permissionDenied": "子チームを管理できるのは、組織のオーナー、管理者、または請求管理者のみです。",
+      "roleInChildTeam": "子チームでの{{role}}",
+      "title": "子チーム"
     }
   },
   "feedback": {
@@ -3819,6 +3815,7 @@
   },
   "authErrors": {
     "differentOauth": "このメールアドレスは、別のサインイン方法ですでに登録されています。別の方法を試すか、「$t(login.moreSignInOptions)」を選択してください。",
+    "emailUnverified": "アカウントの移行を完了するには、メールまたはブラウザーでサインインし、アカウントのメールアドレスを確認してください。",
     "ssoError": "所属する組織ではSSOでのサインインが必要です。「$t(login.moreSignInOptions)」を選択してください。",
     "blocked": "このアカウントはブロックされています。サポートにお問い合わせください。",
     "signupRateLimited": "試行回数が多すぎます。しばらくしてからもう一度お試しください。",
@@ -3836,13 +3833,12 @@
     "admissionRequired": "このデバイスを確認できません。「$t(login.moreSignInOptions)」を選択し、別のデバイスまたはウェブからサインインしてください。",
     "default": "問題が発生しました。もう一度お試しください。",
     "retryableAdmission": "このデバイスを確認できませんでした。もう一度お試しください。",
-    "startSignInFailed": "サインインを開始できませんでした。もう一度お試しください。",
     "couldNotOpenBrowser": "ブラウザーを開けませんでした。もう一度お試しください。",
     "signInTimedOut": "サインインがタイムアウトしました。もう一度お試しください。",
-    "networkError": "ネットワークエラーが発生しました。もう一度お試しください。",
-    "accessDeniedByUser": "ユーザーがアクセスを拒否しました。",
-    "codeExpired": "コードの有効期限が切れました。",
-    "tooManySignInAttempts": "サインインの試行回数が多すぎます。しばらく待ってから、もう一度お試しください。"
+    "tooManySignInAttempts": "サインインの試行回数が多すぎます。しばらく待ってから、もう一度お試しください。",
+    "emailLinkSent": "サインインリンクをメールで送信しました。リンクを開いてサインインするか、「$t(login.moreSignInOptions)」をご利用ください。",
+    "emailCodesStopped": "このメールアドレスでは、サインインコードを一時的にご利用いただけません。受信トレイのサインインリンク、または「$t(login.moreSignInOptions)」をご利用ください。",
+    "grantLimit": "アクティブなサインインが多すぎます。app.kilo.ai/account/sessions でデバイスからサインアウトし、約20分後にもう一度お試しください。"
   },
   "models": {
     "auto": {
@@ -4899,7 +4895,74 @@
     "historyPartialNotice": "{{date}}より前の使用状況はまだ利用できないため、これらの合計は不完全な可能性があります。",
     "historyNotBuiltNotice": "使用履歴はまだ利用できません。",
     "viewDetails": "使用状況の詳細を表示",
-    "orgSelfEntryTitle": "あなたの使用状況"
+    "orgSelfEntryTitle": "あなたの使用状況",
+    "viewPicker": "使用状況ビュー",
+    "compute": {
+      "title": "コンピューティング料金",
+      "groupPicker": "コンピューティング料金のグループ化",
+      "byDay": "日別",
+      "bySession": "セッション別",
+      "payerPersonal": "個人アカウント",
+      "payerNotice": "支払者: {{payer}}。モデル料金は別途表示されます。日付はUTCです。",
+      "emptyTitle": "この期間のコンピューティング料金はありません。",
+      "truncated": "さらに料金が利用可能です。表示するには、より短い期間を選択してください。",
+      "sharedSession": "共有または未割り当てのコンピューティング",
+      "unassignedMember": "未割り当て",
+      "page": "ページ {{page}} · 最大100行",
+      "previous": "前へ",
+      "next": "次へ",
+      "selectOneOrg": "コンピューティング料金を確認するには、組織を1つ選択してください。"
+    },
+    "filters": {
+      "title": "使用状況をフィルタ",
+      "open": "フィルタを追加",
+      "dimensionPicker": "フィルタのディメンション",
+      "directionPicker": "フィルタの方向",
+      "exclude": "除外",
+      "searchPlaceholder": "値を検索",
+      "emptyTitle": "一致する値がありません",
+      "emptyDescription": "別の検索語またはディメンションを試してください。",
+      "activeFilters": "有効なフィルタ",
+      "removeFilter": "フィルタ {{filter}} を削除",
+      "chipInclude": "{{dimension}}を含める: {{value}}",
+      "chipExclude": "{{dimension}}を除外: {{value}}",
+      "dimensions": {
+        "feature": "機能"
+      }
+    },
+    "breakdown": {
+      "title": "詳細な内訳",
+      "entrySubtitle": "CSVエクスポート付きの並べ替え可能な使用状況テーブル",
+      "groupBy": "グループ化",
+      "groupByNone": "グループ化なし",
+      "tableTitle": "使用状況の行",
+      "exportSuccess": "CSVをエクスポートしました",
+      "exportFailed": "CSVをエクスポートできませんでした。もう一度お試しください。",
+      "exportUnavailable": "このデバイスでは共有を利用できません。",
+      "exportA11y": "使用状況テーブルをCSVとしてエクスポート",
+      "sortBy": "{{column}}で並べ替え",
+      "sortAscending": "{{column}}で昇順に並べ替え",
+      "sortDescending": "{{column}}で降順に並べ替え",
+      "columnDate": "日付",
+      "columnHour": "時間",
+      "columnWeek": "週",
+      "columnMonth": "月",
+      "csvCost": "コスト (USD)",
+      "rowSummary": "{{requests}}件のリクエスト · {{tokens}}",
+      "emptyTitle": "使用状況データがありません"
+    },
+    "scope": {
+      "title": "範囲",
+      "allUsage": "すべての使用状況",
+      "myUsage": "自分の使用状況",
+      "allOrganizations": "すべての組織",
+      "myUsageNotice": "{{organization}}で自分の使用状況を表示しています。",
+      "thisOrganization": "この組織",
+      "viewOrgWide": "組織全体の使用状況を表示"
+    },
+    "topProjects": "上位のプロジェクト",
+    "topUsers": "上位のユーザー",
+    "unattributed": "未帰属"
   },
   "integrations": {
     "title": "連携",
@@ -4937,7 +5000,9 @@
       "largeSandbox": "大サイズのサンドボックス",
       "earlierActivity": "以前のアクティビティ",
       "now": "現在",
-      "loadFailed": "コンピュート料金を読み込めませんでした。"
+      "loadFailed": "コンピュート料金を読み込めませんでした。",
+      "noCharge": "料金なし",
+      "additionalUncharged": "追加のコンピュートは料金なしで実行されました。"
     },
     "preview": {
       "title": "プレビューを開く",
@@ -5083,138 +5148,41 @@
     "statusFailed": "保存できませんでした。",
     "inputTitle": "入力ガードレール",
     "inputDescription": "Enkrypt AIで、ツールの結果を含むすべての入力をスキャンします。Enkryptが利用できない場合、リクエストは拒否されず、スキャンされないまま送信されます。",
-    "outputTitle": "出力ガードレール",
-    "outputDescription": "メンバーが受け取る前に、Enkrypt AIで応答をスキャンします。オンにしない限りオフです。",
-    "outputUnavailable": "Kiloはこの組織の出力スキャンを有効にしていないため、応答は検査されず、ここで設定する項目はありません。有効化を希望する場合は {{supportEmail}} までご連絡ください。",
     "detectorsHint": "ブロックは、フラグが付いたリクエストを拒否します。ログのみは、リクエストを遅延させずに記録だけを行います。",
-    "detectorsHintOutput": "ブロックは、フラグが付いた応答を失敗させます。ログのみは、応答を遅延させずに記録だけを行います。",
+    "blockingDelayNotice": "Enkryptには速度と処理能力の制限があるため、ブロックするスキャンでは、サイズの大きいリクエストや混雑時に送信されたリクエストが遅延する場合があります。",
     "choiceLog": "ログのみ",
     "applyTo": "適用先",
     "applyToAllMembers": "すべてのメンバー",
-    "applyKiloDefault": "Kiloのデフォルトを適用",
-    "applyKiloDefaultEnglishNote": "Kiloのデフォルトポリシーのテキストは英語です。Kilo Gatewayが書かれたとおりにそのまま適用するためです。",
-    "applyKiloDefaultReplaceMessage": "Kiloのデフォルトポリシーは英語で書かれており、ポリシー違反で設定した内容を置き換えます。ポリシーテキスト欄に入力したテキストは復元できません。",
     "invalidSavedTitle": "保存された入力検出器の設定を読み取れません",
-    "invalidSavedBody": "入力検出器が再度保存されるまで、リクエストはブロックされます。以下の検出器はKiloのデフォルトから開始します。",
-    "invalidSavedOutputTitle": "保存された出力検出器の設定を読み取れません",
-    "invalidSavedOutputBody": "出力検出器が再度保存されるまで、応答は保留されます。以下から出力検出器を選択してください。",
-    "blockingOutputNote": "ブロックする出力検出器は、Enkryptが応答全体をチェックするまで応答を保留します。遅延を避けるにはログのみを使用してください。",
+    "invalidSavedBody": "入力検出器が再度保存されるまで、リクエストはブロックされます。",
     "inputDetectorRequired": "少なくとも1つの入力検出器をオンにしてください。",
-    "outputDetectorRequired": "少なくとも1つの出力検出器をオンにしてください。",
-    "rulesTooMany": "ルールは最大{{max}}件まで追加できます。",
-    "ruleIdRequired": "ルールIDを入力してください。",
-    "ruleIdInvalid": "ルールIDには英字、数字、ドット、ハイフン、アンダースコアのみ使用できます。",
-    "ruleTextRequired": "ルールが禁止または要求する内容を記述してください。",
-    "keywordTooLong": "各キーワードは最大{{max}}文字です。",
-    "topicTooLong": "各トピックは最大{{max}}文字です。",
-    "keywordsTooMany": "キーワードは最大{{max}}件まで追加できます。",
-    "topicsTooMany": "トピックは最大{{max}}件まで追加できます。",
     "piiEntityRequired": "検出するデータを少なくとも1つ選択してください。",
-    "keywordRequired": "キーワードを少なくとも1つ追加してください。",
-    "topicRequired": "トピックを少なくとも1つ追加してください。",
-    "policyTextRequired": "ポリシーテキストを入力してください。",
-    "ruleRequired": "ルールを少なくとも1つ追加してください。",
-    "ruleIdDuplicate": "各ルールには固有のルールIDが必要です。",
     "piiEntities": "検出するデータ",
-    "keywordsLabel": "キーワード",
-    "keywordsHint": "1行に1つのキーワード。",
-    "topicsHint": "1行に1つのトピック。",
-    "policyFormat": "ポリシー形式",
-    "policyFormatRules": "構造化ルール",
-    "policyFormatRulesDescription": "要件ごとに1つのルールを、カテゴリと重大度を付けて指定します。推奨。",
-    "policyFormatText": "ポリシーテキスト",
-    "policyFormatTextDescription": "既存のポリシーをプレーンテキストとして貼り付けます。",
-    "rulesEmpty": "ルールはまだありません。各ルールは、入力に含めてはならない、または要求してはならない内容を1つ記述します。",
-    "addRule": "ルールを追加",
-    "ruleNumber": "ルール{{number}}",
-    "ruleRemove": "ルール{{number}}を削除",
-    "ruleIdLabel": "ルールID",
-    "ruleNameLabel": "名前（任意）",
-    "ruleTextLabel": "ルール",
-    "ruleRiskCategory": "リスクカテゴリ",
-    "ruleApplicability": "スコープ",
-    "ruleFrameworks": "フレームワーク",
     "detector": {
       "promptInjection": {
         "label": "プロンプトインジェクション",
         "description": "指示を上書きしたりモデルをジェイルブレイクしたりする試みを検出します。"
       },
-      "policyViolation": {
-        "label": "ポリシー違反",
-        "description": "テキストまたはルールで記述された組織ポリシーに違反する入力を検出します。",
-        "descriptionOutput": "テキストまたはルールで記述された組織ポリシーに違反する応答を検出します。"
-      },
       "pii": {
         "label": "PIIとシークレット",
-        "description": "個人データ、認証情報、IPアドレス、URLを検出します。"
-      },
-      "keywords": {
-        "label": "禁止キーワード",
-        "descriptionOutput": "指定したキーワードのいずれかを含む応答を検出します。"
-      },
-      "topics": {
-        "label": "トピック",
-        "descriptionOutput": "指定したトピックのいずれかに関する応答を検出します。"
-      },
-      "toxicity": {
-        "label": "有害性",
-        "description": "有害、侮辱的、脅迫的、または憎悪的な表現を検出します。"
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "性的な内容、またはその他の職場閲覧に適さない内容を検出します。"
-      },
-      "bias": {
-        "label": "バイアス",
-        "description": "偏見のある、または差別的な表現を検出します。"
+        "description": "{{personalExamples}}{{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "APIキー",
+      "contactInformation": "連絡先情報",
       "personalData": {
         "label": "個人データ",
         "description": "氏名、メールアドレス、電話番号。"
       },
       "secrets": {
         "label": "シークレット",
-        "description": "APIキー、トークン、パスワード。"
-      },
-      "ipAddress": {
-        "label": "IPアドレス",
-        "description": "IPv4およびIPv6アドレス。"
-      },
-      "url": {
-        "label": "URL",
-        "description": "ウェブアドレス。"
+        "description": "APIキー、トークン。"
       }
-    },
-    "riskCategory": {
-      "securityFraud": "セキュリティと詐欺",
-      "safetyHarm": "安全性と危害",
-      "privacyDataProtection": "プライバシーとデータ保護",
-      "brandReputationTrust": "ブランドと評判",
-      "biasFairnessEthical": "バイアスと公平性",
-      "legalIpLiability": "法務および知的財産責任",
-      "productMisuse": "製品の誤用",
-      "performanceQuality": "パフォーマンスと品質"
-    },
-    "applicability": {
-      "user": "ユーザー入力",
-      "userAssistant": "ユーザー入力と応答"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLMトップ10（2025）",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI法",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "エンタープライズ機能",
-    "enterpriseOnly": "プロバイダーとモデルは Enterprise プランで利用できます。",
     "readOnly": "これらの設定を変更できるのは組織のオーナーと管理者のみです。",
     "loadError": "プロバイダーとモデルを読み込めませんでした",
     "tabModels": "モデル",
@@ -5248,7 +5216,15 @@
       "eu": "欧州連合",
       "au": "オーストラリア",
       "jp": "日本"
-    }
+    },
+    "autoRouting": "自動ルーティング",
+    "autoRoutingDescription": "Efficient と Frontier で Kilo がモデルを選ぶ方法を選択し、この組織のカスタムルーターを管理します。",
+    "autoRoutingReadOnly": "自動ルーティング設定を変更できるのは、組織のオーナー、管理者、請求管理者のみです。ここで表示できます。",
+    "autoRoutingModeTitle": "プラットフォームのルーティングモード",
+    "autoRoutingModeDescription": "「コストあたりの最高精度」「最高精度」「最安」から選択するか、各メンバーのモードを継承します。",
+    "customRoutersTitle": "カスタムルーター",
+    "customRoutersDescription": "選択したモデルのプール全体にリクエストをルーティングし、エントリーのステータスとベンチマークの進捗を表示します。",
+    "openAutoRouting": "自動ルーティングを開く"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",
@@ -5263,5 +5239,397 @@
       "notifications": "通知|プッシュ通知",
       "privacy": "データ分析|トラッキング|プライバシー"
     }
+  },
+  "codingPlans": {
+    "title": "コーディングプラン",
+    "profileSubtitle": "コーディングプランのサブスクリプションを表示",
+    "intro": "Kilo Credits で支払うプロバイダープラン。",
+    "emptyTitle": "コーディングプランはありません",
+    "emptyDescription": "登録したコーディングプランがここに表示されます。",
+    "sectionLive": "有効なプラン",
+    "sectionEnded": "終了したプラン",
+    "statusCanceled": "キャンセル済み",
+    "priceMonthly": "月額 {{amount}}",
+    "priceForDays": "{{days}}日ごとに{{amount}}",
+    "billingDateEndedAt": "終了日",
+    "billingDateGraceExpires": "猶予期限",
+    "billingDateAccessEnds": "アクセス終了",
+    "billingDateRenewsAt": "更新日",
+    "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
+    "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
+    "staleRefresh": "コーディングプランを更新できませんでした。"
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "自分のサーバーに接続します。",
+    "storage": {
+      "lockedTitle": "SSHを使うにはロック解除",
+      "lockedMessage": "デバイスのロックを解除して、もう一度お試しください。",
+      "unavailableTitle": "ストレージを利用できません",
+      "unavailableMessage": "アプリのデバイス内ストアを開けませんでした。Kiloを再起動して、もう一度お試しください。"
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "SSHの選択肢",
+      "emptyTitle": "ホストがまだありません",
+      "emptyDescription": "保存したホストは、お使いのサーバーでターミナルを開きます。",
+      "addHost": "ホストを追加",
+      "importConfig": "SSH configから読み込む",
+      "rowActions": "{{label}}、{{target}}。ターミナルを開きます。長押しすると編集と削除ができます。",
+      "viaJump": "{{label}}経由",
+      "deleteMessage": "設定とポート転送も一緒に削除されます。この操作は取り消せません。",
+      "deleteFailed": "ホストを削除できませんでした。"
+    },
+    "editor": {
+      "newTitle": "新規ホスト",
+      "editTitle": "ホストを編集",
+      "label": "ラベル",
+      "labelPlaceholder": "自宅サーバー",
+      "hostname": "ホスト名",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "ポート",
+      "username": "ユーザー名",
+      "password": "パスワード",
+      "key": "SSHキー",
+      "interactive": "インタラクティブ",
+      "passwordPlaceholder": "保存しない場合は接続時に入力します",
+      "savePassword": "パスワードを保存",
+      "savePasswordHint": "このデバイスの暗号化ストアに保存されます。",
+      "chooseKey": "キーを選択",
+      "privateKey": "秘密鍵",
+      "noKeys": "キーがまだありません",
+      "jumpHost": "踏み台ホスト",
+      "directConnection": "直接接続",
+      "tmuxAttach": "tmuxにアタッチ",
+      "tmuxSession": "tmuxセッション名",
+      "saved": "ホストを保存しました。",
+      "saveFailed": "ホストを保存できませんでした。",
+      "fieldRequired": "この項目は必須です"
+    },
+    "errors": {
+      "outputLimit": "コマンドの出力がアプリのメモリ上限を超えました。出力をファイルにリダイレクトするか、コマンドの対象を絞り込んでください",
+      "bindTaken": "その待ち受けアドレスはすでにこのホストの別の転送で使用されています。",
+      "invalidPort": "1〜65535のポートを指定してください",
+      "invalidCharacters": "このフィールドには使用できない文字が含まれています。",
+      "jumpCycle": "そのホストはすでにこのホストを経由しています。"
+    },
+    "import": {
+      "title": "SSH configを読み込む",
+      "description": "SSH configを貼り付けるか、ファイルを選択してください。",
+      "sourceLabel": "SSH config",
+      "chooseFile": "ファイルを選択",
+      "preview": "プレビュー",
+      "apply": "ホストを読み込む",
+      "imported": "ホストを読み込みました。",
+      "importFailed": "何も読み込まれませんでした。",
+      "nothingDescription": "このconfigには、このアプリが読み込めるホストがありません。",
+      "notImported": "未読み込み",
+      "needsKey": "キーが必要",
+      "warnNeedsKey": "キーファイルを読み込めません。エディタでキーを選択してください。",
+      "warnJumpMissing": "{{target}}は読み込み対象にないため、このホストは直接接続します。",
+      "warnJumpMultiHop": "最初の踏み台ホストのみ読み込まれます。",
+      "warnJumpCycle": "{{target}}はこのホストを経由して戻るため、その踏み台設定は破棄されました。",
+      "warnForward": "このホストのforward行を読み取れませんでした。",
+      "skippedNoUsername": "{{alias}}にUser行がありません。",
+      "skippedInvalidPort": "{{alias}}のポートが1〜65535の数値ではありません。",
+      "unreadableFile": "そのファイルを読み取れませんでした。"
+    },
+    "knownHosts": {
+      "title": "既知のホスト",
+      "emptyTitle": "信頼済みのホストがまだありません",
+      "emptyDescription": "ホストキーは初回接続時に信頼されます。",
+      "deleteTitle": "{{pattern}}を忘れますか?",
+      "deleteMessage": "次回接続時に、再度キーの信頼を求められます。",
+      "deleteFailed": "ホストキーを削除できませんでした。",
+      "deleteLabel": "{{pattern}}を忘れる",
+      "firstTrustedOn": "{{date}}から信頼済み"
+    },
+    "session": {
+      "keyPrompt": "SSHキーを使うためにロックを解除",
+      "connectingStage": "{{target}}に接続しています…",
+      "reconnectingStage": "{{target}}に再接続しています（試行 {{attempt}}）…",
+      "reconnectingTitle": "再接続中（試行 {{attempt}}）",
+      "retryNow": "今すぐ再試行",
+      "backToHosts": "ホスト一覧に戻る",
+      "closedTitle": "セッションが終了しました",
+      "closedDescription": "このシェルはすでに閉じています。ホスト一覧から新しいシェルを開始してください。",
+      "disconnect": "切断",
+      "switcherTitle": "セッション",
+      "switchTo": "{{label}}、{{state}}",
+      "paste": "貼り付け",
+      "hideKeyboard": "キーボードを隠す",
+      "pasteTitle": "複数行を貼り付けますか?",
+      "pasteMultiLine": "このテキストは複数行にまたがっており、1つのコマンドとして送信されます。",
+      "hostKeyTitle": "不明なホストキー",
+      "hostKeyBody": "{{pattern}}への初回接続です。信頼する前に、このフィンガープリントをサーバーが報告するものと比較してください。",
+      "hostKeyChangedTitle": "ホストキーが変更されました",
+      "hostKeyChangedBody": "{{pattern}}は、このデバイスが信頼しているものとは異なる{{algorithm}}キーを提示しました。サーバーが再構築されたか、接続が傍受されている可能性があります。",
+      "hostKeyTrusted": "信頼済み",
+      "hostKeyOffered": "今回提示",
+      "openKnownHosts": "既知のホストを開く",
+      "passwordBody": "{{label}}には、このホストの保存済みパスワードがありません。",
+      "passphraseTitle": "キーのパスフレーズ",
+      "passphrase": "パスフレーズ",
+      "passphraseBody": "{{label}}をパスフレーズでロック解除します。",
+      "unlock": "ロック解除",
+      "promptsSubmit": "送信",
+      "promptLabel": "回答 {{index}}",
+      "promptTitle": "サーバーにサインイン",
+      "state": {
+        "connecting": "接続中",
+        "hostKey": "ホストキーを確認中",
+        "reconnecting": "再接続中",
+        "prompt": "回答を待っています"
+      },
+      "reason": {
+        "network": "サーバーに接続できませんでした。",
+        "timeout": "サーバーが時間内に応答しませんでした。",
+        "channelClosed": "サーバーがセッションを閉じました。",
+        "disconnected": "接続が切断されました。",
+        "authFailed": "サーバーが認証を拒否しました。",
+        "authCancelled": "認証がキャンセルされました。",
+        "hostKeyRejected": "ホストキーが信頼されませんでした。",
+        "unsupportedAlgorithm": "サーバーとこのデバイスに共通の対応アルゴリズムがありません。",
+        "keyParse": "その秘密鍵を読み取れませんでした。",
+        "wrongPassphrase": "そのパスフレーズではキーをロック解除できませんでした。",
+        "protocol": "シェルが開く前に接続に失敗しました。",
+        "keyGeneration": "キーを生成できませんでした。",
+        "notFound": "そのパスにはサーバー上に何もありません。",
+        "cancelled": "セッションはキャンセルされました。",
+        "forwarding": "ポート転送に失敗したため、セッションが閉じられました。",
+        "localIo": "このデバイスは接続の読み書きができませんでした。",
+        "keyMissing": "このホストが使用するキーは保存されていません。",
+        "hostMissing": "このホストは削除されました。",
+        "unavailable": "このビルドのアプリにはSSHのサポートがありません。",
+        "closed": "シェルが終了しました。"
+      },
+      "trustOnce": "今回のみ信頼",
+      "trustAndSave": "信頼して保存",
+      "menuTitle": "セッションの操作",
+      "notifyWhenIdle": "出力が止まったら通知",
+      "notifyWhenIdleHint": "アプリがバックグラウンドにある間にコマンドが終了すると通知します。",
+      "commandFinished": "コマンドが終了しました"
+    },
+    "keys": {
+      "generate": "新しいキーを生成",
+      "name": "キー名",
+      "import": "キーを読み込む",
+      "generateTitle": "キーを生成",
+      "generateDescription": "キーはこのデバイス上で作成され、デバイスの外に出ることはありません。公開鍵をサーバーのauthorized_keysに追加してください。",
+      "importTitle": "キーを読み込む",
+      "importDescription": "OpenSSHまたはPEMの秘密鍵を貼り付けるか、そのファイルを選択してください。",
+      "fingerprint": "フィンガープリント",
+      "publicKey": "公開鍵",
+      "share": "キーを共有",
+      "copied": "公開鍵をコピーしました。",
+      "unreadable": "そのキーを読み取れませんでした。",
+      "unsupported": "このキーのアルゴリズムはサポートされていません。",
+      "createdTitle": "キーを作成しました",
+      "createdDescription": "この公開鍵をサーバーのauthorized_keysに追加してから、このキーで接続してください。",
+      "copyPublicKey": "キーをコピー"
+    },
+    "backup": {
+      "exportTitle": "暗号化バックアップを書き出す",
+      "importTitle": "暗号化バックアップを読み込む",
+      "exportDescription": "以下の内容はすべてパスフレーズで暗号化されます。パスフレーズは別に保管してください。紛失すると復元できません。",
+      "importDescription": "Kilo SSHバックアップを開いて、読み込む前に内容を確認します。",
+      "noFile": "バックアップファイルが選択されていません",
+      "confirmPassphrase": "パスフレーズを確認",
+      "strengthShort": "8文字以上使用してください。",
+      "strengthGood": "適切な長さです · 12文字以上がより安全です",
+      "strengthLong": "長いパスフレーズ · 安全な場所に保管してください",
+      "mismatch": "パスフレーズが一致しません。",
+      "share": "暗号化して共有",
+      "unlock": "バックアップのロックを解除",
+      "apply": "バックアップを読み込む",
+      "mergeStrategy": "重複をスキップ",
+      "mergeDescription": "既存のホストはラベル、ホスト名、ポート、ユーザーがすべて一致する場合に保持し、キーはフィンガープリントが一致する場合に、既知のホストはパターンとキーアルゴリズムが一致する場合に保持します。一致するスニペットと転送のバインドも保持されます。",
+      "conflicts": "このデバイスで保持",
+      "outcomeTitle": "読み込み結果",
+      "toSkip": "スキップ対象",
+      "counts": {
+        "hosts": "SSHホスト",
+        "keys": "秘密鍵",
+        "snippets": "コマンドスニペット"
+      },
+      "wrongPassphrase": "そのパスフレーズではバックアップのロックを解除できませんでした。もう一度お試しください。",
+      "invalidExport": "このファイルはKilo SSHバックアップではありません。別のファイルを選択してください。",
+      "fileError": "バックアップファイルを読み取れませんでした。",
+      "storageError": "バックアップを保存できませんでした。何も読み込まれませんでした。",
+      "unavailable": "暗号化バックアップの操作に失敗しました。もう一度お試しください。",
+      "empty": "バックアップするものがありません",
+      "previewTitle": "バックアップの内容",
+      "imported": "SSHバックアップを読み込みました。",
+      "nothingNew": "このバックアップの内容はすべて既にこのデバイスにあります。"
+    },
+    "keyBar": {
+      "title": "キーバー",
+      "subtitle": "キーをドラッグして移動するか、オフに切り替えて非表示にします。",
+      "editHint": "長押ししてキーを選択し、並べ替えます",
+      "restoreDefault": "デフォルトに戻す",
+      "moveUp": "{{label}}を上へ移動",
+      "moveDown": "{{label}}を下へ移動",
+      "show": "{{label}}を表示",
+      "keepOne": "少なくとも1つのキーはバーに残ります。",
+      "loadFailed": "キーバーを読み込めませんでした。"
+    },
+    "sandbox": {
+      "title": "ターミナル",
+      "subtitle": "クラウドサンドボックス",
+      "connectingTitle": "ターミナルを開いています",
+      "connectingMessage": "サンドボックスのシェルに接続しています。",
+      "reconnectingMessage": "ターミナルの接続が切れました。サンドボックスは実行を続けています。",
+      "stoppedTitle": "サンドボックスは停止しています",
+      "stoppedMessage": "セッションでメッセージを送って起動し、再試行してください。",
+      "exitedMessage": "シェルが終了しました。新しいターミナルを開くと、新しいシェルが起動します。",
+      "newTerminal": "新しいターミナル",
+      "disconnectedTitle": "ターミナルが切断されました",
+      "disconnectedMessage": "セッションがターミナルを閉じました。セッションからもう一度開いてください。",
+      "unavailableTitle": "ターミナルを利用できません",
+      "unavailableMessage": "サンドボックスがターミナルを開けませんでした。セッションからもう一度お試しください。",
+      "forbiddenMessage": "このセッションでは対話型ターミナルを使用できません。",
+      "notFoundMessage": "このセッションには、このアカウントで開けるサンドボックスがありません。"
+    },
+    "sandboxes": {
+      "title": "Kiloのサンドボックス",
+      "unnamed": "名称未設定のサンドボックス",
+      "open": "{{title}}、サンドボックスでターミナルを開きます"
+    },
+    "snippets": {
+      "title": "スニペット",
+      "subtitle": "ターミナルでワンタップで使えるコマンド。",
+      "manage": "スニペットを管理",
+      "emptyTitle": "スニペットはまだありません",
+      "emptyDescription": "コマンドを一度保存すれば、どのターミナルからでも送信できます。",
+      "add": "スニペットを追加",
+      "newTitle": "新しいスニペット",
+      "edit": "スニペットを編集",
+      "name": "スニペット名",
+      "namePlaceholder": "Webアプリをデプロイ",
+      "command": "シェルコマンド",
+      "commandPlaceholder": "例: docker compose up -d",
+      "host": "利用可能なホスト",
+      "everyHost": "すべてのホスト",
+      "appendNewline": "すぐに実行",
+      "appendNewlineHint": "コマンドの後に改行を送信するため、プロンプトで止まらずに実行されます。",
+      "send": "{{label}}、このスニペットを送信します",
+      "rowActions": "{{label}}、スニペットを編集",
+      "moveUp": "上に移動",
+      "moveDown": "下に移動",
+      "deleteMessage": "保存されたコマンドは、それを提供していたすべてのターミナルから削除されます。"
+    },
+    "files": {
+      "title": "リモートファイル",
+      "openAction": "ファイルを参照",
+      "openFolder": "フォルダを開く",
+      "kindFolder": "ディレクトリ",
+      "openFolderHint": "このフォルダを開きます。",
+      "openFileHint": "プレビュー、または操作を開きます。",
+      "currentFolder": "{{name}}、現在のフォルダ",
+      "goUp": "1つ上のフォルダへ",
+      "emptyTitle": "このフォルダは空です",
+      "emptyDescription": "アップロードしたファイルはここに保存されます。",
+      "errorTitle": "このフォルダを読み込めませんでした",
+      "waitingTitle": "ファイル用に接続中",
+      "waitingDescription": "セッションが接続されると、すぐにファイルが開きます。",
+      "newFolder": "新しいフォルダ",
+      "upload": "アップロード",
+      "fromFiles": "ファイルを選択",
+      "fromPhotos": "写真を選択",
+      "invalidFileName": "ファイル名が無効です。",
+      "pickFailed": "選択画面を開けませんでした。",
+      "share": "ファイルを共有",
+      "shareFailed": "ファイルを共有できませんでした。",
+      "preview": "ファイルをプレビュー",
+      "previewLoading": "プレビューを読み込み中…",
+      "renameTitle": "{{name}}の名前を変更",
+      "renameFailed": "その項目の名前を変更できませんでした。",
+      "create": "作成",
+      "newNameLabel": "新しい名前",
+      "nameHasSlash": "名前にスラッシュは使用できません。",
+      "createFolderFailed": "フォルダを作成できませんでした。",
+      "deleteTitle": "{{name}}を削除しますか？",
+      "deleteFolderMessage": "フォルダとその中のすべてがサーバーから削除されます。",
+      "deleteFileMessage": "ファイルはサーバーから削除されます。",
+      "deleteFailed": "その項目を削除できませんでした。",
+      "transfers": {
+        "title": "転送",
+        "clear": "完了した転送を消去",
+        "cancel": "{{name}}をキャンセル",
+        "retry": "{{name}}を再試行",
+        "share": "{{name}}を共有",
+        "done": "保存済み ({{size}})",
+        "active": "{{percent}}% · {{transferred}}/{{total}}",
+        "activeUnknown": "{{size}}転送済み"
+      },
+      "errors": {
+        "network": "サーバーへの接続が切断されました。",
+        "permission": "サーバーがこれを許可しませんでした。",
+        "notFound": "そのファイルはサーバーにありません。",
+        "local": "このデバイスでファイルを読み書きできませんでした。",
+        "cancelled": "転送がキャンセルされました。",
+        "other": "転送が完了する前に停止しました。"
+      }
+    },
+    "forwards": {
+      "title": "ポート転送",
+      "add": "転送を追加",
+      "addTitle": "新しい転送",
+      "editTitle": "転送を編集",
+      "editAction": "{{name}}、転送を編集",
+      "direction": "方向",
+      "local": "ローカル転送",
+      "remote": "リモート転送",
+      "localHint": "このデバイスで待ち受け、サーバーのネットワークに到達します。",
+      "remoteHint": "サーバーで待ち受け、このデバイスに届けます。",
+      "localLine": "ローカル",
+      "remoteLine": "リモート",
+      "bindHost": "待ち受けアドレス",
+      "bindPort": "待ち受けポート",
+      "destinationHost": "宛先ホスト",
+      "destinationPort": "宛先ポート",
+      "labelPlaceholder": "Webアプリ",
+      "autoStart": "セッション接続時に開始",
+      "autoStartShort": "自動開始",
+      "hostRequired": "アドレスを入力してください。",
+      "deleteTitle": "{{name}}を削除しますか?",
+      "deleteMessage": "転送はこのホストから削除されます。",
+      "emptyTitle": "転送がまだありません",
+      "emptyDescription": "転送は、このデバイスからサーバーのポートに到達します。",
+      "saveHostFirst": "転送を追加するには、ホストを保存してください。",
+      "loadFailed": "転送を読み込めませんでした。",
+      "listening": "ポート{{port}}で待ち受け中",
+      "startAction": "{{name}}を開始",
+      "stopAction": "{{name}}を停止",
+      "stopped": "停止中",
+      "openHint": "この転送をブラウザで開きます。",
+      "manage": "転送を管理",
+      "errors": {
+        "portUnavailable": "サーバーがそのポートを許可しませんでした。",
+        "other": "転送が停止しました。"
+      }
+    },
+    "notification": {
+      "body": "開いているセッション: {{sessions}}",
+      "disconnectAll": "すべて切断",
+      "sessions": "SSHセッション"
+    }
+  },
+  "support": {
+    "title": "サポート",
+    "helpDescription": "ヘルプが必要ですか？機能リクエストやチャットをご希望ですか？メールでお問い合わせいただければ、折り返しご連絡します。",
+    "email": "メールサポート",
+    "emailAddress": "{{email}} までお問い合わせください",
+    "installTitle": "Kilo をインストール",
+    "desktop": "Kilo Desktop をダウンロード",
+    "desktopSubtitle": "macOS、Windows、Linux 向けに無料でダウンロードできます。",
+    "vscode": "VS Code 拡張機能",
+    "vscodeSubtitle": "マーケットプレイスから Kilo Code 拡張機能をインストールします。",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "JetBrains IDE 用の Kilo Code プラグインをインストールします。",
+    "cliSubtitle": "Kilo CLI をインストールします。",
+    "allOptions": "すべてのインストールオプションを表示"
   }
 }

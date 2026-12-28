@@ -211,7 +211,8 @@
         "links": "Rohy",
         "images": "Sary"
       }
-    }
+    },
+    "deleteTitle": "Fafao {{label}}?"
   },
   "language": {
     "restarting": "Manomboka indray mba hampiharana ny fiteny",
@@ -226,15 +227,8 @@
   },
   "login": {
     "welcome": "Tongasoa",
-    "retrySignIn": "Andramo indray ny fidirana",
+    "subtitle": "Midira mba hanohy amin'ny Kilo.",
     "logo": "Famantarana ny Kilo",
-    "continuingSignIn": "Mitohy ny fidiranao.",
-    "signInCode": "Kaody fidiranao:",
-    "signInCodeAccessibility": "Kaody fidirana: {{code}}",
-    "openSignInPageInBrowser": "Sokafy ao amin'ny mpitety tranonkala ny pejy fidirana",
-    "copySignInLink": "Adikao ny rohy fidirana",
-    "cancelSignIn": "Foano ny fidirana",
-    "startingSignIn": "Manomboka ny fidirana…",
     "organizationUsesSso": "Ny fikambananao dia mampiasa fidirana tokana.",
     "continueWithSso": "Tohizo amin'ny SSO",
     "useDifferentEmail": "Mampiasà adiresy mailaka hafa",
@@ -248,11 +242,6 @@
     "codeArrivalHint": "Raha mahafeno ny fepetra ity adiresy ity, dia ho tonga ao anatin'ny iray minitra ny kaody.",
     "verifyCode": "Hamarino ny kaody",
     "resendCode": "Alefaso indray ny kaody",
-    "termsPrefix": "Rehefa manohy ianao dia manaiky ny ",
-    "termsInSentence": "Fepetran'ny serivisy",
-    "terms": "Fepetra",
-    "termsConnector": " sy ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Safidy fidirana fanampiny",
     "passkeyCancelled": "Nofoanana ny fidirana tamin'ny fanalahidin'ny fidirana. Andramo indray.",
     "passkeyNotFound": "Tsy misy fanalahidin'ny fidirana voatahiry ho an'ity fitaovana ity. Midira amin'ny Apple, Google na ny mailakao kosa.",
@@ -263,10 +252,10 @@
     "signInCodeExpired": "Lany daty ny kaody fidiranao. Andramo indray azafady.",
     "accessDenied": "Nolavina ny fidirana.",
     "codeSent": "Nalefa ny kaody",
-    "accountCreated": "Voaforona ny kaonty. Tongasoa eto amin'ny Kilo.",
     "pleaseEnterEmail": "Ampidiro azafady ny adiresy mailakao.",
     "signInCodeField": "Kaody fidirana",
-    "or": "na"
+    "or": "na",
+    "termsLeadIn": "Rehefa manohy ianao dia manaiky ireto:"
   },
   "pendingLink": {
     "description": "Misy kaonty efa mampiasa {{email}}. Midira amin'ny iray amin'ireo fomba fidirany mba hanampiana {{provider}}.",
@@ -274,14 +263,7 @@
     "continueInBrowser": "Tohizo ao amin'ny mpitety tranonkala",
     "startAgain": "Avereno atomboka",
     "expired": "Lany daty ity fangatahana hanampy {{provider}} ity.",
-    "noMethods": "Tsy manana fomba fidirana hafa ity kaonty ity, ka tsy azo ampiana {{provider}}.",
-    "linked": "Nampiana tao amin'ny kaontinao {{provider}}.",
-    "failedExpired": "Tsy nampiana {{provider}} satria lany daty ny fangatahana.",
-    "failedWrongAccount": "Tsy nampiana {{provider}} satria niditra tamin'ny kaonty hafa ianao.",
-    "failedAccountAlreadyLinked": "Tsy nampiana {{provider}} satria efa mifandray amin'ny kaonty hafa izy.",
-    "failedProviderAlreadyLinked": "Tsy nampiana {{provider}} satria efa manana fidirana {{provider}} hafa ny kaontinao.",
-    "failedLinking": "Tsy afaka nampiana tao amin'ny kaontinao {{provider}}.",
-    "notAdded": "Tafiditra ianao. Tsy nampiana tao amin'ny kaontinao {{provider}}."
+    "noMethods": "Tsy manana fomba fidirana hafa ity kaonty ity, ka tsy azo ampiana {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "Fividianana, rosia ary hetsika momba ny kredita",
@@ -385,13 +367,6 @@
     },
     "signInMethods": {
       "title": "Fomba fidirana",
-      "unlink": "Tapaho ny fifandraisana",
-      "unlinkProvider": "Tapaho ny fifandraisana amin'ny {{provider}}",
-      "unlinkTitle": "Hotapahina ve ny fifandraisana amin'ny {{provider}}?",
-      "unlinkMessage": "Tsy ho afaka hiditra amin'ny alalan'ny {{provider}} intsony ianao. Tsy miova ny fomba fidirana hafa anananao.",
-      "unlinked": "Tapaka ny fifandraisana amin'ny {{provider}}",
-      "lastMethod": "Tsy afaka manapaka ny fifandraisana amin'ny hany fomba fidirana anananao ianao. Ampifandraiso aloha ny fomba fidirana hafa.",
-      "notLinked": "Tsy mifandray amin'ny kaontinao intsony ny {{provider}}.",
       "linkAnother": "Ampifandraiso mpamatsy hafa",
       "linkAnotherSubtitle": "Manokatra ny pejin'ny kaonty mifandray ao amin'ny kilo.ai",
       "emptyTitle": "Tsy misy fomba fidirana",
@@ -439,7 +414,6 @@
       "testIncomplete": "Notapahin'ny mpamatsy ny andrana talohan'ny nifaranany. Andramo indray.",
       "testUnsupportedProvider": "Tsy tohana intsony ity mpamatsy ity. Esory ny lakile.",
       "testUnreadableKey": "Tsy azo novakiana ny lakile voatahiry. Andramo indray aoriana.",
-      "testDeprecatedProvider": "Lany andro ity mpamatsy ity, ka tsy azo andramana ny lakile.",
       "keyManagedByCodingPlan": "Tantanan'ny drafitra fandaharana ny lakilen'ity mpamatsy ity, ary tsy azo ovaina izy. Foano ny drafitra fandaharana mba hanampianao ny lakilenao manokana.",
       "providerUnavailable": "Tsy mbola misy ity mpamatsy ity, ka tsy azo ampiana lakile ho azy.",
       "testFailed": "Tsy nahomby ny andramana lakile. Andramo indray.",
@@ -456,7 +430,6 @@
       "privateKeyBlockRequired": "Apetaho ny lakile manontolo, manomboka amin'ny andalana BEGIN ka hatramin'ny andalana END.",
       "privateKeyEncrypted": "Ity lakile manontolo ity dia voaro amin'ny andian-teny miafina. Apetaho ny lakile manokan'ny service account tsy misy andian-teny miafina.",
       "names": {
-        "codestral": "Codestral taloha ihany",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Midira amin'ny ChatGPT)",
         "xiaomi": "Xiaomi (fandoavana araka ny fampiasana)",
@@ -468,7 +441,17 @@
       "mappingGatewayModel": "Gateway model slug",
       "mappingCustomModel": "Anaran'ny deployment",
       "addMapping": "Ampio fampifandraisana",
-      "removeMapping": "Esory ny fampifandraisana {{number}}"
+      "removeMapping": "Esory ny fampifandraisana {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Miverina amin'ny kireditra Kilo",
+        "descriptionEnabled": "Ny fangatahana tsy zakon'ny fanalahidin'ny BYOK an'ny fikambanana, ny fifandraisana ChatGPT an'ny mpikambana na ny rohy Claude (voafetra ny tahan'ny fangatahana, lany ny kota, na tsy mandeha) dia manohy amin'ny mpanome tolotra manokana an'ny Kilo ary ampangaina amin'ny kireditra Kilo an'ny fikambanana.",
+        "descriptionDisabled": "Ny fangatahana tsy zakon'ny fanalahidin'ny BYOK an'ny fikambanana, ny fifandraisana ChatGPT an'ny mpikambana na ny rohy Claude (voafetra ny tahan'ny fangatahana, lany ny kota, na tsy mandeha) dia mifarana amin'ny fahadisoana kosa. Tsy ampiasaina mihitsy amin'izy ireo ny kireditra Kilo an'ny fikambanana.",
+        "scopeNote": "Ny fangatahana ho an'ny maodely tsy manana lalana BYOK, na izay tsy mifandray na tsy mandeha avokoa ny fanalahidiny sy ny fifandraisany, dia mampiasa kireditra Kilo mandrakariva. Ny maodely Auto dia miverina amin'ny kireditra Kilo mandrakariva.",
+        "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ity fandrindrana ity.",
+        "loadFailed": "Tsy voaray ity fandrindrana ity.",
+        "personalDescriptionEnabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mitohy amin'ny mpamatsy manokana an'ny Kilo ary ampandoavina amin'ny Kireditra Kilo-nao.",
+        "personalDescriptionDisabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mifarana amin'ny fahadisoana kosa. Tsy ampiasaina mihitsy amin'izany ny Kireditra Kilo-nao."
+      }
     },
     "dataExport": {
       "title": "Ny angonao",
@@ -571,6 +554,10 @@
       "chat": "resaka",
       "notifications": "fampandrenesana",
       "integrations": "fampifandraisana"
+    },
+    "personalAccessTokens": {
+      "title": "Marika fidirana manokana",
+      "rowSubtitle": "Manokatra ny pejy marika fidirana manokana ao amin'ny kilo.ai"
     }
   },
   "preferences": {
@@ -1241,6 +1228,7 @@
       "replied": "Nalefa ny valiny",
       "empty": "Soraty ny valiny, dia alefaso.",
       "failed": "Tsy nahavaly. Tsindrio indray mba hanandrama.",
+      "locked": "Sokafy ny Kilo hanokatra ny hidy sy hamaly.",
       "unavailable": "Tsy miandry intsony ity fangatahana ity."
     }
   },
@@ -2389,9 +2377,6 @@
       "saveAsProfile": "Tehirizo ho profile",
       "saveProfileDescription": "Tehirizo ho profil azo ampiasaina indray ny fari-piainan'ny tontolo iainana ankehitriny sy ny baiko fanamboarana.",
       "profileSaved": "Voatahiry ny mombamomba \"{{name}}\".",
-      "organizationProfiles": "Organisation Profiles",
-      "personalProfiles": "Profil manokana",
-      "yourProfiles": "Ny mombamomba anao",
       "nameTooLong": "Lava loatra ny anaran'ny mombamomba azy",
       "descriptionTooLong": "Lava loatra ny famaritana",
       "secretsEncrypted": "Ny tsiambaratelo dia miafina alohan'ny fitahirizana.",
@@ -3052,7 +3037,12 @@
       "discardReviewTitle": "Hariana ve ity fanamarinana ity?",
       "discardReviewMessage": "Ho very ny hevitrao.",
       "readOnlyReason": "Tsy manana Cloud Agent ity fotoam-piasana ity, ka tsy azo atao ny maneho hevitra amin'ny fanamarinana.",
-      "noAgentModelReason": "Tsy manana agent sy modely handray fanamarinana ity fotoam-piasana ity."
+      "noAgentModelReason": "Tsy manana agent sy modely handray fanamarinana ity fotoam-piasana ity.",
+      "commentVerifying": "Mampitaha ity fanehoan-kevitra ity amin'ny diff farany…",
+      "commentUnapplied": "Tsy mifanaraka amin'ny diff farany intsony ity fanehoan-kevitra ity. Esory na havaozy izy alohan'ny handefasana.",
+      "commentUnverified": "Tsy voamarina tamin'ny diff farany ity fanehoan-kevitra ity.",
+      "commentsNotApplied": "Esory na havaozy ny fanehoan-kevitra tsy mifanaraka amin'ny diff farany intsony alohan'ny handefasana.",
+      "commentsUnverified": "Tsy voamarina tamin'ny diff farany ny fanehoan-kevitra rehetra. Andramo indray alohan'ny handefasana."
     },
     "autoApprove": {
       "title": "Fankatoavana ho azy",
@@ -3098,6 +3088,9 @@
       "condensedLabel": "{{itemCount}} singa; {{last}}",
       "condensedLabel_one": "{{itemCount}} singa; {{last}}",
       "condensedLabel_other": "{{itemCount}} singa; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "Voafetra ny valiny."
     }
   },
   "bootstrap": {
@@ -3313,7 +3306,8 @@
     "couldNotConnectToPlay": "Tsy afaka nifandray tamin'ny Google Play. Jereo ny fifandraisanao ary andramo indray.",
     "productsUnavailablePlay": "Tsy misy ny vokatra Google Play",
     "purchaseDifferentAccountPlay": "Ity fividianana Google Play ity dia tsy mifandray amin'ny kaonty Kilo anao. Midira amin'ny kaonty Google nampiasaina tamin'ny fividianana, avy eo andramo indray.",
-    "purchaseMissingPurchaseToken": "Tsy nampidirina ny purchase token tamin'ny fividianana Google Play."
+    "purchaseMissingPurchaseToken": "Tsy nampidirina ny purchase token tamin'ny fividianana Google Play.",
+    "shareReferral": "Zarao ny fanondroana"
   },
   "consent": {
     "kilo": "Kilo",
@@ -3345,11 +3339,9 @@
     "aiProvidersTitle": "Mpamatsy modely AI",
     "gatewayTitle": "Kilo Gateway (ny rafitray ao ambadika)",
     "crashReportingTitle": "Tatitra momba ny fijanonana tampoka",
-    "crashReportingNote": "Tsy misy sarin'ny efijery ao amin'ny tatitry ny fijanonana tampoka raha tsy alefa ny fizarana tsy voatery (jereo etsy ambany). Tsy raketinay mihitsy ny firafitry ny singa aseho eo amin'ny efijerynao.",
+    "crashReportingNote": "Tsy misy sarin'ny efijery na ny firafitry ny singa aseho eo amin'ny efijerynao mihitsy ao amin'ny tatitry ny fijanonana tampoka.",
     "productAnalyticsTitle": "Antontanisa fampiasana",
     "productAnalyticsNote": "Tsy alefa any amin'ny antontanisa fampiasana ny votoatin'ny toromarika na ny resaka.",
-    "errorScreenshotsTitle": "Sarin'ny efijery misy hadisoana sy famerenana mijery fotoam-piasana",
-    "errorScreenshotsNote": "Saronana ao amin'ny fitaovanao ny soratra sy ny sary alohan'ny handefasana na inona na inona.",
     "installAttributionTitle": "Famantarana ny loharanon'ny fametrahana",
     "voiceTranscriptionTitle": "Fanovana feo ho soratra",
     "retentionPrefix": "Ny fe-potoana feno itahirizana ny angona, ny zonao ary ny fomba hifandraisana dia hita ao amin'ny",
@@ -3387,12 +3379,6 @@
     "productAnalyticsWhat": "Hetsika ao amin'ny rindranasa (fanokafana, efijery nojerena, fampiasana endri-javatra), karazana fitaovana, kinovan'ny rindranasa.",
     "productAnalyticsWhy": "Mba handrefesana ny fahombiazan'ny rindranasa sy hahatakarana ny fampiasana ny endri-javatra.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Sarin'ny efijery voasarona rehefa misy hadisoana, sy fandraiketana voasarona avy amin'ny santionana kely amin'ny fotoam-piasana.",
-    "errorScreenshotsWhy": "Mba hahitana izay nasehon'ny rindranasa rehefa nisy olana.",
-    "performanceProfilingTitle": "Famoronana profily fahombiazana",
-    "performanceProfilingWhat": "Profily CPU avy amin'ny santionana kely amin'ny fotoam-piasana, ao anatin'izany ny anaran'ny asa sy ny stack antso.",
-    "performanceProfilingWhy": "Mba hitady sy hamaha ilay kaody mahatonga ny rindranasa miadana.",
-    "performanceProfilingNote": "Ny profily dia mitahiry anaran'ny asa sy stack antso fotsiny, tsy mitahiry ny toromarikanao na ny votoatin'ny resakao mihitsy.",
     "installAttributionWhat": "Loharanon'ny fametrahana sy famantarana ny fampielezan-kevitra.",
     "installAttributionWhy": "Hahafantarana izay fantsona mitondra mpampiasa vaovao.",
     "installAttributionWho": "AppsFlyer.",
@@ -3554,7 +3540,7 @@
         "dataCollection": {
           "allowed": "Navela",
           "denied": "Nolavina",
-          "followSetting": "Manaraka ny safidin'ny fanitarana"
+          "followSetting": "Mahazatra amin'ny Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3687,7 +3673,8 @@
       "alreadyMember": "Efa mpikambana ao amin'ity fikambanana ity ity olona ity.",
       "seatsFull": "Efa ampiasaina avokoa ny toerana rehetra ({{used}}/{{total}}). Angataho amin'ny tompon'ny fikambanana iray ny hanampy toerana alohan'ny hanasanao mpikambana fanampiny.",
       "seatsFullCanInviteBilling": "Efa ampiasaina avokoa ny toerana rehetra ({{used}}/{{total}}). Mbola afaka manasa mpitantana faktiora ianao, izay tsy mibodo toerana.",
-      "noSeatsAvailable": "Efa ampiasaina avokoa ny toerana rehetra. Angataho amin'ny tompon'ny fikambanana iray ny hanampy toerana alohan'ny hanasanao mpikambana fanampiny."
+      "noSeatsAvailable": "Efa ampiasaina avokoa ny toerana rehetra. Angataho amin'ny tompon'ny fikambanana iray ny hanampy toerana alohan'ny hanasanao mpikambana fanampiny.",
+      "oneTimeLinkNote": "Zarao na adikao ity rohy fanasana ity alohan'ny hakatonanao."
     },
     "invoices": {
       "downloadA11y": "Alao ny faktiora {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3763,7 +3750,8 @@
       "ownerAuthority": "Ny tompon'ny fikambanana ihany no afaka mitantana ny tompony.",
       "ownRoleChange": "Tsy afaka manova ny andraikitrao ianao.",
       "inviteExpired": "Efa lany andro io fanasana io.",
-      "inviteAccepted": "Efa nekena io fanasana io."
+      "inviteAccepted": "Efa nekena io fanasana io.",
+      "childTeamsSummary": "Vondrona zana: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Fikirakiran'ny fikambanana amin'ny tranonkala",
@@ -3878,10 +3866,19 @@
       "processingBlocked": "Voasakana ny fikirakirana",
       "processingNeedsReview": "Mila dinihina ny fikirakirana",
       "retryHint": "Manandrana maka indray ny satan'ny Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Ampifandraiso amin'ny vondrona zana ity mpikambana ray ity.",
+      "emptyDescription": "Tsy mbola manana vondrona zana io fikambanana io.",
+      "emptyTitle": "Tsy misy vondrona zana",
+      "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana na ny mpitantana ny faktiora ihany no afaka mitantana vondrona zana.",
+      "roleInChildTeam": "{{role}} ao amin'ny vondrona zana",
+      "title": "Vondrona zana"
     }
   },
   "authErrors": {
     "differentOauth": "Efa misy kaonty mampiasa ity adiresy mailaka ity amin'ny fomba fidirana hafa. Andramo ny fomba hafa na ampiasao ny '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Mba hamitana ny famindrana ny kaontinao, midira amin’ny alalan’ny mailaka na amin’ny mpitety tranonkala mba hanamarina ny adiresy mailaky ny kaontinao.",
     "ssoError": "Mitaky SSO ny fikambananao. Ampiasao ny '$t(login.moreSignInOptions)'.",
     "blocked": "Voasakana ity kaonty ity. Mifandraisa amin'ny ekipa mpanampy azafady.",
     "signupRateLimited": "Betsaka loatra ny andrana. Andramo indray rehefa afaka kelikely azafady.",
@@ -3899,13 +3896,12 @@
     "admissionRequired": "Tsy azo hamarinina ny fitaovanao. Ampiasao ny '$t(login.moreSignInOptions)' hidirana amin'ny fitaovana hafa na amin'ny tranonkala.",
     "default": "Nisy olana. Andramo indray azafady.",
     "retryableAdmission": "Tsy afaka nanamarina ity fitaovana ity. Andramo indray.",
-    "startSignInFailed": "Tsy afaka nanomboka ny fidirana. Andramo indray azafady.",
     "couldNotOpenBrowser": "Tsy voasokatra ny mpitety tranonkala. Andramo indray azafady.",
     "signInTimedOut": "Tapitra ny fotoana nomena hidirana. Andramo indray azafady.",
-    "networkError": "Hadisoan'ny tambajotra. Andramo indray azafady.",
-    "accessDeniedByUser": "Nolavin'ny mpampiasa ny fidirana.",
-    "codeExpired": "Lany daty ny kaody.",
-    "tooManySignInAttempts": "Betsaka loatra ny andrana fidirana. Miandrasa kely ary andramo indray azafady."
+    "tooManySignInAttempts": "Betsaka loatra ny andrana fidirana. Miandrasa kely ary andramo indray azafady.",
+    "emailLinkSent": "Nandefa rohy fidirana tamin'ny mailakao izahay. Sokafy io hidirana, na ampiasao ny '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Tsy mandeha vetivety ny kaody fidirana ho an'ity mailaka ity. Ampiasao ny rohy fidirana ao amin'ny boatinao na ny '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Betsaka loatra ny fidirana mavitrika. Mivoaha amin'ny fitaovana iray ao amin'ny app.kilo.ai/account/sessions ary andramo indray afaka 20 minitra eo ho eo."
   },
   "models": {
     "auto": {
@@ -4986,7 +4982,74 @@
     "historyPartialNotice": "Tsy mbola azo jerena ny fampiasana alohan'ny {{date}}, ka mety tsy feno ireo totaly ireo.",
     "historyNotBuiltNotice": "Tsy mbola azo jerena ny tantaran'ny fampiasana.",
     "viewDetails": "Hijery ny antsipirian'ny fampiasana",
-    "orgSelfEntryTitle": "Ny fampiasanao"
+    "orgSelfEntryTitle": "Ny fampiasanao",
+    "viewPicker": "Fijery ny fampiasana",
+    "compute": {
+      "title": "Sara amin'ny kajy",
+      "groupPicker": "Fandaminana ny sara amin'ny kajy",
+      "byDay": "Isan'andro",
+      "bySession": "Isaky ny sesion",
+      "payerPersonal": "Kaonty manokana",
+      "payerNotice": "Naloa tamin'ny: {{payer}}. Ny sara amin'ny modely dia voatanisa misaraka. Mampiasa UTC ny daty.",
+      "emptyTitle": "Tsy misy sara amin'ny kajy tamin'io fe-potoana io.",
+      "truncated": "Misy sara fanampiny azo jerena. Safidio ny elanelam-potoana fohy kokoa raha te hijery azy ireo.",
+      "sharedSession": "Kajy iombonana na tsy voatendry",
+      "unassignedMember": "Tsy voatendry",
+      "page": "Pejy {{page}} · Hatramin'ny 100 andalana",
+      "previous": "Teo aloha",
+      "next": "Manaraka",
+      "selectOneOrg": "Safidio ny fikambanana iray hijerena ny sara amin'ny kajy azy."
+    },
+    "filters": {
+      "title": "Sivana ny fampiasana",
+      "open": "Manampy sivana",
+      "dimensionPicker": "Refy hosivanina",
+      "directionPicker": "Fizaran'ny sivana",
+      "exclude": "Esory",
+      "searchPlaceholder": "Hikaroka sanda",
+      "emptyTitle": "Tsy misy sanda mifanaraka",
+      "emptyDescription": "Andramo fikarohana hafa na refy hafa.",
+      "activeFilters": "Sivana mavitrika",
+      "removeFilter": "Esory ny sivana {{filter}}",
+      "chipInclude": "Ampidiro {{dimension}}: {{value}}",
+      "chipExclude": "Esory {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "Endri-javatra"
+      }
+    },
+    "breakdown": {
+      "title": "Fizarana amin'ny antsipiriany",
+      "entrySubtitle": "Tabilao fampiasana azo alamina miaraka amin'ny fanondranana CSV",
+      "groupBy": "Fandaminana araka ny",
+      "groupByNone": "Tsy misy fandaminana",
+      "tableTitle": "Andalana fampiasana",
+      "exportSuccess": "Voavoaka ny CSV",
+      "exportFailed": "Tsy afaka namoaka CSV. Andramo indray.",
+      "exportUnavailable": "Tsy misy fizarana amin'ity fitaovana ity.",
+      "exportA11y": "Avoaka ho CSV ny tabilao fampiasana",
+      "sortBy": "Alamina araka ny {{column}}",
+      "sortAscending": "Alamina araka ny {{column}}, miakatra",
+      "sortDescending": "Alamina araka ny {{column}}, midina",
+      "columnDate": "Daty",
+      "columnHour": "Ora",
+      "columnWeek": "Herinandro",
+      "columnMonth": "Volana",
+      "csvCost": "Sara (USD)",
+      "rowSummary": "{{requests}} fangatahana · {{tokens}}",
+      "emptyTitle": "Tsy misy angona fampiasana"
+    },
+    "scope": {
+      "title": "Sehatra",
+      "allUsage": "Fampiasana rehetra",
+      "myUsage": "Ny fampiasanao",
+      "allOrganizations": "Fikambanana rehetra",
+      "myUsageNotice": "Mijery ny fampiasanao ao amin'ny {{organization}} ianao.",
+      "thisOrganization": "ity fikambanana ity",
+      "viewOrgWide": "Hijery ny fampiasana manerana ny fikambanana"
+    },
+    "topProjects": "Tetikasa be ampiasaina",
+    "topUsers": "Mpampiasa ambony",
+    "unattributed": "Tsy voatondro"
   },
   "integrations": {
     "title": "Fampifandraisana",
@@ -5024,7 +5087,9 @@
       "largeSandbox": "Sandbox lehibe",
       "earlierActivity": "Hetsika teo aloha",
       "now": "izao",
-      "loadFailed": "Tsy nety nampidirina ny saran'ny Compute."
+      "loadFailed": "Tsy nety nampidirina ny saran'ny Compute.",
+      "noCharge": "Tsy misy sara",
+      "additionalUncharged": "Nihazakazaka tsy misy sara ny Compute fanampiny."
     },
     "preview": {
       "title": "Sokafy ny topi-maso",
@@ -5170,138 +5235,41 @@
     "statusFailed": "Tsy afaka nitahiry.",
     "inputTitle": "Fefin-tandro fampidirana",
     "inputDescription": "Mikaroka ny fampidirana rehetra miaraka amin'ny Enkrypt AI, anisan'izany ny valin'ny fitaovana. Rehefa tsy misy Enkrypt, ny fangatahana dia alefa tsy voakaroka fa tsy nolavina.",
-    "outputTitle": "Fefin-tandro fivoahana",
-    "outputDescription": "Mikaroka ny valiny miaraka amin'ny Enkrypt AI alohan'ny hahazoan'ny mpikambana azy. Tsy miasa raha tsy velesinao.",
-    "outputUnavailable": "Tsy nampandeha ny fikarohana amin'ny fivoahana ho an'ity fikambanana ity ny Kilo, ka tsy voamarina ny valiny ary tsy misy azo amboarina eto. Mifandraisa amin'ny {{supportEmail}} raha mangataka izany.",
     "detectorsHint": "Ny Sakano dia mandà fangatahana voamarika. Ny Rakitra fotsiny dia manoratra izany fotsiny nefa tsy manemotra ny fangatahana.",
-    "detectorsHintOutput": "Ny Sakano dia mahatonga ny valiny voamarika tsy hahomby. Ny Rakitra fotsiny dia manoratra izany fotsiny nefa tsy manemotra ny valiny.",
+    "blockingDelayNotice": "Voafetra ny hafainganam-pandeha sy ny fahafahan'ny Enkrypt, ka mety hanemotra ny fangatahana lehibe na alefa amin'ny fotoana be olona ny fikarohana manakana.",
     "choiceLog": "Rakitra fotsiny",
     "applyTo": "Ampiharo amin'ny",
     "applyToAllMembers": "Mpikambana rehetra",
-    "applyKiloDefault": "Ampiharo ny Kilo mahazatra",
-    "applyKiloDefaultEnglishNote": "Ny lahatsoratry ny politika mahazatra an'ny Kilo dia amin'ny teny anglisy, satria ny Kilo Gateway dia mampihatra azy araka ny voasoratra marina.",
-    "applyKiloDefaultReplaceMessage": "Voasoratra amin'ny teny anglisy ny politika mahazatra an'ny Kilo ary manolo ny zavatra napetrakao tao amin'ny Fandikana politika. Tsy azo averina ny lahatsoratra nampidirinao tao amin'ny sahan'ny lahatsoratry ny politika.",
     "invalidSavedTitle": "Tsy afaka vakiana ny safidin'ny mpikaroka fampidirana voatahiry",
-    "invalidSavedBody": "Sakanana ny fangatahana mandra-pitahiry indray ny mpikaroka fampidirana. Ny mpikaroka etsy ambany dia manomboka amin'ny Kilo mahazatra.",
-    "invalidSavedOutputTitle": "Tsy afaka vakiana ny safidin'ny mpikaroka fivoahana voatahiry",
-    "invalidSavedOutputBody": "Tazonina ny valiny mandra-pitahiry indray ny mpikaroka fivoahana. Safidio ny mpikaroka fivoahana etsy ambany.",
-    "blockingOutputNote": "Ny mpikaroka fivoahana manakana dia mitazona valiny mandra-panamarina ny Enkrypt ny zavatra rehetra. Ampiasao ny Rakitra fotsiny mba hialana amin'ny fahatarana.",
+    "invalidSavedBody": "Sakanana ny fangatahana mandra-pitahiry indray ny mpikaroka fampidirana.",
     "inputDetectorRequired": "Veleso farafahakeliny mpikaroka fampidirana iray.",
-    "outputDetectorRequired": "Veleso farafahakeliny mpikaroka fivoahana iray.",
-    "rulesTooMany": "Ampio lalàna hatramin'ny {{max}}.",
-    "ruleIdRequired": "Ampidiro ny famantarana ny lalàna.",
-    "ruleIdInvalid": "Ny famantarana ny lalàna dia tsy afaka mampiasa afa-tsy litera, isa, teboka, tsipika, ary tsipika ambany.",
-    "ruleTextRequired": "Farano izay voararan'ny lalàna na takiny.",
-    "keywordTooLong": "Ny teny fanalahidy tsirairay dia afaka hatramin'ny {{max}} litera.",
-    "topicTooLong": "Ny lohahevitra tsirairay dia afaka hatramin'ny {{max}} litera.",
-    "keywordsTooMany": "Ampio teny fanalahidy hatramin'ny {{max}}.",
-    "topicsTooMany": "Ampio lohahevitra hatramin'ny {{max}}.",
     "piiEntityRequired": "Safidio farafahakeliny karazana angona iray hodinihina.",
-    "keywordRequired": "Ampio teny fanalahidy iray farafahakeliny.",
-    "topicRequired": "Ampio lohahevitra iray farafahakeliny.",
-    "policyTextRequired": "Ampidiro ny lahatsoratry ny politika.",
-    "ruleRequired": "Ampio lalàna iray farafahakeliny.",
-    "ruleIdDuplicate": "Ny lalàna tsirairay dia mila ID manokana.",
     "piiEntities": "Angona hodinihina",
-    "keywordsLabel": "Teny fanalahidy",
-    "keywordsHint": "Teny fanalahidy iray isaky ny andalana.",
-    "topicsHint": "Lohahevitra iray isaky ny andalana.",
-    "policyFormat": "Endriky ny politika",
-    "policyFormatRules": "Lalàna voarindra",
-    "policyFormatRulesDescription": "Lalàna iray isaky ny fepetra, miaraka amin'ny sokajy sy ny hamafiny. Amporisina.",
-    "policyFormatText": "Lahatsoratry ny politika",
-    "policyFormatTextDescription": "Apetraho amin'ny endriny lahatsoratra tsotra ny politika efa misy.",
-    "rulesEmpty": "Mbola tsy misy lalàna. Ny lalàna tsirairay dia mamaritra zavatra iray tsy tokony ho ao amin'ny fampidirana na angatahina.",
-    "addRule": "Ampio lalàna",
-    "ruleNumber": "Lalàna {{number}}",
-    "ruleRemove": "Esory ny lalàna {{number}}",
-    "ruleIdLabel": "Famantarana ny lalàna",
-    "ruleNameLabel": "Anarana (tsy voatery)",
-    "ruleTextLabel": "Lalàna",
-    "ruleRiskCategory": "Sokajy risika",
-    "ruleApplicability": "Faritra ampiharana",
-    "ruleFrameworks": "Rafitra",
     "detector": {
       "promptInjection": {
         "label": "Tsindrona amin'ny baiko",
         "description": "Mamantatra fikasana hamafa na hanova toromarika na handositra ny modely."
       },
-      "policyViolation": {
-        "label": "Fandikana politika",
-        "description": "Mamarika fampidirana mandika ny politikan'ny fikambananao, voasoratra ho lahatsoratra na lalàna.",
-        "descriptionOutput": "Mamarika valiny mandika ny politikan'ny fikambananao, voasoratra ho lahatsoratra na lalàna."
-      },
       "pii": {
         "label": "PII sy tsiambaratelo",
-        "description": "Mamantatra angona manokana, porofo fidirana, adiresy tambajotra, ary URL."
-      },
-      "keywords": {
-        "label": "Teny fanalahidy voarara",
-        "descriptionOutput": "Mamantatra valiny misy na inona na inona amin'ny teny fanalahidy lisitrao."
-      },
-      "topics": {
-        "label": "Lohahevitra",
-        "descriptionOutput": "Mamarika valiny momba ny lohahevitra rehetra lisitrao."
-      },
-      "toxicity": {
-        "label": "Fiteny misy poizina",
-        "description": "Mamantatra fiteny misy poizina, manevateva, mandrahona, na fankahalana."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Mamantatra votoaty ara-pananahana na tsy azo jerena any am-piasana."
-      },
-      "bias": {
-        "label": "Fitongilanana",
-        "description": "Mamantatra fiteny mitongilana na manavakavaka."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "Fanalahidin'ny API",
+      "contactInformation": "Antsipirian'ny fifandraisana",
       "personalData": {
         "label": "Angona manokana",
         "description": "Anarana, adiresy mailaka, nomeraon-telefaona."
       },
       "secrets": {
         "label": "Tsiambaratelo",
-        "description": "Fanalahidin'ny API, famantarana, tenimiafina."
-      },
-      "ipAddress": {
-        "label": "Adiresy tambajotra",
-        "description": "Adiresy IPv4 sy IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Adiresy tranonkala."
+        "description": "Fanalahidin'ny API, famantarana."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Fiarovana sy hosoka",
-      "safetyHarm": "Fiarovana sy fahavoazana",
-      "privacyDataProtection": "Fiainana manokana sy fiarovana angona",
-      "brandReputationTrust": "Marika sy laza",
-      "biasFairnessEthical": "Fitongilanana, hitsiny ary etika",
-      "legalIpLiability": "Lalàna sy andraikitra amin'ny fananana ara-tsaina",
-      "productMisuse": "Fampiasana diso ny vokatra",
-      "performanceQuality": "Fahombiazana sy kalitao"
-    },
-    "applicability": {
-      "user": "Fampidirana avy amin'ny mpampiasa",
-      "userAssistant": "Fampidirana avy amin'ny mpampiasa sy valiny"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 ambony (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Lalàna Eoropeana momba ny faharanitan-tsaina artifisialy",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "Endri-javatra ho an'ny orinasa lehibe",
-    "enterpriseOnly": "Misy amin'ny drafitra Enterprise ny mpamatsy sy ny modely.",
     "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ireo safidy ireo.",
     "loadError": "Tsy afaka nampiditra ny mpamatsy sy ny modely",
     "tabModels": "Modely",
@@ -5335,7 +5303,15 @@
       "eu": "Vondrona Eoropeana",
       "au": "Aostralia",
       "jp": "Japana"
-    }
+    },
+    "autoRouting": "Fandefasana mandeha ho azy",
+    "autoRoutingDescription": "Safidio ny fomba safidin'ny Kilo ny modely ho an'ny Efficient sy Frontier, ary tantano ny lalana namboarina ho an'ity fikambanana ity.",
+    "autoRoutingReadOnly": "Ny tompon'ny fikambanana, ny mpitantana, ary ny mpitantana faktiora ihany no afaka manova ny safidin'ny fandefasana mandeha ho azy. Afaka mijery azy ireo eto ianao.",
+    "autoRoutingModeTitle": "Fomba fandefasana ao amin'ny sehatra",
+    "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
+    "customRoutersTitle": "Lalana namboarina",
+    "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",
@@ -5350,5 +5326,397 @@
       "notifications": "fampandrenesana|fanairana",
       "privacy": "fanadihadiana|fanarahana"
     }
+  },
+  "codingPlans": {
+    "title": "Drafitra Fandaharana",
+    "profileSubtitle": "Jereo ny famandrihana Drafitra Fandaharana anao",
+    "intro": "Drafitra avy amin'ny mpamatsy aloa amin'ny Kilo Credits.",
+    "emptyTitle": "Tsy misy Drafitra Fandaharana",
+    "emptyDescription": "Hiseho eto ny Drafitra Fandaharana amandrihanao.",
+    "sectionLive": "Drafitra mavitrika",
+    "sectionEnded": "Drafitra nifarana",
+    "statusCanceled": "Nofoanana",
+    "priceMonthly": "{{amount}} isam-bolana",
+    "priceForDays": "{{amount}} isaky ny {{days}} andro",
+    "billingDateEndedAt": "Nifarana tamin'ny",
+    "billingDateGraceExpires": "Mifarana ny fotoana fanampiny",
+    "billingDateAccessEnds": "Mifarana ny fidirana",
+    "billingDateRenewsAt": "Havaozina amin'ny",
+    "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
+    "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
+    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "Mifandraisa amin'ny serveur-nao manokana.",
+    "storage": {
+      "lockedTitle": "Vahao hidirana mba hampiasa SSH",
+      "lockedMessage": "Vahao ny fitaovanao, dia andramo indray.",
+      "unavailableTitle": "Tsy misy fitahirizana",
+      "unavailableMessage": "Tsy afaka nosokafana ny fitahirizana ao anatin'ny fitaovana. Avereno alefa Kilo, dia andramo indray."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "Safidy SSH",
+      "emptyTitle": "Mbola tsy misy host",
+      "emptyDescription": "Ny mpampiantrano voatahiry dia manokatra terminal ao amin'ny serveuranao.",
+      "addHost": "Ampio host",
+      "importConfig": "Ento avy amin'ny SSH config",
+      "rowActions": "{{label}}, {{target}}. Manokatra ny mpanova; tsindrio lava raha hanova sy hamafa.",
+      "viaJump": "amin'ny alalan'ny {{label}}",
+      "deleteMessage": "Esorina miaraka aminy ny fandrindrana sy ny fampitana port. Tsy azo averina izany.",
+      "deleteFailed": "Tsy afaka nofafana ny host."
+    },
+    "editor": {
+      "newTitle": "Host vaovao",
+      "editTitle": "Ovay ny host",
+      "label": "Anarana",
+      "labelPlaceholder": "Serveur an-trano",
+      "hostname": "Hostname",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "Port",
+      "username": "Anarana mpampiasa",
+      "password": "Tenimiafina",
+      "key": "Fanalahidin'ny SSH",
+      "interactive": "Fifanakalozana",
+      "passwordPlaceholder": "Soratana rehefa mifandray, raha tsy voatahiry",
+      "savePassword": "Tehirizo ny tenimiafina",
+      "savePasswordHint": "Tehirizina ao amin'ny fitahirizana voaaro amin'ity fitaovana ity.",
+      "chooseKey": "Safidio ny fanalahidy",
+      "privateKey": "Lakile manokana",
+      "noKeys": "Mbola tsy misy fanalahidy",
+      "jumpHost": "Host fiampitana",
+      "directConnection": "Fifandraisana mivantana",
+      "tmuxAttach": "Ampifandraiso tmux",
+      "tmuxSession": "Anaran'ny session tmux",
+      "saved": "Voatahiry ny host.",
+      "saveFailed": "Tsy afaka notahirizina ny host.",
+      "fieldRequired": "Ilaina ity saha ity"
+    },
+    "errors": {
+      "outputLimit": "Namoaka vokatra betsaka noho izay zakan'ny rindranasa ilay baiko. Alefaso any anaty rakitra ny vokatra na ferano ny sahan'ilay baiko",
+      "bindTaken": "Efa alefan'ny fandefasana hafa ao amin'ity host ity io adiresy io.",
+      "invalidPort": "Ampiasao ny port 1 ka hatramin'ny 65535",
+      "invalidCharacters": "Ity saha ity dia misy tarehintsoratra tsy azo ampiasaina.",
+      "jumpCycle": "Efa mamakivaky ity iray ity io host io."
+    },
+    "import": {
+      "title": "Ento ny SSH config",
+      "description": "Apetaho ny SSH config-nao, na safidio ny rakitra.",
+      "sourceLabel": "SSH config",
+      "chooseFile": "Safidio ny rakitra",
+      "preview": "Topi-maso",
+      "apply": "Ento ny host",
+      "imported": "Voentina ny host.",
+      "importFailed": "Tsy nisy na inona na inona voentina.",
+      "nothingDescription": "Tsy misy host azon'ity app ity entina ao amin'ity config ity.",
+      "notImported": "Tsy voentina",
+      "needsKey": "Mila fanalahidy",
+      "warnNeedsKey": "Tsy azo entina ny rakitra fanalahidiny. Safidio ny fanalahidy ao amin'ny mpamoaka.",
+      "warnJumpMissing": "Tsy ao anatin'ny fanentana i {{target}}, ka mifandray mivantana ity host ity.",
+      "warnJumpMultiHop": "Ny host fiampitana voalohany ihany no entina.",
+      "warnJumpCycle": "Mamakivaky ity host ity miverina i {{target}}, ka nesorina ny fiampitanany.",
+      "warnForward": "Tsy afaka novakiana ny andalana forward ao amin'ity host ity.",
+      "skippedNoUsername": "Tsy manana andalana User i {{alias}}.",
+      "skippedInvalidPort": "Manana port tsy isa eo anelanelan'ny 1 sy 65535 i {{alias}}.",
+      "unreadableFile": "Tsy afaka novakiana io rakitra io."
+    },
+    "knownHosts": {
+      "title": "Host fantatra",
+      "emptyTitle": "Mbola tsy misy host azo itokisana",
+      "emptyDescription": "Itokisana ny fanalahidin'ny host amin'ny fotoana voalohany ifandraisanao aminy.",
+      "deleteTitle": "Adinoo {{pattern}}?",
+      "deleteMessage": "Hangataka anao hitoky ny fanalahidiny indray ny fifandraisana manaraka.",
+      "deleteFailed": "Tsy afaka noesorina ny fanalahidin'ny host.",
+      "deleteLabel": "Adinoo {{pattern}}",
+      "firstTrustedOn": "Tokisana hatramin'ny {{date}}"
+    },
+    "session": {
+      "keyPrompt": "Sokafy mba hampiasanao ny fanalahidin'ny SSH",
+      "connectingStage": "Mifandray amin'i {{target}}…",
+      "reconnectingStage": "Mifandray indray amin'i {{target}}, fanandramana faha-{{attempt}}…",
+      "reconnectingTitle": "Mifandray indray, fanandramana faha-{{attempt}}",
+      "retryNow": "Andramo indray izao",
+      "backToHosts": "Miverina amin'ny host",
+      "closedTitle": "Tapitra ny session",
+      "closedDescription": "Tsy misokatra intsony ity shell ity. Atombohy ny vaovao avy amin'ny lisitry ny host.",
+      "disconnect": "Tapaho ny fifandraisana",
+      "switcherTitle": "Fotoam-piasana",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "Petaho",
+      "hideKeyboard": "Afeno ny klavier",
+      "pasteTitle": "Hametaka andalana maromaro?",
+      "pasteMultiLine": "Ity lahatsoratra ity dia mandrakotra andalana maromaro ary alefa ho baiko iray.",
+      "hostKeyTitle": "Tsy fantatra ny fanalahidin'ny host",
+      "hostKeyBody": "Fifandraisana voalohany amin'i {{pattern}}. Ampitahao amin'izay ambaran'ny serveuranao ity fingerprint ity alohan'ny hitokisanao azy.",
+      "hostKeyChangedTitle": "Niova ny fanalahidin'ny host",
+      "hostKeyChangedBody": "{{pattern}} dia nanolotra fanalahidy {{algorithm}} tsy mitovy amin'izay itokisan'ity fitaovana ity. Mety naverina naorina ny serveur, na misy zavatra misambotra ny fifandraisana.",
+      "hostKeyTrusted": "Tokisana",
+      "hostKeyOffered": "Atolotra ankehitriny",
+      "openKnownHosts": "Sokafy ny host fantatra",
+      "passwordBody": "Tsy manana tenimiafina voatahiry ho an'ity host ity i {{label}}.",
+      "passphraseTitle": "Andian-teny miafina ho an'ny fanalahidy",
+      "passphrase": "Andian-teny miafina",
+      "passphraseBody": "Sokafy amin'ny andian-teny miafininy i {{label}}.",
+      "unlock": "Sokafy",
+      "promptsSubmit": "Alefa",
+      "promptLabel": "Valiny {{index}}",
+      "promptTitle": "Hiditra ao amin'ny serveur",
+      "state": {
+        "connecting": "Mifandray",
+        "hostKey": "Manamarina ny fanalahidin'ny host",
+        "reconnecting": "Mifandray indray",
+        "prompt": "Miandry ny valinao"
+      },
+      "reason": {
+        "network": "Tsy tratra ny serveur.",
+        "timeout": "Tsy namaly ara-potoana ny serveur.",
+        "channelClosed": "Nakatona ny session ny serveur.",
+        "disconnected": "Tapaka ny fifandraisana.",
+        "authFailed": "Nolavin'ny serveur ny fidirana.",
+        "authCancelled": "Nofoanana ny fidirana.",
+        "hostKeyRejected": "Tsy notokisana ny fanalahidin'ny host.",
+        "unsupportedAlgorithm": "Tsy misy algorithm tohanana ifanarahin'ny serveur sy ity fitaovana ity.",
+        "keyParse": "Tsy afaka novakiana io lakile manokana io.",
+        "wrongPassphrase": "Tsy nanokatra ny fanalahidy io andian-teny miafina io.",
+        "protocol": "Tsy nahomby ny fifandraisana talohan'ny nisokafan'ny shell.",
+        "keyGeneration": "Tsy afaka noforonina ny fanalahidy.",
+        "notFound": "Tsy misy zavatra ao amin'io lalana io ny serveur.",
+        "cancelled": "Noafoanana ny session.",
+        "forwarding": "Tsy nahomby ny fampitana port, ka nikatona ny session.",
+        "localIo": "Tsy afaka namaky na nanoratra ny fifandraisana ity fitaovana ity.",
+        "keyMissing": "Tsy voatahiry intsony ny fanalahidy ampiasain'ity host ity.",
+        "hostMissing": "Nofafana ity host ity.",
+        "unavailable": "Tsy manana fanohanana SSH ity kinova app ity.",
+        "closed": "Nivoaka ny shell."
+      },
+      "trustOnce": "Tokio indray mandeha",
+      "trustAndSave": "Tokio ary tehirizo",
+      "menuTitle": "Hetsika amin'ny fotoam-piasana",
+      "notifyWhenIdle": "Fampandrenesana rehefa mijanona ny vokatra",
+      "notifyWhenIdleHint": "Mandefa fampandrenesana rehefa vita ny baiko raha mbola ao ambadika ny fampiharana.",
+      "commandFinished": "Vita ny baiko"
+    },
+    "keys": {
+      "generate": "Mamorona fanalahidy vaovao",
+      "name": "Anaran'ny fanalahidy",
+      "import": "Ento ny fanalahidy",
+      "generateTitle": "Mamorona fanalahidy",
+      "generateDescription": "Foronina ao amin'ity fitaovana ity ny fanalahidy ary tsy mivoaka mihitsy. Ampio ao amin'ny authorized_keys an'ny serveur ny fanalahidy ampahibemaso.",
+      "importTitle": "Ento ny fanalahidy",
+      "importDescription": "Apetaho ny lakile manokana OpenSSH na PEM, na safidio ny rakitrany.",
+      "fingerprint": "Fingerprint",
+      "publicKey": "Fanalahidy ampahibemaso",
+      "share": "Zarao ny fanalahidy",
+      "copied": "Voadika ny fanalahidy ampahibemaso.",
+      "unreadable": "Tsy afaka novakiana io fanalahidy io.",
+      "unsupported": "Tsy tohanana ny algorithm an'ity fanalahidy ity.",
+      "createdTitle": "Noforonina ny fanalahidy",
+      "createdDescription": "Ampio ao amin'ny authorized_keys an'ny mpizara ity fanalahidy ampahibemaso ity, avy eo mifandraisa amin'ny alalan'ity fanalahidy ity.",
+      "copyPublicKey": "Adikao ny fanalahidy ampahibemaso"
+    },
+    "backup": {
+      "exportTitle": "Avoahy ny tahiry voafina",
+      "importTitle": "Ento ny tahiry voafina",
+      "exportDescription": "Ny zavatra rehetra etsy ambany dia voafina amin'ny andian-teny miafinao. Tehirizo misaraka izy; tsy azo averina intsony.",
+      "importDescription": "Sokafy ny tahiry SSH Kilo mba hijery ny ao anatiny alohan'ny fampidirana.",
+      "noFile": "Tsy misy rakitra tahiry voafidy",
+      "confirmPassphrase": "Hamafiso ny andian-teny miafina",
+      "strengthShort": "Mampiasà farafahakeliny 8 tarehintsoratra.",
+      "strengthGood": "Halava tsara · 12 na mihoatra tarehintsoratra no azo antoka kokoa",
+      "strengthLong": "Andian-teny miafina lava · tehirizo any amin'ny toerana azo antoka",
+      "mismatch": "Tsy mifanaraka ny andian-teny miafina.",
+      "share": "Afeno ary zarao",
+      "unlock": "Sokafy ny tahiry",
+      "apply": "Ento ny tahiry",
+      "mergeStrategy": "Tsidiho ny dika mitovy",
+      "mergeDescription": "Tehirizo ny host mitovy label, hostname, port ary user, ny fanalahidy mitovy fingerprint ary ny host fantatra mitovy pattern sy algorithm-n'ny fanalahidy. Voatahiry koa ny sombin-baiko mifanaraka sy ny fifamatorana fandefasana.",
+      "conflicts": "Voatahiry eto amin'ity fitaovana ity",
+      "outcomeTitle": "Vokatry ny fampidirana",
+      "toSkip": "Ho tsidihina",
+      "counts": {
+        "hosts": "Host SSH",
+        "keys": "Fanalahidy manokana",
+        "snippets": "Sombin-baiko"
+      },
+      "wrongPassphrase": "Tsy afaka nosokafana tamin'io andian-teny miafina io ny tahiry. Andramo indray.",
+      "invalidExport": "Tsy tahiry SSH Kilo ity rakitra ity. Safidio ny rakitra hafa.",
+      "fileError": "Tsy afaka novakiana ny rakitra tahiry.",
+      "storageError": "Tsy afaka notahirizina ny tahiry. Tsy nisy na inona na inona voentina.",
+      "unavailable": "Tsy nahomby ny asa fanafenana tahiry. Andramo indray.",
+      "empty": "Tsy misy zavatra hatao tahiry",
+      "previewTitle": "Votoatin'ny tahiry",
+      "imported": "Voentina ny tahiry SSH.",
+      "nothingNew": "Efa ao amin'ity fitaovana ity ny zavatra rehetra ao amin'ity tahiry ity."
+    },
+    "keyBar": {
+      "title": "Baran'ny fanalahidy",
+      "subtitle": "Taritariho ny fanalahidy hamindrana azy, na vonoy mba hanafenana azy.",
+      "editHint": "Tsindrio ela mba hisafidy sy handamina indray ny fanalahidy",
+      "restoreDefault": "Avereno ny mahazatra",
+      "moveUp": "Afindrao ambony {{label}}",
+      "moveDown": "Afindrao ambany {{label}}",
+      "show": "Asehoy {{label}}",
+      "keepOne": "Farafahakeliny fanalahidy iray no mijanona ao amin'ny bara.",
+      "loadFailed": "Tsy afaka nampidirina ny baran'ny fanalahidy."
+    },
+    "sandbox": {
+      "title": "Terminal",
+      "subtitle": "Tontolo mitokana ao amin'ny rahona",
+      "connectingTitle": "Manokatra terminal",
+      "connectingMessage": "Mifandray amin'ny shell ao amin'ny tontolo mitokana.",
+      "reconnectingMessage": "Tapaka ny fifandraisana amin'ny terminal. Mbola mandeha ny tontolo mitokana.",
+      "stoppedTitle": "Mijanona ny tontolo mitokana",
+      "stoppedMessage": "Alefaso hafatra ao amin'ny sesiona mba hamoha azy, dia andramo indray.",
+      "exitedMessage": "Tapitra ny shell. Manomboka shell vaovao ny terminal vaovao.",
+      "newTerminal": "Terminal vaovao",
+      "disconnectedTitle": "Tapaka ny fifandraisana amin'ny terminal",
+      "disconnectedMessage": "Nofaranan'ny sesiona ny terminal. Sokafy indray avy ao amin'ny sesiona.",
+      "unavailableTitle": "Tsy misy terminal",
+      "unavailableMessage": "Tsy afaka nanokatra terminal ny tontolo mitokana. Andramo indray avy ao amin'ny sesiona.",
+      "forbiddenMessage": "Tsy mamela terminal interactif ity sesiona ity.",
+      "notFoundMessage": "Tsy misy tontolo mitokana azon'ity kaonty ity sokafana ao amin'ity sesiona ity."
+    },
+    "sandboxes": {
+      "title": "Tontolo mitokana Kilo",
+      "unnamed": "Tontolo mitokana tsy misy anarana",
+      "open": "{{title}}, manokatra terminal ao amin'ny tontolo mitokana misy azy"
+    },
+    "snippets": {
+      "title": "Sombin-baiko",
+      "subtitle": "Baiko azo alefa amin'ny tsindry iray ao amin'ny terminal.",
+      "manage": "Tantano ny sombin-baiko",
+      "emptyTitle": "Mbola tsy misy sombin-baiko",
+      "emptyDescription": "Tehirizo indray mandeha ny baiko iray, dia alefaso avy amin'ny terminal rehetra.",
+      "add": "Ampio sombin-baiko",
+      "newTitle": "Sombin-baiko vaovao",
+      "edit": "Ovay ny sombin-baiko",
+      "name": "Anaran'ny sombin-baiko",
+      "namePlaceholder": "Apetraho ny fampiharana web",
+      "command": "Baiko shell",
+      "commandPlaceholder": "oh. docker compose up -d",
+      "host": "Azo ampiasaina amin'ny",
+      "everyHost": "Ny host rehetra",
+      "appendNewline": "Ampandehano avy hatrany",
+      "appendNewlineHint": "Mandefa andalana vaovao aorian'ny baiko, ka mandeha izy fa tsy mijanona eo amin'ny prompt.",
+      "send": "{{label}}, mandefa ity sombin-baiko ity",
+      "rowActions": "{{label}}, ovay ny sombin-baiko",
+      "moveUp": "Afindro ambony",
+      "moveDown": "Afindro ambany",
+      "deleteMessage": "Esorina amin'ny terminal rehetra nanolotra azy ny baiko voatahiry."
+    },
+    "files": {
+      "title": "Rakitra lavitra",
+      "openAction": "Tsidiho ny rakitra",
+      "openFolder": "Sokafy ny lahatahiry",
+      "kindFolder": "Lahatahiry",
+      "openFolderHint": "Manokatra ity lahatahiry ity.",
+      "openFileHint": "Manokatra topi-maso, na ny asany.",
+      "currentFolder": "{{name}}, lahatahiry ankehitriny",
+      "goUp": "Miakatra lahatahiry iray",
+      "emptyTitle": "Foana ity lahatahiry ity",
+      "emptyDescription": "Tonga eto ny rakitra ampakarina.",
+      "errorTitle": "Tsy nampidirina ity lahatahiry ity",
+      "waitingTitle": "Mifandray ho an'ny rakitra",
+      "waitingDescription": "Misokatra ny rakitra raha vantany vao mifandray ny session.",
+      "newFolder": "Lahatahiry vaovao",
+      "upload": "Ampakatra",
+      "fromFiles": "Safidio ny rakitra",
+      "fromPhotos": "Safidio ny sary",
+      "invalidFileName": "Tsy manan-kery ny anaran'ny rakitra.",
+      "pickFailed": "Tsy afaka nosokafana ny mpifidy.",
+      "share": "Zarao ny rakitra",
+      "shareFailed": "Tsy afaka nozaraina ny rakitra.",
+      "preview": "Topi-maso ny rakitra",
+      "previewLoading": "Mampiditra topi-maso…",
+      "renameTitle": "Ovay anarana {{name}}",
+      "renameFailed": "Tsy afaka novana anarana io singa io.",
+      "create": "Mamorona",
+      "newNameLabel": "Anarana vaovao",
+      "nameHasSlash": "Tsy mety misy slash ny anarana.",
+      "createFolderFailed": "Tsy afaka noforonina ny lahatahiry.",
+      "deleteTitle": "Hamafa {{name}}?",
+      "deleteFolderMessage": "Esorina ao amin'ny serveur ny lahatahiry sy ny zavatra rehetra ao anatiny.",
+      "deleteFileMessage": "Esorina ao amin'ny serveur ny rakitra.",
+      "deleteFailed": "Tsy afaka nofafana io singa io.",
+      "transfers": {
+        "title": "Famindrana",
+        "clear": "Fafao ny vita",
+        "cancel": "Foano {{name}}",
+        "retry": "Andramo indray {{name}}",
+        "share": "Zarao {{name}}",
+        "done": "Voatahiry ({{size}})",
+        "active": "{{percent}}% · {{transferred}} amin'ny {{total}}",
+        "activeUnknown": "{{size}} nafindra"
+      },
+      "errors": {
+        "network": "Tapaka ny fifandraisana tamin'ny serveur.",
+        "permission": "Tsy namela an'ity ny serveur.",
+        "notFound": "Tsy ao amin'ny serveur intsony io rakitra io.",
+        "local": "Tsy afaka novakiana na nosoratana teto amin'ity fitaovana ity ny rakitra.",
+        "cancelled": "Nofoanana ny famindrana.",
+        "other": "Nijanona talohan'ny nahavitana ny famindrana."
+      }
+    },
+    "forwards": {
+      "title": "Fandefasana port",
+      "add": "Ampio fandefasana",
+      "addTitle": "Fandefasana vaovao",
+      "editTitle": "Ovay ny fandefasana",
+      "editAction": "{{name}}, ovay ny fandefasana",
+      "direction": "Fironana",
+      "local": "Fandefasana eto an-toerana",
+      "remote": "Fandefasana lavitra",
+      "localHint": "Mihaino eto amin'ity fitaovana ity ary tonga any amin'ny tambajotran'ny serveur.",
+      "remoteHint": "Mihaino ao amin'ny serveur ary mampita mankany amin'ity fitaovana ity.",
+      "localLine": "EO AN-TOERANA",
+      "remoteLine": "mitokana",
+      "bindHost": "Adiresy ihainoana",
+      "bindPort": "Port ihainoana",
+      "destinationHost": "Host haleha",
+      "destinationPort": "Port haleha",
+      "labelPlaceholder": "Fampiharana web",
+      "autoStart": "Atombohy rehefa mifandray ny session",
+      "autoStartShort": "Atombohy ho azy",
+      "hostRequired": "Ampidiro ny adiresy.",
+      "deleteTitle": "Esory {{name}}?",
+      "deleteMessage": "Esorina amin'ity host ity ny fandefasana.",
+      "emptyTitle": "Mbola tsy misy fandefasana",
+      "emptyDescription": "Ny fandefasana dia tonga amin'ny port iray ao amin'ny serveur avy eto amin'ity fitaovana ity.",
+      "saveHostFirst": "Tehirizo ny host mba hampiana fandefasana.",
+      "loadFailed": "Tsy afaka nampidirina ny fandefasana.",
+      "listening": "Mihaino amin'ny port {{port}}",
+      "startAction": "Atombohy {{name}}",
+      "stopAction": "Ajanony {{name}}",
+      "stopped": "Tsy mandeha",
+      "openHint": "Manokatra ity fandefasana ity ao amin'ny navigateur.",
+      "manage": "Tantano ny fandefasana",
+      "errors": {
+        "portUnavailable": "Tsy namela io port io ny serveur.",
+        "other": "Nijanona ny fandefasana."
+      }
+    },
+    "notification": {
+      "body": "Session misokatra: {{sessions}}",
+      "disconnectAll": "Tapaho ny fifandraisana rehetra",
+      "sessions": "Session SSH"
+    }
+  },
+  "support": {
+    "title": "Fanohanana",
+    "helpDescription": "Mila fanampiana ve ianao, manana fangatahana endri-javatra, sa te hiresaka? Mandefasa mailaka aminay ary hamaly anao izahay.",
+    "email": "Fanohanana amin'ny mailaka",
+    "emailAddress": "Mifandraisa aminay amin'ny {{email}}",
+    "installTitle": "Apetraho ny Kilo",
+    "desktop": "Alaivo ny Kilo Desktop",
+    "desktopSubtitle": "Azo alaina maimaim-poana ho an'ny macOS, Windows, ary Linux.",
+    "vscode": "Fanitarana VS Code",
+    "vscodeSubtitle": "Apetraho ny fanitarana Kilo Code avy ao amin'ny marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
+    "cliSubtitle": "Apetraho ny Kilo CLI.",
+    "allOptions": "Jereo ny safidy fametrahana rehetra"
   }
 }

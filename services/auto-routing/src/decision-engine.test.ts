@@ -2214,6 +2214,32 @@ describe('computeDecision', () => {
         switchReason: null,
       });
     });
+
+    it('resolves an explicit null variant with legacy reasoningEffort as the effort identity', () => {
+      const mixedTable: RoutingTable = {
+        ...table,
+        routes: {
+          ...table.routes,
+          'implementation/code_generation': [
+            {
+              model: 'mixed/chat',
+              accuracy: 0.9,
+              avgCostUsd: 0.002,
+              meetsThreshold: true,
+              variant: null,
+              reasoningEffort: 'medium',
+            },
+          ],
+        },
+      };
+      const decision = computeDecision(classification, mixedTable, null);
+      expect(decision).toMatchObject({
+        model: 'mixed/chat',
+        reasoningEffort: 'medium',
+        sticky: false,
+      });
+      expect(decision).not.toHaveProperty('variant');
+    });
   });
 
   describe('custom fail-closed on inactive', () => {

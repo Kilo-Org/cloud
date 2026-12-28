@@ -1,14 +1,19 @@
 /* eslint-disable max-lines */
 import { ArrowDown } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, JSX } from 'react';
 import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { getConversationScrollKey } from '@/src/shared/agent-conversation';
 import type {
   ConversationErrorEvent,
+  ConversationItemList,
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
-import { AgentConversationItemView } from './agent-conversation-events';
+import {
+  AgentConversationItemView,
+  getConversationItemTabLabel,
+  isSameConversationItem,
+} from './agent-conversation-events';
 
 /**
  * Distance from the end that still counts as "at the bottom". Mobile uses the
@@ -82,8 +87,8 @@ const readScrollPosition = (element: HTMLElement): ScrollPosition => ({
   scrollTop: element.scrollTop,
 });
 const isScrollable = (element: HTMLElement): boolean => element.scrollHeight > element.clientHeight;
-const getConversationEnds = (items: GroupedConversationItem[]): ConversationEnds | null => {
-  const [first] = items;
+const getConversationEnds = (items: ConversationItemList): ConversationEnds | null => {
+  const first = items.at(0);
   const last = items.at(-1);
 
   return first === undefined || last === undefined
@@ -91,77 +96,86 @@ const getConversationEnds = (items: GroupedConversationItem[]): ConversationEnds
     : { firstKey: getConversationItemKey(first), lastKey: getConversationItemKey(last) };
 };
 
-const ConversationVirtualRow = ({
+// eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
+type ConversationVirtualRowProps = {
+  conversationId?: string | undefined;
+  index: number;
+  item: GroupedConversationItem;
+  measureElement: (element: HTMLElement | null) => void;
+  onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
+  start: number;
+  streamingMessageId?: string | undefined;
+  streamingThinkingMessageId?: string | undefined;
+  tabLabel?: string | undefined;
+};
+
+const ConversationVirtualRowImpl = ({
+  conversationId,
   index,
   item,
   measureElement,
   onRetryError,
   start,
   streamingMessageId,
-  tabLabels,
-}: {
-  index: number;
-  item: GroupedConversationItem;
-  measureElement: (element: HTMLElement) => void;
-  onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
-  start: number;
-  streamingMessageId?: string | undefined;
-  tabLabels?: ReadonlyMap<number, string> | undefined;
-}): JSX.Element => {
-  const rowRef = useRef<HTMLDivElement | null>(null);
+  streamingThinkingMessageId,
+  tabLabel,
+}: ConversationVirtualRowProps): JSX.Element => (
+  <div
+    className="absolute left-0 top-0 w-full pb-2"
+    data-index={index}
+    key={getConversationItemKey(item)}
+    ref={measureElement}
+    style={getVirtualRowStyle(start)}
+  >
+    <AgentConversationItemView
+      conversationId={conversationId}
+      item={item}
+      onRetryError={onRetryError}
+      streamingMessageId={streamingMessageId}
+      streamingThinkingMessageId={streamingThinkingMessageId}
+      tabLabel={tabLabel}
+    />
+  </div>
+);
 
-  useLayoutEffect(() => {
-    const row = rowRef.current;
-
-    if (row === null) {
-      return;
-    }
-
-    measureElement(row);
-
-    const observer = new ResizeObserver(() => {
-      measureElement(row);
-    });
-
-    observer.observe(row);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [measureElement]);
-
-  return (
-    <div
-      className="absolute left-0 top-0 w-full pb-2"
-      data-index={index}
-      key={getConversationItemKey(item)}
-      ref={rowRef}
-      style={getVirtualRowStyle(start)}
-    >
-      <AgentConversationItemView
-        item={item}
-        onRetryError={onRetryError}
-        streamingMessageId={streamingMessageId}
-        tabLabels={tabLabels}
-      />
-    </div>
-  );
-};
-
+const ConversationVirtualRow = memo(
+  ConversationVirtualRowImpl,
+  (previous, next) =>
+    previous.conversationId === next.conversationId &&
+    previous.index === next.index &&
+    previous.start === next.start &&
+    previous.measureElement === next.measureElement &&
+    previous.onRetryError === next.onRetryError &&
+    previous.streamingMessageId === next.streamingMessageId &&
+    previous.streamingThinkingMessageId === next.streamingThinkingMessageId &&
+    previous.tabLabel === next.tabLabel &&
+    isSameConversationItem(previous.item, next.item)
+);
 export const ConversationList = ({
+  conversationId,
   emptyHint,
   items,
   onRetryError,
   streamingMessageId,
+  streamingThinkingMessageId,
   tabLabels,
 }: {
+  conversationId?: string | undefined;
   emptyHint?: string | undefined;
-  items: GroupedConversationItem[];
+  items: ConversationItemList;
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
+  streamingThinkingMessageId?: string | undefined;
   tabLabels?: ReadonlyMap<number, string> | undefined;
 }): JSX.Element => {
   const listRef = useRef<HTMLElement | null>(null);
+  // Retry callbacks change identity on every parent render; a ref-backed handler keeps row props stable while always calling the latest closure.
+  const onRetryErrorRef = useRef(onRetryError);
+  onRetryErrorRef.current = onRetryError;
+  const stableRetryError = useCallback((event: ConversationErrorEvent): void => {
+    onRetryErrorRef.current?.(event);
+  }, []);
+  const retryErrorHandler = onRetryError === undefined ? undefined : stableRetryError;
   // Source of truth for auto-scroll, owned outside React so a streaming render cannot race it. The state mirror below only drives the jump button.
   const isStuckToBottomRef = useRef(true);
   const lastPinnedTopRef = useRef(0);
@@ -170,7 +184,7 @@ export const ConversationList = ({
   const forcePinRef = useRef(true);
   const conversationEndsRef = useRef<ConversationEnds | null>(null);
   const [showJumpButton, setShowJumpButton] = useState(false);
-  const scrollKey = getConversationScrollKey(items);
+  const scrollKey = useMemo(() => getConversationScrollKey(items), [items]);
   /*
    * Deliberately no `anchorTo: 'end'`: `pinToBottom` below re-glues the end off
    * the live DOM offset on every measurement, so a second end-anchor would only
@@ -232,10 +246,11 @@ export const ConversationList = ({
   /*
    * One write against the live DOM, which already accounts for the list padding
    * the virtualizer knows nothing about. Convergence is measurement-driven, not
-   * frame-budgeted: every row measurement changes `totalSize` and re-runs the
-   * effect below, and `anchorTo: 'end'` holds the end in between. Deliberately
-   * not `scrollToIndex`, whose reconcile loop keeps re-targeting the end for
-   * seconds and drags a reader who scrolls up back down.
+   * frame-budgeted: the virtualizer deliberately omits `anchorTo: 'end'`, and
+   * every row measurement changes `totalSize` and re-runs the effect below,
+   * which re-glues the end to the live DOM. Deliberately not `scrollToIndex`,
+   * whose reconcile loop keeps re-targeting the end for seconds and drags a
+   * reader who scrolls up back down.
    *
    * The same decision runs here, not only in the scroll handler: this pin fires
    * from a layout effect, before the browser can deliver the scroll event for a
@@ -399,22 +414,41 @@ export const ConversationList = ({
         ) : null}
         <div className="relative w-full" style={getListSpacerStyle(totalSize)}>
           {virtualItems.map(virtualItem => {
-            const item = items[virtualItem.index];
+            const item = items.at(virtualItem.index);
 
             if (item === undefined) {
               return null;
             }
 
+            const rowStreamingMessageId =
+              item.type === 'event' &&
+              item.event.type === 'message' &&
+              item.event.id === streamingMessageId
+                ? streamingMessageId
+                : undefined;
+            const rowStreamingThinkingMessageId =
+              item.type === 'event' &&
+              item.event.type === 'thinking' &&
+              item.event.id === streamingThinkingMessageId
+                ? streamingThinkingMessageId
+                : undefined;
+            const rowRetryError =
+              item.type === 'event' && item.event.type === 'error' && item.event.retry !== undefined
+                ? retryErrorHandler
+                : undefined;
+
             return (
               <ConversationVirtualRow
+                conversationId={conversationId}
                 index={virtualItem.index}
                 item={item}
                 key={getConversationItemKey(item)}
                 measureElement={virtualizer.measureElement}
-                onRetryError={onRetryError}
+                onRetryError={rowRetryError}
                 start={virtualItem.start}
-                streamingMessageId={streamingMessageId}
-                tabLabels={tabLabels}
+                streamingMessageId={rowStreamingMessageId}
+                streamingThinkingMessageId={rowStreamingThinkingMessageId}
+                tabLabel={getConversationItemTabLabel(item, tabLabels)}
               />
             );
           })}

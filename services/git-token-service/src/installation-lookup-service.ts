@@ -41,6 +41,8 @@ const InstallationRefreshCandidateSchema = InstallationLookupResultSchema.extend
 });
 
 const ManagedInstallationLookupResultSchema = InstallationLookupResultSchema.extend({
+  id: z.string().uuid().optional(),
+  owned_by_organization_id: z.string().nullable(),
   repository_access: z.string().nullable(),
   repositories: z
     .array(
@@ -92,8 +94,11 @@ export type InstallationRefreshCandidatesResult =
   | InstallationLookupFailure;
 
 export type ManagedInstallationLookupSuccess = InstallationLookupSuccess & {
+  integrationId?: string;
   repoName: string;
   permissions: Record<string, unknown> | null;
+  /** The Kilo organization that owns the selected integration; null for a personal one. */
+  ownedByOrganizationId: string | null;
 };
 
 export type ManagedInstallationLookupResult =
@@ -129,41 +134,47 @@ function buildAuthorizedInstallationsQuery(
           db
             .select({ id: organization_memberships.id })
             .from(organization_memberships)
+            .innerJoin(
+              organizations,
+              eq(organizations.id, organization_memberships.organization_id)
+            )
             .where(
               and(
                 eq(organization_memberships.organization_id, sql`${params.orgId}::uuid`),
-                eq(organization_memberships.kilo_user_id, params.userId)
+                eq(organization_memberships.kilo_user_id, params.userId),
+                isNull(organizations.deleted_at)
               )
             )
         );
-  const exactIntegrationOwner =
-    params.expectedIntegrationId === undefined
-      ? undefined
-      : params.orgId === undefined
-        ? and(
-            eq(platform_integrations.owned_by_user_id, params.userId),
-            isNull(platform_integrations.owned_by_organization_id)
-          )
-        : and(
-            isNotNull(platform_integrations.owned_by_organization_id),
-            eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
-            isNull(platform_integrations.owned_by_user_id),
-            isNotNull(organization_memberships.id)
-          );
-  const legacyAuthorizedOwner =
-    params.expectedIntegrationId === undefined
-      ? or(
-          and(
-            isNotNull(platform_integrations.owned_by_organization_id),
-            eq(platform_integrations.owned_by_organization_id, sql`${params.orgId ?? null}::uuid`),
-            isNotNull(organization_memberships.id)
-          ),
-          and(
-            isNotNull(platform_integrations.owned_by_user_id),
-            eq(platform_integrations.owned_by_user_id, params.userId)
-          )
+  const requireExactOwner =
+    params.expectedIntegrationId !== undefined ||
+    (authorizationMode === 'managed' && params.orgId !== undefined);
+  const exactIntegrationOwner = !requireExactOwner
+    ? undefined
+    : params.orgId === undefined
+      ? and(
+          eq(platform_integrations.owned_by_user_id, params.userId),
+          isNull(platform_integrations.owned_by_organization_id)
         )
-      : undefined;
+      : and(
+          isNotNull(platform_integrations.owned_by_organization_id),
+          eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
+          isNull(platform_integrations.owned_by_user_id),
+          isNotNull(organization_memberships.id)
+        );
+  const legacyAuthorizedOwner = !requireExactOwner
+    ? or(
+        and(
+          isNotNull(platform_integrations.owned_by_organization_id),
+          eq(platform_integrations.owned_by_organization_id, sql`${params.orgId ?? null}::uuid`),
+          isNotNull(organization_memberships.id)
+        ),
+        and(
+          isNotNull(platform_integrations.owned_by_user_id),
+          eq(platform_integrations.owned_by_user_id, params.userId)
+        )
+      )
+    : undefined;
 
   return db
     .select({
@@ -281,6 +292,117 @@ function buildAuthorizedInstallationsQuery(
       sql`CASE WHEN ${platform_integrations.owned_by_organization_id} IS NOT NULL THEN 0 ELSE 1 END`,
       desc(organizationWorkflowGitHubPreferenceSql())
     );
+}
+
+export function buildActiveAssociationByIdQuery(
+  db: WorkerDb,
+  integrationId: string,
+  owner: { userId: string; orgId?: string }
+) {
+  const integrationOwner =
+    owner.orgId === undefined
+      ? and(
+          eq(platform_integrations.owned_by_user_id, owner.userId),
+          isNull(platform_integrations.owned_by_organization_id)
+        )
+      : and(
+          eq(platform_integrations.owned_by_organization_id, sql`${owner.orgId}::uuid`),
+          isNull(platform_integrations.owned_by_user_id),
+          exists(
+            db
+              .select({ id: organization_memberships.id })
+              .from(organization_memberships)
+              .innerJoin(
+                organizations,
+                eq(organizations.id, organization_memberships.organization_id)
+              )
+              .where(
+                and(
+                  eq(organization_memberships.organization_id, sql`${owner.orgId}::uuid`),
+                  eq(organization_memberships.kilo_user_id, owner.userId),
+                  isNull(organizations.deleted_at)
+                )
+              )
+          )
+        );
+  return db
+    .select({
+      installationId: sql<
+        string | null
+      >`COALESCE(${github_app_installations.installation_id}, ${platform_integrations.platform_installation_id})`,
+      githubAppType: sql<
+        'standard' | 'lite' | null
+      >`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
+    })
+    .from(platform_integrations)
+    .leftJoin(
+      github_app_installations,
+      eq(platform_integrations.github_installation_id, github_app_installations.id)
+    )
+    .innerJoin(
+      kilocode_users,
+      and(eq(kilocode_users.id, owner.userId), availableAccountCondition())
+    )
+    .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
+    .where(
+      and(
+        eq(platform_integrations.id, integrationId),
+        integrationOwner,
+        eq(platform_integrations.github_connection_role, 'workflow'),
+        eq(platform_integrations.platform, 'github'),
+        eq(platform_integrations.integration_type, 'app'),
+        eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
+        isNull(platform_integrations.auth_invalid_at),
+        isNull(platform_integrations.github_disconnected_at),
+        isNotNull(platform_integrations.platform_installation_id),
+        or(
+          and(
+            isNull(platform_integrations.github_installation_id),
+            notExists(
+              db
+                .select({ id: github_app_installations.id })
+                .from(github_app_installations)
+                .where(
+                  and(
+                    eq(
+                      github_app_installations.github_app_type,
+                      sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
+                    ),
+                    eq(
+                      github_app_installations.installation_id,
+                      platform_integrations.platform_installation_id
+                    )
+                  )
+                )
+            )
+          ),
+          and(
+            eq(github_app_installations.lifecycle_state, 'active'),
+            eq(
+              github_app_installations.installation_id,
+              platform_integrations.platform_installation_id
+            ),
+            eq(
+              github_app_installations.github_app_type,
+              sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
+            ),
+            isNull(github_app_installations.suspended_at),
+            isNull(github_app_installations.deleted_at),
+            isNull(github_app_installations.auth_invalid_at)
+          )
+        ),
+        or(
+          isNotNull(platform_integrations.owned_by_user_id),
+          and(
+            isNotNull(platform_integrations.owned_by_organization_id),
+            isNotNull(organizations.id),
+            isNull(organizations.deleted_at)
+          )
+        )
+      )
+    )
+    .limit(1);
 }
 
 export function buildInstallationLookupQuery(db: WorkerDb, params: FindInstallationParams) {
@@ -406,7 +528,10 @@ export class InstallationLookupService {
    */
   async findInstallationForRepositoryId(
     params: FindInstallationForRepositoryIdParams
-  ): Promise<InstallationLookupResult> {
+  ): Promise<
+    | (InstallationLookupSuccess & { permissions?: Record<string, unknown> | null })
+    | InstallationLookupFailure
+  > {
     if (!this.isConfigured()) return { success: false, reason: 'database_not_configured' };
     if (params.orgId !== undefined && !z.string().uuid().safeParse(params.orgId).success) {
       return { success: false, reason: 'invalid_org_id' };
@@ -450,6 +575,7 @@ export class InstallationLookupService {
       installationId: selected.data.platform_installation_id,
       accountLogin: selected.data.platform_account_login ?? '',
       githubAppType: selected.data.github_app_type ?? 'standard',
+      permissions: selected.data.permissions,
     };
   }
 
@@ -636,101 +762,7 @@ export class InstallationLookupService {
       return { success: false };
     }
     const db = this.getDb();
-    const integrationOwner =
-      owner.orgId === undefined
-        ? and(
-            eq(platform_integrations.owned_by_user_id, owner.userId),
-            isNull(platform_integrations.owned_by_organization_id)
-          )
-        : and(
-            eq(platform_integrations.owned_by_organization_id, sql`${owner.orgId}::uuid`),
-            isNull(platform_integrations.owned_by_user_id),
-            exists(
-              db
-                .select({ id: organization_memberships.id })
-                .from(organization_memberships)
-                .where(
-                  and(
-                    eq(organization_memberships.organization_id, sql`${owner.orgId}::uuid`),
-                    eq(organization_memberships.kilo_user_id, owner.userId)
-                  )
-                )
-            )
-          );
-    const rows = await db
-      .select({
-        installationId: sql<
-          string | null
-        >`COALESCE(${github_app_installations.installation_id}, ${platform_integrations.platform_installation_id})`,
-        githubAppType: sql<
-          'standard' | 'lite' | null
-        >`COALESCE(${github_app_installations.github_app_type}, ${platform_integrations.github_app_type})`,
-      })
-      .from(platform_integrations)
-      .leftJoin(
-        github_app_installations,
-        eq(platform_integrations.github_installation_id, github_app_installations.id)
-      )
-      .leftJoin(kilocode_users, eq(platform_integrations.owned_by_user_id, kilocode_users.id))
-      .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
-      .where(
-        and(
-          eq(platform_integrations.id, integrationId),
-          integrationOwner,
-          eq(platform_integrations.github_connection_role, 'workflow'),
-          eq(platform_integrations.platform, 'github'),
-          eq(platform_integrations.integration_type, 'app'),
-          eq(platform_integrations.integration_status, 'active'),
-          isNull(platform_integrations.suspended_at),
-          isNull(platform_integrations.auth_invalid_at),
-          isNull(platform_integrations.github_disconnected_at),
-          isNotNull(platform_integrations.platform_installation_id),
-          or(
-            and(
-              isNull(platform_integrations.github_installation_id),
-              notExists(
-                db
-                  .select({ id: github_app_installations.id })
-                  .from(github_app_installations)
-                  .where(
-                    and(
-                      eq(
-                        github_app_installations.github_app_type,
-                        sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-                      ),
-                      eq(
-                        github_app_installations.installation_id,
-                        platform_integrations.platform_installation_id
-                      )
-                    )
-                  )
-              )
-            ),
-            and(
-              eq(github_app_installations.lifecycle_state, 'active'),
-              eq(
-                github_app_installations.installation_id,
-                platform_integrations.platform_installation_id
-              ),
-              eq(
-                github_app_installations.github_app_type,
-                sql`COALESCE(${platform_integrations.github_app_type}, 'standard')`
-              ),
-              isNull(github_app_installations.suspended_at),
-              isNull(github_app_installations.deleted_at),
-              isNull(github_app_installations.auth_invalid_at)
-            )
-          ),
-          or(
-            and(isNotNull(platform_integrations.owned_by_user_id), availableAccountCondition()),
-            and(
-              isNotNull(platform_integrations.owned_by_organization_id),
-              isNull(organizations.deleted_at)
-            )
-          )
-        )
-      )
-      .limit(1);
+    const rows = await buildActiveAssociationByIdQuery(db, integrationId, owner);
     const row = rows[0];
     if (!row?.installationId) return { success: false };
     return {
@@ -766,7 +798,9 @@ export class InstallationLookupService {
         accountLogin: selected.data.platform_account_login ?? '',
         githubAppType: selected.data.github_app_type ?? 'standard',
         repoName,
+        integrationId: selected.data.id,
         permissions: selected.data.permissions,
+        ownedByOrganizationId: selected.data.owned_by_organization_id,
       };
     }
 
@@ -803,7 +837,9 @@ export class InstallationLookupService {
       accountLogin: selected.platform_account_login ?? '',
       githubAppType: selected.github_app_type ?? 'standard',
       repoName,
+      ...(selected.id === undefined ? {} : { integrationId: selected.id }),
       permissions: selected.permissions,
+      ownedByOrganizationId: selected.owned_by_organization_id,
     };
   }
 

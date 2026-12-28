@@ -1,0 +1,80 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import type pg from 'pg';
+import { z } from 'zod';
+
+/**
+ * The synthetic local admin login that `scripts/local-db.sh up` provisions. Every local helper
+ * script and the test database guard read these defaults from `local-postgres.env` so they cannot
+ * drift apart.
+ */
+
+const envSchema = z.object({
+  LOCAL_ADMIN_HOST: z.string().min(1),
+  LOCAL_ADMIN_DATABASE: z.string().min(1),
+  LOCAL_ADMIN_USER: z.string().min(1),
+  LOCAL_ADMIN_PASSWORD: z.string().min(1),
+  DEFAULT_UTS_PG_PORT: z.coerce.number().int().min(1).max(65535),
+});
+
+const envPath = fileURLToPath(new URL('./local-postgres.env', import.meta.url).href);
+const rawEnv = Object.fromEntries(
+  readFileSync(envPath, 'utf8')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line !== '' && !line.startsWith('#'))
+    .map(line => {
+      const separator = line.indexOf('=');
+      const value = line.slice(separator + 1);
+      const unquoted =
+        value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+          ? value.slice(1, -1)
+          : value;
+      return [line.slice(0, separator), unquoted];
+    })
+);
+const env = envSchema.parse(
+  Object.fromEntries(
+    Object.entries(rawEnv).map(([key, value]) => [
+      key,
+      value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name: string) => rawEnv[name] ?? ''),
+    ])
+  )
+);
+
+export const LOCAL_ADMIN_HOST = env.LOCAL_ADMIN_HOST;
+export const LOCAL_ADMIN_DATABASE = env.LOCAL_ADMIN_DATABASE;
+export const LOCAL_ADMIN_USER = env.LOCAL_ADMIN_USER;
+export const LOCAL_ADMIN_PASSWORD = env.LOCAL_ADMIN_PASSWORD;
+export const DEFAULT_UTS_PG_PORT = env.DEFAULT_UTS_PG_PORT;
+
+const portSchema = z.coerce.number().int().min(1).max(65535).default(DEFAULT_UTS_PG_PORT);
+
+/** The local Postgres port, honoring `UTS_PG_PORT` with the same validation as `local-db.sh`. */
+export function localAdminPort(): number {
+  return portSchema.parse(process.env.UTS_PG_PORT);
+}
+
+/** The admin password, honoring `UTS_ADMIN_PASSWORD` for an isolated CI database server. */
+export function localAdminPassword(): string {
+  return process.env.UTS_ADMIN_PASSWORD ?? LOCAL_ADMIN_PASSWORD;
+}
+
+/** The default local admin connection URL, honoring `UTS_PG_PORT` and `UTS_ADMIN_PASSWORD`. */
+export function localAdminUrl(): string {
+  return `postgres://${LOCAL_ADMIN_USER}:${localAdminPassword()}@${LOCAL_ADMIN_HOST}:${localAdminPort()}/${LOCAL_ADMIN_DATABASE}`;
+}
+
+/** The default local admin `pg` connection fields, honoring `UTS_PG_PORT` and `UTS_ADMIN_PASSWORD`. */
+export function localAdminConfig(): Pick<
+  pg.ClientConfig,
+  'host' | 'port' | 'database' | 'user' | 'password'
+> {
+  return {
+    host: LOCAL_ADMIN_HOST,
+    port: localAdminPort(),
+    database: LOCAL_ADMIN_DATABASE,
+    user: LOCAL_ADMIN_USER,
+    password: localAdminPassword(),
+  };
+}

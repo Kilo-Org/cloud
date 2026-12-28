@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import type * as BalanceValidationModule from '../../balance-validation.js';
+import type * as WorkerUtils from '@kilocode/worker-utils';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { Env } from '../../types.js';
 
-const { validateBalanceOnly } = vi.hoisted(() => ({ validateBalanceOnly: vi.fn() }));
+const { validateBalanceOnly, hasOrganizationAccess, admitsInteractiveOrganizationCredential } =
+  vi.hoisted(() => ({
+    validateBalanceOnly: vi.fn(),
+    hasOrganizationAccess: vi.fn(),
+    admitsInteractiveOrganizationCredential: vi.fn(),
+  }));
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -28,6 +35,14 @@ vi.mock('../../balance-validation.js', async importOriginal => ({
   ...(await importOriginal<typeof BalanceValidationModule>()),
   validateBalanceOnly,
 }));
+vi.mock('@kilocode/worker-utils', async importOriginal => ({
+  ...(await importOriginal<typeof WorkerUtils>()),
+  hasOrganizationAccess,
+}));
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
+}));
 
 import worker from '../../server.js';
 
@@ -46,7 +61,7 @@ const env = {
 } as unknown as Env;
 
 function fetchWorker(request: Request): Promise<Response> | Response {
-  return worker.fetch(request, env, {} as ExecutionContext);
+  return worker.fetch(request, env, { waitUntil: () => {} } as unknown as ExecutionContext);
 }
 
 function getRequest(input?: unknown): Request {
@@ -69,6 +84,8 @@ function postRequest(input: unknown): Request {
 describe('getAnalysisCreditAdmission over the worker transport', () => {
   beforeEach(() => {
     validateBalanceOnly.mockReset();
+    hasOrganizationAccess.mockReset().mockResolvedValue(true);
+    admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   });
 
   it('answers a GET with ?input={} and admits when the balance check succeeds', async () => {

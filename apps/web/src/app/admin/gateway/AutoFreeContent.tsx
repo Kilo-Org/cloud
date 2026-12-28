@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import Editor from '@monaco-editor/react';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { JsonConfigEditor } from '@/app/admin/components/JsonConfigEditor';
 import { AutoFreeConfigSchema, type AutoFreeConfig } from '@kilocode/db/schema-types';
 import { deepStrict } from '@/lib/zod/deep-strict';
 import { formatZodError } from '@/lib/zod/format-zod-error';
@@ -55,7 +55,7 @@ export function AutoFreeContent() {
           queryKey: trpc.admin.autoFreeConfig.get.queryKey(),
         });
         toast.success(
-          result.config ? 'Auto-free configuration saved' : 'Auto-free configuration cleared'
+          result.config ? 'Auto Free configuration saved' : 'Auto Free configuration cleared'
         );
       },
       onError: error => {
@@ -89,41 +89,33 @@ export function AutoFreeContent() {
         <CardHeader>
           <CardTitle>Auto Free</CardTitle>
           <CardDescription>
-            Weighted candidate models for <code>kilo-auto/free</code>. Each must be free and use the
-            default AI SDK provider, or be a public free custom LLM. Requests skip models missing
-            from the catalog or blocked for the organization, and fall back to{' '}
-            <code>openrouter/free</code> when none remain. Changes apply within about a minute.
+            Choose which free models Auto Free uses and how often it selects each one. Auto Free
+            skips models missing from the catalog or blocked by the organization. If no eligible
+            models remain, it uses <code>openrouter/free</code>. Changes take effect within about a
+            minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. Requests use the fallback shown below.
+              No configuration saved. Auto Free uses <code>openrouter/free</code>.
             </p>
           )}
-          <div className="border-input overflow-hidden rounded-md border">
-            <Editor
-              height="420px"
-              defaultLanguage="json"
-              value={json}
-              onChange={(value: string | undefined) => {
-                setJson(value ?? '');
-                setValidationError(null);
-                setHasChanges(true);
-              }}
-              theme="vs-dark"
-              options={{
-                minimap: { enabled: false },
-                fontSize: 13,
-                lineNumbers: 'on',
-                scrollBeyondLastLine: false,
-                automaticLayout: true,
-                tabSize: 2,
-                formatOnPaste: true,
-                ariaLabel: 'Auto-free configuration JSON',
-              }}
-            />
-          </div>
+          <p className="text-muted-foreground text-sm">
+            List free models or public free custom LLMs. A higher <code>weight</code> makes a model
+            more likely to be selected. Set it to <code>0</code> to pause the model, even for
+            existing sessions.
+          </p>
+          <JsonConfigEditor
+            value={json}
+            onChange={value => {
+              setJson(value);
+              setValidationError(null);
+              setHasChanges(true);
+            }}
+            height="420px"
+            ariaLabel="Auto Free configuration JSON"
+          />
 
           {validationError && (
             <pre

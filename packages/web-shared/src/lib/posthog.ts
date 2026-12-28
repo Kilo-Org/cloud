@@ -5,7 +5,7 @@ let instance: PostHog | null = null;
 
 export default function PostHogClient(): Pick<
   PostHog,
-  'capture' | 'isFeatureEnabled' | 'getFeatureFlag' | 'debug' | 'alias'
+  'capture' | 'isFeatureEnabled' | 'getFeatureFlag' | 'getFeatureFlagPayload' | 'debug' | 'alias'
 > {
   if (instance) return instance;
 
@@ -16,6 +16,7 @@ export default function PostHogClient(): Pick<
       capture: () => {},
       isFeatureEnabled: async () => false,
       getFeatureFlag: async () => undefined,
+      getFeatureFlagPayload: async () => null,
       debug: () => {},
       alias: () => {},
     };
@@ -33,6 +34,44 @@ export default function PostHogClient(): Pick<
   });
 
   return instance;
+}
+
+export type PostHogBatchEvent = {
+  distinctId: string;
+  event: string;
+  properties?: Record<string, unknown>;
+  uuid?: string;
+};
+
+/**
+ * Sends a batch of events with one isolated client so they are delivered in a
+ * single `/batch/` HTTP flush. `flushAt` is kept above the batch size so
+ * `capture()` never starts an unawaited background flush; the awaited flush
+ * below is the only delivery attempt. A no-op outside production or for an
+ * empty batch, so callers can always await it.
+ */
+export async function capturePostHogBatch(events: readonly PostHogBatchEvent[]): Promise<void> {
+  if (events.length === 0 || process.env.NODE_ENV !== 'production') {
+    return;
+  }
+
+  const key = getEnvVariable('NEXT_PUBLIC_POSTHOG_KEY') ?? '';
+  const client = new PostHog(key, {
+    host: 'https://us.i.posthog.com',
+    flushAt: events.length + 1,
+    flushInterval: 0,
+    featureFlagsRequestTimeoutMs: 2_000,
+  });
+
+  try {
+    for (const event of events) {
+      client.capture(event);
+    }
+    await client.flush();
+  } finally {
+    // Release the isolated client's resources without masking a flush error.
+    await client.shutdown().catch(() => undefined);
+  }
 }
 
 /**

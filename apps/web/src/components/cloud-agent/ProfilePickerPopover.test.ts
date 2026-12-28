@@ -210,6 +210,33 @@ describe('ProfilePickerPopover environment profiles', () => {
   });
 });
 
+describe('ProfilePickerPopover selection state', () => {
+  beforeEach(() => {
+    mockCombined = {
+      data: { allProfiles: [PROFILE, SECOND_PROFILE], effectiveDefaultId: null },
+      isLoading: false,
+      error: undefined,
+      refetch: jest.fn(),
+    };
+    mockPersonal = { data: [], isLoading: false, error: undefined, refetch: jest.fn() };
+    mockRepoBindings = [];
+  });
+
+  it('exposes the selected picker row via aria-pressed', () => {
+    const markup = renderPicker({ selectedOverrideProfileId: null });
+
+    expect(markup).toMatch(
+      /<button[^>]*type="button"[^>]*aria-pressed="true"[^>]*>(?:(?!<\/button>)[\s\S])*?<svg[^>]*aria-hidden="true"[^>]*>(?:(?!<\/button>)[\s\S])*No profile/
+    );
+    expect(markup).toMatch(
+      /<button[^>]*type="button"[^>]*aria-pressed="false"[^>]*>(?:(?!<\/button>)[\s\S])*Production/
+    );
+    expect(markup).toMatch(
+      /<button[^>]*type="button"[^>]*aria-pressed="false"[^>]*>(?:(?!<\/button>)[\s\S])*Development/
+    );
+  });
+});
+
 describe('ProfilePickerPopover profiles error state', () => {
   it('keeps the picker when a refetch fails but cached profiles remain', () => {
     mockCombined = {

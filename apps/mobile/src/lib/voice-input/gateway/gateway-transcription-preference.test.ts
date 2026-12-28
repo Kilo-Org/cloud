@@ -22,7 +22,7 @@ vi.mock('expo-secure-store', () => ({
   }),
 }));
 vi.mock('@sentry/react-native', () => ({ captureException }));
-vi.mock('sonner-native', () => ({ toast: { error: toastError } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: toastError } }));
 
 const ENABLED_KEY = 'gateway-transcription-enabled';
 const MODEL_KEY = 'gateway-transcription-model';
@@ -149,5 +149,33 @@ describe('gateway transcription model', () => {
 
     expect(mod.readGatewayTranscriptionModel()).toBeNull();
     expect(store.get(MODEL_KEY)).toBe('null');
+  });
+});
+
+describe('clearGatewayTranscriptionPreference', () => {
+  it('resets enabled and model in memory and deletes both from SecureStore', async () => {
+    const mod = await importPreferenceModule();
+    await flushPreferences();
+    mod.setGatewayTranscriptionEnabled(true);
+    mod.writeGatewayTranscriptionModel({ id: 'whisper-large-v3', name: 'Whisper Large v3' });
+    await flushPreferences();
+    const listener = vi.fn<() => void>();
+    const unsubscribe = mod.subscribeToGatewayTranscriptionEnabled(listener);
+
+    mod.clearGatewayTranscriptionPreference();
+    expect(mod.isGatewayTranscriptionEnabled()).toBe(false);
+    expect(mod.readGatewayTranscriptionModel()).toBeNull();
+    expect(listener).toHaveBeenCalled();
+    await flushPreferences();
+    expect(store.has(ENABLED_KEY)).toBe(false);
+    expect(store.has(MODEL_KEY)).toBe(false);
+    unsubscribe();
+
+    // A fresh module (next launch) reads the cleared defaults.
+    vi.resetModules();
+    const reloaded = await importPreferenceModule();
+    await flushPreferences();
+    expect(reloaded.isGatewayTranscriptionEnabled()).toBe(false);
+    expect(reloaded.readGatewayTranscriptionModel()).toBeNull();
   });
 });

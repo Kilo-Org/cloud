@@ -1,33 +1,39 @@
 /**
  * Local end-to-end run of PATs and org bot keys against `wrangler dev -c wrangler.dev.jsonc` and
- * the local identity store (README, "Local development"): sign in the CLI, create a PAT, use it
- * on the probe route, list it, revoke it and time how long until the probe refuses it; a create
+ * the local identity store (README, "Local development"): sign in the CLI, create, list and
+ * revoke a PAT, verify the local hash lookup before and after revocation, then check a create
  * refused by the tier B gate once the sign-in is 11 minutes old; an org bot key created, listed
  * and revoked; a web-app-only scope refused to the CLI at `/authorize`; an owner-or-member scope
  * refused to an org admin at `/authorize` and minted for a member with the `org` claim, then
- * refused at refresh once the member is an admin again, neither refusal writing an audit row;
- * then the audit rows from the database, checked for credential values and hashes and for each
- * token's lifetime. It mints only scopes the registry allows `kilo-cli`. Synthetic data only; it
- * prints ids and audit references, never a token, a PAT or a key.
+ * refused at refresh once the member is an admin again: the `/authorize` refusal writes no audit
+ * row, while the refresh refusal logs `uts.token.refused` at warn and writes no audit row either;
+ * the membership and role come from the development organization fixture
+ * (`POST /__dev/authority/organizations`); then the audit rows from the database, checked for
+ * credential values and hashes and for each token's lifetime. It mints only scopes the registry
+ * allows `kilo-cli`. Synthetic data only; it prints ids and audit references, never a token, a
+ * PAT or a key.
  *
  *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:8800
- *   UTS_E2E_ADMIN_URL  admin login to the identity-store database (loopback only), for the seed,
- *                      the role and stale-session steps and the audit read
+ *   UTS_E2E_ADMIN_URL  admin login to the identity-store database (loopback only), for the account
+ *                      seed, the stale-session step and the audit read
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
 import {
   BotKeyListSchema,
   CreatedBotKeySchema,
   CreatedPatSchema,
+  OAuthErrorSchema,
   PatListSchema,
-  PatProbeResponseSchema,
+  TokenResponseSchema,
+  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
+import { DEV_ACCOUNT_ID, DEV_AUTHORITY_FIXTURE_PATH } from '../src/dev-paths';
 import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
+import { lookupInferencePatId } from './e2e-store';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
@@ -36,11 +42,9 @@ if (!isLoopbackHost(new URL(adminUrl))) {
 }
 
 const issuer = UTS_ENDPOINTS.development.issuer;
-const ACCOUNT = 'dev:uts-local';
+const ACCOUNT = DEV_ACCOUNT_ID;
 const ORG = randomUUID();
 const CALLBACK = 'http://127.0.0.1:4100/callback';
-/** The address the probe route counts lookups by; wrangler dev passes the header through. */
-const CLIENT_ADDRESS = '192.0.2.44';
 const secrets: string[] = [];
 const failures: string[] = [];
 
@@ -51,14 +55,6 @@ function log(step: string, detail: unknown) {
 function expectThat(condition: boolean, step: string) {
   if (!condition) failures.push(step);
 }
-
-const TokenSchema = z.looseObject({
-  issued_tokens: z.array(
-    z.object({ access_token: z.string(), scope: z.string(), expires_in: z.number() }).loose()
-  ),
-  refresh_token: z.string().optional(),
-});
-const ErrorSchema = z.looseObject({ error: z.string() });
 
 function claimsOf(accessToken: string) {
   return z
@@ -72,25 +68,15 @@ function claimsOf(accessToken: string) {
  * handed out a code; `refresh` mints again from the grant with a new proof of the same key.
  */
 async function cliGrant(scope: string, org: string | null) {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  const proof = () =>
-    new SignJWT({
-      jti: randomUUID(),
-      htm: 'POST',
-      htu: `${issuer}/token`,
-      iat: Math.floor(Date.now() / 1000),
-    })
-      .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-      .sign(privateKey);
+  const key = await dpopKey({ issuer });
   const post = async (form: Record<string, string>) => {
     const response = await fetch(new URL('token', base), {
       method: 'POST',
-      headers: { DPoP: await proof() },
+      headers: { DPoP: await key.proof() },
       body: new URLSearchParams({ client_id: 'kilo-cli', ...form }),
     });
     const body: unknown = await response.json();
-    const tokens = TokenSchema.safeParse(body).data;
+    const tokens = TokenResponseSchema.safeParse(body).data;
     if (tokens !== undefined) {
       secrets.push(
         ...(tokens.refresh_token === undefined ? [] : [tokens.refresh_token]),
@@ -100,7 +86,7 @@ async function cliGrant(scope: string, org: string | null) {
     return {
       status: response.status,
       tokens,
-      error: ErrorSchema.safeParse(body).data?.error ?? null,
+      error: OAuthErrorSchema.safeParse(body).data?.error ?? null,
     };
   };
 
@@ -113,7 +99,7 @@ async function cliGrant(scope: string, org: string | null) {
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
     scope,
-    dpop_jkt: await calculateJwkThumbprint(jwk, 'sha256'),
+    dpop_jkt: key.jkt,
     ...(org === null ? {} : { org }),
   })) {
     url.searchParams.set(name, value);
@@ -172,11 +158,19 @@ async function api(path: string, token: string, init: { method?: string; json?: 
   };
 }
 
-async function probe(pat: string) {
-  const response = await fetch(new URL('probe/pat', base), {
-    headers: { Authorization: `Bearer ${pat}`, 'CF-Connecting-IP': CLIENT_ADDRESS },
+/**
+ * Replaces the isolate's organization fixture (`POST /__dev/authority/organizations`) with this
+ * run's one organization, `ACCOUNT` its member in `role`: the local run has no Web deployment to
+ * answer the membership and role it gates an organization-bound scope on.
+ */
+async function seedRole(role: 'admin' | 'member') {
+  const response = await fetch(new URL(DEV_AUTHORITY_FIXTURE_PATH, base), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify([{ id: ORG, members: [{ appUserId: ACCOUNT, role }] }]),
   });
-  return { status: response.status, body: (await response.json()) as unknown };
+  if (response.status !== 200)
+    throw new Error(`organization fixture seed refused: status ${response.status}`);
 }
 
 async function main() {
@@ -187,10 +181,7 @@ async function main() {
     `INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'e2e@example.com') ON CONFLICT DO NOTHING`,
     [ACCOUNT]
   );
-  await admin.query(
-    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'admin', 1)`,
-    [ORG, ACCOUNT]
-  );
+  await seedRole('admin');
   const startId = (
     await admin.query<{ id: string }>('SELECT coalesce(max(id), 0) AS id FROM uts.audit_events')
   ).rows[0].id;
@@ -200,10 +191,10 @@ async function main() {
 
   const tokens = await signIn();
 
-  // PAT: create, use, list, revoke, use again.
+  // PAT: create, look up, list, revoke and check that the lookup no longer finds it.
   const createdResponse = await api('/account/pats', tokens.pats, {
     method: 'POST',
-    json: { name: 'e2e probe', scope: 'uts:probe.read', expires_in_days: 30 },
+    json: { name: 'e2e inference', scope: KILO_GATEWAY_INFERENCE_SCOPE, expires_in_days: 30 },
   });
   const created = CreatedPatSchema.parse(createdResponse.body);
   secrets.push(created.token, createHash('sha256').update(created.token).digest('hex'));
@@ -216,12 +207,8 @@ async function main() {
   });
   expectThat(createdResponse.status === 201, 'PAT created');
 
-  const used = await probe(created.token);
-  log('GET /probe/pat with the PAT', {
-    status: used.status,
-    body: PatProbeResponseSchema.safeParse(used.body).data ?? used.body,
-  });
-  expectThat(used.status === 200, 'PAT accepted');
+  const liveId = await lookupInferencePatId(admin, created.token);
+  expectThat(liveId === created.id, 'hash lookup finds the issued PAT');
 
   const listed = await api('/account/pats', tokens.pats);
   const pats = PatListSchema.parse(listed.body).pats;
@@ -232,28 +219,15 @@ async function main() {
   );
 
   const revoked = await api(`/account/pats/${created.id}`, tokens.pats, { method: 'DELETE' });
-  const revokedAt = performance.now();
   log('DELETE /account/pats/<id>', { status: revoked.status });
-  let refusedAfterMs: number | null = null;
-  let afterRevoke = await probe(created.token);
-  while (afterRevoke.status === 200 && performance.now() - revokedAt < 60_000) {
-    await sleep(250);
-    afterRevoke = await probe(created.token);
-  }
-  if (afterRevoke.status === 401) refusedAfterMs = Math.round(performance.now() - revokedAt);
-  log('GET /probe/pat after revoke', {
-    status: afterRevoke.status,
-    refusedAfterMs,
-    challenge: afterRevoke.body,
-  });
-  expectThat(refusedAfterMs !== null && refusedAfterMs < 60_000, 'revoked PAT refused within 60 s');
+  expectThat((await lookupInferencePatId(admin, created.token)) === null, 'revoked PAT not found');
   const listedAfter = PatListSchema.parse((await api('/account/pats', tokens.pats)).body).pats;
   expectThat(!listedAfter.some(pat => pat.id === created.id), 'revoked PAT not listed');
 
   // Org bot key while the sign-in is fresh.
   const keyResponse = await api(`/account/orgs/${ORG}/bot-keys`, tokens.botKeys, {
     method: 'POST',
-    json: { name: 'e2e bot', scope: 'uts:probe.read' },
+    json: { name: 'e2e bot', scope: KILO_GATEWAY_INFERENCE_SCOPE },
   });
   const key = CreatedBotKeySchema.parse(keyResponse.body);
   secrets.push(key.token, createHash('sha256').update(key.token).digest('hex'));
@@ -279,13 +253,13 @@ async function main() {
 
   // The tier B gate: the same session 11 minutes after its sign-in.
   await admin.query(
-    `UPDATE uts.device_sessions SET auth_time = now() - interval '11 minutes'
+    `UPDATE uts.device_sessions SET proven_auth_time = now() - interval '11 minutes'
      WHERE id = (SELECT device_session_id FROM uts.refresh_grants WHERE id = $1)`,
     [tokens.grantId]
   );
   const gated = await api('/account/pats', tokens.pats, {
     method: 'POST',
-    json: { name: 'e2e late', scope: 'uts:probe.read' },
+    json: { name: 'e2e late', scope: KILO_GATEWAY_INFERENCE_SCOPE },
   });
   log('POST /account/pats, sign-in 11 min old', {
     status: gated.status,
@@ -306,15 +280,9 @@ async function main() {
   log('authorize a web-app-only scope as the CLI', { error: webOnly.authorizeError });
   expectThat(webOnly.authorizeError === 'invalid_scope', 'CLI refused a web-app-only scope');
 
-  // Organization roles at mint: the attribution scope is for owners and members only. A refused
-  // role writes nothing, not even an audit row.
+  // Organization roles at mint: the attribution scope is for owners and members only. At
+  // `/authorize`, a refused role writes nothing, not even an audit row.
   const attribution = 'ai-attribution:identity.read';
-  const setRole = (role: string) =>
-    admin.query('UPDATE uts.org_memberships SET role = $3 WHERE org_id = $1 AND account_id = $2', [
-      ORG,
-      ACCOUNT,
-      role,
-    ]);
   const beforeAdmin = await lastAuditId();
   const asAdmin = await cliGrant(attribution, ORG);
   const adminRows = (await lastAuditId()) === beforeAdmin ? 0 : 'some';
@@ -326,7 +294,7 @@ async function main() {
     asAdmin.authorizeError === 'invalid_scope' && adminRows === 0,
     'org admin refused at /authorize with no row written'
   );
-  await setRole('member');
+  await seedRole('member');
   const asMember = await cliGrant(attribution, ORG);
   const memberToken =
     asMember.authorizeError === null ? asMember.exchanged.tokens?.issued_tokens[0] : undefined;
@@ -339,7 +307,7 @@ async function main() {
     expires_in: memberToken?.expires_in ?? null,
   });
   expectThat(memberOrg === ORG, 'member gets the scope with the org claim');
-  await setRole('admin');
+  await seedRole('admin');
   const beforeDemoted = await lastAuditId();
   const demoted = asMember.authorizeError === null ? await asMember.refresh() : null;
   const demotedRows = (await lastAuditId()) === beforeDemoted ? 0 : 'some';

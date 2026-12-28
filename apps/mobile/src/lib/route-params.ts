@@ -45,3 +45,36 @@ export function parsePositiveIntParam(value: string | string[] | undefined): num
   const parsed = Number(raw);
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
+
+/**
+ * Replaces unpaired UTF-16 surrogates with U+FFFD so `encodeURIComponent`
+ * cannot throw `URIError` when a route param carries ill-formed Unicode.
+ */
+function toWellFormed(value: string): string {
+  return value.replaceAll(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, match =>
+    match.length === 1 ? '\uFFFD' : match
+  );
+}
+
+/**
+ * Percent-encodes one dynamic Expo Router path segment so a value that reached
+ * the app through a deep link cannot add path separators, query parameters, or
+ * fragments to an interpolated `Href`. Dot-segments are encoded too because
+ * URL normalization resolves a literal `.` or `..` segment as a relative directory reference.
+ * Values that are already valid route segments (scope names, UUIDs, platform
+ * names, review ids) are returned byte-identical.
+ */
+export function encodeRouteSegment(value: string): string {
+  if (value === '.') {
+    return '%2E';
+  }
+  if (value === '..') {
+    return '%2E%2E';
+  }
+  return encodeURIComponent(toWellFormed(value))
+    .replaceAll('!', '%21')
+    .replaceAll("'", '%27')
+    .replaceAll('(', '%28')
+    .replaceAll(')', '%29')
+    .replaceAll('*', '%2A');
+}

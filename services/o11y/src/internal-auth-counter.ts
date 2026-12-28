@@ -1,7 +1,4 @@
-import {
-  INTERNAL_AUTH_OBSERVATION_EVENT,
-  INTERNAL_CALLERS,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import * as auth from '@kilocode/worker-utils/internal-auth-observation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import { readO11yAnalyticsToken, type O11ySecretsEnv } from './secrets';
@@ -31,19 +28,16 @@ export type InternalAuthCounterEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
 };
 
-/** The shared dataset both writers use; the reader never names a second one. */
-const DATASET = 'kilo_internal_auth';
-
 /** The only receivers this reader covers, so no other writer can reach Axiom through it. */
 const RECEIVERS = ['notifications', 'usage-ingest'] as const;
 
 const RowSchema = z.object({
   receiver: z.enum(RECEIVERS),
   route: z.string().regex(/^[a-z][a-z_]{0,63}$/),
-  auth: z.enum(['legacy_shared_secret', 'sts']),
+  auth: z.enum(auth.INTERNAL_AUTH_METHODS),
   caller: z
     .string()
-    .refine(value => value === 'unknown' || INTERNAL_CALLERS.includes(value), 'caller'),
+    .refine(value => value === 'unknown' || auth.INTERNAL_CALLERS.includes(value), 'caller'),
   accepted: z.union([z.number(), z.string()]),
   minute: z.union([z.number(), z.string()]),
   window: z.union([z.number(), z.string()]),
@@ -60,18 +54,17 @@ function windowStartSeconds(scheduledTimeMs: number): number {
 }
 
 function sqlFor(windowStart: number): string {
+  const fields = auth.INTERNAL_AUTH_ANALYTICS_BLOB_FIELDS;
+  const blobs = fields.map((field, index) => `blob${index + 1} AS ${field}`).join(',\n\t\t');
   return `
 	SELECT
-		blob1 AS receiver,
-		blob2 AS route,
-		blob3 AS auth,
-		blob4 AS caller,
-		SUM(_sample_interval * double1) AS accepted,
-		toUInt32(index1) AS minute
-	FROM ${DATASET}
+		${blobs},
+		SUM(_sample_interval * ${auth.INTERNAL_AUTH_ANALYTICS_COUNT_COLUMN}) AS accepted,
+		toUInt32(${auth.INTERNAL_AUTH_ANALYTICS_MINUTE_COLUMN}) AS minute
+	FROM ${auth.INTERNAL_AUTH_COUNTER_DATASET}
 	WHERE timestamp >= toDateTime(${windowStart})
 		AND timestamp < toDateTime(${windowStart + 60})
-	GROUP BY receiver, route, auth, caller, minute
+	GROUP BY ${[...fields, 'minute'].join(', ')}
 `;
 }
 
@@ -81,6 +74,29 @@ function log(event: string, fields: Record<string, unknown>): void {
   } catch {
     // Dropped; alerting and the cron are unaffected.
   }
+}
+
+/**
+ * Error names known to come from the runtime, the platform and this Worker's secret readers.
+ * Any other name is replaced: a caught error can carry request data in an invented name.
+ */
+const SAFE_ERROR_CLASSES = [
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'AbortError',
+  'TimeoutError',
+  'SecretNotConfiguredError',
+  'SecretUnavailableError',
+] as const;
+
+/** A fixed label for a caught value; a message, stack or name can quote request data. */
+function errorClassName(error: unknown): string {
+  if (!(error instanceof Error)) return 'non_error';
+  const safeClass = SAFE_ERROR_CLASSES.find(className => className === error.name);
+  return safeClass ?? 'Error';
 }
 
 /**
@@ -96,28 +112,43 @@ export async function summarizeInternalAuthCounter(
   let token: string;
   try {
     token = await readO11yAnalyticsToken(env, ctx);
-  } catch {
-    log('o11y_internal_auth_summary_failed', { reason: 'token' });
+  } catch (error) {
+    log('o11y_internal_auth_summary_failed', {
+      reason: 'token',
+      errorClass: errorClassName(error),
+    });
+    return;
+  }
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`,
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: sqlFor(window) }
+    );
+  } catch (error) {
+    log('o11y_internal_auth_summary_failed', {
+      reason: 'fetch',
+      errorClass: errorClassName(error),
+    });
+    return;
+  }
+  if (!response.ok) {
+    log('o11y_internal_auth_summary_failed', { reason: 'query', status: response.status });
     return;
   }
   let rows: unknown[];
   try {
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`,
-      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: sqlFor(window) }
-    );
-    if (!response.ok) {
-      log('o11y_internal_auth_summary_failed', { reason: 'query', status: response.status });
-      return;
-    }
     const parsed = z.object({ data: z.array(z.unknown()) }).safeParse(await response.json());
     if (!parsed.success) {
       log('o11y_internal_auth_summary_failed', { reason: 'shape' });
       return;
     }
     rows = parsed.data.data;
-  } catch {
-    log('o11y_internal_auth_summary_failed', { reason: 'fetch' });
+  } catch (error) {
+    log('o11y_internal_auth_summary_failed', {
+      reason: error instanceof SyntaxError ? 'shape' : 'fetch',
+      errorClass: errorClassName(error),
+    });
     return;
   }
 
@@ -130,7 +161,7 @@ export async function summarizeInternalAuthCounter(
     const count = Math.round(Number(row.data.accepted));
     const minute = Math.round(Number(row.data.minute));
     if (!Number.isFinite(count) || count <= 0 || !Number.isFinite(minute)) continue;
-    log(INTERNAL_AUTH_OBSERVATION_EVENT, {
+    log(auth.INTERNAL_AUTH_OBSERVATION_EVENT, {
       v: 1,
       source: 'analytics_engine',
       receiver: row.data.receiver,

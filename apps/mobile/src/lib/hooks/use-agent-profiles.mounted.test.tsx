@@ -7,11 +7,14 @@ import * as z from 'zod';
 
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 import {
-  type AgentProfileListItem,
+  useAgentProfileInstruction,
+  useAgentProfileInstructionsMetadata,
   useAgentProfileList,
+  useAgentProfileMetadataList,
   useAgentProfileMutations,
   useAgentProfileVars,
 } from '@/lib/hooks/use-agent-profiles';
+import { useAgentProfileInstructionMutations } from '@/lib/hooks/use-agent-profile-instruction-mutations';
 import { useAgentProfileSectionMutations } from '@/lib/hooks/use-agent-profile-section-mutations';
 
 // ── Hoisted mocks ──────────────────────────────────────────────────────────
@@ -19,6 +22,7 @@ import { useAgentProfileSectionMutations } from '@/lib/hooks/use-agent-profile-s
 const mocks = vi.hoisted(() => ({
   queries: {
     list: vi.fn(),
+    listMetadata: vi.fn(),
     listCombined: vi.fn(),
     get: vi.fn(),
     overview: vi.fn(),
@@ -28,9 +32,14 @@ const mocks = vi.hoisted(() => ({
     mcpServers: vi.fn(),
     skills: vi.fn(),
     kiloCommands: vi.fn(),
+    instructions: vi.fn(),
+    instructionsMetadata: vi.fn(),
+    instruction: vi.fn(),
+    listRepoBindings: vi.fn(),
   },
   queryInputs: {
     list: undefined as unknown,
+    listMetadata: undefined as unknown,
     listCombined: undefined as unknown,
     get: undefined as unknown,
     overview: undefined as unknown,
@@ -40,6 +49,10 @@ const mocks = vi.hoisted(() => ({
     mcpServers: undefined as unknown,
     skills: undefined as unknown,
     kiloCommands: undefined as unknown,
+    instructions: undefined as unknown,
+    instructionsMetadata: undefined as unknown,
+    instruction: undefined as unknown,
+    listRepoBindings: undefined as unknown,
   },
   mutations: {
     create: vi.fn(),
@@ -66,6 +79,10 @@ const mocks = vi.hoisted(() => ({
     createKiloCommand: vi.fn(),
     updateKiloCommand: vi.fn(),
     deleteKiloCommand: vi.fn(),
+    createInstruction: vi.fn(),
+    updateInstruction: vi.fn(),
+    deleteInstruction: vi.fn(),
+    setInstructionEnabled: vi.fn(),
   },
   toastError: vi.fn(),
 }));
@@ -99,6 +116,7 @@ vi.mock('@/lib/trpc', () => {
     agentProfiles: {
       pathFilter: () => ({ queryKey: ['agentProfiles'] }),
       list: queryProcedure('list', 'list'),
+      listMetadata: queryProcedure('listMetadata', 'listMetadata'),
       listCombined: queryProcedure('listCombined', 'listCombined'),
       get: queryProcedure('get', 'get'),
       overview: queryProcedure('overview', 'overview'),
@@ -108,6 +126,10 @@ vi.mock('@/lib/trpc', () => {
       mcpServers: queryProcedure('mcpServers', 'mcpServers'),
       skills: queryProcedure('skills', 'skills'),
       kiloCommands: queryProcedure('kiloCommands', 'kiloCommands'),
+      instructions: queryProcedure('instructions', 'instructions'),
+      instructionsMetadata: queryProcedure('instructionsMetadata', 'instructionsMetadata'),
+      instruction: queryProcedure('instruction', 'instruction'),
+      listRepoBindings: queryProcedure('listRepoBindings', 'listRepoBindings'),
       create: mutationProcedure('create', 'create'),
       update: mutationProcedure('update', 'update'),
       delete: mutationProcedure('delete', 'delete'),
@@ -132,6 +154,10 @@ vi.mock('@/lib/trpc', () => {
       createKiloCommand: mutationProcedure('createKiloCommand', 'createKiloCommand'),
       updateKiloCommand: mutationProcedure('updateKiloCommand', 'updateKiloCommand'),
       deleteKiloCommand: mutationProcedure('deleteKiloCommand', 'deleteKiloCommand'),
+      createInstruction: mutationProcedure('createInstruction', 'createInstruction'),
+      updateInstruction: mutationProcedure('updateInstruction', 'updateInstruction'),
+      deleteInstruction: mutationProcedure('deleteInstruction', 'deleteInstruction'),
+      setInstructionEnabled: mutationProcedure('setInstructionEnabled', 'setInstructionEnabled'),
     },
   };
   return { useTRPC: () => trpc };
@@ -140,6 +166,8 @@ vi.mock('@/lib/trpc', () => {
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+type ProfileListRow = { id: string; isDefault: boolean };
 
 function summary(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -160,16 +188,32 @@ function summary(overrides: Record<string, unknown> = {}): Record<string, unknow
 }
 
 type ListResult = ReturnType<typeof useAgentProfileList>;
+type MetadataListResult = ReturnType<typeof useAgentProfileMetadataList>;
 type MutationsResult = ReturnType<typeof useAgentProfileMutations>;
 
 function ListProbe({
   holder,
   organizationId,
+  enabled,
 }: {
   holder: { current: ListResult | null };
   organizationId?: string;
+  enabled?: boolean;
 }) {
-  holder.current = useAgentProfileList(organizationId);
+  holder.current = useAgentProfileList(organizationId, enabled === undefined ? {} : { enabled });
+  return null;
+}
+
+function MetadataListProbe({
+  holder,
+  organizationId,
+  enabled,
+}: {
+  holder: { current: MetadataListResult | null };
+  organizationId?: string;
+  enabled?: boolean;
+}) {
+  holder.current = useAgentProfileMetadataList(organizationId, enabled);
   return null;
 }
 
@@ -194,6 +238,37 @@ function ProfileProbe({
   organizationId?: string;
 }) {
   holder.current = useAgentProfileVars(profileId, organizationId);
+  return null;
+}
+
+type InstructionMetadataResult = ReturnType<typeof useAgentProfileInstructionsMetadata>;
+type InstructionDetailResult = ReturnType<typeof useAgentProfileInstruction>;
+
+function InstructionMetadataProbe({
+  holder,
+  profileId,
+  organizationId,
+}: {
+  holder: { current: InstructionMetadataResult | null };
+  profileId: string;
+  organizationId?: string;
+}) {
+  holder.current = useAgentProfileInstructionsMetadata(profileId, organizationId);
+  return null;
+}
+
+function InstructionDetailProbe({
+  holder,
+  profileId,
+  instructionId,
+  organizationId,
+}: {
+  holder: { current: InstructionDetailResult | null };
+  profileId: string;
+  instructionId: string | null;
+  organizationId?: string;
+}) {
+  holder.current = useAgentProfileInstruction(profileId, instructionId, organizationId);
   return null;
 }
 
@@ -232,7 +307,7 @@ describe('useAgentProfileList', () => {
 
     await waitFor(() => current(holder).personalProfiles.length === 2);
 
-    expect(current(holder).personalProfiles.map(profile => profile.id)).toEqual([
+    expect(current(holder).personalProfiles.map((profile: { id: string }) => profile.id)).toEqual([
       'personal-1',
       'personal-2',
     ]);
@@ -240,6 +315,46 @@ describe('useAgentProfileList', () => {
     expect(current(holder).effectiveDefaultId).toBe('personal-2');
     expect(current(holder).isError).toBe(false);
     expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('defers both list queries while disabled and fetches once enabled', async () => {
+    mocks.queries.list.mockResolvedValue([summary({ id: 'personal-1', isDefault: true })]);
+
+    const holder: { current: ListResult | null } = { current: null };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(ListProbe, { holder, enabled: false })
+    );
+
+    expect(mocks.queries.list).not.toHaveBeenCalled();
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    expect(current(holder).isLoading).toBe(true);
+
+    await act(async () => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ListProbe, { holder, enabled: true })
+        )
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => current(holder).personalProfiles.length === 1);
+    expect(mocks.queries.list).toHaveBeenCalledTimes(1);
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('org context defers listCombined while disabled', async () => {
+    const holder: { current: ListResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(ListProbe, { holder, organizationId: 'org-1', enabled: false })
+    );
+
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    expect(mocks.queries.list).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -257,8 +372,12 @@ describe('useAgentProfileList', () => {
 
     await waitFor(() => current(holder).effectiveDefaultId === 'personal-1');
 
-    expect(current(holder).orgProfiles.map(profile => profile.id)).toEqual(['org-1']);
-    expect(current(holder).personalProfiles.map(profile => profile.id)).toEqual(['personal-1']);
+    expect(current(holder).orgProfiles.map((profile: { id: string }) => profile.id)).toEqual([
+      'org-1',
+    ]);
+    expect(current(holder).personalProfiles.map((profile: { id: string }) => profile.id)).toEqual([
+      'personal-1',
+    ]);
     expect(mocks.queries.list).not.toHaveBeenCalled();
     unmount();
   });
@@ -311,9 +430,197 @@ describe('useAgentProfileList', () => {
     await waitFor(
       () =>
         current(holder)
-          .orgProfiles.map(profile => profile.id)
+          .orgProfiles.map((profile: { id: string }) => profile.id)
           .join(',') === 'org-2'
     );
+    unmount();
+  });
+});
+
+describe('useAgentProfileMetadataList', () => {
+  beforeEach(() => {
+    mocks.queries.listMetadata.mockReset().mockResolvedValue([]);
+    mocks.queries.list.mockReset().mockResolvedValue([]);
+    mocks.queries.listCombined.mockReset().mockResolvedValue({
+      orgProfiles: [],
+      personalProfiles: [],
+      effectiveDefaultId: null,
+    });
+    mocks.queryInputs.listMetadata = undefined;
+    mocks.queryInputs.list = undefined;
+    mocks.queryInputs.listCombined = undefined;
+  });
+
+  it('stays idle while disabled and reports not loading', async () => {
+    const holder: { current: MetadataListResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(MetadataListProbe, { holder, enabled: false })
+    );
+
+    expect(current(holder).profiles).toEqual([]);
+    expect(current(holder).isLoading).toBe(false);
+    expect(mocks.queries.listMetadata).not.toHaveBeenCalled();
+    expect(mocks.queryInputs.listMetadata).toEqual({});
+    unmount();
+  });
+
+  it('personal context reads listMetadata with an empty input when enabled', async () => {
+    mocks.queries.listMetadata.mockResolvedValue([summary({ id: 'personal-1', isDefault: true })]);
+
+    const holder: { current: MetadataListResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(MetadataListProbe, { holder, enabled: true })
+    );
+
+    await waitFor(() => current(holder).profiles.length === 1);
+    expect(mocks.queryInputs.listMetadata).toEqual({});
+    expect(current(holder).profiles.map((profile: { id: string }) => profile.id)).toEqual([
+      'personal-1',
+    ]);
+    expect(mocks.queries.list).not.toHaveBeenCalled();
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('organization context reads listMetadata scoped to the organization', async () => {
+    mocks.queries.listMetadata.mockResolvedValue([
+      summary({ id: 'org-1-profile', isDefault: true }),
+    ]);
+
+    const holder: { current: MetadataListResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(MetadataListProbe, { holder, organizationId: 'org-1', enabled: true })
+    );
+
+    await waitFor(() => current(holder).profiles.length === 1);
+    expect(mocks.queryInputs.listMetadata).toEqual({ organizationId: 'org-1' });
+    expect(mocks.queries.list).not.toHaveBeenCalled();
+    expect(mocks.queries.listCombined).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('drops the previous organization rows while the new scope is pending', async () => {
+    const first = Promise.withResolvers<Record<string, unknown>[]>();
+    const second = Promise.withResolvers<Record<string, unknown>[]>();
+    mocks.queries.listMetadata
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const holder: { current: MetadataListResult | null } = { current: null };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(MetadataListProbe, { holder, organizationId: 'org-1', enabled: true })
+    );
+
+    first.resolve([summary({ id: 'org-1-profile' })]);
+    await waitFor(() => current(holder).profiles.length === 1);
+
+    await act(async () => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(MetadataListProbe, { holder, organizationId: 'org-2', enabled: true })
+        )
+      );
+      await Promise.resolve();
+    });
+
+    expect(current(holder).profiles).toEqual([]);
+    expect(mocks.queryInputs.listMetadata).toEqual({ organizationId: 'org-2' });
+
+    second.resolve([summary({ id: 'org-2-profile' })]);
+    await waitFor(
+      () =>
+        current(holder)
+          .profiles.map((profile: { id: string }) => profile.id)
+          .join(',') === 'org-2-profile'
+    );
+    unmount();
+  });
+});
+
+describe('useAgentProfileInstructionsMetadata', () => {
+  it('reads the metadata procedure without requesting full instruction content', async () => {
+    mocks.queries.instructionsMetadata.mockResolvedValue([
+      {
+        id: 'inst-1',
+        name: 'rules',
+        enabled: true,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+
+    const holder: { current: InstructionMetadataResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMetadataProbe, {
+        holder,
+        profileId: 'profile-1',
+        organizationId: 'org-1',
+      })
+    );
+
+    await waitFor(() => current(holder).data !== undefined);
+    expect(mocks.queryInputs.instructionsMetadata).toEqual({
+      profileId: 'profile-1',
+      organizationId: 'org-1',
+    });
+    expect(mocks.queries.instructions).not.toHaveBeenCalled();
+    expect(mocks.queries.instruction).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
+describe('useAgentProfileInstruction', () => {
+  it('stays idle when no instruction is selected and reads the selected one otherwise', async () => {
+    mocks.queries.instruction.mockResolvedValue({
+      id: 'inst-1',
+      name: 'rules',
+      content: '# Rules',
+      enabled: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    const holder: { current: InstructionDetailResult | null } = { current: null };
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(InstructionDetailProbe, {
+        holder,
+        profileId: 'profile-1',
+        instructionId: null,
+        organizationId: 'org-1',
+      })
+    );
+
+    expect(mocks.queries.instruction).not.toHaveBeenCalled();
+    expect(mocks.queryInputs.instruction).toEqual({
+      profileId: 'profile-1',
+      instructionId: '',
+      organizationId: 'org-1',
+    });
+
+    await act(async () => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(InstructionDetailProbe, {
+            holder,
+            profileId: 'profile-1',
+            instructionId: 'inst-1',
+            organizationId: 'org-1',
+          })
+        )
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => current(holder).data !== undefined);
+    expect(mocks.queryInputs.instruction).toEqual({
+      profileId: 'profile-1',
+      instructionId: 'inst-1',
+      organizationId: 'org-1',
+    });
     unmount();
   });
 });
@@ -341,7 +648,7 @@ describe('useAgentProfileMutations', () => {
     mocks.toastError.mockReset();
   });
 
-  it('passes organizationId to the procedure and invalidates the agentProfiles key', async () => {
+  it('passes organizationId to the procedure and invalidates only its scoped reads', async () => {
     const holder: { current: MutationsResult | null } = { current: null };
     const { queryClient, unmount } = await renderWithProviders(
       createElement(MutationsProbe, { holder, organizationId: 'org-1' })
@@ -365,52 +672,210 @@ describe('useAgentProfileMutations', () => {
       value: 'secret-value',
       isSecret: false,
     });
-    await waitFor(() => invalidateSpy.mock.calls.length > 0);
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['agentProfiles'] });
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    const invalidatedKeys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(invalidatedKeys).toEqual(
+      expect.arrayContaining([
+        ['agentProfiles', 'vars', { profileId: 'profile-1', organizationId: 'org-1' }],
+        ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+        ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+        ['agentProfiles', 'list', { organizationId: 'org-1' }],
+        ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ])
+    );
+    expect(invalidatedKeys).not.toContainEqual(['agentProfiles']);
     unmount();
   });
 
   /**
-   * The delete path invalidates the whole namespace but must not refetch the
-   * deleted profile's own reads: their only possible answer is NOT_FOUND, which
-   * the mounted screens would render as a failure over a profile the user just
-   * removed. Parsed with zod because the spy's arguments are untyped.
+   * The delete path invalidates only the scoped lists and repo bindings and
+   * never a per-profile read: the deleted profile's screens stay mounted until
+   * navigation ends, and their only possible answer is NOT_FOUND. Parsed with
+   * zod because the spy's arguments are untyped.
    */
-  it("delete invalidates the namespace without refetching the deleted profile's reads", async () => {
+  it('delete invalidates only scoped lists and bindings, not the deleted profile reads', async () => {
     const holder: { current: MutationsResult | null } = { current: null };
     const { queryClient, unmount } = await renderWithProviders(
       createElement(MutationsProbe, { holder })
     );
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
     const invalidateArg = z.object({
-      predicate: z.custom<(query: { queryKey: readonly unknown[] }) => boolean>(
-        value => typeof value === 'function'
-      ),
+      queryKey: z.array(z.unknown()),
     });
 
     await act(async () => {
       await current(holder).deleteProfile.mutateAsync({ profileId: 'profile-1' });
     });
 
-    const parsed = invalidateSpy.mock.calls
-      .map(([arg]) => invalidateArg.safeParse(arg))
-      .find(result => result.success);
-    const predicate = parsed?.data.predicate;
-    expect(predicate).toBeDefined();
-    if (predicate === undefined) {
-      throw new Error('delete did not invalidate with a predicate');
+    await waitFor(() => invalidateSpy.mock.calls.length === 3);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => invalidateArg.parse(arg).queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: undefined }],
+      ['agentProfiles', 'listCombined'],
+      ['agentProfiles', 'listRepoBindings', { organizationId: undefined }],
+    ]);
+    for (const key of keys) {
+      expect([
+        'get',
+        'overview',
+        'agents',
+        'vars',
+        'commands',
+        'skills',
+        'instructions',
+        'mcpServers',
+        'kiloCommands',
+      ]).not.toContain(key[1]);
     }
-    for (const path of ['get', 'overview', 'agents']) {
-      expect(predicate({ queryKey: ['agentProfiles', path, { profileId: 'profile-1' }] })).toBe(
-        false
-      );
+    unmount();
+  });
+
+  it('scopes an organization create to that organization list and combined list', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).create.mutateAsync({ name: 'Org profile' });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('scopes a personal create to the personal list and every combined list', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).create.mutateAsync({ name: 'Personal profile' });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: undefined }],
+      ['agentProfiles', 'listCombined'],
+    ]);
+    unmount();
+  });
+
+  it('scopes a create from a personal hook by its input organizationId', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).create.mutateAsync({ name: 'Org profile', organizationId: 'org-1' });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('invalidates owner summaries when create also makes the profile default', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).create.mutateAsync({ name: 'Org profile', setAsDefault: true });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'overview', { organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('invalidates owner-scoped repo bindings when update renames a profile', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).update.mutateAsync({ profileId: 'profile-1', name: 'Renamed' });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listRepoBindings', { organizationId: 'org-1' }],
+      ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it.each([
+    {
+      name: 'setAsDefault',
+      mutate: (mutations: MutationsResult) =>
+        mutations.setAsDefault.mutateAsync({ profileId: 'profile-1' }),
+    },
+    {
+      name: 'clearDefault',
+      mutate: (mutations: MutationsResult) =>
+        mutations.clearDefault.mutateAsync({ profileId: 'profile-1' }),
+    },
+  ])('invalidates scoped lists and owner summaries exactly once for $name', async ({ mutate }) => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await mutate(current(holder));
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 4);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ['agentProfiles', 'overview', { organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { organizationId: 'org-1' }],
+    ]);
+    for (const key of keys) {
+      expect(key).not.toEqual(['agentProfiles']);
+      expect([
+        'vars',
+        'commands',
+        'mcpServers',
+        'skills',
+        'kiloCommands',
+        'instructions',
+      ]).not.toContain(key?.[1]);
     }
-    expect(predicate({ queryKey: ['agentProfiles', 'get', { profileId: 'profile-2' }] })).toBe(
-      true
-    );
-    expect(predicate({ queryKey: ['agentProfiles', 'agents', { profileId: 'profile-3' }] })).toBe(
-      true
-    );
     unmount();
   });
 
@@ -454,10 +919,10 @@ describe('useAgentProfileMutations', () => {
 
     const queryClient = createTestQueryClient();
     const listKey = ['agentProfiles', 'list', {}];
-    queryClient.setQueryData<AgentProfileListItem[]>(listKey, [
+    queryClient.setQueryData(listKey, [
       summary({ id: 'personal-1', isDefault: true }),
       summary({ id: 'personal-2', isDefault: false }),
-    ] as AgentProfileListItem[]);
+    ]);
 
     const holder: { current: MutationsResult | null } = { current: null };
     const { unmount } = await renderWithProviders(createElement(MutationsProbe, { holder }), {
@@ -471,10 +936,10 @@ describe('useAgentProfileMutations', () => {
 
     // Optimistic write is visible while the mutation is still in flight.
     await waitFor(() => {
-      const data = queryClient.getQueryData<AgentProfileListItem[]>(listKey);
+      const data = queryClient.getQueryData<ProfileListRow[]>(listKey);
       return data?.map(profile => profile.isDefault).join(',') === 'false,true';
     });
-    const optimistic = queryClient.getQueryData<AgentProfileListItem[]>(listKey);
+    const optimistic = queryClient.getQueryData<ProfileListRow[]>(listKey);
     expect(optimistic?.map(profile => profile.isDefault)).toEqual([false, true]);
 
     await act(async () => {
@@ -482,7 +947,7 @@ describe('useAgentProfileMutations', () => {
       await pending?.catch(() => undefined);
     });
 
-    const rolledBack = queryClient.getQueryData<AgentProfileListItem[]>(listKey);
+    const rolledBack = queryClient.getQueryData<ProfileListRow[]>(listKey);
     expect(rolledBack?.map(profile => profile.isDefault)).toEqual([true, false]);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
     unmount();
@@ -662,7 +1127,35 @@ describe('useAgentProfileMutations', () => {
     ]);
     unmount();
   });
+
+  it('invalidates only the skills section and profile detail once for setSkillEnabled', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).setSkillEnabled.mutateAsync({
+        profileId: 'profile-1',
+        skillId: 'skill-1',
+        enabled: false,
+      });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'skills', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
 });
+
+// The refusal `ensureOrganizationAccess` throws for a role that cannot manage
+// the organization's profiles.
+const ROLE_DENIED = 'You do not have the required organizational role to access this feature';
 
 type SectionMutationsResult = ReturnType<typeof useAgentProfileSectionMutations>;
 
@@ -682,6 +1175,30 @@ describe('useAgentProfileSectionMutations', () => {
     for (const mutation of Object.values(mocks.mutations)) {
       mutation.mockReset().mockResolvedValue({ success: true });
     }
+    mocks.toastError.mockReset();
+  });
+
+  it('localizes organization-role denials in section mutation errors', async () => {
+    mocks.mutations.setMcpEnabled.mockRejectedValue(new Error(ROLE_DENIED));
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(createElement(SectionMutationsProbe, { holder }));
+
+    await act(async () => {
+      await expect(
+        current(holder).setMcpEnabled.mutateAsync({
+          profileId: 'profile-1',
+          mcpServerId: 'mcp-1',
+          enabled: false,
+        })
+      ).rejects.toThrow(ROLE_DENIED);
+    });
+
+    await waitFor(() => mocks.toastError.mock.calls.length > 0);
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      'Only organization owners and admins can change organization profiles.'
+    );
+    unmount();
   });
 
   it.each([
@@ -755,6 +1272,776 @@ describe('useAgentProfileSectionMutations', () => {
 
     const rows = queryClient.getQueryData<{ id: string; enabled: boolean }[]>(sectionKey);
     expect(rows?.map(row => [row.id, row.enabled])).toEqual(scenario.expected);
+    unmount();
+  });
+
+  it.each([
+    {
+      name: 'setMcpEnabled',
+      procedure: 'mcpServers',
+      mutate: (mutations: SectionMutationsResult) =>
+        mutations.setMcpEnabled.mutateAsync({
+          profileId: 'profile-1',
+          mcpServerId: 'mcp-1',
+          enabled: false,
+        }),
+    },
+    {
+      name: 'setKiloCommandEnabled',
+      procedure: 'kiloCommands',
+      mutate: (mutations: SectionMutationsResult) =>
+        mutations.setKiloCommandEnabled.mutateAsync({
+          profileId: 'profile-1',
+          commandId: 'cmd-1',
+          enabled: false,
+        }),
+    },
+    {
+      name: 'reorderKiloCommands',
+      procedure: 'kiloCommands',
+      mutate: (mutations: SectionMutationsResult) =>
+        mutations.reorderKiloCommands.mutateAsync({
+          profileId: 'profile-1',
+          orderedIds: ['cmd-2', 'cmd-1'],
+        }),
+    },
+  ])('invalidates only the toggled section and detail once for $name', async scenario => {
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(SectionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await scenario.mutate(current(holder));
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 2);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', scenario.procedure, { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('scopes a section create to its section, summary, and organization lists', async () => {
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(SectionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).createMcp.mutateAsync({
+        profileId: 'profile-1',
+        server: { name: 'docs', type: 'local', config: { command: ['npx', 'docs'] } },
+      });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        ['agentProfiles', 'mcpServers', { profileId: 'profile-1', organizationId: 'org-1' }],
+        ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+        ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+        ['agentProfiles', 'list', { organizationId: 'org-1' }],
+        ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+      ])
+    );
+    unmount();
+  });
+
+  it('invalidates every agents query once for createAgent', async () => {
+    const holder: { current: SectionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(SectionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).createAgent.mutateAsync({
+        profileId: 'profile-1',
+        slug: 'reviewer',
+        name: 'reviewer',
+        config: {},
+      });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys.filter(key => key?.[1] === 'agents')).toEqual([
+      ['agentProfiles', 'agents', { profileId: 'profile-1' }],
+    ]);
+    unmount();
+  });
+});
+
+type InstructionMutationsResult = ReturnType<typeof useAgentProfileInstructionMutations>;
+
+function InstructionMutationsProbe({
+  holder,
+  organizationId,
+}: {
+  holder: { current: InstructionMutationsResult | null };
+  organizationId?: string;
+}) {
+  holder.current = useAgentProfileInstructionMutations(organizationId);
+  return null;
+}
+
+describe('useAgentProfileInstructionMutations', () => {
+  beforeEach(() => {
+    for (const mutation of Object.values(mocks.mutations)) {
+      mutation.mockReset().mockResolvedValue({ success: true });
+    }
+    mocks.toastError.mockReset();
+  });
+
+  it('setInstructionEnabled updates metadata, full rows, and the single-instruction cache without invalidating', async () => {
+    const queryClient = createTestQueryClient();
+    const metadataKey = [
+      'agentProfiles',
+      'instructionsMetadata',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    const instructionsKey = [
+      'agentProfiles',
+      'instructions',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    const detailKey = [
+      'agentProfiles',
+      'instruction',
+      { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+    ];
+    queryClient.setQueryData(metadataKey, [
+      { id: 'inst-1', name: 'rules', enabled: true, createdAt: 't', updatedAt: 't' },
+      { id: 'inst-2', name: 'other', enabled: true, createdAt: 't', updatedAt: 't' },
+    ]);
+    queryClient.setQueryData(instructionsKey, [
+      {
+        id: 'inst-1',
+        name: 'rules',
+        content: '# Rules',
+        enabled: true,
+        createdAt: 't',
+        updatedAt: 't',
+      },
+      {
+        id: 'inst-2',
+        name: 'other',
+        content: '# Other',
+        enabled: true,
+        createdAt: 't',
+        updatedAt: 't',
+      },
+    ]);
+    queryClient.setQueryData(detailKey, {
+      id: 'inst-1',
+      name: 'rules',
+      content: '# Rules',
+      enabled: true,
+      createdAt: 't',
+      updatedAt: 't',
+    });
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+
+    const metadata = queryClient.getQueryData<{ id: string; enabled: boolean }[]>(metadataKey);
+    expect(metadata?.map(row => [row.id, row.enabled])).toEqual([
+      ['inst-1', false],
+      ['inst-2', true],
+    ]);
+    const instructions =
+      queryClient.getQueryData<{ id: string; enabled: boolean }[]>(instructionsKey);
+    expect(instructions?.map(row => [row.id, row.enabled])).toEqual([
+      ['inst-1', false],
+      ['inst-2', true],
+    ]);
+    expect(queryClient.getQueryData<{ enabled: boolean }>(detailKey)?.enabled).toBe(false);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('setInstructionEnabled rolls metadata, full rows, and the instruction detail back when the server rejects', async () => {
+    const pending = Promise.withResolvers<{ success: boolean }>();
+    mocks.mutations.setInstructionEnabled.mockReturnValueOnce(pending.promise);
+    const queryClient = createTestQueryClient();
+    const metadataKey = [
+      'agentProfiles',
+      'instructionsMetadata',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    const instructionsKey = [
+      'agentProfiles',
+      'instructions',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    const metadataRows = [
+      { id: 'inst-1', name: 'rules', enabled: true, createdAt: 't', updatedAt: 't' },
+    ];
+    const fullRows = [
+      {
+        id: 'inst-1',
+        name: 'rules',
+        content: '# Rules',
+        enabled: true,
+        createdAt: 't',
+        updatedAt: 't',
+      },
+    ];
+    const detailKey = [
+      'agentProfiles',
+      'instruction',
+      { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+    ];
+    const detailRow = fullRows[0];
+    queryClient.setQueryData(metadataKey, metadataRows);
+    queryClient.setQueryData(instructionsKey, fullRows);
+    queryClient.setQueryData(detailKey, detailRow);
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' }),
+      { queryClient }
+    );
+
+    let request: Promise<unknown> | undefined = undefined;
+    act(() => {
+      request = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === false;
+    });
+
+    await act(async () => {
+      pending.reject(new Error('Could not update instruction'));
+      await request?.catch(() => undefined);
+    });
+
+    expect(queryClient.getQueryData(metadataKey)).toEqual(metadataRows);
+    expect(queryClient.getQueryData(instructionsKey)).toEqual(fullRows);
+    expect(queryClient.getQueryData(detailKey)).toEqual(detailRow);
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    unmount();
+  });
+
+  it('setInstructionEnabled rolls back only the failed row when toggles for different rows overlap', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>();
+    mocks.mutations.setInstructionEnabled
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ success: true });
+    const queryClient = createTestQueryClient();
+    const metadataKey = [
+      'agentProfiles',
+      'instructionsMetadata',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    queryClient.setQueryData(metadataKey, [
+      { id: 'inst-1', name: 'rules', enabled: true, createdAt: 't', updatedAt: 't' },
+      { id: 'inst-2', name: 'other', enabled: true, createdAt: 't', updatedAt: 't' },
+    ]);
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    let firstRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      firstRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ id: string; enabled: boolean }[]>(metadataKey);
+      return rows?.find(row => row.id === 'inst-1')?.enabled === false;
+    });
+
+    await act(async () => {
+      await current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-2',
+        enabled: false,
+      });
+    });
+    expect(
+      queryClient
+        .getQueryData<{ id: string; enabled: boolean }[]>(metadataKey)
+        ?.map(row => [row.id, row.enabled])
+    ).toEqual([
+      ['inst-1', false],
+      ['inst-2', false],
+    ]);
+
+    await act(async () => {
+      first.reject(new Error('Could not update instruction'));
+      await firstRequest?.catch(() => undefined);
+    });
+
+    expect(
+      queryClient
+        .getQueryData<{ id: string; enabled: boolean }[]>(metadataKey)
+        ?.map(row => [row.id, row.enabled])
+    ).toEqual([
+      ['inst-1', true],
+      ['inst-2', false],
+    ]);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    unmount();
+  });
+
+  it('reconciles a superseded same-row failure once the newer toggle settles', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const second = Promise.withResolvers<{ success: boolean }>();
+    mocks.mutations.setInstructionEnabled
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const queryClient = createTestQueryClient();
+    const metadataKey = [
+      'agentProfiles',
+      'instructionsMetadata',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    const detailKey = [
+      'agentProfiles',
+      'instruction',
+      { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+    ];
+    queryClient.setQueryData(metadataKey, [
+      { id: 'inst-1', name: 'rules', enabled: true, createdAt: 't', updatedAt: 't' },
+    ]);
+    queryClient.setQueryData(detailKey, {
+      id: 'inst-1',
+      name: 'rules',
+      content: '# Rules',
+      enabled: true,
+      createdAt: 't',
+      updatedAt: 't',
+    });
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    let firstRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      firstRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === false;
+    });
+
+    let secondRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      secondRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: true,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === true;
+    });
+
+    await act(async () => {
+      first.reject(new Error('Could not update instruction'));
+      await firstRequest?.catch(() => undefined);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      second.resolve({ success: true });
+      await secondRequest;
+    });
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
+      [
+        'agentProfiles',
+        'instructionsMetadata',
+        { profileId: 'profile-1', organizationId: 'org-1' },
+      ],
+      [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+      ],
+    ]);
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not update instruction');
+    unmount();
+  });
+
+  it('reconciles when both same-row toggles fail, older failure first', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const second = Promise.withResolvers<{ success: boolean }>();
+    mocks.mutations.setInstructionEnabled
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const queryClient = createTestQueryClient();
+    const metadataKey = [
+      'agentProfiles',
+      'instructionsMetadata',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    queryClient.setQueryData(metadataKey, [
+      { id: 'inst-1', name: 'rules', enabled: true, createdAt: 't', updatedAt: 't' },
+    ]);
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    let firstRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      firstRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === false;
+    });
+
+    let secondRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      secondRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: true,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === true;
+    });
+
+    await act(async () => {
+      first.reject(new Error('First failed'));
+      await firstRequest?.catch(() => undefined);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      second.reject(new Error('Second failed'));
+      await secondRequest?.catch(() => undefined);
+    });
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
+      [
+        'agentProfiles',
+        'instructionsMetadata',
+        { profileId: 'profile-1', organizationId: 'org-1' },
+      ],
+      [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+      ],
+    ]);
+    unmount();
+  });
+
+  it('reconciles when both same-row toggles fail, newer failure first', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const second = Promise.withResolvers<{ success: boolean }>();
+    mocks.mutations.setInstructionEnabled
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const queryClient = createTestQueryClient();
+    const metadataKey = [
+      'agentProfiles',
+      'instructionsMetadata',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    queryClient.setQueryData(metadataKey, [
+      { id: 'inst-1', name: 'rules', enabled: true, createdAt: 't', updatedAt: 't' },
+    ]);
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    let firstRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      firstRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === false;
+    });
+
+    let secondRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      secondRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: true,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === true;
+    });
+
+    await act(async () => {
+      second.reject(new Error('Second failed'));
+      await secondRequest?.catch(() => undefined);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      first.reject(new Error('First failed'));
+      await firstRequest?.catch(() => undefined);
+    });
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
+      [
+        'agentProfiles',
+        'instructionsMetadata',
+        { profileId: 'profile-1', organizationId: 'org-1' },
+      ],
+      [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+      ],
+    ]);
+    unmount();
+  });
+
+  it('reconciles a later same-row burst after an optimistic cache write throws', async () => {
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const second = Promise.withResolvers<{ success: boolean }>();
+    mocks.mutations.setInstructionEnabled
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const queryClient = createTestQueryClient();
+    const metadataKey = [
+      'agentProfiles',
+      'instructionsMetadata',
+      { profileId: 'profile-1', organizationId: 'org-1' },
+    ];
+    queryClient.setQueryData(metadataKey, [
+      { id: 'inst-1', name: 'rules', enabled: true, createdAt: 't', updatedAt: 't' },
+    ]);
+
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' }),
+      { queryClient }
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const setQueriesDataSpy = vi.spyOn(queryClient, 'setQueriesData').mockImplementationOnce(() => {
+      throw new Error('cache write failed');
+    });
+
+    await act(async () => {
+      await expect(
+        current(holder).setInstructionEnabled.mutateAsync({
+          profileId: 'profile-1',
+          instructionId: 'inst-1',
+          enabled: false,
+        })
+      ).rejects.toThrow('cache write failed');
+    });
+    setQueriesDataSpy.mockRestore();
+
+    let firstRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      firstRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: false,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === false;
+    });
+
+    let secondRequest: Promise<unknown> | undefined = undefined;
+    act(() => {
+      secondRequest = current(holder).setInstructionEnabled.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        enabled: true,
+      });
+    });
+    await waitFor(() => {
+      const rows = queryClient.getQueryData<{ enabled: boolean }[]>(metadataKey);
+      return rows?.[0]?.enabled === true;
+    });
+
+    await act(async () => {
+      first.reject(new Error('Could not update instruction'));
+      await firstRequest?.catch(() => undefined);
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
+    await act(async () => {
+      second.resolve({ success: true });
+      await secondRequest;
+    });
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
+      [
+        'agentProfiles',
+        'instructionsMetadata',
+        { profileId: 'profile-1', organizationId: 'org-1' },
+      ],
+      [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+      ],
+    ]);
+    unmount();
+  });
+
+  it('createInstruction invalidates instructions, metadata, summary, and lists', async () => {
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).createInstruction.mutateAsync({
+        profileId: 'profile-1',
+        name: 'rules',
+        content: '# Rules',
+      });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 6);
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
+      [
+        'agentProfiles',
+        'instructionsMetadata',
+        { profileId: 'profile-1', organizationId: 'org-1' },
+      ],
+      ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('updateInstruction invalidates metadata and the targeted instruction detail', async () => {
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).updateInstruction.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+        name: 'renamed',
+        content: '# Updated',
+      });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
+      [
+        'agentProfiles',
+        'instructionsMetadata',
+        { profileId: 'profile-1', organizationId: 'org-1' },
+      ],
+      [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+      ],
+      ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+    ]);
+    unmount();
+  });
+
+  it('deleteInstruction invalidates metadata, the targeted instruction detail, summary, and lists', async () => {
+    const holder: { current: InstructionMutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(InstructionMutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).deleteInstruction.mutateAsync({
+        profileId: 'profile-1',
+        instructionId: 'inst-1',
+      });
+    });
+
+    await waitFor(() => invalidateSpy.mock.calls.length === 7);
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey)).toEqual([
+      ['agentProfiles', 'instructions', { profileId: 'profile-1', organizationId: 'org-1' }],
+      [
+        'agentProfiles',
+        'instructionsMetadata',
+        { profileId: 'profile-1', organizationId: 'org-1' },
+      ],
+      [
+        'agentProfiles',
+        'instruction',
+        { profileId: 'profile-1', instructionId: 'inst-1', organizationId: 'org-1' },
+      ],
+      ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
+    ]);
     unmount();
   });
 });

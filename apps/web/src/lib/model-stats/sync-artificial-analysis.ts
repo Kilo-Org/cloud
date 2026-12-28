@@ -43,14 +43,12 @@ export async function syncArtificialAnalysisBenchmarks() {
     aaModels.filter(model => model.slug).map(model => [model.slug, model])
   );
 
-  const modelsToUpdate: Array<{
+  const changes: Array<{
     id: string;
-    data: {
-      codingIndex: string | null;
-      speedTokensPerSec: string | null;
-      releaseDate: string | null;
-      benchmarks: ReturnType<typeof sql>;
-    };
+    coding_index: string | null;
+    speed_tokens_per_sec: string | null;
+    release_date: string | null;
+    benchmarks: unknown;
   }> = [];
   const unmatchedModels: string[] = [];
 
@@ -66,35 +64,37 @@ export async function syncArtificialAnalysisBenchmarks() {
     if (aaModel) {
       const benchmarkData = extractBenchmarkData(aaModel);
 
-      modelsToUpdate.push({
+      changes.push({
         id: dbModel.id,
-        data: {
-          codingIndex: benchmarkData.codingIndex ? String(benchmarkData.codingIndex) : null,
-          speedTokensPerSec: benchmarkData.speedTokensPerSec
-            ? String(benchmarkData.speedTokensPerSec)
-            : null,
-          releaseDate: aaModel.release_date || null,
-          // JSONB merge: || operator merges objects, replacing the artificialAnalysis
-          // key if it exists while preserving other benchmark sources (e.g., internal data)
-          benchmarks: sql`
-              COALESCE(${modelStats.benchmarks}, '{}'::jsonb) ||
-              ${JSON.stringify({ artificialAnalysis: benchmarkData.benchmarks })}::jsonb
-            `,
-        },
+        coding_index: benchmarkData.codingIndex ? String(benchmarkData.codingIndex) : null,
+        speed_tokens_per_sec: benchmarkData.speedTokensPerSec
+          ? String(benchmarkData.speedTokensPerSec)
+          : null,
+        release_date: aaModel.release_date || null,
+        benchmarks: benchmarkData.benchmarks,
       });
     } else {
       unmatchedModels.push(`${dbModel.openrouterId} (aaSlug: ${dbModel.aaSlug} not found in AA)`);
     }
   }
 
-  // Execute batch updates
-  if (modelsToUpdate.length > 0) {
-    await Promise.all(
-      modelsToUpdate.map(({ id, data }) =>
-        db.update(modelStats).set(data).where(eq(modelStats.id, id))
+  // Execute batch updates in a single set-based statement
+  if (changes.length > 0) {
+    await db
+      .update(modelStats)
+      .set({
+        codingIndex: sql`changes.coding_index`,
+        speedTokensPerSec: sql`changes.speed_tokens_per_sec`,
+        releaseDate: sql`changes.release_date`,
+        // JSONB merge: || operator merges objects, replacing the artificialAnalysis
+        // key if it exists while preserving other benchmark sources (e.g., internal data)
+        benchmarks: sql`COALESCE(${modelStats.benchmarks}, '{}'::jsonb) || jsonb_build_object('artificialAnalysis', changes.benchmarks)`,
+      })
+      .from(
+        sql`jsonb_to_recordset(${JSON.stringify(changes)}::jsonb) AS changes(id uuid, coding_index numeric, speed_tokens_per_sec numeric, release_date date, benchmarks jsonb)`
       )
-    );
-    console.log(`[artificial-analysis] Updated ${modelsToUpdate.length} models with benchmarks`);
+      .where(eq(modelStats.id, sql`changes.id`));
+    console.log(`[artificial-analysis] Updated ${changes.length} models with benchmarks`);
   } else {
     console.log('[artificial-analysis] No matching models found');
   }
@@ -108,7 +108,7 @@ export async function syncArtificialAnalysisBenchmarks() {
 
   return {
     success: true,
-    matchedCount: modelsToUpdate.length,
+    matchedCount: changes.length,
     unmatchedCount: unmatchedModels.length,
   };
 }

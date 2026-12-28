@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +21,12 @@ import { load } from 'js-yaml';
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
+const detectJobName = 'catalog-detect';
 const prJobName = 'catalog-pr';
+const prResultJobName = 'catalog-pr-result';
 const prepareJobName = 'catalog-prepare';
 const mergeJobName = 'catalog-merge';
-// DEPLOY_TOKEN_SOURCE_CATALOG selects the index's stored token or its STS-minted token,
-// independently of the Worker deployment switches.
-const indexJobName = 'catalog-index';
+// The index always mints its token through STS; there is no stored-token path.
 const stsIndexJobName = 'catalog-index-sts';
 const dumpCommand = 'pnpm --filter web script src/scripts/mcp-catalog/dump.ts';
 const prDumpCommand = `${dumpCommand} -- --require-committed-summaries`;
@@ -113,8 +125,8 @@ const kiloInstallCommand = [
 const mergeGate = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const verifierGate = `\${{ !cancelled() && ${mergeGate} }}`;
 const forkCondition = 'github.event.pull_request.head.repo.id != github.event.repository.id';
-const changeGate = "steps.catalog_changes.outputs.catalog == 'true'";
-const prepareChangeGate = "steps.merge_changes.outputs.catalog == 'true'";
+const changeGate = "needs.catalog-detect.outputs.catalog == 'true'";
+const prepareChangeGate = "needs.catalog-detect.outputs.catalog == 'true'";
 const mergeChangeGate = "needs.catalog-prepare.outputs.catalog == 'true'";
 // The paths the change-detection step must recognise. The workflow-path
 // entries tolerate the grep escaping (`\.yml`, `\.test\.mjs`) so the required
@@ -132,7 +144,7 @@ const catalogPathFragments = [
   // alters catalog.json (inputSchema, tags, searchBlob) without touching
   // apps/web. The derived test below keeps this list honest.
   /services\/cloud-agent-next\/src\/shared\//,
-  /packages\/\(app-shared\|auto-routing-contracts\|cloud-agent-profile\|cloud-agent-sdk\|kiloclaw-instance-tiers\|kiloclaw-secret-catalog\|organization-entitlement\|session-ingest-contracts\|uts-contracts\)\/src\//,
+  /packages\/\(app-shared\|auto-routing-contracts\|cloud-agent-profile\|cloud-agent-sdk\|kiloclaw-instance-tiers\|kiloclaw-secret-catalog\|organization-entitlement\|session-ingest-contracts\|sts-contracts\|usage-contracts\|uts-contracts\)\/src\//,
 ];
 // A `git diff --exit-code` that covers both committed artifacts in the order
 // the workflow writes them (catalog first, then the generated skill), so
@@ -296,10 +308,10 @@ function assertPnpmCacheSteps(job, gate, jobName) {
   );
 }
 
-/** The `grep -Eq '…'` pattern a change-detection step runs. */
+/** The `grep -E '…'` pattern a change-detection step runs. */
 function detectionPattern(step, jobName) {
-  const match = /\| grep -Eq '([^']+)'/.exec(step.run ?? '');
-  assert.ok(match, `${jobName}: the change-detection step must grep the changed paths with -Eq`);
+  const match = /\bgrep -Eq? '([^']+)'/.exec(step.run ?? '');
+  assert.ok(match, `${jobName}: the change-detection step must grep the changed paths with -E`);
   return match[1];
 }
 
@@ -392,6 +404,45 @@ function resolveSpecifier(specifier, fromFile, byName) {
 }
 
 /**
+ * Every repo-local module the bare-checkout embed script imports at runtime,
+ * resolved relative to the repository root. `import type` declarations are
+ * erased by Node's type stripping, so they do not select the Vectorize upsert.
+ */
+function embedRuntimeInputs() {
+  const inputs = new Set();
+  const visit = file => {
+    if (inputs.has(file)) return;
+    inputs.add(file);
+    const source = readFileSync(join(repoRoot, file), 'utf8').replace(
+      /^[ \t]*import\s+type\b[\s\S]*?\bfrom\s*['"][^'"]+['"]\s*;?/gm,
+      ''
+    );
+    for (const match of source.matchAll(/(?:from|import\()\s*['"]([^'"]+)['"]/g)) {
+      if (!match[1].startsWith('.')) continue;
+      const target = resolveSpecifier(match[1], join(repoRoot, file), new Map());
+      assert.ok(target, `${file}: could not resolve runtime import ${match[1]}`);
+      visit(relative(repoRoot, target).split('\\').join('/'));
+    }
+  };
+  visit('services/kilo-mcp/scripts/embed-catalog.ts');
+  return [...inputs].sort();
+}
+
+/**
+ * The files listed in the Vectorize index gate's `inputs=(...)` diff.
+ */
+function indexGateInputs(workflow) {
+  const step = findStep(
+    workflow.jobs[stsIndexJobName],
+    candidate => candidate.id === 'index_gate',
+    `${stsIndexJobName} index gate`
+  );
+  const match = /(?:^|\s)inputs=\(([^)]*)\)/.exec(step.run ?? '');
+  assert.ok(match, `${stsIndexJobName}: index gate declares its watched inputs`);
+  return match[1].trim().split(/\s+/);
+}
+
+/**
  * The `kilocode_backend` filter of ci.yml. A change that matches it runs
  * `web-test`, whose `apps/web/src/scripts/mcp-catalog/catalog.test.ts` re-dumps
  * the catalog and fails when the committed artifact is stale — so the author
@@ -399,44 +450,140 @@ function resolveSpecifier(specifier, fromFile, byName) {
  */
 function webTestFilterPaths() {
   const ci = load(readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8'));
-  // The changes job carries several inline filter steps, so the one that
-  // defines the backend filter is selected by its content, not by order.
-  const filtersByStep = (ci.jobs?.changes?.steps ?? []).flatMap(candidate => {
-    if (typeof candidate.with?.filters !== 'string') return [];
-    const filters = load(candidate.with.filters);
-    return Array.isArray(filters.kilocode_backend) ? [filters] : [];
-  });
-  const filters = filtersByStep[0];
-  assert.ok(filters, 'ci.yml: the changes job must carry kilocode_backend as an inline filter');
+  // ci.yml evaluates all path filters through scripts/ci/match-path-filters.mjs,
+  // which reads scripts/ci/ci-path-filters.json.
+  const filterStep = (ci.jobs?.changes?.steps ?? []).find(
+    candidate =>
+      typeof candidate.run === 'string' &&
+      candidate.run.includes('scripts/ci/match-path-filters.mjs')
+  );
+  assert.ok(
+    filterStep,
+    'ci.yml: the changes job must evaluate filters via scripts/ci/match-path-filters.mjs'
+  );
+  const filters = JSON.parse(
+    readFileSync(join(repoRoot, 'scripts', 'ci', 'ci-path-filters.json'), 'utf8')
+  );
+  assert.ok(
+    Array.isArray(filters.kilocode_backend),
+    'scripts/ci/ci-path-filters.json must define kilocode_backend filter paths'
+  );
   return filters.kilocode_backend;
 }
 
 function validate(workflow) {
   assert.deepEqual(
     Object.keys(workflow.jobs),
-    [prJobName, prepareJobName, mergeJobName, indexJobName, stsIndexJobName],
-    'exactly the PR job, preparation, merge job and the two index twins'
+    [detectJobName, prJobName, prResultJobName, prepareJobName, mergeJobName, stsIndexJobName],
+    'exactly the fast detection job, the PR jobs, preparation, merge job and the index job'
   );
+  const detect = workflow.jobs[detectJobName];
   const pr = workflow.jobs[prJobName];
+  const prResult = workflow.jobs[prResultJobName];
   const prepare = workflow.jobs[prepareJobName];
   const merge = workflow.jobs[mergeJobName];
+  const index = workflow.jobs[stsIndexJobName];
+  assert.deepEqual(workflow.concurrency, {
+    group:
+      "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}",
+    'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+  });
 
   // Triggers: PRs on every branch head (the check is required and must always
-  // report); pushes on main only.
-  assert.equal(pr.if, "github.event_name == 'pull_request'", `${prJobName}: PR-event only`);
+  // report); pushes on main only. The 2-vCPU detection job gates the heavy
+  // 8-vCPU jobs, and the PR job still publishes `catalog (PR)`.
+  assert.equal(
+    detect.if,
+    "github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')",
+    `${detectJobName}: runs for PRs and main pushes`
+  );
+  assert.equal(
+    detect['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}",
+    `${detectJobName}: fast detection runs on KWF fast-lane runners for same-repo PRs/merge_group/main with Blacksmith fallback`
+  );
+  assert.equal(detect.outputs.catalog, '${{ steps.catalog_changes.outputs.catalog }}');
+  assert.equal(
+    pr.if,
+    "github.event_name == 'pull_request' && needs.catalog-detect.outputs.catalog == 'true'",
+    `${prJobName}: PR-event only, gated on catalog-relevant changes`
+  );
+  assert.equal(pr.needs, detectJobName);
   assert.deepEqual(pr.permissions, { contents: 'read' });
+  assert.equal(
+    prResult.name,
+    'catalog (PR)',
+    'the required context is published by the lightweight aggregator'
+  );
+  assert.deepEqual(
+    prResult.needs,
+    [detectJobName, prJobName],
+    'the aggregator waits for detection and the dump'
+  );
+  assert.equal(prResult.if, "${{ !cancelled() && github.event_name == 'pull_request' }}");
+  assert.deepEqual(prResult.permissions, { contents: 'read' });
+  assert.equal(
+    prResult['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}",
+    `${prResultJobName}: fast-lane aggregator with ubuntu-latest fallback`
+  );
+  const prResultStep = findStep(
+    prResult,
+    step => step.name === 'Check catalog PR results',
+    'the aggregator carries detection and dump failures'
+  );
+  assert.match(prResultStep.run ?? '', /failure|cancelled/);
   const prCheckout = findStep(pr, step => /\/checkout@/.test(step.uses ?? ''), 'PR checkout');
   assert.equal(prCheckout.with['persist-credentials'], false);
-  assert.equal(prepare.if, mergeGate, 'only main pushes prepare a catalog workspace');
+  const prepareCheckout = findStep(
+    prepare,
+    step => /\/checkout@/.test(step.uses ?? ''),
+    'preparation checkout'
+  );
+  assert.equal(prepareCheckout.env?.BLACKSMITH_VM_ID, '', 'preparation checkout stays mirror-free');
+  assert.equal(
+    prepareCheckout.with?.['fetch-depth'],
+    2,
+    'preparation needs only HEAD and its parent'
+  );
+  // A blobless fetch pays off only when the checkout writes few files (a sparse
+  // cone) or walks history without the old file versions (full depth). A
+  // shallow blobless checkout of the whole tree downloads every file it writes
+  // after the fetch, which takes about twice as long as one pack.
+  for (const [jobName, job] of Object.entries(workflow.jobs)) {
+    for (const step of job.steps.filter(candidate => /\/checkout@/.test(candidate.uses ?? ''))) {
+      if (step.with?.filter !== 'blob:none') continue;
+      assert.ok(
+        step.with['sparse-checkout'] !== undefined || step.with['fetch-depth'] === 0,
+        `${jobName}: a blobless checkout must be sparse or carry the full history`
+      );
+    }
+  }
+  assert.equal(prepare.needs, detectJobName);
+  assert.equal(
+    prepare.if,
+    `${mergeGate} && needs.catalog-detect.outputs.catalog == 'true'`,
+    'only main pushes with catalog-relevant changes prepare a catalog workspace'
+  );
   assert.equal(
     merge.if,
     verifierGate,
     'the required verifier runs on main even if preparation fails'
   );
-  assert.equal(merge.needs, prepareJobName);
+  assert.deepEqual(merge.needs, [detectJobName, prepareJobName]);
   assert.deepEqual(merge.environment, { name: 'production-catalog-merge', deployment: false });
   assert.equal(prepare.permissions['id-token'], undefined);
   assert.equal(merge.permissions['id-token'], 'write');
+  assert.equal(
+    merge.concurrency,
+    undefined,
+    `${mergeJobName}: no job concurrency, so unrelated main pushes never cancel or drop it`
+  );
+  assert.deepEqual(index.concurrency, {
+    group: '${{ github.workflow }}-index-${{ github.ref }}',
+    'cancel-in-progress': false,
+    queue: 'max',
+  });
   assert.ok(
     !workflow.on.pull_request?.paths,
     'pull_request must not filter by path: a skipped required check blocks unrelated PRs'
@@ -448,48 +595,33 @@ function validate(workflow) {
     'push must not filter by path: the merge job is required on main and must always report'
   );
 
-  // The job always reports, but only catalog-relevant changes pay for the dump.
-  const gate = findStep(pr, step => step.id === 'catalog_changes', 'change-detection step');
+  // The fast job owns the catalog paths; both heavy jobs gate every
+  // post-checkout step on its answer, and the PR job names the required check.
+  const gate = findStep(detect, step => step.id === 'catalog_changes', 'change-detection step');
   for (const fragment of catalogPathFragments) {
     assert.match(gate.run ?? '', fragment, `change-detection step must recognise ${fragment}`);
   }
-  const gateIndex = pr.steps.indexOf(gate);
-  for (const step of pr.steps.slice(gateIndex + 1)) {
-    assert.match(
-      step.if ?? '',
-      new RegExp(changeGate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
-      `${step.name ?? step.uses}: every post-detection step must be gated on catalog-relevant changes`
-    );
-  }
-
-  // The merge job runs on every main push but gates the dump and the upsert on
-  // the same catalog paths, so an unrelated main push stays cheap (requirement
-  // 9/22) without leaving the required check "Expected".
-  const mergeDetect = findStep(
-    prepare,
-    step => step.id === 'merge_changes',
-    'merge change-detection step'
-  );
-  for (const fragment of catalogPathFragments) {
-    assert.match(
-      mergeDetect.run ?? '',
-      fragment,
-      `merge change-detection step must recognise ${fragment}`
-    );
-  }
-  const mergeGateIndex = prepare.steps.indexOf(mergeDetect);
-  for (const step of prepare.steps.slice(mergeGateIndex + 1)) {
-    assert.ok(
-      step.if?.includes(prepareChangeGate),
-      `${step.name ?? step.uses} escapes the prepare gate`
-    );
+  for (const [jobName, job, owner] of [
+    [prJobName, pr, detectJobName],
+    [prepareJobName, prepare, detectJobName],
+  ]) {
+    for (const step of job.steps.filter(candidate => !/\/checkout@/.test(candidate.uses ?? ''))) {
+      assert.equal(
+        step.if?.includes(owner === detectJobName ? changeGate : prepareChangeGate),
+        true,
+        `${jobName}: ${step.name ?? step.uses}: every post-checkout step must be gated on catalog-relevant changes`
+      );
+    }
   }
   const prepError = findStep(
     merge,
     step => step.name === 'Require catalog workspace preparation',
     'preparation failures are not skipped'
   );
-  assert.equal(prepError.if, "needs.catalog-prepare.result != 'success'");
+  assert.equal(
+    prepError.if,
+    "needs.catalog-detect.result != 'success' || (needs.catalog-detect.outputs.catalog == 'true' && needs.catalog-prepare.result != 'success')"
+  );
   assert.equal(prepError.run, 'exit 1');
   for (const step of merge.steps.filter(step => step !== prepError)) {
     assert.ok(
@@ -640,27 +772,10 @@ function validate(workflow) {
     'merge job runs the dump'
   );
   const mergeMint = findStep(merge, step => step.id === 'mint', 'merge job mints a catalog token');
-  const bundle = findStep(merge, step => step.id === 'sts', 'merge job reads its exact STS bundle');
-  assert.equal(bundle.if, `${mergeChangeGate} && vars.CATALOG_MINT_SECRET_SOURCE == 'sts'`);
-  assert.equal(bundle.uses, './.github/actions/sts-bundle');
-  assert.deepEqual(bundle.with, {
-    workload: 'ci-cloud-catalog-merge',
-    secrets: 'MCP_CATALOG_TOKEN_SECRET',
-  });
-  assert.equal(
-    mergeMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' && (steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}",
-    'the selected service bearer never receives the legacy mint key'
-  );
-  assert.equal(
-    mergeMint.env.MCP_CATALOG_MINT_AUTH,
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && vars.CATALOG_MINT_SECRET_SOURCE || 'legacy' }}"
-  );
+  assert.equal(mergeMint.if, mergeChangeGate);
   assert.equal(mergeMint.run, 'bash scripts/ci/mcp-catalog-token.sh');
-  assert.equal(
-    mergeMint['continue-on-error'],
-    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' }}"
-  );
+  assert.equal(mergeMint.env, undefined, 'the mint reads no shared secret');
+  assert.equal(mergeMint['continue-on-error'], undefined);
   assert.deepEqual(mergeDump.env, {
     KILO_API_KEY: '${{ steps.mint.outputs.token }}',
     KILO_ORG_ID: '${{ steps.mint.outputs.organization_id }}',
@@ -677,7 +792,6 @@ function validate(workflow) {
   );
   assert.match(unpack.run, /sha256sum --check catalog-sha256\.txt[\s\S]*tar --zstd -xf/);
   assert.equal(unpack.env.CHECKSUM, '${{ needs.catalog-prepare.outputs.checksum }}');
-  assert.ok(merge.steps.indexOf(bundle) < merge.steps.indexOf(mergeMint));
   assert.ok(merge.steps.indexOf(mergeMint) < merge.steps.indexOf(unpack));
   assert.ok(merge.steps.indexOf(unpack) < merge.steps.indexOf(mergeDump));
   for (const step of merge.steps) {
@@ -739,110 +853,225 @@ function validate(workflow) {
     /exit 1/,
     'a catalog changed on main must fail the merge job, not index the stale bundled catalog'
   );
-  for (const [jobName, token, operator] of [
-    [indexJobName, '${{ secrets.CLOUDFLARE_API_TOKEN }}', '!='],
-    [stsIndexJobName, '${{ steps.sts.outputs.token }}', '=='],
+  const indexJob = workflow.jobs[stsIndexJobName];
+  // Needing the merge job means a failed drift check (or dump) skips the upsert, so the index
+  // never takes a catalog the Worker bundle does not carry.
+  assert.equal(
+    indexJob.needs,
+    mergeJobName,
+    `${stsIndexJobName} runs only after the merge job passed`
+  );
+  assert.equal(
+    indexJob.if,
+    "needs.catalog-merge.outputs.catalog == 'true'",
+    `${stsIndexJobName} runs on catalog-relevant main pushes`
+  );
+  const upsert = findStep(
+    indexJob,
+    step => step.run === embedCommand,
+    `${stsIndexJobName} upserts Vectorize`
+  );
+  const indexGate = findStep(
+    indexJob,
+    step => step.id === 'index_gate',
+    `${stsIndexJobName} decides before minting whether an upsert is needed`
+  );
+  assert.equal(indexGate.env?.BASE_SHA, '${{ github.event.before }}');
+  assert.ok(
+    indexJob.steps.indexOf(indexGate) < indexJob.steps.indexOf(upsert),
+    `${stsIndexJobName}: index gate runs before the Vectorize upsert`
+  );
+  for (const input of [
+    'services/kilo-mcp/catalog.json',
+    'services/kilo-mcp/scripts/embed-catalog.ts',
+    'services/kilo-mcp/src/embedding.ts',
   ]) {
-    const job = workflow.jobs[jobName];
-    // Needing the merge job means a failed drift check (or dump) skips the upsert, so the index
-    // never takes a catalog the Worker bundle does not carry.
-    assert.equal(job.needs, mergeJobName, `${jobName} runs only after the merge job passed`);
-    assert.equal(
-      job.if,
-      `needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_CATALOG) ${operator} 'sts'`,
-      `${jobName} runs on catalog-relevant main pushes for its token source`
-    );
-    const upsert = findStep(job, step => step.run === embedCommand, `${jobName} upserts Vectorize`);
-    assert.equal(upsert.env?.CLOUDFLARE_API_TOKEN, token, `${jobName} upsert token`);
-    assert.ok(upsert.env?.CLOUDFLARE_ACCOUNT_ID, 'upsert gets the Cloudflare account id');
-    assert.equal(
-      upsert.env.VECTORIZE_INDEX_NAME,
-      'kilo-mcp-catalog',
-      'upsert targets the prod index'
-    );
-    // The prune's ids come from git history, never from listing the index: a full list of the
-    // production index times out, and a single-step diff would strand the ids of a run whose
-    // prune failed.
-    const ids = findStep(
-      job,
-      step => step.id === 'prune_ids',
-      `${jobName} collects every id the index was ever built from`
-    );
-    assert.match(
-      ids.run ?? '',
-      /git log --format=%H -- services\/kilo-mcp\/catalog\.json/,
-      'the ids come from every version of the committed catalog'
-    );
-    assert.match(ids.run ?? '', /keys\[\]/, 'each version contributes its procedure paths');
-    assert.match(ids.run ?? '', /sort -u/, 'the union is deduped');
-    // `git log` and `git show` need both the history and every catalog blob.
-    const checkout = job.steps.find(
-      step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
-    );
-    assert.equal(checkout?.with?.['fetch-depth'], 0, 'the history walk needs the full clone');
-    assert.equal(checkout.with.filter, undefined, 'load historical catalogs before pruning');
-    assert.match(
-      ids.run ?? '',
-      /out="\$RUNNER_TEMP\/catalog-ever-ids\.txt"/,
-      'the collection writes the id list to a file'
-    );
-    assert.match(
-      ids.run ?? '',
-      /echo "file=\$out" >> "\$GITHUB_OUTPUT"/,
-      'the collection publishes its file as the step output'
-    );
     assert.ok(
-      job.steps.indexOf(ids) < job.steps.indexOf(upsert),
-      'the id list is collected before the upsert reads it'
-    );
-    assert.equal(
-      upsert.env?.MCP_CATALOG_PRUNE_IDS,
-      '${{ steps.prune_ids.outputs.file }}',
-      'the upsert prunes from the collected id list'
+      (indexGate.run ?? '').includes(`inputs=(${input} `) ||
+        (indexGate.run ?? '').includes(`${input})`) ||
+        (indexGate.run ?? '').includes(` ${input}`),
+      `${stsIndexJobName}: index gate diffs ${input}`
     );
   }
-  const legacyIndex = workflow.jobs[indexJobName];
-  assert.deepEqual(legacyIndex.permissions, { contents: 'read' }, 'the secret twin mints nothing');
-  const stsIndex = workflow.jobs[stsIndexJobName];
-  assert.deepEqual(stsIndex.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.match(
+    indexGate.run ?? '',
+    /git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"/,
+    `${stsIndexJobName}: index gate diffs the push against HEAD`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git fetch --no-tags --filter=blob:none origin main/,
+    `${stsIndexJobName}: index gate fetches latest main without shallowing history`
+  );
+  assert.doesNotMatch(
+    indexGate.run ?? '',
+    /--depth=/,
+    `${stsIndexJobName}: index gate must not shallow the full-history checkout before prune_ids`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /if ! changed="\$\(git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"\)"/,
+    `${stsIndexJobName}: index gate fails closed if git diff errors`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git rev-parse FETCH_HEAD:services\/kilo-mcp\/catalog\.json/,
+    `${stsIndexJobName}: stale check reads the latest catalog blob`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /git rev-parse HEAD:services\/kilo-mcp\/catalog\.json/,
+    `${stsIndexJobName}: stale check reads this run's catalog blob`
+  );
+  assert.ok(
+    (indexGate.run ?? '').match(/emit "[^"]*" false/g)?.length >= 2,
+    `${stsIndexJobName}: unchanged inputs and a stale catalog both skip the upsert`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /echo "needs_upsert=\$2"/,
+    `${stsIndexJobName}: index gate publishes needs_upsert`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /all zeros; failing closed/,
+    `${stsIndexJobName}: an all-zero push base fails closed`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /No usable push base SHA; failing closed/,
+    `${stsIndexJobName}: a missing push base fails closed`
+  );
+  assert.match(
+    indexGate.run ?? '',
+    /unreachable; failing closed/,
+    `${stsIndexJobName}: an unreachable push base fails closed`
+  );
   assert.equal(
-    stsIndex.environment,
+    upsert.if,
+    "steps.index_gate.outputs.needs_upsert == 'true'",
+    `${stsIndexJobName}: mint-gated upsert never runs for unchanged or stale index inputs`
+  );
+  assert.equal(
+    upsert.env?.CLOUDFLARE_API_TOKEN,
+    '${{ steps.sts.outputs.token }}',
+    `${stsIndexJobName} upsert token`
+  );
+  assert.ok(upsert.env?.CLOUDFLARE_ACCOUNT_ID, 'upsert gets the Cloudflare account id');
+  assert.equal(
+    upsert.env.VECTORIZE_INDEX_NAME,
+    'kilo-mcp-catalog',
+    'upsert targets the prod index'
+  );
+  // The prune's ids come from git history, never from listing the index: a full list of the
+  // production index times out, and a single-step diff would strand the ids of a run whose
+  // prune failed.
+  const ids = findStep(
+    indexJob,
+    step => step.id === 'prune_ids',
+    `${stsIndexJobName} collects every id the index was ever built from`
+  );
+  assert.match(
+    ids.run ?? '',
+    /'log'[\s\S]*?'--raw'[\s\S]*?catalogPath/,
+    'the ids come from every version of the committed catalog'
+  );
+  assert.match(ids.run ?? '', /Object\.keys\(/, 'each version contributes its procedure paths');
+  assert.match(ids.run ?? '', /\.sort\(\)/, 'the union is deduped');
+  assert.match(ids.run ?? '', /'cat-file',\s*'--batch'/, 'versions are parsed in one batch');
+  // The history walk needs commit and tree objects, not unrelated historical
+  // blobs; the collection fetches the catalog blobs in one batch.
+  const checkout = indexJob.steps.find(
+    step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
+  );
+  assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '', 'index checkout stays mirror-free');
+  assert.equal(
+    checkout?.with?.['fetch-depth'],
+    0,
+    'the history walk needs the full commit history'
+  );
+  assert.equal(checkout.with.filter, 'blob:none', 'skip unrelated blobs, not history');
+  assert.equal(
+    indexJob['runs-on'],
+    "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}",
+    `${stsIndexJobName} embeds the catalog on a larger runner`
+  );
+  assert.match(
+    ids.run ?? '',
+    /out="\$RUNNER_TEMP\/catalog-ever-ids\.txt"/,
+    'the collection writes the id list to a file'
+  );
+  assert.match(
+    ids.run ?? '',
+    /echo "file=\$out" >> "\$GITHUB_OUTPUT"/,
+    'the collection publishes its file as the step output'
+  );
+  assert.ok(
+    indexJob.steps.indexOf(ids) < indexJob.steps.indexOf(upsert),
+    'the id list is collected before the upsert reads it'
+  );
+  assert.equal(
+    upsert.env?.MCP_CATALOG_PRUNE_IDS,
+    '${{ steps.prune_ids.outputs.file }}',
+    'the upsert prunes from the collected id list'
+  );
+  assert.deepEqual(indexJob.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.equal(
+    indexJob.environment,
     'production',
     'the STS policy binds the production environment'
   );
   assert.doesNotMatch(
-    JSON.stringify(stsIndex),
+    JSON.stringify(indexJob),
     /secrets\./,
     `${stsIndexJobName} reads no repository secret`
   );
-  const mint = findStep(stsIndex, step => step.id === 'sts', 'the STS twin mints a deploy token');
+  const mint = findStep(indexJob, step => step.id === 'sts', 'the index mints a deploy token');
   assert.equal(mint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
   assert.equal(mint.env?.STS_ENVIRONMENT, 'production');
-  const aiCheck = findStep(
-    stsIndex,
-    step => step.run === 'bash scripts/ci/check-catalog-workers-ai.sh',
-    'the STS twin verifies Workers AI authorization before using it'
+  assert.ok(
+    indexJob.steps.indexOf(indexGate) < indexJob.steps.indexOf(mint),
+    `${stsIndexJobName}: index gate decides before any STS mint`
   );
-  const upsert = findStep(
-    stsIndex,
-    step => step.run === 'node services/kilo-mcp/scripts/embed-catalog.ts upsert',
-    'the STS twin upserts the index'
+  for (const [label, gated] of [
+    ['prune-id collection', ids],
+    ['STS mint', mint],
+  ]) {
+    assert.equal(
+      gated.if,
+      "steps.index_gate.outputs.needs_upsert == 'true'",
+      `${stsIndexJobName}: ${label} is skipped when no upsert is needed`
+    );
+  }
+  const aiCheck = findStep(
+    indexJob,
+    step => step.run === 'bash scripts/ci/check-catalog-workers-ai.sh',
+    'the index verifies Workers AI authorization before using it'
+  );
+  assert.equal(
+    aiCheck.if,
+    "steps.index_gate.outputs.needs_upsert == 'true'",
+    `${stsIndexJobName}: Workers AI check is skipped when no upsert is needed`
   );
   assert.equal(aiCheck.env?.CLOUDFLARE_API_TOKEN, '${{ steps.sts.outputs.token }}');
   assert.equal(aiCheck.env?.CLOUDFLARE_ACCOUNT_ID, upsert.env?.CLOUDFLARE_ACCOUNT_ID);
-  assert.ok(stsIndex.steps.indexOf(mint) < stsIndex.steps.indexOf(aiCheck));
-  assert.ok(stsIndex.steps.indexOf(aiCheck) < stsIndex.steps.indexOf(upsert));
-  assert.ok(!legacyIndex.steps.some(step => step.run === aiCheck.run));
+  assert.ok(indexJob.steps.indexOf(mint) < indexJob.steps.indexOf(aiCheck));
+  assert.ok(indexJob.steps.indexOf(aiCheck) < indexJob.steps.indexOf(upsert));
   const revoke = findStep(
-    stsIndex,
+    indexJob,
     step => step.run === 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"',
-    'the STS twin revokes its token'
+    'the index revokes its token'
   );
   assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
-  assert.equal(stsIndex.steps.at(-1), revoke, 'the revoke is the last step');
-  for (const job of [prJobName, prepareJobName, indexJobName]) {
+  assert.equal(indexJob.steps.at(-1), revoke, 'the revoke is the last step');
+  for (const job of [prJobName, prepareJobName]) {
     assert.equal(workflow.jobs[job].permissions?.['id-token'], undefined, `${job} mints nothing`);
   }
+  assert.doesNotMatch(
+    JSON.stringify(workflow),
+    /secrets\.CLOUDFLARE_API_TOKEN/,
+    'no job reads a stored Cloudflare token'
+  );
 }
 
 /**
@@ -852,22 +1081,12 @@ function validate(workflow) {
  * Vectorize upsert.
  */
 function uncoveredCatalogInputs(workflow) {
-  const pr = findStep(
-    workflow.jobs[prJobName],
+  const detectStep = findStep(
+    workflow.jobs[detectJobName],
     step => step.id === 'catalog_changes',
-    'PR change-detection step'
+    'change-detection step'
   );
-  const mergeStep = findStep(
-    workflow.jobs[prepareJobName],
-    step => step.id === 'merge_changes',
-    'merge change-detection step'
-  );
-  const prPattern = detectionPattern(pr, prJobName);
-  assert.equal(
-    detectionPattern(mergeStep, prepareJobName),
-    prPattern,
-    'the PR and merge change-detection patterns must stay identical'
-  );
+  const prPattern = detectionPattern(detectStep, detectJobName);
 
   const catalogPaths = new RegExp(prPattern);
   const webTestPaths = webTestFilterPaths().map(globToRegExp);
@@ -950,6 +1169,16 @@ test('change detection covers every workspace a catalog source reads', () => {
     uncoveredCatalogInputs(readWorkflow()),
     [],
     'add the workspace to both change-detection patterns in kilo-mcp-catalog.yml: a schema change there alters catalog.json on main with no regenerate and no Vectorize upsert'
+  );
+});
+
+test('the index gate covers every repo-local runtime import of the embed script', () => {
+  const gateInputs = new Set(indexGateInputs(readWorkflow()));
+  const uncovered = embedRuntimeInputs().filter(input => !gateInputs.has(input));
+  assert.deepEqual(
+    uncovered,
+    [],
+    'every repo-local runtime import of services/kilo-mcp/scripts/embed-catalog.ts must be an index gate input, or a change there skips the Vectorize upsert'
   );
 });
 
@@ -1090,17 +1319,13 @@ for (const [name, defect] of [
       }),
   ],
   [
-    'index upsert removed',
-    workflow => dropStep(workflow, indexJobName, step => step.run === embedCommand),
-  ],
-  [
     'STS index upsert removed',
     workflow => dropStep(workflow, stsIndexJobName, step => step.run === embedCommand),
   ],
   [
     'index upsert ahead of the merge job',
     workflow => {
-      delete workflow.jobs[indexJobName].needs;
+      delete workflow.jobs[stsIndexJobName].needs;
     },
   ],
   [
@@ -1133,12 +1358,12 @@ for (const [name, defect] of [
   ],
   [
     'change-detection gate removed',
-    workflow => dropStep(workflow, prJobName, step => step.id === 'catalog_changes'),
+    workflow => dropStep(workflow, detectJobName, step => step.id === 'catalog_changes'),
   ],
   [
     'change-detection drops a catalog path',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
+      const step = workflow.jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
       step.run = step.run.replace('^services/kilo-mcp/', '^services/other/');
     },
   ],
@@ -1150,10 +1375,7 @@ for (const [name, defect] of [
     },
   ],
   ['push paths filter added', workflow => (workflow.on.push.paths = ['apps/web/src/**'])],
-  [
-    'merge change-detection step removed',
-    workflow => dropStep(workflow, prepareJobName, step => step.id === 'merge_changes'),
-  ],
+  ['change-detection job removed', workflow => delete workflow.jobs[detectJobName]],
   [
     'merge dump step escapes the gate',
     workflow => {
@@ -1170,16 +1392,9 @@ for (const [name, defect] of [
     workflow => dropStep(workflow, mergeJobName, step => step.run === mergeSkillCommand),
   ],
   [
-    'skill path dropped from the PR change detection',
+    'skill path dropped from the change detection',
     workflow => {
-      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
-      step.run = step.run.replace('^\\.kilo/skills/', '^\\.kilo/other/');
-    },
-  ],
-  [
-    'skill path dropped from the merge change detection',
-    workflow => {
-      const step = workflow.jobs[prepareJobName].steps.find(item => item.id === 'merge_changes');
+      const step = workflow.jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
       step.run = step.run.replace('^\\.kilo/skills/', '^\\.kilo/other/');
     },
   ],
@@ -1282,6 +1497,22 @@ for (const [name, defect] of [
     },
   ],
   [
+    'the detection checkout writes the whole tree',
+    workflow => {
+      const step = workflow.jobs[detectJobName].steps.find(item =>
+        /\/checkout@/.test(item.uses ?? '')
+      );
+      delete step.with['sparse-checkout'];
+    },
+  ],
+  [
+    'the PR checkout fetches without file contents',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item => /\/checkout@/.test(item.uses ?? ''));
+      step.with.filter = 'blob:none';
+    },
+  ],
+  [
     'the PR job also mounts a shared pnpm store',
     workflow => addStep(workflow, prJobName, { uses: './.github/actions/pnpm-store' }),
   ],
@@ -1295,15 +1526,10 @@ for (const [name, defect] of [
 
 test('derived coverage check rejects a schema workspace dropped from the patterns', () => {
   const workflow = readWorkflow();
-  for (const [jobName, stepId] of [
-    [prJobName, 'catalog_changes'],
-    [prepareJobName, 'merge_changes'],
-  ]) {
-    const step = workflow.jobs[jobName].steps.find(item => item.id === stepId);
-    const widened = step.run.replaceAll('^packages/(app-shared|', '^packages/(not-app-shared|');
-    assert.notEqual(widened, step.run, `${jobName}: the app-shared alternative must exist`);
-    step.run = widened;
-  }
+  const step = workflow.jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
+  const widened = step.run.replaceAll('^packages/(app-shared|', '^packages/(not-app-shared|');
+  assert.notEqual(widened, step.run, `${detectJobName}: the app-shared alternative must exist`);
+  step.run = widened;
   assert.ok(
     uncoveredCatalogInputs(workflow).some(entry => entry.startsWith('packages/app-shared/src/')),
     'dropping app-shared from the patterns must be reported as uncovered'
@@ -1320,3 +1546,92 @@ function dropStep(workflow, jobName, predicate) {
 function addStep(workflow, jobName, step) {
   workflow.jobs[jobName].steps.push(step);
 }
+
+/**
+ * Runs the workflow's own change-detection script in a throwaway repository
+ * whose HEAD is `change` applied on top of a base commit, and returns the
+ * `catalog` output it wrote. `damage` runs after the head commit exists.
+ */
+function detectCatalog(change, damage = () => {}) {
+  const step = readWorkflow().jobs[detectJobName].steps.find(item => item.id === 'catalog_changes');
+  const repo = mkdtempSync(join(tmpdir(), 'catalog-detect-'));
+  // The developer's Git configuration (hooks, signing) and a caller's GIT_*
+  // variables must not reach the throwaway repository.
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env }).trim();
+  try {
+    git('init', '-q');
+    git('config', 'user.email', 'test@example.com');
+    git('config', 'user.name', 'test');
+    mkdirSync(join(repo, 'services/kilo-mcp'), { recursive: true });
+    mkdirSync(join(repo, 'docs'), { recursive: true });
+    writeFileSync(join(repo, 'services/kilo-mcp/moved.txt'), 'the same content on both sides\n');
+    writeFileSync(join(repo, 'docs/note.md'), 'one\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    change({ repo, git });
+    git('add', '-A');
+    git('commit', '-q', '-m', 'head');
+    damage({ repo, git, base });
+    const output = join(repo, 'github-output');
+    writeFileSync(output, '');
+    execFileSync('bash', ['-c', step.run], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...env, GITHUB_EVENT_NAME: 'push', BASE_SHA: base, GITHUB_OUTPUT: output },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return /^catalog=(.*)$/m.exec(readFileSync(output, 'utf8'))?.[1];
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
+
+test('change detection skips the catalog work for an unrelated change', () => {
+  assert.equal(
+    detectCatalog(({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n')),
+    'false'
+  );
+});
+
+test('change detection counts a file moved out of a catalog path', () => {
+  assert.equal(
+    detectCatalog(({ repo }) =>
+      renameSync(join(repo, 'services/kilo-mcp/moved.txt'), join(repo, 'docs/moved.txt'))
+    ),
+    'true'
+  );
+});
+
+test('change detection finds a catalog path in a change too large for one pipe buffer', () => {
+  assert.equal(
+    detectCatalog(({ repo }) => {
+      const dir = join(repo, 'apps/web/src', 'd'.repeat(100));
+      mkdirSync(dir, { recursive: true });
+      for (let index = 0; index < 4000; index += 1) {
+        writeFileSync(join(dir, `file-${index}.ts`), '');
+      }
+    }),
+    'true'
+  );
+});
+
+test('change detection runs the catalog work when the changed paths cannot be listed', () => {
+  assert.equal(
+    detectCatalog(
+      ({ repo }) => writeFileSync(join(repo, 'docs/note.md'), 'two\n'),
+      // Losing the base tree makes the diff fail, as an unreachable object does
+      // in a partial clone.
+      ({ repo, git, base }) => {
+        const tree = git('rev-parse', `${base}^{tree}`);
+        rmSync(join(repo, '.git/objects', tree.slice(0, 2), tree.slice(2)));
+      }
+    ),
+    'true'
+  );
+});

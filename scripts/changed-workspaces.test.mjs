@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { selectAffected } from './affected-workspaces.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 
@@ -96,6 +95,18 @@ function runMatrix(fixture, base, args = [], extraEnv = {}) {
     GITHUB_EVENT_NAME: 'pull_request',
     GITHUB_EVENT_PATH: eventPath,
     ...extraEnv,
+  });
+}
+
+// A merge-queue entry carries the previous entry's group commit as the event
+// base, plus the resolved cumulative base from the caller's base step.
+function runMergeGroup(fixture, { baseSha, eventBase }, args = []) {
+  const eventPath = join(fixture.dir, 'merge-group-event.json');
+  writeFileSync(eventPath, JSON.stringify({ merge_group: { base_sha: eventBase } }));
+  return run(fixture, args, {
+    GITHUB_EVENT_NAME: 'merge_group',
+    GITHUB_EVENT_PATH: eventPath,
+    BASE_SHA: baseSha,
   });
 }
 
@@ -201,6 +212,38 @@ test('excludes and the test-script and test-file requirements decide the rows', 
   assert.equal(sorted(every.map(row => row.dir)).includes('packages/no-test-file'), false);
 });
 
+test('a workspace whose tests use the .mjs extension is a row', t => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
+  const base = fixture.head();
+  for (const [name, file] of [
+    ['esm-test', 'test'],
+    ['esm-spec', 'spec'],
+  ]) {
+    const pkgDir = join(fixture.dir, 'packages', name);
+    mkdirSync(join(pkgDir, 'src'), { recursive: true });
+    writeFileSync(
+      join(pkgDir, 'package.json'),
+      `${JSON.stringify({ name, scripts: { test: 'node --test src/*.mjs' } }, null, 2)}\n`
+    );
+    writeFileSync(join(pkgDir, 'src', `index.${file}.mjs`), 'export {};\n');
+  }
+
+  assert.deepEqual(
+    rows(
+      JSON.parse(
+        runMatrix(fixture, base, [
+          '--include',
+          'packages/esm-test',
+          '--include',
+          'packages/esm-spec',
+        ]).stdout
+      )
+    ),
+    ['esm-spec packages/esm-spec', 'esm-test packages/esm-test']
+  );
+});
+
 test('without a base revision the matrix covers every workspace with tests', t => {
   const fixture = createFixture();
   t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
@@ -274,52 +317,6 @@ test('a supplied selection for the same base decides the matrix without a second
   );
 });
 
-test('Web-only joined Benchmark proof inputs select the Benchmark matrix row', t => {
-  const fixture = createFixture();
-  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
-  const base = fixture.head();
-  const benchmark = 'services/auto-routing-benchmark';
-  const items = [
-    { name: 'web', dir: 'apps/web', manifest: { name: 'web', scripts: { test: 'jest' } } },
-    {
-      name: 'auto-routing-benchmark',
-      dir: benchmark,
-      manifest: { name: 'auto-routing-benchmark', scripts: { test: 'vitest' } },
-    },
-  ];
-  for (const { dir, manifest } of items) {
-    mkdirSync(join(fixture.dir, dir), { recursive: true });
-    edit(fixture.dir, `${dir}/package.json`, JSON.stringify(manifest));
-    edit(fixture.dir, `${dir}/suite.test.ts`, 'test("fixture", () => {});\n');
-  }
-  const matrix = file => {
-    const selection = selectAffected({
-      items,
-      changedFiles: [file],
-      dependencyDirs: [],
-      references: [],
-    });
-    assert.equal(selection.full, false, file);
-    const result = runMatrix(fixture, base, ['--exclude', 'apps/web'], {
-      AFFECTED: JSON.stringify({ base, ...selection }),
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return rows(JSON.parse(result.stdout));
-  };
-  for (const file of [
-    'apps/web/src/app/api/internal/bot-token/route.ts',
-    'apps/web/src/lib/internal-api-auth.ts',
-    'apps/web/proof/benchmark-web-mint.test.ts',
-    'apps/web/jest.benchmark-mint.config.ts',
-    'apps/web/tsconfig.benchmark-mint.json',
-    'apps/web/jest.config.ts',
-    'apps/web/tsconfig.json',
-  ]) {
-    assert.deepEqual(matrix(file), [`auto-routing-benchmark ${benchmark}`], file);
-  }
-  assert.deepEqual(matrix('apps/web/src/lib/unrelated.ts'), []);
-});
-
 test('a selection computed for another base is ignored', t => {
   const fixture = createFixture();
   t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
@@ -388,6 +385,47 @@ test('an empty selection for the same base selects no rows', t => {
   });
   assert.doesNotMatch(result.stderr, /selecting every workspace with tests/);
   assert.deepEqual(JSON.parse(result.stdout), []);
+});
+
+// Entry 2's own change is `tool`; entry 1 changed `leaf`. The cumulative base
+// is the original main tip, so the matrix includes leaf and its reader too.
+test('a merge group entry selects from the resolved BASE_SHA, not the event base', t => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
+  const main = fixture.head();
+  edit(fixture.dir, 'packages/leaf/src/index.ts', 'export const leaf = 5;\n');
+  fixture.git('add', '-A');
+  commit(fixture.git, 'entry 1 changes leaf');
+  const entry1 = fixture.head();
+  edit(fixture.dir, 'packages/tool/src/tool.test.ts', 'test("tool", () => {});\n// entry 2\n');
+  fixture.git('add', '-A');
+  commit(fixture.git, 'entry 2 changes tool');
+
+  const result = runMergeGroup(fixture, { baseSha: main, eventBase: entry1 });
+  assert.deepEqual(rows(JSON.parse(result.stdout)), [
+    'leaf packages/leaf',
+    'reader packages/reader',
+    'tool packages/tool',
+  ]);
+});
+
+test('a merge group entry with an empty BASE_SHA selects every workspace with tests', t => {
+  const fixture = createFixture();
+  t.after(() => rmSync(fixture.dir, { recursive: true, force: true }));
+  edit(fixture.dir, 'packages/leaf/src/index.ts', 'export const leaf = 6;\n');
+  fixture.git('add', '-A');
+  commit(fixture.git, 'entry 1 changes leaf');
+  const entry1 = fixture.head();
+  edit(fixture.dir, 'packages/tool/src/tool.test.ts', 'test("tool", () => {});\n// entry 2\n');
+  fixture.git('add', '-A');
+  commit(fixture.git, 'entry 2 changes tool');
+
+  const result = runMergeGroup(fixture, { baseSha: '', eventBase: entry1 });
+  assert.deepEqual(rows(JSON.parse(result.stdout)), [
+    'leaf packages/leaf',
+    'reader packages/reader',
+    'tool packages/tool',
+  ]);
 });
 
 test('the supplied document yields the same matrix as a fresh selection', t => {

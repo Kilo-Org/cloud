@@ -83,21 +83,16 @@ export function removeRecursiveJsonSchemaRefs(schema: unknown): number {
 }
 
 export function removeRecursiveToolSchemaRefs(request: GatewayRequest): void {
-  const changedTools: { name: string; removedRefs: number }[] = [];
-  const update = (name: string, schema: unknown) => {
-    const removedRefs = removeRecursiveJsonSchemaRefs(schema);
-    if (removedRefs > 0) {
-      changedTools.push({ name, removedRefs });
-    }
-  };
+  let removedRefs = 0;
+  forEachToolSchema(request, (_name, schema) => {
+    removedRefs += removeRecursiveJsonSchemaRefs(schema);
+  });
 
-  forEachToolSchema(request, update);
-
-  if (changedTools.length > 0) {
+  if (removedRefs > 0) {
     warnExceptInTest('[removeRecursiveToolSchemaRefs] removed recursive tool schema refs', {
       model: request.body.model,
       requestKind: request.kind,
-      tools: changedTools,
+      removedRefs,
     });
   }
 }

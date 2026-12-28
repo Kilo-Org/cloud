@@ -1,34 +1,38 @@
 'use client';
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { AUTH_ERROR_CODES } from '@kilocode/app-shared/auth';
 import { signIn } from 'next-auth/react';
+import { STANDARD_OAUTH_ERRORS } from '@/components/auth/auth-error-classification';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { useSignInHint, type SignInHint } from '@/hooks/useSignInHint';
-import { emailSchema, validateMagicLinkSignupEmail } from '@/lib/schemas/email';
+import {
+  emailSchema,
+  MAGIC_LINK_EMAIL_ERRORS,
+  validateMagicLinkSignupEmail,
+} from '@/lib/schemas/email';
 import { sendMagicLink } from '@/lib/auth/send-magic-link';
 import { shouldDiscardSsoHintOnError } from '@/lib/auth/sign-in-hint-recovery';
 import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
 import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-in-methods';
+import { TURNSTILE_VERIFICATION_TTL_SECONDS } from '@/lib/auth/turnstile-verification';
+
+/**
+ * How long after a Turnstile verification a provider choice still uses it. A magic link posts the
+ * token at once, so a minute of its lifetime covers the request. An OAuth or SSO sign-in sends it
+ * only when the person returns from the provider, so that choice leaves six minutes for the login.
+ */
+const EMAIL_TURNSTILE_REUSE_WINDOW_MS = (TURNSTILE_VERIFICATION_TTL_SECONDS - 60) * 1000;
+const REDIRECT_TURNSTILE_REUSE_WINDOW_MS = (TURNSTILE_VERIFICATION_TTL_SECONDS - 6 * 60) * 1000;
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
 
-const callbackAuthErrors = new Set([
-  'BLOCKED',
-  'DIFFERENT-OAUTH',
-  'ACCOUNT-ALREADY-LINKED',
-  'PROVIDER-ALREADY-LINKED',
-  'LINKING-FAILED',
-  'SIGNUP-RATE-LIMITED',
-  'SIGNUP-STEP-UP',
-  'SIGNUP-UNAVAILABLE',
-  'EMAIL-ALREADY-USED',
-  'EMAIL-SIGNUP-DISABLED',
-  'EMAIL-INVALID-FORMAT',
-  'EMAIL-MUST-BE-LOWERCASE',
-  'EMAIL-CANNOT-CONTAIN-PLUS',
-  'EMAIL-REQUIRED',
+export const callbackAuthErrors: ReadonlySet<string> = new Set([
+  ...AUTH_ERROR_CODES,
+  ...Object.keys(STANDARD_OAUTH_ERRORS),
+  ...Object.values(MAGIC_LINK_EMAIL_ERRORS),
 ]);
 
 function getInitialCallbackError(error: string | undefined): string {
@@ -107,6 +111,17 @@ export function useSignInFlow({
   storybookInitialState,
 }: SignInFlowProps): SignInFlowReturn {
   const params = searchParams;
+  const callbackUrl = getSignInCallbackUrl(params);
+  // Only the NextAuth fallback surface renders this form: a UTS deployment starts its sign-in at
+  // `/api/auth/uts/start` before any form is shown.
+  const startProvider = useCallback(
+    async (provider: AuthProviderId, organization?: string) => {
+      const options = { callbackUrl };
+      if (organization) await signIn(provider, options, { organization });
+      else await signIn(provider, options);
+    },
+    [callbackUrl]
+  );
   const realHint = useSignInHint();
   // Use storybook hint if provided, otherwise use real hint from localStorage
   const hint =
@@ -237,6 +252,8 @@ export function useSignInFlow({
   });
   const activeTurnstileAttemptRef = useRef<number | null>(0);
   const nextTurnstileAttemptRef = useRef(0);
+  // When this flow last minted a `turnstile_jwt`; null before its first verification.
+  const turnstileVerifiedAtRef = useRef<number | null>(null);
   // Turnstile can invoke onSuccess more than once before React commits the
   // loading view. Keep this synchronous guard through discovery and magic-link
   // delivery so a second callback cannot start another request.
@@ -261,6 +278,18 @@ export function useSignInFlow({
     setTurnstileAttemptId(nextTurnstileAttemptRef.current);
   }, [invalidateDiscoveryRequest]);
 
+  // The server refused an expired verification: a new widget replaces the spent one, and solving
+  // it continues the same choice.
+  const requireFreshTurnstile = useCallback(() => {
+    createTurnstileWidgetAttempt();
+    isTurnstileSubmissionPendingRef.current = false;
+    turnstileVerifiedAtRef.current = null;
+    setIsDeliveringMagicLink(false);
+    setIsVerifying(false);
+    setTurnstileError(true);
+    setShowTurnstile(true);
+  }, [createTurnstileWidgetAttempt]);
+
   const beginDiscoveryRequest = useCallback(() => {
     invalidateDiscoveryRequest();
     return discoveryRequestRef.current.generation;
@@ -278,11 +307,15 @@ export function useSignInFlow({
       }
 
       setIsDeliveringMagicLink(true);
-      const callbackUrl = getSignInCallbackUrl(params);
       try {
         const result = await sendMagicLink(email, callbackUrl);
         if (!isCurrentDiscoveryRequest(generation)) return false;
 
+        if (!result.success && result.error === 'TURNSTILE_REQUIRED') {
+          setPendingSignIn('email');
+          requireFreshTurnstile();
+          return false;
+        }
         if (result.success) {
           saveHint({
             lastEmail: email,
@@ -304,7 +337,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          await signIn('workos', { callbackUrl }, { organization: result.ssoOrganizationId });
+          await startProvider('workos', result.ssoOrganizationId);
           return true;
         }
         setIsVerifying(false);
@@ -335,7 +368,15 @@ export function useSignInFlow({
         }
       }
     },
-    [email, isCurrentDiscoveryRequest, isSignUp, params, saveHint]
+    [
+      email,
+      isCurrentDiscoveryRequest,
+      isSignUp,
+      callbackUrl,
+      requireFreshTurnstile,
+      saveHint,
+      startProvider,
+    ]
   );
 
   useEffect(
@@ -461,6 +502,10 @@ export function useSignInFlow({
 
         const responseBody: unknown = await checkResponse.json().catch(() => undefined);
         if (!isCurrent()) return;
+        if (checkResponse.status === 401) {
+          requireFreshTurnstile();
+          return;
+        }
         if (!checkResponse.ok) {
           setIsVerifying(false);
           setShowTurnstile(false);
@@ -492,8 +537,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          const callbackUrl = getSignInCallbackUrl(params);
-          await signIn('workos', { callbackUrl }, { organization: checkResult.organizationId });
+          await startProvider('workos', checkResult.organizationId);
           return;
         }
 
@@ -511,16 +555,17 @@ export function useSignInFlow({
         const resolution = resolveSignInMethods(checkResult.providers);
         if (resolution.kind === 'automatic-oauth') {
           if (!isCurrent()) return;
-          saveHint({
-            lastEmail: email,
-            lastAuthMethod: resolution.provider,
-            lastLogin: new Date().toISOString(),
-          });
+          if (resolution.provider !== 'fake-login') {
+            saveHint({
+              lastEmail: email,
+              lastAuthMethod: resolution.provider,
+              lastLogin: new Date().toISOString(),
+            });
+          }
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          const callbackUrl = getSignInCallbackUrl(params);
-          await signIn(resolution.provider, { callbackUrl });
+          await startProvider(resolution.provider);
           return;
         }
         if (resolution.kind === 'automatic-email') {
@@ -553,7 +598,15 @@ export function useSignInFlow({
         }
       }
     },
-    [deliverMagicLink, email, isCurrentDiscoveryRequest, params, saveHint]
+    [
+      deliverMagicLink,
+      email,
+      isCurrentDiscoveryRequest,
+      params,
+      requireFreshTurnstile,
+      saveHint,
+      startProvider,
+    ]
   );
 
   const handleEmailSubmit = useCallback(
@@ -668,6 +721,7 @@ export function useSignInFlow({
           setTurnstileError(true);
           return;
         }
+        turnstileVerifiedAtRef.current = Date.now();
 
         if (!isCurrentDiscoveryRequest(discoveryGeneration)) return;
 
@@ -687,8 +741,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          const callbackUrl = getSignInCallbackUrl(params);
-          await signIn('workos', { callbackUrl }, { organization: pendingSSOOrgId });
+          await startProvider('workos', pendingSSOOrgId);
           return;
         }
 
@@ -703,16 +756,17 @@ export function useSignInFlow({
         // This takes precedence over email lookup to honor user's explicit choice
         if (pendingSignIn) {
           // Save hint with email if available for better returning user experience
-          saveHint({
-            lastEmail: email || undefined,
-            lastAuthMethod: pendingSignIn,
-            lastLogin: new Date().toISOString(),
-          });
+          if (pendingSignIn !== 'fake-login') {
+            saveHint({
+              lastEmail: email || undefined,
+              lastAuthMethod: pendingSignIn,
+              lastLogin: new Date().toISOString(),
+            });
+          }
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          const callbackUrl = getSignInCallbackUrl(params);
-          await signIn(pendingSignIn, { callbackUrl });
+          await startProvider(pendingSignIn);
           return;
         }
 
@@ -746,7 +800,7 @@ export function useSignInFlow({
       turnstileAttemptId,
       activeTurnstileAttemptRef,
       email,
-      params,
+      startProvider,
       pendingSignIn,
       lookupEmailProviderAndContinue,
       saveHint,
@@ -792,30 +846,42 @@ export function useSignInFlow({
         return false;
       }
 
-      // Email was entered and verified, proceed with OAuth
-      if (provider === 'email') {
-        // For magic link on signup pages, validate email before sending
-        if (isSignUp) {
-          const validation = validateMagicLinkSignupEmail(email);
-          if (!validation.valid) {
-            setError(validation.error ?? 'Invalid email for signup');
-            return false;
-          }
+      // For magic link on signup pages, validate email before verifying or sending
+      if (provider === 'email' && isSignUp) {
+        const validation = validateMagicLinkSignupEmail(email);
+        if (!validation.valid) {
+          setError(validation.error ?? 'Invalid email for signup');
+          return false;
         }
-        // Handle magic link
+      }
+
+      const verifiedAt = turnstileVerifiedAtRef.current;
+      const reuseWindowMs =
+        provider === 'email' ? EMAIL_TURNSTILE_REUSE_WINDOW_MS : REDIRECT_TURNSTILE_REUSE_WINDOW_MS;
+      if (verifiedAt === null || Date.now() - verifiedAt >= reuseWindowMs) {
+        createTurnstileWidgetAttempt();
+        setPendingSignIn(provider);
+        setShowTurnstile(true);
+        setTurnstileError(false);
+        return false;
+      }
+
+      // Email was entered and verified, proceed with the chosen method
+      if (provider === 'email') {
         return sendMagicLinkAndGetRedirectOutcome();
       }
 
       try {
         // Save hint before redirecting so returning user experience works
-        saveHint({
-          lastEmail: email,
-          lastAuthMethod: provider,
-          lastLogin: new Date().toISOString(),
-        });
+        if (provider !== 'fake-login') {
+          saveHint({
+            lastEmail: email,
+            lastAuthMethod: provider,
+            lastLogin: new Date().toISOString(),
+          });
+        }
         setFlowState('redirecting');
-        const callbackUrl = getSignInCallbackUrl(params);
-        await signIn(provider, { callbackUrl });
+        await startProvider(provider);
         return true;
       } catch (error) {
         console.error('[SignInForm] OAuth sign-in failed:', error);
@@ -824,7 +890,14 @@ export function useSignInFlow({
         return false;
       }
     },
-    [params, email, sendMagicLinkAndGetRedirectOutcome, saveHint, createTurnstileWidgetAttempt]
+    [
+      email,
+      isSignUp,
+      sendMagicLinkAndGetRedirectOutcome,
+      saveHint,
+      createTurnstileWidgetAttempt,
+      startProvider,
+    ]
   );
 
   const handleBack = useCallback(() => {

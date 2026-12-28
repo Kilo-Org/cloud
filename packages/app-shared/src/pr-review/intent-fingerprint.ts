@@ -18,16 +18,24 @@
 
 import type { ProviderPrPlatform } from '../provider-review/contracts';
 
-export type PrLedgerIntent =
-  | 'merge'
-  | 'submit_review'
-  | 'create_review_comment'
-  | 'reply_comment'
-  | 'add_pr_comment'
-  | 'resolve_thread'
-  | 'unresolve_thread'
-  | 'enable_auto_merge'
-  | 'disable_auto_merge';
+/**
+ * Canonical PR operation intent vocabulary shared by the ledger fingerprint
+ * and the analytics `pr_operation_settled` schema. Order and values are
+ * part of the ledger contract — do not reorder or rename.
+ */
+export const PR_INTENTS = [
+  'merge',
+  'submit_review',
+  'create_review_comment',
+  'reply_comment',
+  'add_pr_comment',
+  'resolve_thread',
+  'unresolve_thread',
+  'enable_auto_merge',
+  'disable_auto_merge',
+] as const;
+
+export type PrLedgerIntent = (typeof PR_INTENTS)[number];
 
 /**
  * The intent inputs folded into the ledger fingerprint. Any change to one
@@ -57,16 +65,16 @@ const PR_FINGERPRINT_FIELDS: Record<PrLedgerIntent, readonly string[]> = {
  * same bytes as a GitLab or Bitbucket one.
  */
 function fingerprintResource(input: Record<string, unknown>): readonly unknown[] {
-  const platform = input.platform as ProviderPrPlatform | undefined;
+  const platform = input['platform'] as ProviderPrPlatform | undefined;
   switch (platform) {
     case 'gitlab':
-      return ['gitlab', input.instanceHint ?? '', input.projectPath, input.number];
+      return ['gitlab', input['instanceHint'] ?? '', input['projectPath'], input['number']];
     case 'bitbucket':
-      return ['bitbucket', input.workspace, input.repoSlug, input.number];
+      return ['bitbucket', input['workspace'], input['repoSlug'], input['number']];
     default:
       // Absent or 'github': the legacy [owner, repo, number] bytes. Changing
       // these rotates every in-flight GitHub key — do not touch.
-      return [input.owner, input.repo, input.number];
+      return [input['owner'], input['repo'], input['number']];
   }
 }
 

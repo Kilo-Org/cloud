@@ -15,7 +15,12 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: () => ({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
+  }),
+  existingBrowserSessionSetup: () => ({
+    issuer,
+    environment: 'development',
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
   }),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
@@ -26,6 +31,13 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'fixture-message-result-user' } as User;
 const sid = randomUUID();
 const handle = 'D'.repeat(43);
+const browserSession = {
+  handle,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: sid,
+  reservationLive: false,
+  sso: null,
+};
 const scope = 'cloud-agent-next:message-result.read';
 const input = {
   cloudAgentSessionId: `workspace_${randomUUID()}`,
@@ -34,6 +46,7 @@ const input = {
 const ctx = {
   user,
   scopedUtsBrowserSession: true as const,
+  utsBrowserSession: browserSession,
   webSessionId: sid,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'fixture-message-result-cookie' }),
@@ -69,7 +82,10 @@ beforeEach(async () => {
     authority: { family: 'uts', user_id: user.id },
     credential: `${handle}.none`,
   });
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith() });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(), sessionDeadline: null },
+  });
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -94,7 +110,7 @@ it('sends one scoped getMessageResult GET without a browser or internal credenti
     return Response.json({ result: { data: answer } });
   });
   await expect(queryScopedMessageResult(ctx, input, unavailable)).resolves.toEqual(answer);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -116,13 +132,34 @@ it('answers null only for the Worker\'s "Message not found", once, with no secon
   expect(mockMint).toHaveBeenCalledTimes(2);
 });
 
+it('preserves the Worker 503 and its safe message without retrying the web request', async () => {
+  const message = 'Message result is temporarily unavailable';
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    Response.json(
+      {
+        error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+      },
+      { status: 503 }
+    )
+  );
+  await expect(queryScopedMessageResult(ctx, input, unavailable)).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message,
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(mockMint).toHaveBeenCalledTimes(1);
+});
+
 it.each([
   ['scope', { scope: 'cloud-agent-next:sessions.read' }],
   ['browser session', { sid: randomUUID() }],
   ['subject', { sub: 'some-other-user' }],
   ['organization', { org: '11111111-1111-4111-8111-111111111111' }],
 ])('rejects a returned bearer with a different %s before sending it', async (_kind, claims) => {
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith(claims) });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(claims), sessionDeadline: null },
+  });
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
   await expect(queryScopedMessageResult(ctx, input, unavailable)).rejects.toMatchObject({
     code: 'SERVICE_UNAVAILABLE',
@@ -135,7 +172,7 @@ it('does not mint for a stale binding or a caller also carrying Authorization', 
   headersList.set('authorization', 'Bearer fixture');
   for (const invalid of [
     { ...ctx, headersList },
-    { ...ctx, webSessionPepper: 'changed' },
+    { ...ctx, utsBrowserSession: { ...browserSession, generation: null } },
   ]) {
     await expect(queryScopedMessageResult(invalid, input, unavailable)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',

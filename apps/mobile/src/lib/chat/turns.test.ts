@@ -1,9 +1,11 @@
+/* eslint-disable max-lines -- the transcript behavior and caching checks share this suite. */
 import { type Turn } from '@kilocode/harness-sdk';
 import { describe, expect, it } from 'vitest';
 
 import { getMessageDetailsContent } from '@/components/agents/message-details-content';
+import { type LocalImage } from '@/lib/agent-attachments/local-image';
 
-import { askedMessageId, asMessages, displacedMessageId } from './turns';
+import { askedMessageId, asMessages, displacedMessageId, partialAnswerMessageId } from './turns';
 import { answerParts } from './answer-parts';
 
 const turn = (id: string, role: Turn['role'], parts: Turn['parts']): Turn => ({
@@ -287,6 +289,312 @@ describe('asMessages', () => {
         waiting: [],
       })
     ).toHaveLength(1);
+  });
+
+  it('keeps unchanged turn messages referentially identical across streamed answer chunks', () => {
+    const turns = [
+      turn('t1', 'user', [text('p1', 'first')]),
+      turn('t2', 'assistant', [text('p2', 'second')]),
+    ];
+    const base = { sessionId: 's1', turns, asked: null, askedImages: [], waiting: [] };
+    const first = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'a' },
+        now: 0,
+      }),
+    });
+    const second = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'ab' },
+        now: 0,
+      }),
+    });
+
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).toBe(first[1]);
+  });
+
+  it('reuses settled turns when the turns array is replaced', () => {
+    const first = turn('t1', 'user', [text('p1', 'first')]);
+    const second = turn('t2', 'assistant', [text('p2', 'second')]);
+    const base = { sessionId: 's1', answering: [], asked: null, askedImages: [], waiting: [] };
+    const initial = asMessages({ ...base, turns: [first, second] });
+    const replaced = asMessages({
+      ...base,
+      turns: [first, second, turn('t3', 'assistant', [text('p3', 'third')])],
+    });
+
+    expect(replaced[0]).toBe(initial[0]);
+    expect(replaced[1]).toBe(initial[1]);
+    expect(replaced[2]?.info.id).toBe('t3');
+  });
+
+  it('reuses unchanged turns when turns are appended and still resolves new tool results', () => {
+    const call = turn('t1', 'assistant', [
+      { id: 'p1', kind: 'toolCall', callId: 'c1', name: 'time', body: '{}' },
+    ]);
+    const result = turn('t2', 'user', [
+      { id: 'p2', kind: 'toolResult', callId: 'c1', body: 'done', failed: false },
+    ]);
+    const base = { sessionId: 's1', answering: [], asked: null, askedImages: [], waiting: [] };
+    const first = asMessages({ ...base, turns: [call] });
+    const resolved = asMessages({ ...base, turns: [call, result] });
+    const appended = asMessages({
+      ...base,
+      turns: [call, result, turn('t3', 'assistant', [text('p3', 'after')])],
+    });
+
+    expect(first[0]?.parts[0]).toMatchObject({ state: { status: 'pending' } });
+    expect(resolved[0]?.parts[0]).toMatchObject({
+      state: { status: 'completed', output: 'done' },
+    });
+    expect(resolved[0]).not.toBe(first[0]);
+    expect(appended[0]).toBe(resolved[0]);
+    expect(appended[1]?.info.id).toBe('t3');
+  });
+
+  it('rebuilds a tool call turn when its matched result is replaced or removed', () => {
+    const call = turn('t1', 'assistant', [
+      { id: 'p1', kind: 'toolCall', callId: 'c1', name: 'time', body: '{}' },
+    ]);
+    const result = (body: string) =>
+      turn('t2', 'user', [{ id: 'p2', kind: 'toolResult', callId: 'c1', body, failed: false }]);
+    const base = { sessionId: 's1', answering: [], asked: null, askedImages: [], waiting: [] };
+    const resolved = asMessages({ ...base, turns: [call, result('first')] });
+    expect(resolved[0]?.parts[0]).toMatchObject({
+      state: { status: 'completed', output: 'first' },
+    });
+
+    const replaced = asMessages({ ...base, turns: [call, result('second')] });
+    expect(replaced[0]).not.toBe(resolved[0]);
+    expect(replaced[0]?.parts[0]).toMatchObject({
+      state: { status: 'completed', output: 'second' },
+    });
+
+    const removed = asMessages({ ...base, turns: [call] });
+    expect(removed[0]).not.toBe(replaced[0]);
+    expect(removed[0]?.parts[0]).toMatchObject({ state: { status: 'pending' } });
+  });
+
+  it('rebuilds a multi-tool turn when only one of its results changes', () => {
+    const call = turn('t1', 'assistant', [
+      { id: 'p1', kind: 'toolCall', callId: 'c1', name: 'time', body: '{}' },
+      { id: 'p2', kind: 'toolCall', callId: 'c2', name: 'date', body: '{}' },
+    ]);
+    const result = (id: string, callId: string, body: string) => ({
+      id,
+      kind: 'toolResult' as const,
+      callId,
+      body,
+      failed: false,
+    });
+    const firstResult = result('p3', 'c1', 'one');
+    const base = { sessionId: 's1', answering: [], asked: null, askedImages: [], waiting: [] };
+    const first = asMessages({
+      ...base,
+      turns: [call, turn('t2', 'user', [firstResult, result('p4', 'c2', 'two')])],
+    });
+    const changed = asMessages({
+      ...base,
+      turns: [call, turn('t2', 'user', [firstResult, result('p4', 'c2', 'TWO')])],
+    });
+
+    expect(changed[0]).not.toBe(first[0]);
+    expect(changed[0]?.parts[0]).toMatchObject({
+      state: { status: 'completed', output: 'one' },
+    });
+    expect(changed[0]?.parts[1]).toMatchObject({
+      state: { status: 'completed', output: 'TWO' },
+    });
+  });
+
+  it('invalidates cached asked messages when the reused images key, session, text, or answer changes', () => {
+    const askedImages: LocalImage[] = [];
+    const askedInput = (
+      overrides: Partial<Parameters<typeof asMessages>[0]> = {}
+    ): Parameters<typeof asMessages>[0] => ({
+      sessionId: 's1',
+      turns: [],
+      answering: [],
+      asked: 'the question',
+      askedImages,
+      askedAnswer: 'the answer',
+      waiting: [],
+      ...overrides,
+    });
+
+    const first = asMessages(askedInput());
+    expect(first.map(message => message.info.id)).toEqual([
+      askedMessageId('s1'),
+      partialAnswerMessageId(askedMessageId('s1')),
+    ]);
+    const repeated = asMessages(askedInput());
+    expect(repeated[0]).toBe(first[0]);
+    expect(repeated[1]).toBe(first[1]);
+
+    const answered = asMessages(askedInput({ askedAnswer: 'a later answer' }));
+    expect(answered[0]).toBe(first[0]);
+    expect(answered[1]).not.toBe(first[1]);
+    expect(answered[1]?.parts).toMatchObject([{ type: 'text', text: 'a later answer' }]);
+
+    const retexted = asMessages(
+      askedInput({ asked: 'another question', askedAnswer: 'a later answer' })
+    );
+    expect(retexted[0]).not.toBe(first[0]);
+    expect(retexted[0]?.parts).toMatchObject([{ type: 'text', text: 'another question' }]);
+    expect(retexted[1]).toBe(answered[1]);
+
+    const moved = asMessages(
+      askedInput({
+        sessionId: 's2',
+        asked: 'another question',
+        askedAnswer: 'a later answer',
+      })
+    );
+    expect(moved[0]?.info.id).toBe(askedMessageId('s2'));
+    expect(moved[0]?.info.sessionID).toBe('s2');
+    expect(moved[1]?.info.id).toBe(partialAnswerMessageId(askedMessageId('s2')));
+    expect(moved[1]?.info.sessionID).toBe('s2');
+    expect(moved[0]).not.toBe(retexted[0]);
+    expect(moved[1]).not.toBe(retexted[1]);
+  });
+
+  it('invalidates a kept question message when its answer or session changes', () => {
+    const kept = {
+      id: 'k1',
+      text: 'the kept question',
+      images: [],
+      model: 'kilo/one',
+      effort: null,
+      afterTurns: 0,
+      outcome: 'failed' as const,
+      answer: 'first words',
+    };
+    const base = {
+      turns: [],
+      answering: [],
+      asked: null,
+      askedImages: [],
+      waiting: [],
+      displaced: [kept],
+    };
+    const first = asMessages({ ...base, sessionId: 's1' });
+    expect(first[0]?.info.id).toBe(displacedMessageId('s1', 'k1'));
+    expect(first[1]?.parts).toMatchObject([{ type: 'text', text: 'first words' }]);
+    const repeated = asMessages({ ...base, sessionId: 's1' });
+    expect(repeated[0]).toBe(first[0]);
+    expect(repeated[1]).toBe(first[1]);
+
+    const retried = asMessages({
+      ...base,
+      sessionId: 's1',
+      askedFrom: 'k1',
+      askedAnswer: 'second words',
+    });
+    expect(retried[0]).toBe(first[0]);
+    expect(retried[1]).not.toBe(first[1]);
+    expect(retried[1]?.parts).toMatchObject([{ type: 'text', text: 'second words' }]);
+
+    const moved = asMessages({
+      ...base,
+      sessionId: 's2',
+      askedFrom: 'k1',
+      askedAnswer: 'second words',
+    });
+    expect(moved[0]?.info.id).toBe(displacedMessageId('s2', 'k1'));
+    expect(moved[0]?.info.sessionID).toBe('s2');
+    expect(moved[1]?.info.id).toBe(partialAnswerMessageId(displacedMessageId('s2', 'k1')));
+    expect(moved[1]?.info.sessionID).toBe('s2');
+    expect(moved[0]).not.toBe(retried[0]);
+    expect(moved[1]).not.toBe(retried[1]);
+  });
+
+  it('rebuilds a waiting question message when its waiting index changes', () => {
+    const question = { text: 'the waiting question', images: [] };
+    const secondQuestion = { text: 'another waiting question', images: [] };
+    const base = { sessionId: 's1', turns: [], answering: [], asked: null, askedImages: [] };
+    const first = asMessages({ ...base, waiting: [question] });
+    const shifted = asMessages({ ...base, waiting: [secondQuestion, question] });
+    const repeated = asMessages({ ...base, waiting: [question] });
+
+    expect(first[0]?.info.id).toBe('s1:waiting:0');
+    expect(shifted[0]?.info.id).toBe('s1:waiting:0');
+    expect(shifted[1]?.info.id).toBe('s1:waiting:1');
+    expect(shifted[1]).not.toBe(first[0]);
+    expect(repeated[0]?.info.id).toBe('s1:waiting:0');
+    expect(repeated[0]).not.toBe(shifted[1]);
+  });
+
+  it('keeps unchanged asked and kept question messages identical across chunks', () => {
+    const askedImages: LocalImage[] = [];
+    const kept = {
+      id: 'k1',
+      text: 'the kept question',
+      images: [],
+      model: 'kilo/one',
+      effort: null,
+      afterTurns: 0,
+      outcome: 'failed' as const,
+      answer: 'kept words',
+    };
+    const base = {
+      sessionId: 's1',
+      turns: [],
+      asked: 'the pending question',
+      askedImages,
+      askedAnswer: 'slot words',
+      displaced: [kept],
+      waiting: [],
+    };
+    const first = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'a' },
+        now: 0,
+      }),
+    });
+    const second = asMessages({
+      ...base,
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'ab' },
+        now: 0,
+      }),
+    });
+
+    expect(second.slice(0, 4)).toEqual(first.slice(0, 4));
+    for (let index = 0; index < 4; index += 1) {
+      expect(second[index]).toBe(first[index]);
+    }
+
+    const appended = asMessages({
+      ...base,
+      turns: [turn('t1', 'user', [text('p1', 'an answer')])],
+      answering: answerParts({
+        sessionId: 's1',
+        parts: [],
+        event: { kind: 'delta', text: 'ab' },
+        now: 0,
+      }),
+    });
+    const prior = new Map(second.map(message => [message.info.id, message]));
+    for (const message of appended) {
+      if (message.info.id !== 's1:answering') {
+        const before = prior.get(message.info.id);
+        if (before !== undefined) {
+          expect(message).toBe(before);
+        }
+      }
+    }
   });
 
   it('shows the images of the unanswered and waiting questions ahead of their words', () => {

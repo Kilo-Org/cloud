@@ -1,20 +1,13 @@
-/**
- * Hook for fetching and filtering organization models
- *
- * Handles fetching organization configuration and available models.
- */
-
 import { useMemo } from 'react';
-import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useCloudAgentModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
-import { buildContextLengthByModelId } from '@/components/cloud-agent-next/model-context-lengths';
+import { catalogModelToOption } from '@/components/shared/model-option';
+import { buildContextLengthByModelId } from '@kilocode/cloud-agent-sdk/model-context-lengths';
 import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 
 type UseOrganizationModelsReturn = {
   /** Models formatted for the ModelCombobox component */
   modelOptions: ModelOption[];
-  /** Whether models are still loading */
   isLoadingModels: boolean;
   hasLoadedModels: boolean;
   catalogFailed: boolean;
@@ -37,12 +30,11 @@ type UseOrganizationModelsReturn = {
 export function useOrganizationModels(
   organizationId?: string,
   enabled = true,
-  cloudAgentSelectedModel?: string,
-  chatKey: string | null = null
+  cloudAgentSelectedModel?: string
 ): UseOrganizationModelsReturn {
-  // Fetch models for the model selector
   const {
     data: openRouterModels,
+    cloudAgentModelAvailable,
     isLoading: isLoadingOpenRouter,
     isChecking,
     error,
@@ -51,23 +43,12 @@ export function useOrganizationModels(
   } = useCloudAgentModelSelectorList({
     organizationId,
     enabled,
-    chatKey,
     model: cloudAgentSelectedModel,
     cacheTime: CLOUD_AGENT_METADATA_STALE_TIME,
   });
 
-  // Format models for the combobox
   const modelOptions = useMemo<ModelOption[]>(() => {
-    return (
-      openRouterModels?.data.map(model => ({
-        id: model.id,
-        name: modelNameWithRetirement(model),
-        isFree: model.isFree,
-        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-        hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
-      })) ?? []
-    );
+    return openRouterModels?.data.map(catalogModelToOption) ?? [];
   }, [openRouterModels]);
 
   const contextLengthByModelId = useMemo(
@@ -81,7 +62,7 @@ export function useOrganizationModels(
     hasLoadedModels: openRouterModels !== undefined,
     catalogFailed: Boolean(error),
     catalogChecking: isChecking,
-    cloudAgentModelAvailable: openRouterModels?.cloudAgentModelAvailable,
+    cloudAgentModelAvailable,
     refreshCatalog: refetch,
     invalidateCatalog: invalidate,
     contextLengthByModelId,

@@ -10,14 +10,16 @@ inside the archive. It is a pnpm workspace subset, not the whole monorepo:
 - the complete `apps/extension` build;
 - the workspace packages the extension bundles from source:
   `packages/cloud-agent-sdk`, `packages/app-shared`,
-  `packages/session-ingest-contracts`;
+  `packages/session-ingest-contracts`, `packages/uts-contracts`,
+  and the shared modules in `packages/sts-contracts/src/assertion-keys.ts` and
+  `packages/sts-contracts/src/service-names.ts`;
 - the `package.json` of every other workspace project. pnpm resolves the whole
   workspace graph from the workspace file and the lockfile even for a filtered
   install, so those manifests are required; their sources are not.
 
 ## Requirements
 
-- Node.js 24.x. The repository pins `24.22.1` in `.nvmrc` and allows `>=24 <25`
+- Node.js 24.x. The repository pins `24.24.0` in `.nvmrc` and allows `>=24 <25`
   in `engines`.
 - pnpm `11.1.2`, installed with Corepack from the root `packageManager` field.
 - Network access for the dependency download.

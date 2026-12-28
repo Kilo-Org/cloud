@@ -1,9 +1,22 @@
+// The module-mock harness, fixtures, and render/query helpers live in
+// discussion-thread.test-helpers. That import MUST stay first: the helper
+// registers the module mocks while it is evaluated.
+import {
+  baseProps,
+  countByType,
+  hookCounts,
+  makeThread,
+  pressableCount,
+  pressResolve,
+  render,
+  resetDiscussionThreadMocks,
+  resolveMutate,
+} from './discussion-thread.test-helpers';
 import { createElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { type ReviewThread } from '@/lib/pr-review/discussion/review-discussion-types';
-import { type ProviderPrRef, ProviderPrScopeProvider } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 import { DiscussionThread } from './discussion-thread';
 
@@ -27,19 +40,9 @@ const BITBUCKET_REF: ProviderPrRef = {
   prId: 42,
 };
 
-function makeThread(overrides: Partial<ReviewThread> = {}): ReviewThread {
-  return {
+function makeProviderThread(overrides: Partial<ReviewThread> = {}): ReviewThread {
+  return makeThread({
     threadId: 'D-12',
-    isResolved: false,
-    isOutdated: false,
-    subjectType: 'LINE',
-    path: 'src/index.ts',
-    line: 10,
-    startLine: null,
-    originalLine: null,
-    originalStartLine: null,
-    diffSide: 'RIGHT',
-    diffHunk: null,
     comments: [
       {
         commentId: 12,
@@ -51,103 +54,25 @@ function makeThread(overrides: Partial<ReviewThread> = {}): ReviewThread {
       },
     ],
     ...overrides,
-  };
-}
-
-const baseProps = {
-  owner: 'group/sub',
-  repo: 'repo',
-  number: 12,
-  onToggleExpand: vi.fn<() => void>(),
-};
-
-vi.mock('react-native', () => ({
-  Pressable: 'Pressable',
-  View: 'View',
-}));
-vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
-vi.mock('@/components/ui/icons', () => ({
-  Check: 'Check',
-  CheckCheck: 'CheckCheck',
-  ChevronDown: 'ChevronDown',
-  ChevronUp: 'ChevronUp',
-}));
-vi.mock('@/components/pr-review/discussion/comment-row', () => ({ CommentRow: 'CommentRow' }));
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({ ReplyInput: 'ReplyInput' }));
-vi.mock('@/components/pr-review/discussion/thread-diff-snippet', () => ({
-  ThreadDiffSnippet: 'ThreadDiffSnippet',
-}));
-vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
-vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#6F6A61', good: '#22C55E' }),
-}));
-const { resolveMutate } = vi.hoisted(() => ({ resolveMutate: vi.fn<() => void>() }));
-
-vi.mock('@/lib/pr-review/discussion/use-review-discussion-mutations', () => ({
-  useAddReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useRemoveReactionMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useReplyToCommentMutation: () => ({ mutate: vi.fn(), isPending: false }),
-  useResolveThreadMutation: () => ({ mutate: resolveMutate, isPending: false }),
-  useUnresolveThreadMutation: () => ({ mutate: vi.fn(), isPending: false }),
-}));
-
-function countByType(
-  root: TestRenderer.ReactTestInstance,
-  type: string,
-  match?: (props: Record<string, unknown>) => boolean
-): number {
-  return root.findAll(
-    node =>
-      typeof node.type === 'string' &&
-      (node.type as string) === type &&
-      (match === undefined || match(node.props as Record<string, unknown>))
-  ).length;
-}
-
-async function renderThread(
-  ref: ProviderPrRef | null,
-  expanded: boolean,
-  thread: ReviewThread
-): Promise<TestRenderer.ReactTestRenderer> {
-  const card = createElement(DiscussionThread, { ...baseProps, thread, expanded });
-  const tree = ref ? (
-    <ProviderPrScopeProvider value={{ ref, organizationId: null }}>{card}</ProviderPrScopeProvider>
-  ) : (
-    card
-  );
-  let renderer: TestRenderer.ReactTestRenderer | null = null;
-  await act(async () => {
-    await Promise.resolve();
-    renderer = TestRenderer.create(tree);
   });
-  // Runtime safety: act() could theoretically fail without assigning.
-  // eslint-disable-next-line typescript-eslint/no-unnecessary-condition
-  if (!renderer) {
-    throw new Error('Failed to create test renderer');
-  }
-  return renderer;
 }
 
-function pressableCount(root: TestRenderer.ReactTestInstance, label: string): number {
-  return countByType(
-    root,
-    'Pressable',
-    props => props.accessibilityLabel === label || props.children === label
+beforeEach(() => {
+  resetDiscussionThreadMocks();
+});
+
+function renderThread(ref: ProviderPrRef | null, expanded: boolean, thread: ReviewThread) {
+  return render(
+    createElement(DiscussionThread, {
+      ...baseProps,
+      owner: 'group/sub',
+      repo: 'repo',
+      number: 12,
+      thread,
+      expanded,
+    }),
+    ref
   );
-}
-
-/** Press the resolve toggle (its own nested pressable in the header). */
-function pressResolve(root: TestRenderer.ReactTestInstance): void {
-  const resolveToggle = root.findAll(
-    node =>
-      typeof node.type === 'string' &&
-      (node.type as string) === 'Pressable' &&
-      (node.props as Record<string, unknown>).accessibilityLabel === 'Resolve thread'
-  )[0];
-  if (!resolveToggle) {
-    throw new Error('Resolve toggle not found');
-  }
-  (resolveToggle.props as { onPress?: () => void }).onPress?.();
 }
 
 describe('DiscussionThread provider write arm (s6)', () => {
@@ -155,7 +80,7 @@ describe('DiscussionThread provider write arm (s6)', () => {
     ['gitlab', GITLAB_REF],
     ['bitbucket', BITBUCKET_REF],
   ])('offers resolve and reply through the seam on a %s thread', async (_platform, ref) => {
-    const renderer = await renderThread(ref, true, makeThread());
+    const renderer = await renderThread(ref, true, makeProviderThread());
     try {
       // Resolve is offered and carries the provider-native thread id.
       expect(pressableCount(renderer.root, 'Resolve thread')).toBe(1);
@@ -181,7 +106,7 @@ describe('DiscussionThread provider write arm (s6)', () => {
   });
 
   it('makes thread comments read-only on a provider scope (no reaction write path)', async () => {
-    const renderer = await renderThread(GITLAB_REF, true, makeThread());
+    const renderer = await renderThread(GITLAB_REF, true, makeProviderThread());
     try {
       const row = renderer.root.find(
         node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
@@ -197,7 +122,7 @@ describe('DiscussionThread provider write arm (s6)', () => {
   });
 
   it('drops the reaction row entirely on a Bitbucket thread (capability unsupported)', async () => {
-    const renderer = await renderThread(BITBUCKET_REF, true, makeThread());
+    const renderer = await renderThread(BITBUCKET_REF, true, makeProviderThread());
     try {
       const row = renderer.root.find(
         node => typeof node.type === 'string' && (node.type as string) === 'CommentRow'
@@ -210,7 +135,7 @@ describe('DiscussionThread provider write arm (s6)', () => {
   });
 
   it('keeps the resolve toggle, reply input and writable reactions on GitHub', async () => {
-    const renderer = await renderThread(null, true, makeThread());
+    const renderer = await renderThread(null, true, makeProviderThread());
     try {
       expect(pressableCount(renderer.root, 'Resolve thread')).toBe(1);
       expect(countByType(renderer.root, 'ReplyInput')).toBe(1);
@@ -229,12 +154,42 @@ describe('DiscussionThread provider write arm (s6)', () => {
   });
 
   it('keeps the read-only Resolved badge on a provider thread', async () => {
-    const renderer = await renderThread(GITLAB_REF, false, makeThread({ isResolved: true }));
+    const renderer = await renderThread(
+      GITLAB_REF,
+      false,
+      makeProviderThread({ isResolved: true })
+    );
     try {
       // Collapsed provider thread: the unresolve affordance is offered
       // through the seam, and the read-only Resolved badge stays.
       expect(pressableCount(renderer.root, 'Unresolve thread')).toBe(1);
       expect(countByType(renderer.root, 'Text', props => props.children === 'Resolved')).toBe(1);
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it.each<[string, ProviderPrRef]>([
+    ['gitlab', GITLAB_REF],
+    ['bitbucket', BITBUCKET_REF],
+  ])('mounts zero reaction hooks on an expanded %s thread', async (_platform, ref) => {
+    const renderer = await renderThread(ref, true, makeProviderThread());
+    try {
+      expect(hookCounts.addReaction).toBe(0);
+      expect(hookCounts.removeReaction).toBe(0);
+      expect(hookCounts.resolve).toBe(1);
+      expect(hookCounts.unresolve).toBe(1);
+      expect(hookCounts.reply).toBe(1);
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('mounts one pair of reaction hooks for an expanded GitHub thread', async () => {
+    const renderer = await renderThread(null, true, makeProviderThread());
+    try {
+      expect(hookCounts.addReaction).toBe(1);
+      expect(hookCounts.removeReaction).toBe(1);
     } finally {
       renderer.unmount();
     }

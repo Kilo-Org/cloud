@@ -1,5 +1,9 @@
 import { describe, test, expect } from '@jest/globals';
-import getSignInCallbackUrl, { isValidCallbackPath, stripHost } from '@/lib/getSignInCallbackUrl';
+import getSignInCallbackUrl, {
+  isValidCallbackPath,
+  PRESERVED_SIGN_IN_QUERY_PARAMS,
+  stripHost,
+} from '@/lib/getSignInCallbackUrl';
 
 describe('getSignInCallbackUrl', () => {
   describe('URL validity', () => {
@@ -24,6 +28,44 @@ describe('getSignInCallbackUrl', () => {
       const result = getSignInCallbackUrl(searchParams);
 
       expect(result).toBe('/users/after-sign-in');
+    });
+
+    test('allows the exact admin secrets path (step-up re-auth return)', () => {
+      const searchParams = { callbackPath: '/admin/secrets' };
+      const result = getSignInCallbackUrl(searchParams);
+
+      expect(result).toBe('/users/after-sign-in?callbackPath=%2Fadmin%2Fsecrets');
+      expect(isValidCallbackPath('/admin/secrets')).toBe(true);
+      // Still exact-only: siblings and lookalikes stay rejected.
+      expect(isValidCallbackPath('/admin/secrets/extra')).toBe(false);
+      expect(isValidCallbackPath('/admin/secrets-fake')).toBe(false);
+    });
+
+    test('allows the exact admin signing-keys path (step-up re-auth return)', () => {
+      const searchParams = { callbackPath: '/admin/signing-keys' };
+      const result = getSignInCallbackUrl(searchParams);
+
+      expect(result).toBe('/users/after-sign-in?callbackPath=%2Fadmin%2Fsigning-keys');
+      expect(isValidCallbackPath('/admin/signing-keys')).toBe(true);
+      expect(isValidCallbackPath('/admin/signing-keys/')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys/extra')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys-fake')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys?kid=x')).toBe(false);
+    });
+
+    test('allows the exact admin secrets production-tab path (re-auth return to PRODUCTION)', () => {
+      const searchParams = { callbackPath: '/admin/secrets?tab=production' };
+      const result = getSignInCallbackUrl(searchParams);
+
+      expect(result).toBe(
+        '/users/after-sign-in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction'
+      );
+      expect(isValidCallbackPath('/admin/secrets?tab=production')).toBe(true);
+      // Arbitrary query params stay rejected: only the production tab spelling is allowed.
+      expect(isValidCallbackPath('/admin/secrets?tab=other')).toBe(false);
+      expect(isValidCallbackPath('/admin/secrets?tab=dev')).toBe(false);
+      expect(isValidCallbackPath('/admin/secrets?foo=1')).toBe(false);
+      expect(isValidCallbackPath('/admin/secrets?tab=production&foo=1')).toBe(false);
     });
 
     test('does not allow URLs as callbackPath', () => {
@@ -119,6 +161,10 @@ describe('getSignInCallbackUrl', () => {
         expect(isValidCallbackPath('/integrations/gitlab')).toBe(true);
       });
 
+      test('accepts custom LLM data consent paths with a multi-segment model id', () => {
+        expect(isValidCallbackPath('/consent/stealth/space-bunny')).toBe(true);
+      });
+
       test('accepts standard OAuth connect API paths', () => {
         expect(isValidCallbackPath('/api/integrations/slack/connect')).toBe(true);
         expect(isValidCallbackPath('/api/integrations/linear/connect?organizationId=org-123')).toBe(
@@ -191,6 +237,41 @@ describe('getSignInCallbackUrl', () => {
 
       test('rejects paths starting with double slash', () => {
         expect(isValidCallbackPath('//profile')).toBe(false);
+      });
+
+      test('rejects paths containing characters invalid in HTTP headers', () => {
+        for (const invalidCodeUnit of [
+          '\r',
+          '\n',
+          '\r\n',
+          '\x00',
+          '\t',
+          '\x1f',
+          '\x7f',
+          '\x80',
+          '\u0100',
+          '\ud800',
+        ]) {
+          expect(isValidCallbackPath(`/profile${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/users/accept-invite${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/cloud${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/organizations/acme${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/c/campaign${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/profile?x=${invalidCodeUnit}`)).toBe(false);
+          expect(isValidCallbackPath(`/profile#${invalidCodeUnit}`)).toBe(false);
+        }
+      });
+
+      test('omits callbackPath containing invalid HTTP header characters', () => {
+        expect(getSignInCallbackUrl({ callbackPath: '/cloud\r\nSet-Cookie: a=b' })).toBe(
+          '/users/after-sign-in'
+        );
+        expect(getSignInCallbackUrl({ callbackPath: '/profile?x=\x00' })).toBe(
+          '/users/after-sign-in'
+        );
+        expect(getSignInCallbackUrl({ callbackPath: '/profile#\u0100' })).toBe(
+          '/users/after-sign-in'
+        );
       });
     });
 
@@ -297,6 +378,28 @@ describe('getSignInCallbackUrl', () => {
       expect(result).toBe(
         '/users/after-sign-in?_saasquatch=opaque-referral-cookie&rsCode=ref-code&rsShareMedium=email&rsEngagementMedium=link'
       );
+    });
+
+    test('emits every preserved attribution parameter in canonical order', () => {
+      const allParams = {
+        source: 'extension',
+        im_ref: 'impact-click',
+        _saasquatch: 'referral-cookie',
+        rsCode: 'ref-code',
+        rsShareMedium: 'email',
+        rsEngagementMedium: 'link',
+        utm_source: 'newsletter',
+        utm_medium: 'email',
+        utm_campaign: 'launch',
+        utm_term: 'auth',
+        utm_content: 'cta',
+      };
+
+      expect(PRESERVED_SIGN_IN_QUERY_PARAMS).toEqual(Object.keys(allParams));
+      const expectedQuery = PRESERVED_SIGN_IN_QUERY_PARAMS.map(
+        key => `${key}=${allParams[key]}`
+      ).join('&');
+      expect(getSignInCallbackUrl(allParams)).toBe(`/users/after-sign-in?${expectedQuery}`);
     });
 
     test('preserves KiloClaw callback paths and referral UTM metadata', () => {

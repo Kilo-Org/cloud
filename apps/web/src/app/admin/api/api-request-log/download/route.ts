@@ -3,13 +3,14 @@ import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { api_request_log_2 } from '@kilocode/db/schema';
-import { and, gte, lte, eq, asc, gt, count, inArray, like, or, type SQL } from 'drizzle-orm';
+import { and, eq, asc, count, inArray, like, type SQL } from 'drizzle-orm';
 import {
   apiRequestLogBlobKey,
   apiRequestLogBlobSchema,
   getApiRequestLogBlob,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
 import { canCurrentUserExportApiRequestLogs } from '@/lib/admin/admin-permissions';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
   adminActionContextFromHeaders,
   auditedAdminRoute,
@@ -17,14 +18,15 @@ import {
   setAdminAuditActor,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
+  buildLogExportFilterConditions,
+  formatExportPayload,
   formatTimestamp,
-  isJson,
   jsonError,
+  keysetAfterCondition,
   logExportAuditDetails,
   logExportFilename,
   parseLogExportFilters,
   streamBatchedZipExport,
-  tryFormatJson,
   zipDownloadResponse,
   type LogExportFilters,
 } from '@/lib/admin/log-export';
@@ -35,13 +37,14 @@ import { MAX_LOG_EXPORT_IDS, splitIdList } from '@/lib/admin/log-export-ids';
 // maxDuration the Vercel function was killed mid-stream, producing a ZIP
 // without a central directory record. macOS Archive Utility then refused to
 // extract it ("Error 79 - Inappropriate file type or format").
-export const maxDuration = 800;
+export const maxDuration = 1800;
 
-const BATCH_SIZE = 10;
+const BATCH_SIZE = 100;
+const BLOB_LOAD_CONCURRENCY = 2;
 
 type Row = { id: string; created_at: string };
 
-type LoadedBlob = { files: { kind: string; value: string | null }[] } | { loadError: string };
+type LoadedBlob = { files: { kind: string; value: unknown }[] } | { loadError: string };
 
 async function loadBlob(row: Row): Promise<LoadedBlob> {
   let key: string;
@@ -63,10 +66,13 @@ async function loadBlob(row: Row): Promise<LoadedBlob> {
     const blob = apiRequestLogBlobSchema.parse(JSON.parse(body));
     return {
       files: [
-        { kind: 'request', value: JSON.stringify(blob.request) },
+        { kind: 'request', value: blob.request },
         { kind: 'response', value: blob.response },
-        ...(blob.enkrypt?.length ? [{ kind: 'enkrypt', value: JSON.stringify(blob.enkrypt) }] : []),
-        ...(blob.error ? [{ kind: 'error', value: JSON.stringify(blob.error) }] : []),
+        ...(blob.response_truncated
+          ? [{ kind: 'capture', value: { response_truncated: true } }]
+          : []),
+        ...(blob.enkrypt?.length ? [{ kind: 'enkrypt', value: blob.enkrypt }] : []),
+        ...(blob.error ? [{ kind: 'error', value: blob.error }] : []),
       ],
     };
   } catch {
@@ -79,24 +85,19 @@ function buildFilter(
   ids: string[],
   generationIds: string[]
 ) {
-  const conditions: SQL[] = [];
+  const conditions: SQL[] = buildLogExportFilterConditions(
+    { userId, organizationId, start, end },
+    {
+      kiloUserId: api_request_log_2.kilo_user_id,
+      organizationId: api_request_log_2.organization_id,
+      createdAt: api_request_log_2.created_at,
+    }
+  );
   if (ids.length > 0) {
     conditions.push(inArray(api_request_log_2.id, ids));
   }
   if (generationIds.length > 0) {
     conditions.push(inArray(api_request_log_2.generation_id, generationIds));
-  }
-  if (userId) {
-    conditions.push(eq(api_request_log_2.kilo_user_id, userId));
-  }
-  if (organizationId) {
-    conditions.push(eq(api_request_log_2.organization_id, organizationId));
-  }
-  if (start) {
-    conditions.push(gte(api_request_log_2.created_at, start.toISOString()));
-  }
-  if (end) {
-    conditions.push(lte(api_request_log_2.created_at, end.toISOString()));
   }
   if (modelPrefix) {
     conditions.push(like(api_request_log_2.requested_model, `${escapeLikePattern(modelPrefix)}%`));
@@ -107,18 +108,18 @@ function buildFilter(
   return and(...conditions);
 }
 
-/** Keyset condition for rows after `row` in (created_at, id) order. */
-function after(row: Row) {
-  return and(
-    gte(api_request_log_2.created_at, row.created_at),
-    or(gt(api_request_log_2.created_at, row.created_at), gt(api_request_log_2.id, row.id))
-  );
-}
+const keysetColumns = {
+  id: api_request_log_2.id,
+  createdAt: api_request_log_2.created_at,
+};
 
 // A GET that writes: the export records its own row once it has matches.
 export const GET = auditedAdminRoute(
   { kind: 'handler', actions: ['api_request_log.download'] },
   async (request: NextRequest) => {
+    if (!isAppOriginRequest(request.headers)) {
+      return jsonError('Cross-origin request refused', 403);
+    }
     const startedAt = Date.now();
     await connection();
 
@@ -151,9 +152,16 @@ export const GET = auditedAdminRoute(
     }
     const { filters } = parsedFilters;
     const filter = buildFilter(filters, ids, generationIds);
+    const fetchBatch = (lastRow: Row | null): Promise<Row[]> =>
+      db
+        .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
+        .from(api_request_log_2)
+        .where(lastRow ? and(filter, keysetAfterCondition(keysetColumns, lastRow)) : filter)
+        .orderBy(asc(api_request_log_2.created_at), asc(api_request_log_2.id))
+        .limit(BATCH_SIZE);
 
-    const [result] = await db.select({ total: count() }).from(api_request_log_2).where(filter);
-    if (result.total === 0) {
+    const firstBatch = await fetchBatch(null);
+    if (firstBatch.length === 0) {
       return jsonError('No records found for the given criteria', 404);
     }
 
@@ -171,7 +179,6 @@ export const GET = auditedAdminRoute(
           logIds: ids.length > 0 ? ids : null,
           generationIdCount: generationIds.length,
           ...audit.metadata,
-          matchingRows: result.total,
         },
       }
     );
@@ -180,33 +187,43 @@ export const GET = auditedAdminRoute(
       startedAt,
       maxDurationSeconds: maxDuration,
       order: 'creation time',
-      fetchBatch: lastRow =>
-        db
-          .select({ id: api_request_log_2.id, created_at: api_request_log_2.created_at })
-          .from(api_request_log_2)
-          .where(lastRow ? and(filter, after(lastRow)) : filter)
-          .orderBy(asc(api_request_log_2.created_at), asc(api_request_log_2.id))
-          .limit(BATCH_SIZE),
+      firstBatch,
+      fetchBatch,
       remainingRows: async lastRow => {
         const [remaining] = await db
           .select({ total: count() })
           .from(api_request_log_2)
-          .where(and(filter, after(lastRow)));
+          .where(and(filter, keysetAfterCondition(keysetColumns, lastRow)));
         return remaining.total;
       },
-      writeRows: async (rows, append) => {
-        const blobs = await Promise.all(rows.map(loadBlob));
-        for (const [index, row] of rows.entries()) {
+      writeRows: async (rows, append, flush) => {
+        const pending = new Map<number, Promise<LoadedBlob>>();
+        let nextIndex = 0;
+        const fill = () => {
+          while (pending.size < BLOB_LOAD_CONCURRENCY && nextIndex < rows.length) {
+            const index = nextIndex++;
+            pending.set(index, loadBlob(rows[index]));
+          }
+        };
+        fill();
+        for (let index = 0; index < rows.length; index++) {
+          const row = rows[index];
+          const load = pending.get(index);
+          pending.delete(index);
+          if (!load) continue;
+          const blob = await load;
+          fill();
           const prefix = `${formatTimestamp(row.created_at)}_${row.id}`;
-          const blob = blobs[index];
           if ('loadError' in blob) {
             append(blob.loadError, `${prefix}_load-error.txt`);
+            await flush();
             continue;
           }
           for (const { kind, value } of blob.files) {
-            const content = tryFormatJson(value);
+            const { content, isJson } = formatExportPayload(value);
             if (content) {
-              append(content, `${prefix}_${kind}.${isJson(value) ? 'json' : 'txt'}`);
+              append(content, `${prefix}_${kind}.${isJson ? 'json' : 'txt'}`);
+              await flush();
             }
           }
         }

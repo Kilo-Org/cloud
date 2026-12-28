@@ -1,4 +1,4 @@
-import { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/worker-utils/cloud-agent-failure';
+import { CLOUD_AGENT_CONTROL_REASON_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import {
   CONTROL_PLANE_FAILURE_REASON_VALUES,
   type ControlPlaneFailureReason,
@@ -7,65 +7,55 @@ import {
   workspaceFailureUserMessage,
   type WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
-import { SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE } from '../../shared/credential-upgrade.js';
 
-const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
-  runtime_artifact_unauthorized: 'Runtime download was not authorized',
-  runtime_artifact_invalid: 'Runtime artifact verification failed',
-  runtime_cli_probe_failed: 'Runtime CLI validation failed',
-  runtime_supervisor_missing: 'Runtime supervisor is missing',
-  preparation_timeout: 'Environment preparation timed out',
-  preparation_cancelled: 'Environment preparation was stopped',
-  workspace_setup_failed: 'Workspace setup failed',
-  credential_upgrade_required: SESSION_CREDENTIAL_UPGRADE_REQUIRED_MESSAGE,
-  repository_access_failed:
-    'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
-  agent_unavailable: 'The agent became unavailable',
-  billing_blocked: 'Sandbox billing requires additional credits',
-  billing_unavailable:
-    'Sandbox billing or capacity verification is unavailable. Try again shortly.',
-  container_limit_reached:
-    'Container limit reached. Stop an existing container before starting another.',
-  account_blocked: 'This account is blocked.',
-  invalid_configuration: 'Sandbox configuration is invalid or unsupported',
-  network_secret_configuration_invalid:
-    'Network secret configuration is invalid. Check the variable names and allowed domains.',
-  sandbox_create_failed: 'The sandbox could not be created',
-  sandbox_unreachable: SANDBOX_UNREACHABLE_MESSAGE,
-  connection_lost: 'The sandbox connection was lost',
-  sandbox_lost: 'The sandbox was lost',
-  agent_restarted: 'The agent restarted',
-  sandbox_out_of_memory: 'The sandbox ran out of memory',
-  agent_unresponsive: 'Kilo was not responding and was restarted',
-  no_progress: 'The turn made no progress',
-  no_outcome: 'The turn did not complete',
-  completion_unconfirmed:
-    'The assistant finished its reply, but session completion could not be confirmed. Send a new message to continue.',
-  completion_quiet_drain:
-    'The assistant finished its reply, but background work did not finish in time. Send a new message to continue.',
-  prompt_failed: 'Prompt delivery failed',
-  sandbox_stopped: 'The sandbox stopped while waiting for an answer',
-  execution_limit: 'The turn exceeded its time limit',
-  provider_lifetime_exhausted:
-    'The sandbox reached its provider lifetime limit. Send a new message to start another sandbox.',
-  provider_cleanup_required:
-    'Sandbox launch status could not be recovered. Contact support to reconcile the allocation before starting another sandbox.',
-  byoc_credential_missing: 'The compute connection is no longer available',
-  byoc_aws_not_ready: 'AWS compute setup is not ready',
-  byoc_aws_forbidden:
-    'AWS rejected access to your compute account. Check the customer role and ExternalId.',
-  byoc_aws_stack_outdated: 'The AWS stack needs an update. Open Compute settings to update it.',
-  byoc_vercel_not_ready: 'Vercel compute setup is not ready',
-  byoc_vercel_forbidden: 'Vercel rejected access to your compute account',
-  byoc_vercel_capacity: 'Vercel compute capacity is unavailable',
-  byoc_vercel_snapshot_missing: 'The Vercel runtime snapshot is missing. Run setup again.',
-  provider_identity_mismatch: 'Sandbox credential containment could not verify provider identity.',
-  network_policy_failed:
-    'The network allowlist could not be applied to the sandbox, so the sandbox did not start or was stopped.',
-};
+// Adding a control-plane failure reason forces its copy into the shared map.
+const CONTROL_REASON_MESSAGES = CLOUD_AGENT_CONTROL_REASON_MESSAGES satisfies Record<
+  ControlPlaneFailureReason,
+  string
+>;
 
 export function isControlPlaneFailureReason(value: string): value is ControlPlaneFailureReason {
   return (CONTROL_PLANE_FAILURE_REASON_VALUES as readonly string[]).includes(value);
+}
+
+/**
+ * Reasons that must show their actionable copy before a message settles,
+ * because the preparation row and live chat status show the reason directly.
+ * Other reasons keep their legacy raw code until settlement, which maps it.
+ */
+const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'factory_authorization_unavailable',
+  'byoc_aws_quota_exceeded',
+  'byoc_aws_stack_outdated',
+  'github_repository_access_denied',
+  'github_integration_mismatch',
+  'github_installation_token_rejected',
+  'github_ip_allow_list',
+  'disk_recovery_pending',
+]);
+
+export function immediateFailureText(reason: string): string {
+  return isControlPlaneFailureReason(reason) && IMMEDIATE_FAILURE_COPY.has(reason)
+    ? CONTROL_REASON_MESSAGES[reason]
+    : reason;
+}
+
+/**
+ * Reasons whose stored run diagnostic carries their actionable sentence instead
+ * of the generic workspace failure. Only a reason that names a confirmed cause
+ * belongs here; every other reason keeps its existing stored copy.
+ */
+const STORED_DIAGNOSTIC_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
+  'github_repository_access_denied',
+  'github_integration_mismatch',
+]);
+
+export function storedDiagnosticText(reason: string | null): string | undefined {
+  return reason !== null &&
+    isControlPlaneFailureReason(reason) &&
+    STORED_DIAGNOSTIC_COPY.has(reason)
+    ? CONTROL_REASON_MESSAGES[reason]
+    : undefined;
 }
 
 /**
@@ -77,14 +67,20 @@ export function messageFailureText(reason: string): string {
 }
 
 /**
- * The reviewed opt-in copy for the `commit_read_timeout` subtype, or `undefined`
- * for every other reason and subtype. This is the one specific-only decision:
- * all pre-existing workspace subtypes, and every gate-off case, keep the legacy
- * raw reason copy, so older clients and the existing generic path are unchanged.
- * The sentence stays owned by the shared failure contract.
+ * The reviewed opt-in copy for the subtypes whose sentence is safe and actionable in the live
+ * status. Every other subtype keeps the legacy raw reason copy, so older clients and the generic
+ * path are unchanged. The sentences stay owned by the shared failure contract.
  */
+const SPECIFIC_WORKSPACE_SUBTYPE_MESSAGES: ReadonlySet<WorkspaceFailureSubtype> = new Set([
+  'commit_read_timeout',
+  'git_ip_allow_list_blocked',
+  'git_remote_server_error',
+]);
+
 export function specificWorkspaceSubtypeMessage(
   subtype: WorkspaceFailureSubtype | undefined
 ): string | undefined {
-  return subtype === 'commit_read_timeout' ? workspaceFailureUserMessage(subtype) : undefined;
+  return subtype !== undefined && SPECIFIC_WORKSPACE_SUBTYPE_MESSAGES.has(subtype)
+    ? workspaceFailureUserMessage(subtype)
+    : undefined;
 }

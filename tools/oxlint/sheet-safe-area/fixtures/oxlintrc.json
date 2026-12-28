@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "sheet-safe-area", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "sheet-safe-area/require-bottom-inset": "error"
+  }
+}

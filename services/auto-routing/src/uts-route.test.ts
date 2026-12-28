@@ -75,7 +75,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const fixture = await createUtsFixture();
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'development',
         UTS_FEED: fixture.feed,
       }),
@@ -99,7 +98,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),
@@ -107,11 +105,31 @@ describe('the auto-routing protected-resource metadata', () => {
     );
     expect(response?.status).toBe(200);
     expect(response?.headers.get('cache-control')).toBe('public, max-age=300');
-    expect(await response?.json()).toEqual({
+    const published = await response?.json();
+    expect(published).toEqual({
       resource: 'https://auto-routing.kiloapps.io',
-      authorization_servers: [...stsBody.authorization_servers, UTS_ENDPOINTS.production.issuer],
+      authorization_servers: [
+        ...(stsBody.authorization_servers ?? []),
+        UTS_ENDPOINTS.production.issuer,
+      ],
       bearer_methods_supported: ['header'],
-      scopes_supported: [...stsBody.scopes_supported, ...Object.values(AUTO_ROUTING_UTS_SCOPES)],
+      scopes_supported: [
+        ...(stsBody.scopes_supported ?? []),
+        ...Object.values(AUTO_ROUTING_UTS_SCOPES),
+      ],
+    });
+    expect(stsBody.scopes_supported).toHaveLength(4);
+    expect(published).toMatchObject({
+      scopes_supported: [
+        'auto-routing:admin.read',
+        'auto-routing:admin.write',
+        'auto-routing:decide',
+        'auto-routing:classify',
+        'auto-routing:custom-router.decide',
+        'auto-routing:custom-router.eval-plan',
+        'auto-routing:custom-router.eval-case',
+        'auto-routing:custom-router.eval-result',
+      ],
     });
   });
 
@@ -126,7 +144,6 @@ describe('the auto-routing protected-resource metadata', () => {
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),
@@ -137,25 +154,18 @@ describe('the auto-routing protected-resource metadata', () => {
 
   it('keeps the STS document when either document leaves the published shape', async () => {
     const fixture = await createUtsFixture('production');
-    const malformed = Response.json({ resource: 'https://auto-routing.kiloapps.io' });
+    const malformed = Response.json({
+      resource: 'https://auto-routing.kiloapps.io',
+      authorization_servers: [],
+    });
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         WORKER_ENV: 'production',
         UTS_FEED: fixture.feed,
       }),
       malformed
     );
     expect(response).toBe(malformed);
-  });
-
-  it('answers nothing under an unknown accepting mode', async () => {
-    const sts = protectedResourceMetadata(bindings(STS_ENV));
-    const response = await autoRoutingProtectedResourceMetadata(
-      bindings({ ...STS_ENV, USER_BEARER_ACCEPT: 'legacy-and-sts' }),
-      sts
-    );
-    expect(response).toBe(sts);
   });
 });

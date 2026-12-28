@@ -17,6 +17,7 @@ import type { BenchmarkJobMessage } from './run';
 import {
   CATALOG_CONTEXT_TOO_SMALL_REASON,
   CATALOG_NO_TOOL_SUPPORT_REASON,
+  invalidateBenchmarkModelCatalogCache,
 } from './platform-models';
 import {
   claimScheduledChunks,
@@ -29,6 +30,14 @@ import {
 
 vi.mock('./subscriptions', () => ({
   PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
+  classifyPlatformPublishHold: (entry: SubscriptionsModule.SubscriptionSnapshot[number]) => {
+    if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
+    if (entry.resolutionError !== null)
+      return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
+    const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
+    const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
+    return held.length > 0 ? { model: entry.model, reason: 'replacement_pending', held } : null;
+  },
   snapshotPairs: (snapshot: SubscriptionsModule.SubscriptionSnapshot, serving = false) => [
     ...new Map(
       snapshot
@@ -38,12 +47,14 @@ vi.mock('./subscriptions', () => ({
   ],
   syncSubscriptionSnapshot: vi.fn(),
   servingSubscriptionSnapshot: vi.fn(),
+  readPlatformSubscriptionPublishHold: vi.fn(),
 }));
 vi.mock('./executable-models', () => ({
   fetchExecutableBenchmarkModelCatalog: vi.fn(),
 }));
 import {
   PLATFORM_SUBSCRIPTION_OWNER,
+  readPlatformSubscriptionPublishHold,
   servingSubscriptionSnapshot,
   syncSubscriptionSnapshot,
 } from './subscriptions';
@@ -88,6 +99,7 @@ vi.mock('./profile-failure-history', async importOriginal => ({
 
 vi.mock('./db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
+  const getLatestRoutingTable = vi.fn<typeof actual.getLatestRoutingTable>();
   return {
     ...actual,
     getConfigRows: vi.fn(),
@@ -98,6 +110,7 @@ vi.mock('./db', async importOriginal => {
     insertRun: vi.fn(),
     markStaleRunsFailed: vi.fn(),
     listStaleRunningDeciderRuns: vi.fn(),
+    listPendingOutputRecoveries: vi.fn(),
     listPendingCurrentProfiles: vi.fn(),
     markProfilesFailedForEntries: vi.fn(),
     failPendingProfiles: vi.fn(),
@@ -109,8 +122,10 @@ vi.mock('./db', async importOriginal => {
     markRunCompleted: vi.fn(),
     markRunFailed: vi.fn(),
     countCaseResultsByLane: vi.fn(),
+    readRunLaneAccounting: vi.fn(),
     listLaneFailures: vi.fn(),
     getCaseResults: vi.fn(),
+    getCaseResultsWithCopiedSlots: vi.fn(),
     getExistingCaseResultIds: vi.fn(),
     reuseDeciderCaseResults: vi.fn(),
     getSummaries: vi.fn(),
@@ -123,7 +138,13 @@ vi.mock('./db', async importOriginal => {
     getRoutingCaseResultsForEntries: vi.fn(),
     countCurrentProfilesByStatus: vi.fn(),
     listCurrentPlatformProfileStatuses: vi.fn(),
-    getLatestRoutingTable: vi.fn(),
+    getLatestRoutingTable,
+    getLatestRoutingTablePublication: vi.fn<typeof actual.getLatestRoutingTablePublication>(
+      async (...args) => {
+        const latest = await getLatestRoutingTable(...args);
+        return latest ? { version: latest.table.version, publishedAt: latest.publishedAt } : null;
+      }
+    ),
     syncPlatformRegistryRows: vi.fn(),
     recordLaneFailure: vi.fn(),
     failOrphanedRunningProfiles: vi.fn(),
@@ -136,8 +157,10 @@ vi.mock('./db', async importOriginal => {
 
 import {
   countCaseResultsByLane,
+  readRunLaneAccounting,
   existsNewerCompletedRun,
   getCaseResults,
+  getCaseResultsWithCopiedSlots,
   getConfigRows,
   getExistingCaseResultIds,
   reuseDeciderCaseResults,
@@ -150,7 +173,7 @@ import {
   getSummariesForRuns,
   getRoutingCaseResultsForEntries,
   insertRun,
-  MAX_RUNNING_RUNS_PER_QUEUE,
+  MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE,
   listLaneFailures,
   listPendingCurrentProfiles,
   countCurrentProfilesByStatus,
@@ -159,6 +182,7 @@ import {
   listReadyCurrentProfilesForEntries,
   listQueuedRemeasures,
   listStaleRunningDeciderRuns,
+  listPendingOutputRecoveries,
   failOrphanedRunningProfiles,
   failPendingProfiles,
   recordLaneFailure,
@@ -188,6 +212,7 @@ import {
   sweepStaleRunsAndDrain,
 } from './run';
 import { settleProfileRunAttempts } from './profile-failure-history';
+import { SETTLED_PENDING_RECOVERY_WINDOW_MS } from './settled-pending-recovery';
 
 const queueSendBatch = vi.fn<(messages: { body: BenchmarkJobMessage }[]) => Promise<void>>();
 const queueSend =
@@ -324,6 +349,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invalidateBenchmarkModelCatalogCache();
   preparedStatements = [];
   mockConfig();
   vi.stubGlobal('fetch', catalogFetch);
@@ -402,6 +428,7 @@ beforeEach(() => {
     });
   vi.mocked(getRunningRun).mockResolvedValue(undefined);
   vi.mocked(getQueueRunOccupancy).mockResolvedValue({ activeRuns: 0, startingRunId: null });
+  vi.mocked(readPlatformSubscriptionPublishHold).mockReset().mockResolvedValue(null);
   vi.mocked(getLiveContainerLanes).mockResolvedValue(0);
   vi.mocked(getLatestSummariesByModel).mockResolvedValue(new Map());
   vi.mocked(insertRun).mockReset().mockResolvedValue({ admitted: true });
@@ -422,6 +449,7 @@ beforeEach(() => {
           measurement_revision: run.measurement_revision ?? ACTIVE_MEASUREMENT_REVISION,
           // The insert SQL stamps the provenance marker itself; `startRun` is not given it.
           admission_marker: 'admitted:test',
+          plan_fingerprint: null,
           status: 'running',
           completed_at: null,
           error: null,
@@ -439,6 +467,7 @@ beforeEach(() => {
   vi.mocked(reuseDeciderCaseResults).mockReset().mockResolvedValue(0);
   vi.mocked(markStaleRunsFailed).mockResolvedValue(undefined);
   vi.mocked(listStaleRunningDeciderRuns).mockResolvedValue([]);
+  vi.mocked(listPendingOutputRecoveries).mockResolvedValue([]);
   vi.mocked(listPendingCurrentProfiles).mockResolvedValue([]);
   vi.mocked(listQueuedRemeasures).mockResolvedValue([]);
   vi.mocked(markProfilesRunningForRun).mockImplementation(async (_db, _runId, entries) => [
@@ -451,10 +480,22 @@ beforeEach(() => {
   vi.mocked(markRunFailed).mockResolvedValue(undefined);
   vi.mocked(countCaseResultsByLane).mockResolvedValue([]);
   vi.mocked(listLaneFailures).mockResolvedValue([]);
+  vi.mocked(readRunLaneAccounting).mockImplementation(async (db, id) => ({
+    initialized: false,
+    laneCounts: await vi.mocked(countCaseResultsByLane)(db, id),
+    laneFailures: await vi.mocked(listLaneFailures)(db, id),
+    expectations: new Map(),
+    cancelled: new Map(),
+    missingScheduled: undefined,
+  }));
   vi.mocked(existsNewerCompletedRun).mockResolvedValue(false);
   vi.mocked(replaceModelSummaries).mockResolvedValue(undefined);
   vi.mocked(saveRoutingTable).mockResolvedValue(undefined);
   vi.mocked(getCaseResults).mockResolvedValue([]);
+  vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+    rows: [],
+    copiedSlots: new Set(),
+  });
   vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([]);
   // Settled platform queue: nothing pending or running, so publishing is allowed.
   vi.mocked(countCurrentProfilesByStatus).mockResolvedValue([]);
@@ -497,6 +538,7 @@ const RUN_ROW_BASE = {
   measurement_revision: 2,
   // Provenance marker: `retireLegacyRuns` treats a running run without one as legacy work.
   admission_marker: 'admitted:test',
+  plan_fingerprint: null,
 };
 
 /**
@@ -684,6 +726,18 @@ describe('startRun — registry-backed decider runs', () => {
     expect(getLatestSummariesByModel).not.toHaveBeenCalled();
   });
 
+  it('persists the admission marker it generates when starting a run', async () => {
+    await startRun(env, 'decider', {
+      purpose: 'platform',
+      entries: [{ model: 'platform/a', variant: null }],
+    });
+
+    const [, runArg] = vi.mocked(insertRun).mock.calls[0];
+    expect(runArg.admission_marker).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+    );
+  });
+
   it.each(['platform', 'user'] as const)(
     'snapshots zero reserved concurrency for a %s run',
     async purpose => {
@@ -742,7 +796,12 @@ describe('startRun — registry-backed decider runs', () => {
     expect(result.runId).toMatch(/^decider-/);
     const [, , modelRows] = vi.mocked(insertRun).mock.calls[0];
     expect(modelRows).toEqual([
-      expect.objectContaining({ model: 'platform/a', variant: 'max', enqueued: true }),
+      expect.objectContaining({
+        model: 'platform/a',
+        variant: 'max',
+        enqueued: true,
+        reasoning_effort: null,
+      }),
     ]);
   });
 
@@ -847,6 +906,7 @@ describe('decider run completion', () => {
       tool_names: null,
       step_count: null,
       final_finish_reason: null,
+      copied_from_prior: 0,
     }));
   }
 
@@ -865,6 +925,7 @@ describe('decider run completion', () => {
       attempts: 1,
       throttle_deferrals: 0,
       catalog_deferrals: 0,
+      lease_reclaims: 0,
     });
     await processJob(env, {
       runId,
@@ -882,7 +943,10 @@ describe('decider run completion', () => {
     vi.mocked(countCaseResultsByLane).mockResolvedValue([
       { model: 'vendor/m', variant: 'xhigh', rep: 0, n: DECIDER_CASES.length },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'vendor/m', 'xhigh'));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'vendor/m', 'xhigh'),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/m', 'xhigh');
 
@@ -940,7 +1004,10 @@ describe('decider run completion', () => {
         failure_class: 'provider_unavailable',
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'vendor/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'vendor/a', ''),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/a', null);
 
@@ -991,7 +1058,10 @@ describe('decider run completion', () => {
         failure_class: null,
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'platform/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'platform/a', ''),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'platform/a', null);
 
@@ -1013,7 +1083,10 @@ describe('decider run completion', () => {
     vi.mocked(countCaseResultsByLane).mockResolvedValue([
       { model: 'platform/a', variant: '', rep: 0, n: DECIDER_CASES.length },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'platform/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'platform/a', ''),
+      copiedSlots: new Set(),
+    });
     vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
       { model: 'platform/a', variant: '', run_id: runId },
       { model: 'platform/b', variant: 'high', run_id: runId },
@@ -1398,6 +1471,49 @@ describe('decider run completion', () => {
     ).toEqual(['platform/a', 'platform/b']);
   });
 
+  it('starts probe eligibility concurrently with the routing-table reads', async () => {
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/a', variant: '', run_id: 'probe-run' },
+    ]);
+    vi.mocked(getSummariesForRuns).mockResolvedValue(
+      TAXONOMY_ROUTE_KEYS.map(routeKey => ({
+        model: 'platform/a',
+        variant: null,
+        runId: 'probe-run',
+        routeKey,
+        accuracy: 0.9,
+        avgCostUsd: 0.002,
+        avgLatencyMs: 100,
+        p50LatencyMs: 100,
+        p95LatencyMs: 150,
+        cases: 10,
+        errors: 0,
+        timeouts: 0,
+        routeAccuracy: null,
+        avgInputTokens: null,
+        avgCachedInputTokens: null,
+        avgOutputTokens: null,
+        avgReasoningTokens: null,
+      }))
+    );
+    let releaseProbes: (missing: Set<string>) => void = () => {};
+    const probes = new Promise<Set<string>>(resolve => {
+      releaseProbes = resolve;
+    });
+    missingProbeResults.mockImplementationOnce(() => probes);
+
+    const publishing = publishPlatformRoutingTable(env, catalogFetch);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(missingProbeResults).toHaveBeenCalled();
+      expect(getSummariesForRuns).toHaveBeenCalled();
+      expect(getRoutingCaseResultsForEntries).toHaveBeenCalled();
+    } finally {
+      releaseProbes(new Set());
+    }
+    await expect(publishing).resolves.not.toBeNull();
+  });
+
   it('records exact membership on a pre-cutover artifact without rebuilding it', async () => {
     // The live artifact predates the membership column, so there is no durable baseline to
     // compare against. Inferring one from the ranked routes would be wrong: a serving pair
@@ -1506,7 +1622,10 @@ describe('decider run completion', () => {
         failure_class: 'provider_unavailable',
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue([...xRows, ...yRows]);
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: [...xRows, ...yRows],
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/x', null);
 
@@ -1868,19 +1987,62 @@ describe('drainQueue', () => {
     expect(queueSendBatch).not.toHaveBeenCalled();
   });
 
-  it('starts another run while initialized runs of the queue are active', async () => {
+  it('skips the drain while an initialized platform run is active', async () => {
     vi.mocked(getQueueRunOccupancy).mockResolvedValue({
-      activeRuns: MAX_RUNNING_RUNS_PER_QUEUE - 1,
+      activeRuns: MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE,
       startingRunId: null,
     });
     vi.mocked(listPendingCurrentProfiles).mockResolvedValue([
       { model: 'm/new', variant: 'a', requested_at: '2026-06-01T00:00:00.000Z' },
     ]);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-    const started = await drainQueue(env, 'platform', 'efficient', { skipPlatformSync: true });
+    await expect(
+      drainQueue(env, 'platform', 'efficient', { skipPlatformSync: true })
+    ).resolves.toBeNull();
+    log.mockRestore();
 
-    expect(started).toMatchObject({ entryCount: 1 });
-    expect(vi.mocked(insertRun).mock.calls.map(call => call[1].purpose)).toEqual(['platform']);
+    expect(insertRun).not.toHaveBeenCalled();
+    expect(markProfilesRunningForRun).not.toHaveBeenCalled();
+  });
+
+  it('skips a drain when a moved alias replacement cannot become publishable from its claimable work', async () => {
+    mockConfig({ router: 'frontier' });
+    vi.mocked(listPendingCurrentProfiles).mockResolvedValue([
+      { model: 'm/new', variant: 'a', requested_at: '2026-06-01T00:00:00.000Z' },
+    ]);
+    const hold = {
+      model: '~vendor/latest',
+      reason: 'replacement_pending' as const,
+      pendingPairs: [{ model: 'm/old', variant: 'a' }],
+    };
+    vi.mocked(readPlatformSubscriptionPublishHold).mockResolvedValueOnce(hold);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const skipped: DrainSkipReason[] = [];
+
+    await expect(
+      drainQueue(env, 'platform', 'frontier', { skipPlatformSync: true, skipped })
+    ).resolves.toBeNull();
+    const events = log.mock.calls.map(([line]) => JSON.parse(String(line)));
+    log.mockRestore();
+
+    expect(skipped).toEqual(['publish_held']);
+    expect(readPlatformSubscriptionPublishHold).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.anything(),
+      [{ model: 'm/new', variant: 'a' }]
+    );
+    expect(insertRun).not.toHaveBeenCalled();
+    expect(markProfilesRunningForRun).not.toHaveBeenCalled();
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        event: 'benchmark_queue_drain_skipped_publish_held',
+        router: 'frontier',
+        model: hold.model,
+        reason: hold.reason,
+        pendingPairs: hold.pendingPairs,
+      })
+    );
   });
 
   it.each([
@@ -1889,7 +2051,7 @@ describe('drainQueue', () => {
       event: 'benchmark_queue_drain_skipped_run_starting',
     },
     {
-      occupancy: { activeRuns: MAX_RUNNING_RUNS_PER_QUEUE, startingRunId: null },
+      occupancy: { activeRuns: MAX_RUNNING_RUNS_PER_PLATFORM_QUEUE, startingRunId: null },
       event: 'benchmark_queue_drain_skipped_queue_full',
     },
   ])('skips only the queue that reports $event', async ({ occupancy, event }) => {
@@ -2017,6 +2179,24 @@ describe('drainQueue', () => {
 });
 
 describe('sweepStaleRunsAndDrain', () => {
+  it('sweeps stale runs using the shared pending-output recovery window', async () => {
+    const now = Date.parse('2026-07-01T12:00:00.000Z');
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const result = await sweepStaleRunsAndDrain(env, 'efficient', undefined, {
+        skipSchedulerDispatch: true,
+      });
+
+      expect(result.staleRunIds).toEqual([]);
+      expect(listStaleRunningDeciderRuns).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        new Date(now - SETTLED_PENDING_RECOVERY_WINDOW_MS).toISOString()
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('salvages a timed-out run per entry instead of failing every entry', async () => {
     // vendor/done finished; vendor/stuck never produced rows. Only vendor/stuck
     // may be lost — re-measuring vendor/done would cost money again.
@@ -2092,6 +2272,41 @@ describe('sweepStaleRunsAndDrain', () => {
     expect(markRunCompleted).toHaveBeenCalledWith(env.BENCH_DB, runId);
   });
 
+  it('sends pending output recoveries in a single queue batch', async () => {
+    vi.mocked(listPendingOutputRecoveries).mockResolvedValue([
+      { run_id: 'run-1', model: 'platform/a', variant: '', rep: 0, case_id: 'case-1' },
+      { run_id: 'run-2', model: 'platform/b', variant: 'high', rep: 1, case_id: 'case-2' },
+    ]);
+
+    await sweepStaleRunsAndDrain(env, 'efficient', undefined, { skipSchedulerDispatch: true });
+
+    expect(queueSend).not.toHaveBeenCalled();
+    expect(queueSendBatch).toHaveBeenCalledExactlyOnceWith([
+      {
+        body: {
+          runId: 'run-1',
+          kind: 'decider',
+          model: 'platform/a',
+          variant: null,
+          rep: 0,
+          caseIds: ['case-1'],
+          recoverOutput: true,
+        },
+      },
+      {
+        body: {
+          runId: 'run-2',
+          kind: 'decider',
+          model: 'platform/b',
+          variant: 'high',
+          rep: 1,
+          caseIds: ['case-2'],
+          recoverOutput: true,
+        },
+      },
+    ]);
+  });
+
   it('does not throw when a queue is still starting a run after the sweep', async () => {
     vi.mocked(getQueueRunOccupancy).mockResolvedValue({
       activeRuns: 1,
@@ -2116,7 +2331,7 @@ describe('sweepStaleRunsAndDrain', () => {
       expect.anything(),
       PLATFORM_SUBSCRIPTION_OWNER,
       [{ model: 'platform/a' }, { model: 'platform/b' }],
-      { fetchImpl: fetch }
+      { fetchImpl: fetch, admit: false }
     );
     expect(syncPlatformRegistryRows).toHaveBeenCalledWith(env.BENCH_DB, expect.anything(), [
       { model: 'platform/a', variant: null },
@@ -2672,6 +2887,7 @@ it('dispatches every claim of one scheduler pass and stops when a pass claims no
     attempts: 1,
     throttle_deferrals: 0,
     catalog_deferrals: 0,
+    lease_reclaims: 0,
   };
   vi.mocked(claimScheduledChunks)
     .mockResolvedValueOnce([claim, { ...claim, id: 'claim-2', token: 'claim-token-2' }])
@@ -2688,15 +2904,29 @@ it('dispatches every claim of one scheduler pass and stops when a pass claims no
     env.BENCH_DB,
     expect.objectContaining({ slots: 2 }),
     expect.any(Number),
-    expect.any(String)
+    expect.any(String),
+    expect.any(Object)
   );
-  expect(queueSend).toHaveBeenCalledTimes(3);
-  expect(queueSend).toHaveBeenCalledWith({
-    runId: 'decider-existing',
-    kind: 'decider',
-    model: 'platform/a',
-    claimId: 'claim-1',
-    claimToken: 'claim-token',
-  });
-  expect(queueSendBatch).not.toHaveBeenCalled();
+  expect(queueSend).toHaveBeenCalledTimes(1);
+  expect(queueSendBatch).toHaveBeenCalledTimes(1);
+  expect(queueSendBatch).toHaveBeenCalledWith([
+    {
+      body: {
+        runId: 'decider-existing',
+        kind: 'decider',
+        model: 'platform/a',
+        claimId: 'claim-1',
+        claimToken: 'claim-token',
+      },
+    },
+    {
+      body: {
+        runId: 'decider-existing',
+        kind: 'decider',
+        model: 'platform/a',
+        claimId: 'claim-2',
+        claimToken: 'claim-token-2',
+      },
+    },
+  ]);
 });

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { SIGN_IN_METHOD_REFUSAL_CODES, signInMethodRefusalForCode } from './sign-in-methods';
+import {
+  SIGN_IN_METHOD_REFUSAL_CODES,
+  SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
+  signInMethodRefusalForCode,
+} from './sign-in-methods';
+
+describe('SIGN_IN_METHOD_SSO_REQUIRED_ERROR', () => {
+  it('keeps the wire code clients match on', () => {
+    expect(SIGN_IN_METHOD_SSO_REQUIRED_ERROR).toBe('SIGN-IN-METHOD-SSO-REQUIRED');
+  });
+});
 
 describe('signInMethodRefusalForCode', () => {
   it('maps each wire code onto its refusal', () => {

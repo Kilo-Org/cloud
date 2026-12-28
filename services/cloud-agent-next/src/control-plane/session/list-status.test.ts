@@ -107,6 +107,43 @@ describe('session-list status outbox', () => {
     }
   );
 
+  it('mirrors the same committed snapshot into the hosted summary after the ingest publish', async () => {
+    const { storage, publish } = fixture();
+    const calls: string[] = [];
+    const publishMetadata = vi.fn(async () => {
+      calls.push('metadata');
+    });
+    const outbox = createSessionListStatusOutbox({
+      storage,
+      publish: async update => {
+        calls.push('ingest');
+        await publish(update);
+      },
+      publishMetadata,
+    });
+    outbox.record(identity, 'busy', 1000, { activityAt: 900 });
+    await outbox.repair(1000);
+    expect(calls).toEqual(['ingest', 'metadata']);
+    expect(publishMetadata).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ status: 'busy', lastActivityAt: new Date(900).toISOString() })
+    );
+  });
+
+  it('keeps the ingest publication delivered when the hosted mirror fails', async () => {
+    const { storage, publish, values } = fixture();
+    const outbox = createSessionListStatusOutbox({
+      storage,
+      publish,
+      publishMetadata: async () => {
+        throw new Error('mirror unavailable');
+      },
+    });
+    outbox.record(identity, 'busy', 1000);
+    await outbox.repair(1000);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(values.get('session_list_status')).toMatchObject({ dueAt: null });
+  });
+
   it('does not persist or publish an invalid session identity', async () => {
     const { outbox, values, publish } = fixture();
     outbox.record({ ...identity, sessionId: 'legacy-session-id' }, 'busy', 1000);
@@ -128,6 +165,24 @@ describe('session-list status outbox', () => {
     rehydrated.record(identity, 'busy', 2000);
     await rehydrated.repair(2000);
     expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes a forced snapshot even when the status is unchanged', async () => {
+    const { outbox, publish } = fixture();
+    outbox.record(identity, 'idle', 1000);
+    await outbox.repair(1000);
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    outbox.record(identity, 'idle', 2000, { force: true, gitBranch: 'feature/switched' });
+    await outbox.repair(2000);
+
+    expect(publish).toHaveBeenCalledTimes(2);
+    const transitions = publish.mock.calls.map(([update]) => update.transitionId);
+    expect(new Set(transitions).size).toBe(2);
+    expect(publish.mock.calls[1]?.[0]).toMatchObject({
+      status: 'idle',
+      gitBranch: 'feature/switched',
+    });
   });
 
   it('coalesces unobserved transitions into one bounded snapshot', async () => {
@@ -296,6 +351,25 @@ describe('session-list status outbox', () => {
     ]);
   });
 
+  it('treats reordered liveSummary fields as unchanged', async () => {
+    const { outbox, publish } = fixture();
+    outbox.record(identity, 'busy', 1000, {
+      transcript: { liveSummary: editing('index.ts'), totalCostMicrodollars: 0 },
+    });
+    await outbox.repair(1000);
+    const reordered: SessionLiveSummary = {
+      failure: null,
+      changes: null,
+      plan: null,
+      step: { target: 'index.ts', verb: 'editing' },
+    };
+    outbox.record(identity, 'busy', 1000 + LIST_STATUS_SUMMARY_REFRESH_MS, {
+      transcript: { liveSummary: reordered, totalCostMicrodollars: 0 },
+    });
+    await outbox.repair(1000 + LIST_STATUS_SUMMARY_REFRESH_MS);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it('retains failures for alarm retry after eviction without retrying early', async () => {
     const { outbox, storage, publish } = fixture();
     publish.mockRejectedValueOnce(new Error('unavailable'));
@@ -329,6 +403,28 @@ describe('session-list status outbox', () => {
     expect(outbox.nextDueAt()).toBe(1001);
     await outbox.repair(1001);
     expect(publish.mock.calls[1]?.[0]).toMatchObject({ status: 'idle' });
+  });
+
+  it('carries an undelivered branch into a newer status snapshot', async () => {
+    const { outbox, publish } = fixture();
+    let resolve: (() => void) | undefined;
+    publish.mockImplementationOnce(
+      () =>
+        new Promise<void>(done => {
+          resolve = done;
+        })
+    );
+    outbox.record(identity, 'idle', 1000, { force: true, gitBranch: 'feature/switched' });
+    const first = outbox.repair(1000);
+    outbox.record(identity, 'busy', 1001);
+    resolve?.();
+    await first;
+    await outbox.repair(1001);
+
+    expect(publish.mock.calls[1]?.[0]).toMatchObject({
+      status: 'busy',
+      gitBranch: 'feature/switched',
+    });
   });
 
   it('orders transitions across same-millisecond updates, clock rollback, and eviction', async () => {

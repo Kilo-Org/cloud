@@ -1,5 +1,6 @@
 'use client';
 
+import React from 'react';
 import { OrganizationPageHeader } from '@/components/organizations/OrganizationPageHeader';
 import { AuditLogsTable } from '@/components/organizations/audit-logs/AuditLogsTable';
 import {
@@ -7,33 +8,32 @@ import {
   useAuditLogsPagination,
 } from '@/components/organizations/audit-logs/AuditLogsPagination';
 import { useAuditLogsFilters } from '@/components/organizations/audit-logs/useAuditLogsFilters';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type {
+  OrganizationPlan,
+  OrganizationRole,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { AlertTriangle } from 'lucide-react';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
+import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 
 type Props = {
   organizationId: string;
   role: OrganizationRole;
+  organizationPlan: OrganizationPlan;
 };
 
-export function AuditLogsPage({ organizationId, role }: Props) {
+export function AuditLogsPage({ organizationId, role, organizationPlan }: Props) {
   const trpc = useTRPC();
   const pagination = useAuditLogsPagination();
-  const { filters, setFilter, clearFilters } = useAuditLogsFilters({
+  const { filters, debouncedFilters, setFilter, clearFilters } = useAuditLogsFilters({
     onFiltersChange: pagination.reset,
   });
-  const { assumedRole } = useRoleTesting();
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
-
-  // Use assumed role if available, otherwise use actual role
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role;
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   // Check if user can view audit logs based on role testing and organization settings
-  const canViewAuditLogs = currentRole === 'owner' && organizationData?.plan === 'enterprise';
+  const canViewAuditLogs = currentRole === 'owner' && organizationPlan === 'enterprise';
 
   // Fetch audit logs
   const auditLogsQuery = useQuery({
@@ -41,11 +41,11 @@ export function AuditLogsPage({ organizationId, role }: Props) {
       organizationId,
       before: pagination.currentPage.before,
       after: pagination.currentPage.after,
-      action: filters.action,
-      actorEmail: filters.actorEmail,
-      fuzzySearch: filters.fuzzySearch,
-      startTime: filters.startTime?.toISOString(),
-      endTime: filters.endTime?.toISOString(),
+      action: debouncedFilters.action,
+      actorEmail: debouncedFilters.actorEmail,
+      fuzzySearch: debouncedFilters.fuzzySearch,
+      startTime: debouncedFilters.startTime?.toISOString(),
+      endTime: debouncedFilters.endTime?.toISOString(),
     }),
     enabled: canViewAuditLogs,
     staleTime: 30000, // 30 seconds

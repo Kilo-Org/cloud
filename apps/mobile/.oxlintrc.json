@@ -26,6 +26,62 @@
     {
       "name": "no-destructive-alert",
       "specifier": "../../tools/oxlint/no-destructive-alert.mjs"
+    },
+    {
+      "name": "validated-route-params",
+      "specifier": "../../tools/oxlint/validated-route-params/index.ts"
+    },
+    {
+      "name": "hermes-compat",
+      "specifier": "../../tools/oxlint/hermes-compat/index.ts"
+    },
+    {
+      "name": "no-date-parse",
+      "specifier": "../../tools/oxlint/no-date-parse/index.ts"
+    },
+    {
+      "name": "mobile-tap-target",
+      "specifier": "../../tools/oxlint/mobile-tap-target/index.ts"
+    },
+    {
+      "name": "mobile-auth-boundary",
+      "specifier": "../../tools/oxlint/mobile-auth-boundary/index.ts"
+    },
+    {
+      "name": "mobile-mutation-network-mode",
+      "specifier": "../../tools/oxlint/mobile-mutation-network-mode/index.ts"
+    },
+    {
+      "name": "mobile-mutation-invalidation",
+      "specifier": "../../tools/oxlint/mobile-mutation-invalidation/index.ts"
+    },
+    {
+      "name": "sheet-safe-area",
+      "specifier": "../../tools/oxlint/sheet-safe-area/index.ts"
+    },
+    {
+      "name": "mobile-selectable-text",
+      "specifier": "../../tools/oxlint/mobile-selectable-text/index.ts"
+    },
+    {
+      "name": "mobile-reduced-motion",
+      "specifier": "../../tools/oxlint/mobile-reduced-motion/index.ts"
+    },
+    {
+      "name": "mobile-trpc-error-envelope",
+      "specifier": "../../tools/oxlint/mobile-trpc-error-envelope/index.ts"
+    },
+    {
+      "name": "mobile-mutation-error-toast",
+      "specifier": "../../tools/oxlint/mobile-mutation-error-toast/index.ts"
+    },
+    {
+      "name": "mobile-optimistic-rollback",
+      "specifier": "../../tools/oxlint/mobile-optimistic-rollback/index.ts"
+    },
+    {
+      "name": "no-json-stringify-equality",
+      "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
     }
   ],
   "options": {
@@ -363,6 +419,18 @@
     "rn-modal-backdrop/require-backdrop": "error",
     "no-destructive-alert/no-destructive-alert": "error",
     "no-literal-copy/no-literal-copy": "error",
+    "validated-route-params/require-parsed-param": "error",
+    "hermes-compat/no-es2023-array-methods": "error",
+    "no-date-parse/no-date-parse": "error",
+    "sheet-safe-area/require-bottom-inset": "error",
+    "mobile-tap-target/no-subminimum-pressable-height": "error",
+    "mobile-selectable-text/no-raw-selectable-text": "error",
+    "mobile-reduced-motion/require-reduced-motion-gate": "error",
+    "mobile-trpc-error-envelope/require-envelope-helper": "error",
+    "mobile-mutation-error-toast/require-refusal-copy": "error",
+    "mobile-mutation-invalidation/no-awaited-invalidation": "error",
+    "mobile-optimistic-rollback/require-generation-guard": "error",
+    "no-json-stringify-equality/no-json-stringify-equality": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
 
@@ -448,6 +516,8 @@
         "src/components/ui/icons.test.ts",
         "src/lib/chat/chat-fixture.test.ts",
         "src/lib/chat/store.test.ts",
+        "src/lib/auth/uts-procedure-coverage.test.ts",
+        "src/lib/ssh/store.test.ts",
         "src/lib/expo-router-linking.mounted.test.tsx",
         "src/test/renderer.mounted.test.tsx"
       ],
@@ -519,9 +589,14 @@
         "anti-slop/no-reflect-get": "off",
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
+        "hermes-compat/no-es2023-array-methods": "off",
+        "no-date-parse/no-date-parse": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
+        "mobile-trpc-error-envelope/require-envelope-helper": "off",
+        "no-json-stringify-equality/no-json-stringify-equality": "off",
+        "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
       }
     },
@@ -546,6 +621,430 @@
       "files": ["src/i18n/index.ts"],
       "rules": {
         "promise/prefer-await-to-callbacks": "off"
+      }
+    },
+    {
+      // The auto-open suite pins launch eligibility, consent holds, and the
+      // once-only attempt lifecycle together over one shared mounted harness.
+      "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The streaming fence walk holds the incremental chunk buffer, the bounded
+      // walk cache, and its secondary lookup indexes together; the compact
+      // representation trades lines for quadratic clone avoidance.
+      "files": [
+        "src/components/agents/code-block-fence-walk.ts",
+        "src/components/agents/code-block-lazy-highlight.test.ts"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 650, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The shared-session viewer suite pins the header, failure faces, and
+      // paginated transcript boundary together over one test setup.
+      "files": ["src/components/shared-session/shared-session-screen.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 480, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The admission and access-token overlap keeps its deferred-gate suite beside
+      // the wire tests for the same actions.
+      "files": ["src/lib/auth/passkey-management.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The PR route parser suite covers every provider route shape and the
+      // shared recovery-platform predicate together.
+      "files": ["src/lib/pr-review/provider-pr-ref.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Passkey management keeps the admission proof, token acquisition, and all
+      // four wire actions in one module so their failure classification shares a
+      // single owner.
+      "files": ["src/lib/auth/passkey-management.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 380, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The floor poll keeps its payload comparison, refusal publishing, and
+      // self-scheduling backoff in one module so the cache and abort fences
+      // share a single owner.
+      "files": ["src/lib/active-sessions-floor-poll.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The logout record is one persisted contract: its schema, the migration from the previous
+      // shape and the three writers share the same invariants, so the file stays one module.
+      "files": ["src/lib/auth/logout-cleanup.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Needs-input actions keep the auth fences, polling waits, and manager
+      // teardown in one module so no async boundary can drift from the fence.
+      "files": ["src/lib/notification-action-interaction.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 460, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Reviewer config writes wrap their optimistic, network, error, and
+      // settle callbacks with auth-epoch fences; keep the hooks together.
+      "files": ["src/lib/hooks/use-code-reviewer.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Review list and detail hooks share the review polling cadence and
+      // consecutive-failure budget, so keep both surfaces in one module.
+      "files": ["src/lib/hooks/use-code-reviews.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Favorite mutations span every cached preference scope and share one
+      // dirty-burst marker, so the optimistic, rollback, and settle fences stay
+      // together.
+      "files": ["src/lib/hooks/use-model-preferences.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The regression suite walks every account, sign-out, and burst
+      // interleaving of the same hook.
+      "files": ["src/lib/hooks/use-model-preferences.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The persistence suite pins load and save ownership across key switches
+      // and stale Apply callbacks alongside the save-chain cases.
+      "files": ["src/lib/hooks/use-persisted-agent-session-filters.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The catalog owns the listing contract and the shared parsed-tree helpers
+      // kept beside the detail and size computations that consume them.
+      "files": ["src/lib/chat/hf-catalog.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 340, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The catalog list and detail cache suites share repository tree fixtures
+      // across progressive loading, cache reuse, and error/abort scenarios.
+      "files": ["src/lib/chat/hf-catalog.test.ts", "src/lib/chat/hf-smallest-batch.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 550, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The arming hook suite pins native watch reconciliation, reload restore,
+      // cancellation, and re-arming over one shared native harness.
+      "files": ["src/lib/ssh/session/use-idle-notify-arming.test.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The remote MCP module owns the discovery, revocation fence and open
+      // bridge lifecycle together so a server's active-attempt check cannot
+      // drift from the state that fences it.
+      "files": ["src/lib/chat/remote-mcp.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The store owns its list mutations and their synchronous notification
+      // together so a coalesced write cannot hide an intermediate state.
+      "files": ["src/lib/chat/remote-mcp-store.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // Terminal resize dedupe and coalescing live beside the connection's socket
+      // and teardown lifecycle, and the suite pins those mutation-count
+      // invariants in one place rather than splitting the lifecycle.
+      "files": [
+        "src/lib/ssh/cloud-agent/terminal-connection.ts",
+        "src/lib/ssh/cloud-agent/terminal-connection.test.ts"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 500, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The kilo-ssh Expo module files mirror the native module and view names
+      // they load (`ReactNativeSsh`, `ReactNativeSshTerminal`), following the
+      // Expo module layout the native side and the generated bindings use.
+      "files": [
+        "modules/kilo-ssh/src/ReactNativeSsh.types.ts",
+        "modules/kilo-ssh/src/ReactNativeSshModule.ts",
+        "modules/kilo-ssh/src/terminal/ReactNativeSshTerminalModule.ts",
+        "modules/kilo-ssh/src/terminal/TerminalView.tsx",
+        "modules/kilo-ssh/src/terminal/feedSource.ts"
+      ],
+      "rules": {
+        "unicorn/filename-case": "off"
+      }
+    },
+    {
+      // The provider keeps the recorded background interval and its timeout
+      // check with the unlock state machine so they share one source of truth.
+      "files": ["src/lib/app-unlock-context.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The file actions hook owns its lazy share-download subscription beside
+      // every other SFTP action, and its mounted suite shares one browser harness.
+      "files": [
+        "src/lib/ssh/files/use-file-actions.ts",
+        "src/lib/ssh/files/use-file-actions.mounted.test.tsx"
+      ],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The importer plans and atomically writes an SSH config batch in one
+      // module so the preview and the import share the same validation and
+      // ordering rules.
+      "files": ["src/lib/ssh/config-import.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // One mounted suite pins the list states and the focus refresh together
+      // over the shared renderer harness.
+      "files": ["src/components/agent-briefing/briefing-list-screen.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 420, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The context card keeps its optimistic preferences mutation and
+      // generation-guarded rollback beside the estimate and enable flows it
+      // reconciles with.
+      "files": ["src/components/agent-briefing/briefing-context-settings.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 320, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
+      // The canonical tRPC error helper is the one module allowed to inspect
+      // the raw `data` envelope fields directly.
+      "files": ["src/lib/trpc-error.ts"],
+      "rules": {
+        "mobile-trpc-error-envelope/require-envelope-helper": "off"
+      }
+    },
+    {
+      // Existing mobile screens and modules still read flat `error.data.code`,
+      // `error.data.message`, or `error.data.upstreamCode` directly; they are
+      // grandfathered here so new code routes through readTrpcErrorField().
+      "files": [
+        "src/app/(app)/agent-chat/\\[session-id\\].tsx",
+        "src/components/code-reviewer/platform-list-screen.tsx",
+        "src/components/code-reviewer/platform-overview-screen.tsx",
+        "src/components/code-reviewer/review-detail-screen.tsx",
+        "src/components/security-agent/audit-report-screen.tsx",
+        "src/components/security-agent/dismiss-finding-screen.tsx",
+        "src/components/security-agent/finding-detail-screen.tsx",
+        "src/lib/agent-attachments/agent-attachment-types.ts",
+        "src/lib/artifacts/artifact-crawl.ts",
+        "src/lib/security-agent.ts",
+        "src/lib/use-new-session-repos.ts"
+      ],
+      "rules": {
+        "mobile-trpc-error-envelope/require-envelope-helper": "off"
+      }
+    },
+    {
+      // Existing mutation handlers still toast the raw server or transport
+      // `error.message`; they are grandfathered here so new handlers route
+      // through knownServerErrorMessage()/organizationErrorMessage() or
+      // localized copy.
+      "files": [
+        "src/components/account-settings-screen.tsx",
+        "src/components/account/blocked-people-screen.tsx",
+        "src/components/account/data-export-screen.tsx",
+        "src/components/account/profile-edit-screen.tsx",
+        "src/components/account/provider-keys-screen.tsx",
+        "src/components/agents/session-sandbox-section.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/kilo-pass/kilo-pass-management.tsx",
+        "src/components/moderation/report-receipt-screen.tsx",
+        "src/components/notifications-screen.tsx",
+        "src/components/pr-review/pr-review-connect-gate.tsx",
+        "src/components/todos/session-todo-link.tsx",
+        "src/components/use-delete-account.ts",
+        "src/lib/cloud-triggers/use-cloud-triggers.ts",
+        "src/lib/hooks/use-code-reviews.ts",
+        "src/lib/hooks/use-repo-bindings.ts",
+        "src/lib/passkeys/use-passkey-management.ts",
+        "src/lib/pr-review/discussion/use-review-discussion-mutations.ts",
+        "src/lib/pr-review/merge/use-pr-merge-mutations.ts",
+        "src/lib/pr-review/use-check-github-connection.ts",
+        "src/lib/pr-review/use-check-provider-connection.ts",
+        "src/lib/ssh/use-forwards.ts",
+        "src/lib/ssh/use-ssh.ts"
+      ],
+      "rules": {
+        "mobile-mutation-error-toast/require-refusal-copy": "off"
+      }
+    },
+    {
+      // Mobile auth boundary modules decode wire payloads; malformed responses
+      // must become typed boundary errors instead of raw parse exceptions.
+      "files": ["src/lib/auth/**/*.ts", "src/lib/auth/**/*.tsx"],
+      "rules": {
+        "mobile-auth-boundary/require-typed-boundary-error": "error"
+      }
+    },
+    {
+      "files": ["src/lib/auth/**/*.test.ts", "src/lib/auth/**/*.test.tsx"],
+      "rules": {
+        "mobile-auth-boundary/require-typed-boundary-error": "off"
+      }
+    },
+    {
+      // SelectableText is the single home for raw `Text selectable` on Android;
+      // iOS selection uses a read-only TextInput instead (see
+      // src/components/ui/selectable-text.tsx). These existing screens still
+      // carry pre-existing raw selectable Text sites, including the code-block
+      // and mono-scroll rendering paths plus the hidden sheet focus sink, so
+      // they are grandfathered here and new code routes through SelectableText.
+      "files": [
+        "src/components/ui/selectable-text.tsx",
+        "src/components/agent-briefing/briefing-detail-screen.tsx",
+        "src/components/agent-briefing/briefing-metadata-rows.tsx",
+        "src/components/agent-briefing/briefing-summary.tsx",
+        "src/components/agents/code-block.tsx",
+        "src/components/agents/environment-build-detail-parts.tsx",
+        "src/components/agents/markdown-html.tsx",
+        "src/components/agents/model-selector.tsx",
+        "src/components/agents/mono-scroll-block.tsx",
+        "src/components/agents/preparation-group.tsx",
+        "src/components/agents/preparation-step-details.tsx",
+        "src/components/agents/reasoning-part-renderer.tsx",
+        "src/components/agents/sheet-focus-sink.tsx",
+        "src/components/code-reviewer/review-memory-proposal-sheet.tsx",
+        "src/components/native-remote/native-remote-transcript.tsx",
+        "src/components/pr-review/diff/diff-line.tsx",
+        "src/components/pr-review/diff/pr-diff-side-by-side-row.tsx",
+        "src/components/security-agent/finding-analysis-panel.tsx",
+        "src/components/security-agent/finding-details-panel.tsx",
+        "src/components/security-agent/finding-remediation-panel.tsx",
+        "src/components/ssh/files/file-preview-sheet.tsx",
+        "src/components/ui/row-value.tsx"
+      ],
+      "rules": {
+        "mobile-selectable-text/no-raw-selectable-text": "off"
+      }
+    },
+    {
+      // These existing screens still animate (`entering`, `exiting`, or
+      // `layout`) without the shared reduced-motion gate; they are grandfathered
+      // here so new motion uses selectReducedMotionEntrance(...) or an undefined
+      // conditional branch. The code-reviewer instructions route matches only
+      // the single legacy file under its dynamic [scope]/[platform] segments.
+      "files": [
+        "src/app/*/code-reviewer/*/*/*/instructions.tsx",
+        "src/components/agents/child-session-section.tsx",
+        "src/components/agents/session-detail-content.tsx",
+        "src/components/agents/session-message-list.tsx",
+        "src/components/agents/working-indicator.tsx",
+        "src/components/code-reviewer/bitbucket-overview.tsx",
+        "src/components/code-reviewer/platform-overview-screen.tsx",
+        "src/components/code-reviewer/platform-overview-skeleton.tsx",
+        "src/components/code-reviewer/review-detail-screen.tsx",
+        "src/components/code-reviewer/review-list-screen.tsx",
+        "src/components/credits/credit-history-screen.tsx",
+        "src/components/home/home-agent-sessions-section.tsx",
+        "src/components/home/home-screen.tsx",
+        "src/components/integrations/integrations-screen.tsx",
+        "src/components/invoice-list-screen.tsx",
+        "src/components/offline-banner.tsx",
+        "src/components/organization/credit-activity-screen.tsx",
+        "src/components/organization/hub-screen.tsx",
+        "src/components/pr-review/pr-review-checks-status-row.tsx",
+        "src/components/profile-balance-block.tsx",
+        "src/components/profile-screen.tsx"
+      ],
+      "rules": {
+        "mobile-reduced-motion/require-reduced-motion-gate": "off"
+      }
+    },
+    {
+      // These existing mutation modules await query invalidation inside terminal
+      // callbacks, which can pin mutation settlement on refetches; they are
+      // grandfathered here so new mutation callbacks fire-and-forget instead.
+      "files": [
+        "src/components/organization/spend-alerts-screen.tsx",
+        "src/components/todos/session-todo-link.tsx",
+        "src/lib/hooks/use-integrations.ts",
+        "src/lib/hooks/use-model-preferences.ts",
+        "src/lib/hooks/use-org-settings-queries.ts",
+        "src/lib/hooks/use-review-memory.ts",
+        "src/lib/hooks/use-security-agent-mutations.ts",
+        "src/lib/hooks/use-security-findings.ts",
+        "src/lib/hooks/use-security-orphaned-findings.ts",
+        "src/lib/hooks/use-security-remediation.ts",
+        "src/lib/hooks/use-todos.ts",
+        "src/lib/pr-review/use-pr-review-mutations.ts"
+      ],
+      "rules": {
+        "mobile-mutation-invalidation/no-awaited-invalidation": "off"
+      }
+    },
+    {
+      // These mobile mutation modules already configure offline behavior; the
+      // rule catches a future mutation that drops its explicit networkMode.
+      "files": [
+        "src/components/organization/create-organization-screen.tsx",
+        "src/components/todos/save-draft-as-todo-sheet.tsx",
+        "src/lib/agent-briefing.ts",
+        "src/lib/hooks/use-agent-profile-instruction-mutations.ts",
+        "src/lib/hooks/use-agent-profile-mutations.ts",
+        "src/lib/hooks/use-agent-profile-section-mutations.ts",
+        "src/lib/hooks/use-code-reviewer.ts",
+        "src/lib/hooks/use-config-import-mutations.ts",
+        "src/lib/hooks/use-council-config-save.ts",
+        "src/lib/hooks/use-org-settings-queries.ts",
+        "src/lib/hooks/use-repo-bindings.ts",
+        "src/lib/hooks/use-review-memory.ts",
+        "src/lib/hooks/use-security-findings.ts",
+        "src/lib/hooks/use-security-orphaned-findings.ts",
+        "src/lib/hooks/use-security-remediation.ts",
+        "src/lib/pr-review/merge/use-pr-merge-mutations.ts"
+      ],
+      "rules": {
+        "mobile-mutation-network-mode/require-network-mode": "error"
       }
     }
   ]

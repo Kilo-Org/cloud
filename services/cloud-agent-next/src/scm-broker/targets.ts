@@ -1,6 +1,5 @@
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
 import { parseControlPlaneCredential } from '../sandbox-control/managed-credential.js';
-import { isSafeSandboxId } from '../shared/control-plane-credential.js';
 import {
   BITBUCKET_API_ORIGIN,
   BITBUCKET_GIT_ORIGIN,
@@ -13,7 +12,13 @@ const SCM_HOSTS = {
   bitbucket: [new URL(BITBUCKET_GIT_ORIGIN).host, new URL(BITBUCKET_API_ORIGIN).host],
 };
 
-export function hasManagedScmCapability(grant: SessionCredentialGrant): boolean {
+/** The alias scope is compared, never resolved: a builder's scope is not a sandbox id. */
+export type ScmCapabilityAuthority = Pick<
+  SessionCredentialGrant,
+  'containmentEnabled' | 'repository' | 'scm' | 'additionalRepositories' | 'outboundContainerId'
+> & { sandboxId: string };
+
+export function hasManagedScmCapability(grant: ScmCapabilityAuthority): boolean {
   const scm = grant.scm;
   const alias = scm?.alias && parseControlPlaneCredential(scm.alias);
   return Boolean(
@@ -46,13 +51,18 @@ export function managedScmForwardingTargets(
       grant.members.length === 0
     )
       continue;
-    const scm = grant.scm;
-    if (!scm) continue;
-    for (const host of scmForwardingHosts(scm)) targets.add(host);
-    for (const entry of grant.additionalRepositories ?? []) {
-      if (!additionalEntryProjectsHosts(grant, entry)) continue;
-      for (const host of scmForwardingHosts(entry.scm)) targets.add(host);
-    }
+    for (const host of managedScmHosts(grant)) targets.add(host);
+  }
+  return [...targets].sort();
+}
+
+/** Repository destinations only. The owning admission adapter supplies active scope authority. */
+export function managedScmHosts(grant: ScmCapabilityAuthority): string[] {
+  if (!hasManagedScmCapability(grant) || !grant.scm) return [];
+  const targets = new Set(scmForwardingHosts(grant.scm));
+  for (const entry of grant.additionalRepositories ?? []) {
+    if (!additionalEntryProjectsHosts(grant, entry)) continue;
+    for (const host of scmForwardingHosts(entry.scm)) targets.add(host);
   }
   return [...targets].sort();
 }
@@ -85,7 +95,7 @@ function scmForwardingHosts(scm: NonNullable<SessionCredentialGrant['scm']>): st
 }
 
 function additionalEntryProjectsHosts(
-  grant: SessionCredentialGrant,
+  grant: ScmCapabilityAuthority,
   entry: NonNullable<SessionCredentialGrant['additionalRepositories']>[number]
 ): boolean {
   const scm = entry.scm;
@@ -103,19 +113,4 @@ function additionalEntryProjectsHosts(
     alias.sandboxId === grant.sandboxId &&
     alias.purpose === scm.purpose
   );
-}
-
-export function configuredVercelForwardUrl(
-  env: { WORKER_URL?: string },
-  logicalSandboxId: string
-): string | null {
-  if (!isSafeSandboxId(logicalSandboxId) || !env.WORKER_URL) return null;
-  try {
-    const base = new URL(env.WORKER_URL);
-    if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash)
-      return null;
-    return new URL(`/scm/vercel/${encodeURIComponent(logicalSandboxId)}`, base).href;
-  } catch {
-    return null;
-  }
 }

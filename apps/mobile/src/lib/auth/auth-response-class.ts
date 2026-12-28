@@ -12,9 +12,10 @@
  * body, so both the fetch boundary and the node test environment can import it.
  */
 
-import * as z from 'zod';
+import { ADMISSION_REQUIRED, RefreshRefusalBodySchema } from '@kilocode/app-shared/auth';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /**
@@ -31,34 +32,10 @@ import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-
  */
 const STORED_CREDENTIAL_ROUTE = '/api/auth/native/refresh';
 
-/**
- * The refusal bodies the frozen native refresh contract lets that route write
- * beside a refusal of the *stored* credential:
- * `401 { error: 'INVALID_REFRESH_TOKEN' | 'SESSION_REVOKED' | 'USER_BLOCKED' }`.
- * The route's fourth body, `400 { error: 'INVALID_REQUEST' }`, is its
- * unreadable-body answer: it says nothing about a stored pair, and a 400 is
- * already terminal here, so it has no place in a 403 discriminator — a gateway
- * that answers 403 with the same generic word would otherwise end a session the
- * route never refused. The route has no other status, so a body outside this
- * schema did not come from it.
- */
-const RefreshRefusalBodySchema = z.object({
-  error: z.enum(['INVALID_REFRESH_TOKEN', 'SESSION_REVOKED', 'USER_BLOCKED']),
-});
-
 /** True when a response body is one the native refresh route writes for a refusal. */
 function isRefreshRefusalBody(body: unknown): boolean {
   return RefreshRefusalBodySchema.safeParse(body).success;
 }
-
-/**
- * The one refresh refusal body that explains the session instead of merely
- * ending it: the route answers `401 { error: 'USER_BLOCKED' }` when the account
- * behind the stored pair is blocked. The refresh rotation parses it so the
- * sign-out it triggers can say why; the classifier and the frozen wire contract
- * stay as they are, because a 401 is terminal whether or not it names a block.
- */
-export const UserBlockRefusalBodySchema = z.object({ error: z.literal('USER_BLOCKED') });
 
 /**
  * Every route whose terminal refusal {@link reportAuthTerminalFailure} reports:
@@ -71,11 +48,12 @@ const AUTH_TERMINAL_ROUTES = [
   '/api/auth/native/otp',
   '/api/auth/native/token',
   STORED_CREDENTIAL_ROUTE,
-  '/api/auth/passkey/authenticate',
-  '/api/auth/passkey/register',
-  '/api/auth/passkey/management/authorize',
-  '/api/auth/passkey/management/sso/start',
-  '/api/auth/passkey/management/sso/collect',
+  PASSKEY_ROUTES.authenticate,
+  PASSKEY_ROUTES.register,
+  PASSKEY_ROUTES.managementAuthorize,
+  PASSKEY_ROUTES.managementEmailCode,
+  PASSKEY_ROUTES.managementSsoStart,
+  PASSKEY_ROUTES.managementSsoCollect,
 ] as const;
 
 export type AuthTerminalRoute = (typeof AUTH_TERMINAL_ROUTES)[number];
@@ -115,6 +93,7 @@ export function parseRetryAfterMs(
   if (/^\d+$/u.test(trimmed)) {
     return Number(trimmed) * 1000;
   }
+  // oxlint-disable-next-line no-date-parse/no-date-parse -- Retry-After is an RFC 9110 HTTP-date; parseTimestamp() rewrites its space to 'T' and corrupts it.
   const parsed = Date.parse(trimmed);
   if (Number.isNaN(parsed)) {
     return undefined;
@@ -206,8 +185,6 @@ type AuthRefusalClass =
 /** What the answer itself names: its parsed body, its server error code, or both. */
 export type AuthRefusalAnswer = { readonly body?: unknown; readonly code?: string };
 
-/** The 403 code an attempt route writes for a refused device admission. */
-const ADMISSION_REQUIRED_CODE = 'ADMISSION_REQUIRED';
 /** The 403 code the sign-in routes write for a blocked account. */
 const ATTEMPT_BLOCKED_CODE = 'BLOCKED';
 
@@ -256,7 +233,7 @@ function refusalClassOf(
   if (status === 403 && answer?.code === ATTEMPT_BLOCKED_CODE) {
     return 'attempt_blocked';
   }
-  if (status === 403 && answer?.code === ADMISSION_REQUIRED_CODE) {
+  if (status === 403 && answer?.code === ADMISSION_REQUIRED) {
     return 'admission_required';
   }
   return undefined;
@@ -336,12 +313,33 @@ export function hasCurrentEpochRefreshTerminalReport(): boolean {
  * already-parsed refusal body (never raw text) and the server error code, used
  * only to tell refusals the same status cannot. Never throws; a no-op until a
  * telemetry sink is installed.
+ *
+ * One exception: a 403 whose caller inspected the body and found no Kilo
+ * `{ error: string }` code (`answer` present, `answer.code` undefined) is an
+ * edge or WAF refusal in front of the route, not the server answering. It
+ * leaves a breadcrumb only and files no event, so a firewall blocking a
+ * region or network cannot open an auth-defect issue. A caller that omits
+ * `answer` entirely never inspected the body, so its 403 keeps its event.
  */
 export function reportAuthTerminalFailure(
   route: AuthTerminalRoute,
   status: number,
   answer?: AuthRefusalAnswer
 ): void {
+  if (
+    status === 403 &&
+    answer !== undefined &&
+    answer.code === undefined &&
+    !isRefreshRefusalBody(answer.body)
+  ) {
+    addTelemetryBreadcrumb({
+      category: 'auth',
+      message: 'auth edge refusal',
+      level: 'warning',
+      data: { 'auth.route': route, 'http.status': 403, 'auth.outcome': 'edge_refusal' },
+    });
+    return;
+  }
   const refusal = refusalClassOf(route, status, answer);
   if (!claimAuthTerminalFailureReport(route, status, answer)) {
     // This epoch already filed the one event for this refusal: a repeat is a

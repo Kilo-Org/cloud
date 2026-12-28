@@ -3,9 +3,9 @@ import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
 import type { NetworkSecretRouting } from '../network-secrets/substitution.js';
 import type { SandboxContainers } from '../sandbox-containers/SandboxContainers.js';
 import { isAllowedEgressUrl } from '../sandbox-control/egress-policy.js';
-import { EgressAuditRequestSchema } from '../shared/egress-audit.js';
+import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
+import { withCallScope } from '@kilocode/worker-utils';
 
 const SESSION_SYNC_HOSTNAME = new URL(CLOUD_AGENT_SESSION_SYNC_ORIGIN).hostname;
 
@@ -56,38 +56,17 @@ export async function proxySandboxEgress(
     try {
       const credentials =
         networkSecret && networkSecret.type !== 'unmanaged' ? networkSecret.audit : [];
-      const input = EgressAuditRequestSchema.parse({
+      const input = buildEgressAuditRequest({
         requestId: crypto.randomUUID(),
         allocationRef: audit.allocationRef,
         timestamp: new Date().toISOString(),
-        method: request.method.slice(0, 32),
-        hostname: /kcp\d+\./.test(url.hostname)
-          ? 'redacted.invalid'
-          : url.hostname.slice(0, 253).replace(/[^a-zA-Z0-9._:[\]-]/g, '_'),
-        protocol: url.protocol,
-        port: Number(url.port || (url.protocol === 'https:' ? 443 : 80)),
+        method: request.method,
+        url,
         decision: allowed && networkSecret?.type !== 'denied' ? 'allowed' : 'denied',
-        ...(credentials.length > 1 ? { credentialDecisions: credentials } : credentials[0]),
+        credentials,
       });
-      await withDORetry(
-        audit.store,
-        async stub => {
-          try {
-            await stub.recordEgressRequest(input);
-          } catch (error) {
-            throw Object.assign(new Error('Egress audit persistence failed'), {
-              retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
-            });
-          }
-        },
-        'recordEgressRequest',
-        {
-          maxAttempts: 3,
-          baseBackoffMs: 100,
-          maxBackoffMs: 500,
-          scope: { deadlineAt: Date.now() + 5_000 },
-        }
-      );
+      const deadlineAt = Date.now() + 5_000;
+      await withCallScope({ deadlineAt }, () => audit.store().recordEgressRequest(input));
     } catch {
       return new Response('Egress audit unavailable', { status: 502 });
     }
@@ -112,6 +91,14 @@ export async function proxySandboxEgress(
         { error: { code: 'auth_unavailable', retryable: true } },
         { status: 503 }
       );
+    }
+    // A sandbox can supply these headers on a binding call; Session Sync's limiter and logs
+    // must key the sandbox path by the platform-stamped origin proof instead.
+    if (request.headers.has('CF-Connecting-IP') || request.headers.has('X-Forwarded-For')) {
+      const headers = new Headers(request.headers);
+      headers.delete('CF-Connecting-IP');
+      headers.delete('X-Forwarded-For');
+      request = new Request(request, { headers });
     }
     return env.SESSION_SYNC.fetch(request);
   }

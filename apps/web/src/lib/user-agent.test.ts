@@ -1,6 +1,15 @@
-import { getUserAgentName } from './user-agent';
+import { clearUserAgentNameCache, getUserAgentName } from './user-agent';
 
 describe('getUserAgentName', () => {
+  beforeEach(() => {
+    clearUserAgentNameCache();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearUserAgentNameCache();
+  });
+
   it.each([
     null,
     undefined,
@@ -52,6 +61,15 @@ describe('getUserAgentName', () => {
     ['Zed/1.2.3', 'Zed'],
     ['CherryStudio/1.2.3', 'Cherry Studio'],
     ['LiteLLM/1.2.3', 'LiteLLM'],
+    ['kilocode-cli/1.2.3 (comment; cli)', 'Kilo CLI'],
+    ['AstrBot/1.2.3 Other/1.0', 'AstrBot'],
+    ['AnythingLLM/1.2.3', 'AnythingLLM'],
+    ['ChatWise/1.2.3', 'ChatWise'],
+    ['iTerm2/1.2.3-nightly CFNetwork/1 Darwin/2', 'iTerm2'],
+    ['WordPress/1.2; https://example.test', 'WordPress'],
+    ['QwenPaw', 'QwenPaw'],
+    ['ZCode/1.2.3 ai-sdk/provider-utils/1 runtime/node.js/24', 'ZCode'],
+    ['g4f/1.2.3', 'g4f'],
   ])('recognizes app %s as %s', (input, expected) => {
     expect(getUserAgentName(input)).toBe(expected);
   });
@@ -65,6 +83,19 @@ describe('getUserAgentName', () => {
     ['ai/1.2.3', 'Vercel AI SDK'],
     ['ai-sdk/provider-utils/1.2.3', 'Vercel AI SDK'],
     ['ai-sdk-openai/1.2.3', 'Vercel AI SDK'],
+    ['ai-sdk-openai-compatible/3.0 ai-sdk-provider-utils/5.0 node.js/24', 'Vercel AI SDK'],
+    ['ai-sdk-agent/tool-loop ai/7.0 ai-sdk-provider-utils/5.0', 'Vercel AI SDK'],
+    ['OpenAI/Go 1.2.3', 'OpenAI Go SDK'],
+    ['OpenAIClientAsyncImpl/Java unknown', 'OpenAI Java SDK'],
+    ['openai-python/1.0', 'OpenAI Python SDK'],
+    ['openai-node/1.0', 'OpenAI JavaScript SDK'],
+    ['Agents/Python 0.1.2', 'OpenAI Agents SDK'],
+    ['A/JS 6.1.0', 'OpenAI JavaScript SDK'],
+    ['nt/JS 4.0.0', 'OpenAI JavaScript SDK'],
+    ['sa/JS 0.80.0', 'Anthropic JavaScript SDK'],
+    ['langchainjs-openai/1.0.0 ((node/v24; linux; x64))', 'LangChain.js'],
+    ['langchain4j-openai', 'LangChain4j'],
+    ['spring-ai-openai', 'Spring AI'],
     ['python-requests/2.0', 'Python Requests'],
     ['Python/3.12 aiohttp/3.9', 'aiohttp'],
     ['Python-urllib/3.12', 'Python urllib'],
@@ -82,6 +113,17 @@ describe('getUserAgentName', () => {
     ['lua-resty-http/0.1', 'lua-resty-http'],
     ['node-fetch/3.0', 'node-fetch'],
     ['Dart/3.0', 'Dart'],
+    ['CFNetwork/1.0 Darwin/2.0', 'CFNetwork'],
+    ['Dalvik/2.1.0 (Linux; U; Android 15)', 'Dalvik'],
+    ['ktor-client', 'Ktor'],
+    ['ReactorNetty/1.0', 'Reactor Netty'],
+    ['Apache-HttpClient/5.0 (Java/17)', 'Apache HttpClient'],
+    ['fasthttp', 'fasthttp'],
+    ['ureq/3.0', 'ureq'],
+    ['reqwest/0.12', 'reqwest'],
+    ['python-urllib3/2.0', 'urllib3'],
+    ['Ruby', 'Ruby'],
+    ['tauri-plugin-http/2.0', 'Tauri HTTP Plugin'],
   ])('recognizes SDK or runtime %s as %s', (input, expected) => {
     expect(getUserAgentName(input)).toBe(expected);
   });
@@ -99,7 +141,22 @@ describe('getUserAgentName', () => {
     ['Mozilla/5.0 CriOS/130 Safari/537', 'Chrome'],
     ['Mozilla/5.0 Version/17 Safari/605', 'Safari'],
     ['Mozilla/5.0 Chrome/130 Safari/537 Electron/30', 'Electron'],
+    [
+      'Mozilla/5.0 (KHTML, like Gecko) ExampleApp/1.0 Chrome/130 Electron/30 Safari/537',
+      'Example App',
+    ],
+    ['Mozilla/5.0 (KHTML, like Gecko) xyz.example.app/1.0 Chrome/130 Electron/30', 'Example'],
     ['Zed/1.0 Chrome/130 Electron/30', 'Zed'],
+    ['Mozilla/5.0', 'Unknown'],
+    [
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605 Mobile/15E148',
+      'Unknown',
+    ],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Unknown'],
+    ['Mozilla/5.0 (X11; Linux x86_64) example-gateway/1.0', 'Example Gateway'],
+    ['Example%20App/1 CFNetwork/1 Darwin/2', 'Example App'],
+    ['HomeTool/1.0 aiohttp/3.0 Python/3.12', 'Home Tool'],
+    ['mastra/1.0 ai-sdk/openai-compatible/2.0 runtime/node.js/24', 'Mastra'],
     ['Kilo-Code/1.0 OpenAI/JS/1 node/22', 'Kilo Code'],
     ['node/22 ai-sdk-openai/1', 'Vercel AI SDK'],
   ])('prefers the specific client in %s', (input, expected) => {
@@ -108,7 +165,20 @@ describe('getUserAgentName', () => {
 
   it.each([
     ['kilo-proxy/1.2.3', 'Kilo Proxy'],
-    ['opencode-proxy/1.2.3', 'Opencode Proxy'],
+    ['opencode-proxy/1.2.3', 'OpenCode Proxy'],
+    ['OpenAIClientWrapper/1.0', 'OpenAI Client Wrapper'],
+    ['GitHubHelper/1.0', 'GitHub Helper'],
+    ['mcp-OpenCodeBridge/1.0', 'MCP OpenCode Bridge'],
+    ['WindowsPowerShell/5.1', 'Windows PowerShell'],
+    ['openclaw', 'OpenClaw'],
+    ['ExampleMiniMaxCode/1.0', 'Example MiniMax Code'],
+    ['MiniMaxCode', 'MiniMax Code'],
+    ['example-crewai-js/1.0', 'Example CrewAI JS'],
+    ['litellm-suite/2.0', 'LiteLLM Suite'],
+    ['Next.js Middleware', 'Next.js'],
+    ['example-gateway/1.0 Next.js/15.0', 'Example Gateway'],
+    ['foo/JS 1.0.0', 'Foo'],
+    ['bad%zz/1.0', 'Bad%zz'],
     ['kilo-proxy/1.2.3 ai-sdk/2.0', 'Kilo Proxy'],
     ['kilo-code-proxy/1.0', 'Kilo Code Proxy'],
     ['customTool/1.2.3 (Chrome/130; Cline/1.0)', 'Custom Tool'],
@@ -155,5 +225,82 @@ describe('getUserAgentName', () => {
 
   it('bounds its output for oversized input', () => {
     expect(getUserAgentName(`${'x'.repeat(5000)}/1.0`)).toHaveLength(80);
+  });
+
+  it.each(['\u00a0', '\u1680', '\u2003', '\u2028', '\u3000', '\ufeff'])(
+    'treats unicode whitespace %j as a separator',
+    whitespace => {
+      expect(getUserAgentName(`${whitespace}Kilo-Code/1.2.3`)).toBe('Kilo Code');
+      expect(getUserAgentName(`https://example.test/${whitespace}Kilo-Code/1.2.3`)).toBe(
+        'Kilo Code'
+      );
+    }
+  );
+
+  it('scans long agent strings without per-character regex work', () => {
+    const testSpy = jest.spyOn(RegExp.prototype, 'test');
+    try {
+      expect(getUserAgentName(`customTool/${'a'.repeat(4000)}`)).toBe('Custom Tool');
+      expect(testSpy.mock.calls.length).toBeLessThan(64);
+    } finally {
+      testSpy.mockRestore();
+    }
+  });
+
+  it('memoizes labels and invalidates them', () => {
+    const sliceSpy = jest.spyOn(String.prototype, 'slice');
+    try {
+      const first = getUserAgentName('kilo-code/1.2.3');
+      const afterFirst = sliceSpy.mock.calls.length;
+      const second = getUserAgentName('kilo-code/1.2.3');
+      const afterSecond = sliceSpy.mock.calls.length;
+      expect(first).toBe('Kilo Code');
+      expect(second).toBe('Kilo Code');
+      expect(afterFirst).toBeGreaterThan(0);
+      expect(afterSecond).toBe(afterFirst);
+
+      clearUserAgentNameCache();
+      getUserAgentName('kilo-code/1.2.3');
+      expect(sliceSpy.mock.calls.length).toBeGreaterThan(afterSecond);
+    } finally {
+      sliceSpy.mockRestore();
+    }
+  });
+
+  it('expires memoized labels after the TTL', () => {
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const sliceSpy = jest.spyOn(String.prototype, 'slice');
+    try {
+      getUserAgentName('kilo-code/1.2.3');
+      const afterFirst = sliceSpy.mock.calls.length;
+      getUserAgentName('kilo-code/1.2.3');
+      expect(sliceSpy.mock.calls.length).toBe(afterFirst);
+
+      now += 24 * 60 * 60 * 1000;
+      getUserAgentName('kilo-code/1.2.3');
+      expect(sliceSpy.mock.calls.length).toBeGreaterThan(afterFirst);
+    } finally {
+      sliceSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('evicts old labels when the cache is full', () => {
+    for (let index = 0; index < 2000; index++) {
+      getUserAgentName(`customTool${index}/1.0`);
+    }
+    const sliceSpy = jest.spyOn(String.prototype, 'slice');
+    try {
+      const before = sliceSpy.mock.calls.length;
+      getUserAgentName('customTool0/1.0');
+      const afterEvicted = sliceSpy.mock.calls.length;
+      getUserAgentName('customTool1999/1.0');
+      const afterCached = sliceSpy.mock.calls.length;
+      expect(afterEvicted).toBeGreaterThan(before);
+      expect(afterCached).toBe(afterEvicted);
+    } finally {
+      sliceSpy.mockRestore();
+    }
   });
 });

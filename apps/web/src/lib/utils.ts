@@ -29,8 +29,29 @@ export function getInitialsFromName(name: string): string {
  * whose time zone differs from the viewer's. That is intentional — a purchase
  * belongs on the day the buyer made it — so this helper does not pin a zone.
  */
+// Shared module-level formatters: these helpers run per table row during SSR
+// and client re-renders, so constructing a fresh Intl.DateTimeFormat per call
+// is avoidable work. Locale and options are pinned so both runtimes agree.
+const US_DATE = new Intl.DateTimeFormat('en-US');
+const US_DATE_ONLY_UTC = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  timeZone: 'UTC',
+});
+const US_LOCAL_DATE = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+});
+const US_LOCAL_MONTH_DAY = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+});
+const US_HOUR = new Intl.DateTimeFormat('en-US', { hour: 'numeric', hour12: true });
+
 export function formatDate(timestamp: number) {
-  return new Date(timestamp * 1000).toLocaleDateString('en-US');
+  return US_DATE.format(new Date(timestamp * 1000));
 }
 
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -62,15 +83,8 @@ function toValidDate(value: string | Date | null): Date | null {
 export function formatIsoDateString_UsaDateOnlyFormat(dateString: string | Date | null): string {
   const date = toValidDate(dateString);
   if (!date) return '—';
-  const formatOptions: Intl.DateTimeFormatOptions = {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  };
-  if (isDateOnlyString(dateString)) {
-    formatOptions.timeZone = 'UTC';
-  }
-  return date.toLocaleDateString('en-US', formatOptions);
+  const formatter = isDateOnlyString(dateString) ? US_DATE_ONLY_UTC : US_LOCAL_DATE;
+  return formatter.format(date);
 }
 
 /**
@@ -82,7 +96,7 @@ export function formatIsoDateString_UsaDateOnlyFormat(dateString: string | Date 
 export function formatIsoHourString_UsaHourFormat(dateString: string | Date | null): string {
   const date = toValidDate(dateString);
   if (!date) return '—';
-  return date.toLocaleTimeString('en-US', { hour: 'numeric', hour12: true });
+  return US_HOUR.format(date);
 }
 
 /**
@@ -93,9 +107,7 @@ export function formatIsoHourString_UsaHourFormat(dateString: string | Date | nu
 export function formatIsoDateTime_UsaDateHourFormat(dateString: string | Date | null): string {
   const date = toValidDate(dateString);
   if (!date) return '—';
-  const datePart = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  const hourPart = date.toLocaleTimeString('en-US', { hour: 'numeric', hour12: true });
-  return `${datePart}, ${hourPart}`;
+  return `${US_LOCAL_MONTH_DAY.format(date)}, ${US_HOUR.format(date)}`;
 }
 
 export function formatIsoDateTime_IsoOrderNoSeconds(dateString: string | Date | null): string {

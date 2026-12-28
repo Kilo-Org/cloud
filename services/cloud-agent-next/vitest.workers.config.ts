@@ -1,24 +1,103 @@
-import { createRequire } from 'node:module';
+import { accessSync, constants, existsSync, statfsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
+
+const WARM_VITE_CACHE_ROOT = '/home/runner/actions-runner/_work/.kwf-jest-cache';
+function resolveWarmCacheDir(): string | undefined {
+  const isWarmSpot =
+    process.env.KWF_WARM_RUNNER === '1' ||
+    (process.env.RUNNER_NAME?.startsWith('kwf-spot-') ?? false);
+  if (!isWarmSpot || !existsSync(WARM_VITE_CACHE_ROOT)) return undefined;
+  try {
+    accessSync(WARM_VITE_CACHE_ROOT, constants.W_OK);
+    const fsStats = statfsSync(WARM_VITE_CACHE_ROOT);
+    if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
+    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next`;
+  } catch {
+    return undefined;
+  }
+}
+const warmCacheDir = resolveWarmCacheDir();
+
+// `test/test-worker.ts` loads the uts-feed Worker's own `FeedReader` source by
+// relative path so the integration suite binds the real feed entrypoint. That
+// source resolves its workspace dependencies from `services/uts-feed/node_modules`,
+// which a `cloud-agent-next...` install does not link, so map the workspace
+// packages its module graph imports to their sources.
+const utsFeedWorkspaceAliases = [
+  ['@kilocode/sts-contracts', '../../packages/sts-contracts/src/index.ts'],
+  ['@kilocode/sts-contracts/service-names', '../../packages/sts-contracts/src/service-names.ts'],
+  ['@kilocode/uts-contracts', '../../packages/uts-contracts/src/index.ts'],
+  ['@kilocode/verify', '../../packages/verify/src/index.ts'],
+].flatMap(([name, relative]) => {
+  const sourceDirectory = fileURLToPath(
+    new URL(relative.slice(0, relative.lastIndexOf('/') + 1), import.meta.url)
+  );
+  return [
+    {
+      find: new RegExp(`^${name}$`),
+      replacement: fileURLToPath(new URL(relative, import.meta.url).href),
+    },
+    {
+      find: new RegExp(`^${name}/(.+)$`),
+      replacement: `${sourceDirectory}$1.ts`,
+    },
+  ];
+});
+
+/**
+ * An auxiliary Worker behind a real service binding. It throws the same typed
+ * error the deployed token service throws for an upstream GitHub denial, so the
+ * client test observes the error after RPC serialization.
+ */
+const GIT_TOKEN_SERVICE_RPC_STUB = `
+  import { WorkerEntrypoint } from 'cloudflare:workers';
+
+  export default class extends WorkerEntrypoint {
+    async issueGitHubSessionCapability() {
+      throw Object.assign(new Error('Failed to generate GitHub installation token'), {
+        name: 'GitHubTokenGenerationError',
+        status: 403,
+      });
+    }
+
+    // The managed lookup refuses as the deployed service does for an owner with no installation.
+    async getCloudAgentAuthForRepo(params) {
+      return params.githubRepo === 'o/ambiguous'
+        ? {
+            success: false,
+            reason: 'no_installation_found',
+            rejectionProvenance: 'ambiguous_eligible_installations',
+          }
+        : { success: false, reason: 'no_installation_found', rejectionProvenance: 'managed_lookup_miss' };
+    }
+  }
+`;
+
+// Test worker for the personal commit signing binding. The Worker suite never
+// signs a real commit; it proves admission and error mapping around the binding.
+const GIT_COMMIT_SIGNER_STUB = `
+  import { WorkerEntrypoint } from 'cloudflare:workers';
+
+  export default class extends WorkerEntrypoint {
+    async signGitCommit() {
+      return { success: false, reason: 'signing_unavailable' };
+    }
+  }
+`;
 
 // Integration tests - run in Cloudflare Workers runtime via Miniflare
 // Use cloudflare:test utilities: env, runInDurableObject, createMessageBatch, etc.
 export default defineConfig({
+  ...(warmCacheDir ? { cacheDir: warmCacheDir } : {}),
+  resolve: {
+    alias: utsFeedWorkspaceAliases,
+  },
   plugins: [
-    {
-      name: 'fix-pg-cjs-dependencies',
-      enforce: 'pre',
-      resolveId(source: string, importer?: string) {
-        if (importer === undefined) return undefined;
-        if (source === 'pg-protocol') {
-          return createRequire(importer).resolve('pg-protocol/dist/index.js');
-        }
-        if (source === 'pg-pool') return createRequire(importer).resolve(source);
-        return undefined;
-      },
-    },
+    pgCjsDependenciesPlugin(),
     cloudflareTest({
       wrangler: {
         // Use the test-specific wrangler config with only the Durable Objects
@@ -31,6 +110,24 @@ export default defineConfig({
           RUNTIME_RELEASE_DESCRIPTOR: FAKE_DOWNLOADED_RUNTIME_ENV.RUNTIME_RELEASE_DESCRIPTOR,
           NATIVE_RUNTIME_IMAGE: 'runtime-free',
         },
+        serviceBindings: {
+          GIT_TOKEN_SERVICE_RPC_TEST: { name: 'git-token-service-rpc-stub' },
+          GIT_COMMIT_SIGNER: { name: 'git-commit-signer-stub' },
+        },
+        workers: [
+          {
+            name: 'git-token-service-rpc-stub',
+            compatibilityDate: '2026-10-01',
+            modules: true,
+            script: GIT_TOKEN_SERVICE_RPC_STUB,
+          },
+          {
+            name: 'git-commit-signer-stub',
+            compatibilityDate: '2026-10-01',
+            modules: true,
+            script: GIT_COMMIT_SIGNER_STUB,
+          },
+        ],
         // Faster queue processing in tests
         queueConsumers: {
           EXECUTION_QUEUE: {
@@ -45,6 +142,8 @@ export default defineConfig({
   test: {
     name: 'integration',
     globals: true,
+    // The push framing test needs a real receiving server, which cannot run inside workerd.
+    globalSetup: ['./test/integration/helpers/upstream-echo-server.ts'],
     setupFiles: ['./test/integration/helpers/setup-runtime.ts'],
     include: ['test/integration/**/*.test.ts'],
     // Each test drives real Durable Objects through workerd, and the suite
@@ -55,7 +154,32 @@ export default defineConfig({
     deps: {
       optimizer: {
         ssr: {
-          include: ['@cloudflare/containers'],
+          enabled: true,
+          include: [
+            '@cloudflare/containers',
+            'zod',
+            'hono',
+            'hono/factory',
+            'hono/http-exception',
+            'ulid',
+            'drizzle-orm',
+            'drizzle-orm/durable-sqlite',
+            'drizzle-orm/durable-sqlite/migrator',
+            'drizzle-orm/pg-core',
+            'drizzle-orm/sqlite-core',
+            'drizzle-orm/pg-proxy',
+            'drizzle-orm/errors',
+            '@trpc/server',
+            '@trpc/server/rpc',
+            '@trpc/server/http',
+            '@trpc/server/unstable-core-do-not-import',
+            '@trpc/server/adapters/fetch',
+            '@hono/trpc-server',
+            'jose',
+            '@sentry/core',
+            'jsonc-parser',
+            'hono/body-limit',
+          ],
         },
       },
     },

@@ -41,17 +41,15 @@ export async function userCloudAgentClient(
 }
 
 /**
- * `uts` selects the live, scoped UTS browser session for the setup agent's
- * status read. Only a personal (no organization) setup run whose request was
- * authenticated by a UTS browser session takes it; every other caller keeps the
- * legacy control token.
+ * The personal setup-agent's status read uses the caller's live, scoped UTS browser session.
+ * Only a personal (no organization) setup run takes it; every other caller keeps the legacy
+ * control token.
  */
 export function usesEnvironmentSetupUtsRead(
   ctx: Pick<TRPCContext, 'scopedUtsBrowserSession'>,
   organizationId?: string | null
 ): boolean {
   return (
-    process.env.CLOUD_AGENT_ENVIRONMENT_SETUP_READ_TOKEN_ISSUER === 'uts' &&
     (organizationId === undefined || organizationId === null) &&
     ctx.scopedUtsBrowserSession === true
   );

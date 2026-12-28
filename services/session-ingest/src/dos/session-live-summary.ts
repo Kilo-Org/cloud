@@ -1,13 +1,24 @@
 import {
-  sdkAssistantErrorSchema,
+  isBusySessionLiveStatus,
   sessionLivePlan,
   sessionLiveToolStep,
   type SessionLiveChanges,
   type SessionLiveFailureKind,
-  type SessionLiveSummary,
+  type SessionLiveSummaryState,
 } from '@kilocode/session-ingest-contracts';
 import { webUrlHost } from '@kilocode/worker-utils';
-import { z } from 'zod';
+import {
+  storedAssistantErrorSchema,
+  storedAssistantMessageError,
+  storedToolPartSchema,
+} from './stored-session-items';
+
+export {
+  applySessionLiveSummaryStatus,
+  EMPTY_SESSION_LIVE_SUMMARY_STATE,
+  sessionLiveSummaryChanged,
+} from '@kilocode/session-ingest-contracts';
+export type { SessionLiveSummaryState } from '@kilocode/session-ingest-contracts';
 
 /**
  * Derive the small session card summary from the ingest items. The state is a
@@ -17,60 +28,30 @@ import { z } from 'zod';
  * target); assistant message text is never read.
  */
 
-const partTypeSchema = z.object({ type: z.string() });
+const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
 
-const toolStateSchema = z.object({
-  status: z.enum(['pending', 'running', 'completed', 'error']),
-  input: z.record(z.string(), z.unknown()).optional(),
-});
-
-const toolPartSchema = z.object({
-  type: z.literal('tool'),
-  tool: z.string(),
-  state: toolStateSchema,
-});
-
-const sessionDiffSchema = z.array(
-  z.object({
-    file: z.string(),
-    additions: z.number().optional(),
-    deletions: z.number().optional(),
-  })
-);
-
-const assistantMessageSchema = z.object({
-  role: z.literal('assistant'),
-  error: sdkAssistantErrorSchema.optional(),
-});
-
-export type SessionLiveSummaryState = SessionLiveSummary;
-
-/** The running value before any item arrived: nothing known yet. */
-export const EMPTY_SESSION_LIVE_SUMMARY_STATE: SessionLiveSummaryState = {
-  step: null,
-  plan: null,
-  changes: null,
-  failure: null,
-};
-
-/** Whether the two running values differ in a field the session card draws. */
-export function sessionLiveSummaryChanged(
-  previous: SessionLiveSummaryState,
-  next: SessionLiveSummaryState
-): boolean {
-  return JSON.stringify(previous) !== JSON.stringify(next);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function changesFromSnapshot(data: unknown): SessionLiveChanges | null {
-  const parsed = sessionDiffSchema.safeParse(data);
-  if (!parsed.success) return null;
+  if (!Array.isArray(data)) return null;
   let added = 0;
   let removed = 0;
-  for (const diff of parsed.data) {
-    added += Math.max(0, diff.additions ?? 0);
-    removed += Math.max(0, diff.deletions ?? 0);
+  for (const entry of data) {
+    if (!isRecord(entry) || typeof entry.file !== 'string') return null;
+    const additions = entry.additions;
+    const deletions = entry.deletions;
+    if (additions !== undefined && (typeof additions !== 'number' || !Number.isFinite(additions))) {
+      return null;
+    }
+    if (deletions !== undefined && (typeof deletions !== 'number' || !Number.isFinite(deletions))) {
+      return null;
+    }
+    added += Math.max(0, additions ?? 0);
+    removed += Math.max(0, deletions ?? 0);
   }
-  return { files: parsed.data.length, added, removed };
+  return { files: data.length, added, removed };
 }
 
 /** Map one assistant error name to a failure kind. */
@@ -88,9 +69,8 @@ export function failureKindForAssistantError(name: string): SessionLiveFailureKi
 
 /** The failure kind an errored tool part reports, or null when it did not fail. */
 export function failureKindForToolPart(raw: unknown): SessionLiveFailureKind | null {
-  const parsed = toolPartSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.state.status !== 'error') return null;
-  return 'tool';
+  const parsed = storedToolPartSchema.safeParse(raw);
+  return parsed.success && parsed.data.state.status === 'error' ? 'tool' : null;
 }
 
 export type SessionLiveBatchItem = { type: string; data: unknown };
@@ -112,41 +92,63 @@ export function foldSessionLiveSummary(
   let changes = state.changes;
   let failure: SessionLiveSummaryState['failure'] = state.failure;
   let batchStatus: string | null = null;
+  let lastStepTool: string | null = null;
+  let lastStepInput: Record<string, unknown> = EMPTY_RECORD;
+  let lastStepIsThinking = false;
+  let hasTodoInput = false;
+  let lastTodoInput: Record<string, unknown> = EMPTY_RECORD;
+  let hasDiff = false;
+  let lastDiffData: unknown;
+  const callerBusy = isBusySessionLiveStatus(status);
+  let lastPendingError: unknown;
+  let extraPendingErrors: unknown[] | null = null;
 
   for (const item of batch) {
     switch (item.type) {
       case 'part': {
-        const tool = toolPartSchema.safeParse(item.data);
-        if (tool.success) {
-          const { tool: name, state: toolState } = tool.data;
-          const input = toolState.input ?? {};
-          if (name.toLowerCase() === 'todowrite') plan = sessionLivePlan(input);
-          if (toolState.status === 'pending' || toolState.status === 'running') {
-            step = sessionLiveToolStep(name, input, webUrlHost);
-          } else if (toolState.status === 'error') {
-            failure = { kind: 'tool' };
+        const data = item.data;
+        if (!isRecord(data)) break;
+        const partType = data.type;
+        if (partType === 'tool') {
+          const parsed = storedToolPartSchema.safeParse(data);
+          if (!parsed.success) break;
+          const name = parsed.data.tool;
+          const toolStatus = parsed.data.state.status;
+          const input = parsed.data.state.input ?? EMPTY_RECORD;
+          if (name.length === 9 && name.toLowerCase() === 'todowrite') {
+            hasTodoInput = true;
+            lastTodoInput = input;
           }
-          break;
-        }
-        const partType = partTypeSchema.safeParse(item.data);
-        if (
-          partType.success &&
-          partType.data.type === 'reasoning' &&
-          isBusy(status ?? batchStatus)
-        ) {
-          step = { verb: 'thinking', target: null };
+          if (toolStatus === 'pending' || toolStatus === 'running') {
+            lastStepTool = name;
+            lastStepInput = input;
+            lastStepIsThinking = false;
+          } else if (toolStatus === 'error' && !callerBusy) {
+            failure = { kind: 'tool' };
+            lastPendingError = undefined;
+            extraPendingErrors = null;
+          }
+        } else if (partType === 'reasoning' && isBusySessionLiveStatus(status ?? batchStatus)) {
+          lastStepTool = null;
+          lastStepIsThinking = true;
         }
         break;
       }
       case 'message': {
-        const parsed = assistantMessageSchema.safeParse(item.data);
-        if (parsed.success && parsed.data.error !== undefined) {
-          failure = { kind: failureKindForAssistantError(parsed.data.error.name) };
+        if (callerBusy) break;
+        const error = storedAssistantMessageError(item.data);
+        if (error !== undefined) {
+          if (lastPendingError !== undefined) {
+            if (extraPendingErrors === null) extraPendingErrors = [lastPendingError];
+            else extraPendingErrors.push(lastPendingError);
+          }
+          lastPendingError = error;
         }
         break;
       }
       case 'session_diff': {
-        changes = changesFromSnapshot(item.data);
+        hasDiff = true;
+        lastDiffData = item.data;
         break;
       }
       case 'session_status': {
@@ -155,9 +157,19 @@ export function foldSessionLiveSummary(
         break;
       }
       case 'session_close': {
+        if (callerBusy) break;
         const reason = (item.data as { reason?: unknown } | null)?.reason;
-        if (reason === 'error') failure = { kind: 'other' };
-        else if (reason === 'interrupted') failure = { kind: 'cancelled' };
+        // `superseded` hands the turn off to a queued follow-up, so it reports no
+        // failure, the same as `completed`.
+        if (reason === 'error') {
+          failure = { kind: 'other' };
+          lastPendingError = undefined;
+          extraPendingErrors = null;
+        } else if (reason === 'interrupted') {
+          failure = { kind: 'cancelled' };
+          lastPendingError = undefined;
+          extraPendingErrors = null;
+        }
         break;
       }
       default:
@@ -165,11 +177,36 @@ export function foldSessionLiveSummary(
     }
   }
 
+  if (lastStepTool !== null) {
+    step = sessionLiveToolStep(lastStepTool, lastStepInput, webUrlHost);
+  } else if (lastStepIsThinking) {
+    step = { verb: 'thinking', target: null };
+  }
+  if (hasTodoInput) plan = sessionLivePlan(lastTodoInput);
+  if (hasDiff) changes = changesFromSnapshot(lastDiffData);
+
   // A new turn clears the failure of the turn before it.
   const effectiveStatus = status ?? batchStatus;
-  return isBusy(effectiveStatus)
-    ? { step, plan, changes, failure: null }
-    : { step, plan, changes, failure };
+  if (isBusySessionLiveStatus(effectiveStatus)) {
+    return { step, plan, changes, failure: null };
+  }
+
+  if (lastPendingError !== undefined) {
+    const parsedError = storedAssistantErrorSchema.safeParse(lastPendingError);
+    if (parsedError.success) {
+      failure = { kind: failureKindForAssistantError(parsedError.data.name) };
+    } else if (extraPendingErrors !== null) {
+      for (let i = extraPendingErrors.length - 1; i >= 0; i--) {
+        const earlier = storedAssistantErrorSchema.safeParse(extraPendingErrors[i]);
+        if (earlier.success) {
+          failure = { kind: failureKindForAssistantError(earlier.data.name) };
+          break;
+        }
+      }
+    }
+  }
+
+  return { step, plan, changes, failure };
 }
 
 /** At most one live-summary persist per window; the newest value wins after it. */
@@ -188,22 +225,4 @@ export function decideLiveSummaryPersist(args: {
   if (args.statusTransition || args.failureChanged) return true;
   if (args.lastPersistedAtMs === null) return true;
   return args.nowMs - args.lastPersistedAtMs >= LIVE_SUMMARY_PERSIST_THROTTLE_MS;
-}
-
-/**
- * Apply the status transition after a batch. A new turn (busy) clears the
- * finished-turn failure; an idle transition clears the live step and plan.
- * The caller derives `status` from the metadata change it already computed.
- */
-export function applySessionLiveSummaryStatus(
-  state: SessionLiveSummaryState,
-  status: string | null
-): SessionLiveSummaryState {
-  if (isBusy(status)) return { ...state, failure: null };
-  if (status === 'idle') return { ...state, step: null, plan: null };
-  return state;
-}
-
-function isBusy(status: string | null): boolean {
-  return status === 'busy' || status === 'working' || status === 'running';
 }

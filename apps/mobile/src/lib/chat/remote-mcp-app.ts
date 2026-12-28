@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { formatNumber } from '@/lib/format';
+import { isPublicHttpsUrl } from '@/lib/url-authority';
 
 /**
  * The document one MCP Apps view is drawn from, and the sandbox it is drawn in.
@@ -92,13 +93,21 @@ const portInRange = (origin: string): boolean => {
 };
 
 /**
+ * Whether a view can reach the origin: encrypted, and on a public host. A view
+ * runs remote code on the phone, so a policy that named a loopback or local
+ * address would let it read what only the user's own network can reach.
+ */
+const isPublicOrigin = (origin: string): boolean =>
+  isPublicHttpsUrl(origin.replace(/^ws(?=s?:)/iu, 'http'));
+
+/**
  * The origins a directive names, each exactly an origin. A host spelled with a
  * trailing slash is the same origin, so the slash is dropped before the test.
  */
 const originsOf = (domains: readonly string[] | undefined): readonly string[] =>
   (domains ?? [])
     .map(domain => domain.replace(/\/$/u, ''))
-    .filter(domain => ORIGIN.test(domain) && portInRange(domain));
+    .filter(domain => ORIGIN.test(domain) && portInRange(domain) && isPublicOrigin(domain));
 
 /** The policy tokens for one directive: the named origins, or nothing. */
 const tokensFor = (origins: readonly string[]): string =>

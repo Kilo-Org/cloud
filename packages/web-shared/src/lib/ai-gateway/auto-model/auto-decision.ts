@@ -167,6 +167,8 @@ export async function checkAutoDecision(params: {
   userId: string;
   organizationId: string | null;
   model: string;
+  /** An organization bot key may use only organization-scoped custom routers. */
+  organizationBot?: boolean;
 }): Promise<AutoDecisionCheck> {
   const verification = await verifyAutoDecision(params.token, params.secret, params.nowMs);
   if (!verification.ok) return { kind: 'rejected', reason: verification.reason };
@@ -195,7 +197,9 @@ export async function checkAutoDecision(params: {
   if (reference) {
     const owner: CustomRouterOwner | null =
       reference.scope === 'user'
-        ? { type: 'user', id: params.userId }
+        ? params.organizationBot === true
+          ? null
+          : { type: 'user', id: params.userId }
         : params.organizationId === null
           ? null
           : { type: 'org', id: params.organizationId };

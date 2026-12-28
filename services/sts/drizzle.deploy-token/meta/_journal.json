@@ -8,6 +8,20 @@
       "when": 1795694205185,
       "tag": "0000_acoustic_menace",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795700000000,
+      "tag": "0001_atomic_slot_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795800000000,
+      "tag": "0002_deploy_token_lifecycle_indexes",
+      "breakpoints": true
     }
   ]
 }

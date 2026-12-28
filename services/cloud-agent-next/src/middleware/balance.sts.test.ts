@@ -4,6 +4,7 @@ import {
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   resetInternalAuthObservation,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { trpcServer } from '@hono/trpc-server';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateBalanceOnly } from '../balance-validation.js';
@@ -16,6 +17,9 @@ import {
   type TestSigner,
   type TokenOverrides,
 } from '../internal-service-auth.test-fixture.js';
+import { t } from '../router/auth.js';
+import { requireCurrentSessionAccess } from '../session-access.js';
+import { createTrpcContext } from '../trpc-context.js';
 import type { Env } from '../types.js';
 import { balanceMiddleware } from './balance.js';
 
@@ -24,8 +28,22 @@ vi.mock('../balance-validation.js', async importOriginal => ({
   validateBalanceOnly: vi.fn(),
 }));
 
+vi.mock(import('../session-access.js'), async importOriginal => ({
+  ...(await importOriginal()),
+  requireCurrentSessionAccess: vi.fn(),
+}));
+
+const INITIATE = 'initiateFromKilocodeSessionV2';
+const WEBHOOK = 'cloudflare-webhook-agent-ingest';
 const SECRET = 'internal-api-secret';
 const BYPASS = 'cloud-agent-next:balance.bypass';
+const CLOUD_AGENT_SESSION_ID = 'workspace_12345678-1234-4234-8234-123456789abc';
+const initiateSession = vi.fn(() => ({ executionId: 'fixture-execution' }));
+
+const appRouter = t.router({
+  start: t.procedure.mutation(() => ({ ok: true })),
+  [INITIATE]: t.procedure.mutation(initiateSession),
+});
 
 let signer: TestSigner;
 let otherSigner: TestSigner;
@@ -41,6 +59,10 @@ beforeEach(() => {
     success: false,
     status: 402,
     message: 'Insufficient credits',
+  });
+  vi.mocked(requireCurrentSessionAccess).mockResolvedValue({
+    kiloSessionId: 'ses_12345678901234567890123456',
+    organizationId: 'fixture-org',
   });
   stubKeySet(signer);
 });
@@ -78,7 +100,10 @@ function buildApp(authenticated: boolean, delegated = false) {
     await next();
   });
   app.use('/trpc/*', balanceMiddleware);
-  app.post('/trpc/:procedure', c => c.json({ ok: true }));
+  app.use(
+    '/trpc/*',
+    trpcServer({ router: appRouter, endpoint: '/trpc', createContext: createTrpcContext })
+  );
   return app;
 }
 const app = buildApp(true);
@@ -88,19 +113,32 @@ const delegatedApp = buildApp(true, true);
 function start(
   headers: Record<string, string>,
   mode: string | undefined,
-  target: Hono<HonoContext> = app
+  target: Hono<HonoContext> = app,
+  procedure = 'start',
+  body: unknown = procedure.includes('?batch=1') ? { 0: {}, 1: {} } : {}
 ) {
   return target.fetch(
-    new Request('https://worker.test/trpc/start', {
+    new Request(`https://worker.test/trpc/${procedure}`, {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify(body),
       headers: { 'content-type': 'application/json', 'x-skip-balance-check': 'true', ...headers },
     }),
     {
       INTERNAL_API_SECRET: SECRET,
-      INTERNAL_CREDENTIAL_ACCEPT: mode,
+      ENVIRONMENT: mode,
       STS_ENVIRONMENT: 'production',
     } as Env
+  );
+}
+
+function postWebhookInitiate(headers: Record<string, string>, batch = false) {
+  const input = { cloudAgentSessionId: CLOUD_AGENT_SESSION_ID };
+  return start(
+    { Authorization: 'Bearer token-123', ...headers },
+    'development',
+    app,
+    batch ? `${INITIATE}?batch=1` : INITIATE,
+    batch ? { 0: input } : input
   );
 }
 
@@ -123,22 +161,12 @@ describe('balanceMiddleware bypass under STS', () => {
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
-
-  it('keeps the legacy refusal when unset, even with a valid bypass token', async () => {
-    const response = await start(
-      { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken() },
-      undefined
-    );
-    expect(response.status).toBe(400);
-    expect(validateBalanceOnly).not.toHaveBeenCalled();
-  });
-
   it('skips the balance check for a valid bypass token of web or code-review', async () => {
     vi.spyOn(console, 'log');
     for (const workload of ['web', 'kilo-code-review-worker']) {
       const response = await start(
         { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({ workload }) },
-        'legacy-and-sts'
+        'development'
       );
       expect(response.status).toBe(200);
     }
@@ -153,7 +181,7 @@ describe('balanceMiddleware bypass under STS', () => {
   });
 
   it('keeps the legacy bypass in legacy-and-sts when only the shared secret is sent', async () => {
-    const response = await start({ 'x-internal-api-key': SECRET }, 'legacy-and-sts');
+    const response = await start({ 'x-internal-api-key': SECRET }, 'development');
     expect(response.status).toBe(200);
     expect(validateBalanceOnly).not.toHaveBeenCalled();
   });
@@ -161,7 +189,7 @@ describe('balanceMiddleware bypass under STS', () => {
   it('runs the normal balance check when a mixed shared secret rides with the bypass token', async () => {
     const response = await start(
       { 'x-internal-api-key': SECRET, [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken() },
-      'legacy-and-sts'
+      'development'
     );
     expect(response.status).toBe(402);
     expect(validateBalanceOnly).toHaveBeenCalledOnce();
@@ -195,11 +223,94 @@ describe('balanceMiddleware bypass under STS', () => {
       ],
     ];
     for (const [headers] of cases) {
-      const response = await start(headers, 'sts-only');
+      const response = await start(headers, 'production');
       expect(response.status).toBe(402);
     }
     expect(validateBalanceOnly).toHaveBeenCalledTimes(cases.length);
     expect(refusalReasons()).toEqual(cases.map(([, reason]) => reason));
+  });
+
+  it('admits webhook balance bypass only for a single authenticated initiate', async () => {
+    const headers = {
+      [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({ workload: WEBHOOK }),
+    };
+    expect((await start(headers, 'development', app, INITIATE)).status).toBe(200);
+    expect((await start(headers, 'development', unauthenticatedApp, INITIATE)).status).toBe(401);
+    expect((await start(headers, 'development')).status).toBe(402);
+    expect(
+      (
+        await start(headers, 'development', app, `start,${INITIATE}?batch=1`, {
+          0: {},
+          1: { cloudAgentSessionId: CLOUD_AGENT_SESSION_ID },
+        })
+      ).status
+    ).toBe(402);
+    expect(validateBalanceOnly).toHaveBeenCalledTimes(3);
+    expect(refusalReasons()).toEqual([
+      'missing_user_context',
+      'workload_not_allowed',
+      'workload_not_allowed',
+    ]);
+  });
+
+  it('refuses one-call batch bypass but admits the unbatched webhook initiate', async () => {
+    const headers = {
+      [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({ workload: WEBHOOK }),
+    };
+
+    const batched = await postWebhookInitiate(headers, true);
+    expect(batched.status).toBe(402);
+    expect(await batched.json()).toMatchObject({ error: { message: 'Insufficient credits' } });
+    expect(refusalReasons()).toEqual(['workload_not_allowed']);
+    expect(validateBalanceOnly).toHaveBeenCalledExactlyOnceWith(
+      'token-123',
+      'fixture-org',
+      expect.any(Object),
+      undefined
+    );
+    expect(initiateSession).not.toHaveBeenCalled();
+
+    const unbatched = await postWebhookInitiate(headers);
+    expect(unbatched.status).toBe(200);
+    expect(await unbatched.json()).toMatchObject({
+      result: { data: { executionId: 'fixture-execution' } },
+    });
+    expect(validateBalanceOnly).toHaveBeenCalledOnce();
+    expect(initiateSession).toHaveBeenCalledOnce();
+  });
+
+  it('does not initiate when webhook bypass includes a legacy key and balance fails', async () => {
+    const response = await postWebhookInitiate({
+      [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({ workload: WEBHOOK }),
+      'x-internal-api-key': SECRET,
+    });
+
+    expect(response.status).toBe(402);
+    expect(await response.json()).toMatchObject({ error: { message: 'Insufficient credits' } });
+    expect(refusalReasons()).toEqual(['mixed_credentials']);
+    expect(validateBalanceOnly).toHaveBeenCalledExactlyOnceWith(
+      'token-123',
+      'fixture-org',
+      expect.any(Object),
+      undefined
+    );
+    expect(initiateSession).not.toHaveBeenCalled();
+  });
+
+  it('refuses a webhook prepare token in the initiate bypass header', async () => {
+    const response = await start(
+      {
+        [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken({
+          workload: WEBHOOK,
+          scope: 'cloud-agent-next:session.prepare',
+        }),
+      },
+      'development',
+      app,
+      INITIATE
+    );
+    expect(response.status).toBe(400);
+    expect(refusalReasons()).toEqual(['scope_mismatch']);
   });
 
   it('never downgrades a present action token to the user-only rule', async () => {
@@ -209,7 +320,7 @@ describe('balanceMiddleware bypass under STS', () => {
           [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: action,
           [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken(),
         },
-        'sts-only'
+        'production'
       );
       expect(response.status).toBe(402);
     }
@@ -222,7 +333,7 @@ describe('balanceMiddleware bypass under STS', () => {
   it('admits no no-action bypass for a delegated Cloud Agent authority bearer', async () => {
     const response = await start(
       { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken() },
-      'legacy-and-sts',
+      'development',
       delegatedApp
     );
     expect(response.status).toBe(402);
@@ -233,7 +344,7 @@ describe('balanceMiddleware bypass under STS', () => {
   it('admits no bypass for an unauthenticated request carrying only a bypass token', async () => {
     const response = await start(
       { [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypassToken() },
-      'legacy-and-sts',
+      'development',
       unauthenticatedApp
     );
     expect(response.status).toBe(401);
@@ -244,7 +355,7 @@ describe('balanceMiddleware bypass under STS', () => {
   it('logs the verified user and workload on an admitted bypass, never the token', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const credential = await bypassToken();
-    await start({ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: credential }, 'sts-only');
+    await start({ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: credential }, 'production');
     expect(jsonLines('log')).toContainEqual({
       event: 'cloud_agent_next_balance_bypass_admitted',
       site: 'balance',
@@ -267,7 +378,7 @@ describe('balanceMiddleware bypass under STS', () => {
       }),
       {
         INTERNAL_API_SECRET: SECRET,
-        INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+        ENVIRONMENT: 'production',
         STS_ENVIRONMENT: 'production',
       } as Env
     );

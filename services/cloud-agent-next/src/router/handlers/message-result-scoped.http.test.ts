@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import type { Context } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -42,7 +41,7 @@ vi.mock('../../logger.js', () => ({
 
 const { authMiddleware } = await import('../../middleware/auth.js');
 const { appRouter } = await import('../../router.js');
-const { requestContext } = await import('../../request-context.js');
+const { createTrpcContext } = await import('../../trpc-context.js');
 
 const fixture = createUtsFixture();
 const subject = 'message-result-owner';
@@ -83,28 +82,7 @@ async function app() {
   server.use('/trpc/*', authMiddleware);
   server.use(
     '/trpc/*',
-    trpcServer({
-      router: appRouter,
-      endpoint: '/trpc',
-      createContext: (_opts: unknown, c: Context<HonoContext>) => ({
-        env: c.env,
-        executionCtx: requestContext(c),
-        codeReviewBindingAction: c.get('codeReviewBindingAction'),
-        userId: c.get('userId'),
-        authToken: c.get('authToken'),
-        cloudAgentAuthority: c.get('cloudAgentAuthority'),
-        utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
-        utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
-        utsWriteBearer: c.get('utsWriteBearer'),
-        utsAdmittedModelId: c.get('utsAdmittedModelId'),
-        utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
-        utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
-        utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
-        botId: c.get('botId'),
-        validatedSessionAccess: c.get('validatedSessionAccess'),
-        request: c.req.raw,
-      }),
-    })
+    trpcServer({ router: appRouter, endpoint: '/trpc', createContext: createTrpcContext })
   );
   return server;
 }
@@ -112,10 +90,8 @@ async function app() {
 async function env(overrides: Partial<Env> = {}) {
   const feed = (await fixture).feed;
   return {
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
     ENVIRONMENT: 'development',
     UTS_FEED: feed,
-    UTS_MESSAGE_RESULT_READ_ACCEPT: 'true',
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => name),
@@ -163,6 +139,42 @@ beforeEach(() => {
 });
 
 describe('scoped personal message result over the real Worker HTTP route', () => {
+  it('does not replay after the HTTP request aborts', async () => {
+    const controller = new AbortController();
+    getMessageResultStub.mockImplementationOnce(async () => {
+      controller.abort();
+      throw new Error('Durable Object reset because its code was updated.');
+    });
+    const req = new Request(
+      request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }),
+      {
+        signal: controller.signal,
+      }
+    );
+    const res = await (await app()).fetch(req, await env());
+    expect(res.status).toBe(503);
+    expect(getMessageResultStub).toHaveBeenCalledOnce();
+  });
+
+  it('returns a safe 503 when a confirmed transient failure persists', async () => {
+    const failure = new Error('internal error; reference = example');
+    getMessageResultStub.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    const res = await (
+      await app()
+    ).fetch(
+      request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }),
+      await env()
+    );
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({
+      error: {
+        message: 'Message result is temporarily unavailable',
+        data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+      },
+    });
+    expect(getMessageResultStub).toHaveBeenCalledTimes(2);
+  });
+
   it('reads the owning personal session with a scoped-only context', async () => {
     const res = await (
       await app()
@@ -211,18 +223,6 @@ describe('scoped personal message result over the real Worker HTTP route', () =>
     expect(res.status).toBe(403);
     expect(getMessageResultStub).not.toHaveBeenCalled();
     expect(validateKiloTokenMock).not.toHaveBeenCalled();
-  });
-
-  it('refuses the scoped bearer before the handler when the Worker flag is off', async () => {
-    const res = await (
-      await app()
-    ).fetch(
-      request(await mintScoped(), { cloudAgentSessionId: sessionId, messageId }),
-      await env({ UTS_MESSAGE_RESULT_READ_ACCEPT: undefined })
-    );
-    expect(res.status).toBe(401);
-    expect(sessionAccess).not.toHaveBeenCalled();
-    expect(getMessageResultStub).not.toHaveBeenCalled();
   });
 
   it('does not admit a different scope on this procedure', async () => {

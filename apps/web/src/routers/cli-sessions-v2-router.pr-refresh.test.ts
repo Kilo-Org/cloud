@@ -17,6 +17,9 @@ import {
 } from '@/lib/integrations/platforms/github/pr-observations';
 import type { cliSessionsV2Router } from './cli-sessions-v2-router';
 
+import { after } from 'next/server';
+import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
+
 const USER_ID = 'test-user-pr-refresh';
 const SESSION_ID = 'ses_pr_refresh_123456789012345';
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
@@ -34,15 +37,22 @@ const RAW_CACHE_UPDATED_AT = '2026-01-01 00:00:00.123+00';
 
 const selectChain = {
   from: jest.fn(),
+  innerJoin: jest.fn(),
+  unionAll: jest.fn(),
   leftJoin: jest.fn(),
   leftJoinLateral: jest.fn(),
   where: jest.fn(),
+  orderBy: jest.fn(),
   limit: jest.fn(),
 };
 selectChain.from.mockReturnValue(selectChain);
 selectChain.leftJoin.mockReturnValue(selectChain);
 selectChain.leftJoinLateral.mockReturnValue(selectChain);
 selectChain.where.mockReturnValue(selectChain);
+selectChain.orderBy.mockReturnValue(selectChain);
+selectChain.innerJoin.mockReturnValue(selectChain);
+// The membership read ends in `unionAll(...).orderBy(...)`; the user has no organizations.
+selectChain.unionAll.mockReturnValue({ orderBy: async () => [] });
 const mockLimit = selectChain.limit;
 
 const mockSelect = jest.fn();
@@ -80,9 +90,15 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
 });
 
 const mockEnsureOrganizationAccess = jest.fn();
-jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
-}));
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/routers/organizations/utils') as {
+    assertSignedOrganizationScope: unknown;
+  };
+  return {
+    ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
+    assertSignedOrganizationScope: actual.assertSignedOrganizationScope,
+  };
+});
 
 const mockGetIntegrationForOwner = jest.fn();
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
@@ -164,6 +180,7 @@ jest.mock('@/lib/session-ingest-client', () => ({
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn(),
+  queueWorkspaceUpdates: jest.fn(),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/batch-review-decisions', () => ({
@@ -223,6 +240,33 @@ function makeRow(overrides: InitialRowOverrides = {}): InitialRow {
     review_decision_pending: null,
     cache_updated_at: null,
     ...cacheOverrides,
+  };
+}
+
+function makeListRow(pending: boolean | null = null) {
+  return {
+    ...makeSession(),
+    pr_url: null,
+    pr_number: null,
+    pr_state: null,
+    pr_title: null,
+    pr_head_sha: null,
+    pr_observations: null,
+    pr_last_synced_at: null,
+    pr_review_decision: null,
+    review_decision_pending: pending,
+    pr_base_ref: null,
+    stack_number: null,
+    stack_position: null,
+    stack_size: null,
+    pr_from_workspace: false,
+    session_pr_platform: null,
+    session_pr_url: null,
+    session_pr_number: null,
+    session_pr_head_ref: null,
+    session_pr_head_sha: null,
+    session_pr_verified_at: null,
+    total_cost_microdollars: null,
   };
 }
 
@@ -310,6 +354,7 @@ beforeAll(async () => {
     profile_id: null,
     cloud_agent_session_scope_id: null,
     cloud_agent_worktree_id: null,
+    ingest_scope_revision: null,
     created_on_platform: 'cloud-agent-web',
     git_url: GIT_URL,
     git_branch: BRANCH,
@@ -387,6 +432,10 @@ afterEach(() => {
 
 function refresh() {
   return createCaller({ user }).refreshAssociatedPullRequest({ sessionId: SESSION_ID });
+}
+
+function refreshMany(sessionIds: string[]) {
+  return createCaller({ user }).refreshAssociatedPullRequests({ sessionIds });
 }
 
 function lastUpsertConfig() {
@@ -549,11 +598,48 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     });
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({
-        pr_observations: observations,
+        pr_observations: { ...observations, stackObservedAt: expect.any(String) },
         pr_review_decision: 'approved',
         review_decision_pending: false,
       })
     );
+  });
+
+  it('records stackObservedAt on refresh and guards conflict stack updates with it', async () => {
+    mockLimit.mockResolvedValueOnce([makeCachedRow()]);
+    mockFetchPullRequestByNumber.mockResolvedValue(
+      makeFetched({ stackNumber: 3, stackPosition: 1, stackSize: 2 })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    await refresh();
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stack_number: 3,
+        stack_position: 1,
+        stack_size: 2,
+        pr_base_ref: 'main',
+        pr_observations: expect.objectContaining({
+          stackObservedAt: '2026-01-02T00:00:00.000Z',
+        }),
+      })
+    );
+    const upsert = lastUpsertConfig();
+    for (const key of [
+      'stack_number',
+      'stack_position',
+      'stack_size',
+      'pr_base_ref',
+      'pr_observations',
+    ] as const) {
+      const query = new PgDialect().sqlToQuery(upsert.set[key] as SQL);
+      expect(query.sql).toContain('stackObservedAt');
+    }
   });
 
   it('claims the refresh budget with the exact user tenant, installation, app, repo, and PR scope', async () => {
@@ -754,6 +840,23 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     expect(mockClaimPrRefresh).toHaveBeenCalledTimes(1);
     expect(mockDeferPrRefresh).not.toHaveBeenCalled();
     expect(mockInsert).not.toHaveBeenCalled();
+  });
+
+  it('explains a GitHub organization IP allow-list denial without reporting it to Sentry', async () => {
+    mockLimit.mockResolvedValueOnce([
+      makeCachedRow({ session: { pr_link_verified_at: VERIFIED_AT } }),
+    ]);
+    mockFetchPullRequestByNumber.mockRejectedValueOnce(
+      Object.assign(new Error('The organization has an IP allow list enabled.'), { status: 403 })
+    );
+
+    await expect(refresh()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'The GitHub organization IP allow list blocks Kilo from refreshing this pull request. Ask a GitHub organization administrator to review the allow list.',
+    });
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it.each<[string, AssociatedPullRequest | null]>([
@@ -1005,5 +1108,285 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     });
     expect(result.associatedPr?.title).not.toBe('Stale fetch');
     expect(result.associatedPr?.headSha).not.toBe(FETCHED_HEAD_SHA);
+  });
+});
+
+describe('cliSessionsV2.refreshAssociatedPullRequests', () => {
+  it('loads every owned session in one query and reuses one integration lookup per owner', async () => {
+    const first = makeRow({
+      session: { session_id: 'ses_batch_1', pr_url: `${GIT_URL}/pull/7`, pr_number: 7 },
+    });
+    const second = makeRow({
+      session: { session_id: 'ses_batch_2', pr_url: `${GIT_URL}/pull/8`, pr_number: 8 },
+    });
+    mockLimit.mockResolvedValueOnce([first, second]).mockResolvedValueOnce([]);
+    mockFetchPullRequestByNumber.mockImplementation(async ({ number }: { number: number }) =>
+      makeFetched({ number, htmlUrl: `${GIT_URL}/pull/${number}` })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    const result = await refreshMany(['ses_batch_1', 'ses_batch_2']);
+
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockGetIntegrationForOwner).toHaveBeenCalledTimes(1);
+    expect(mockGetIntegrationForOwner).toHaveBeenCalledWith(
+      { type: 'user', id: USER_ID },
+      'github'
+    );
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledTimes(2);
+    expect(result.results).toHaveLength(2);
+    expect(result.results.every(item => item.error === null)).toBe(true);
+    expect(result.results.every(item => item.associatedPr !== null)).toBe(true);
+  });
+
+  it('checks organization access once per unique organization and isolates per-session failures', async () => {
+    const orgFirst = makeRow({
+      session: {
+        session_id: 'ses_org_1',
+        organization_id: ORGANIZATION_ID,
+        pr_url: `${GIT_URL}/pull/7`,
+        pr_number: 7,
+      },
+    });
+    const orgSecond = makeRow({
+      session: {
+        session_id: 'ses_org_2',
+        organization_id: ORGANIZATION_ID,
+        pr_url: `${GIT_URL}/pull/8`,
+        pr_number: 8,
+      },
+    });
+    const personal = makeRow({
+      session: { session_id: 'ses_personal', pr_url: `${GIT_URL}/pull/9`, pr_number: 9 },
+    });
+    mockLimit.mockResolvedValueOnce([orgFirst, orgSecond, personal]).mockResolvedValueOnce([]);
+    mockFetchPullRequestByNumber.mockImplementation(async ({ number }: { number: number }) => {
+      if (number === 7) throw new Error('GitHub unavailable');
+      return makeFetched({ number, htmlUrl: `${GIT_URL}/pull/${number}` });
+    });
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    const result = await refreshMany(['ses_org_1', 'ses_org_2', 'ses_personal']);
+
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledTimes(1);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ user }),
+      ORGANIZATION_ID
+    );
+    expect(mockGetIntegrationForOwner).toHaveBeenCalledTimes(2);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledTimes(3);
+    expect(result.results[0]).toMatchObject({
+      sessionId: 'ses_org_1',
+      associatedPr: null,
+      error: { code: 'INTERNAL_SERVER_ERROR' },
+    });
+    expect(result.results[1]).toMatchObject({ sessionId: 'ses_org_2', error: null });
+    expect(result.results[1]?.associatedPr).not.toBeNull();
+    expect(result.results[2]).toMatchObject({ sessionId: 'ses_personal', error: null });
+    expect(result.results[2]?.associatedPr).not.toBeNull();
+  });
+
+  it('does not read caches or call GitHub for a session whose organization access is denied', async () => {
+    const denied = makeRow({
+      session: {
+        session_id: 'ses_denied',
+        organization_id: ORGANIZATION_ID,
+        pr_url: `${GIT_URL}/pull/7`,
+        pr_number: 7,
+      },
+    });
+    mockLimit.mockResolvedValueOnce([denied]);
+    mockEnsureOrganizationAccess.mockRejectedValueOnce(
+      new TRPCError({ code: 'UNAUTHORIZED', message: 'Organization access denied' })
+    );
+
+    const result = await refreshMany(['ses_denied']);
+
+    expect(result.results).toEqual([
+      {
+        sessionId: 'ses_denied',
+        associatedPr: null,
+        error: { code: 'UNAUTHORIZED', message: 'Organization access denied' },
+      },
+    ]);
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockGetIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+  });
+
+  it('reports a missing owned session alongside successful results', async () => {
+    const owned = makeRow({
+      session: { session_id: 'ses_owned', pr_url: `${GIT_URL}/pull/7`, pr_number: 7 },
+    });
+    mockLimit.mockResolvedValueOnce([owned]).mockResolvedValueOnce([]);
+    mockFetchPullRequestByNumber.mockResolvedValue(makeFetched());
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    const result = await refreshMany(['ses_owned', 'ses_missing']);
+
+    expect(result.results[1]).toEqual({
+      sessionId: 'ses_missing',
+      associatedPr: null,
+      error: { code: 'NOT_FOUND', message: 'Session not found' },
+    });
+    expect(result.results[0]?.associatedPr).not.toBeNull();
+  });
+
+  it('rejects more than 20 session IDs in one batch', async () => {
+    const sessionIds = Array.from({ length: 21 }, (_, index) => `ses_${index}`);
+
+    await expect(refreshMany(sessionIds)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockSelect).not.toHaveBeenCalled();
+  });
+
+  it('isolates a session whose PR URL exceeds the PostgreSQL integer range', async () => {
+    const huge = makeRow({
+      session: {
+        session_id: 'ses_huge',
+        pr_url: `${GIT_URL}/pull/2147483648`,
+        pr_number: null,
+      },
+    });
+    const valid = makeRow({
+      session: { session_id: 'ses_valid', pr_url: `${GIT_URL}/pull/7`, pr_number: 7 },
+    });
+    mockLimit.mockResolvedValueOnce([huge, valid]).mockResolvedValueOnce([]);
+    mockFetchPullRequestByNumber.mockResolvedValue(makeFetched());
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    const result = await refreshMany(['ses_huge', 'ses_valid']);
+
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledTimes(1);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 7 })
+    );
+    expect(result.results[0]).toEqual({
+      sessionId: 'ses_huge',
+      associatedPr: null,
+      error: null,
+    });
+    expect(result.results[1]?.error).toBeNull();
+    expect(result.results[1]?.associatedPr).not.toBeNull();
+  });
+
+  it('refreshes and batch-loads fallback caches for a valid PR URL with no stored pr_number', async () => {
+    const first = makeRow({
+      session: { session_id: 'ses_null_1', pr_url: `${GIT_URL}/pull/7`, pr_number: null },
+    });
+    const second = makeRow({
+      session: { session_id: 'ses_null_2', pr_url: `${GIT_URL}/pull/8`, pr_number: null },
+    });
+    mockLimit.mockResolvedValueOnce([first, second]).mockResolvedValueOnce([]);
+    mockFetchPullRequestByNumber.mockImplementation(async ({ number }: { number: number }) =>
+      makeFetched({ number, htmlUrl: `${GIT_URL}/pull/${number}` })
+    );
+    mockFetchPullRequestObservations.mockResolvedValue({
+      observations: makeObservations(),
+      reviewDecision: 'approved',
+      reviewDecisionFetched: true,
+    });
+
+    const result = await refreshMany(['ses_null_1', 'ses_null_2']);
+
+    expect(mockSelect).toHaveBeenCalledTimes(2);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledTimes(2);
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 7 })
+    );
+    expect(mockFetchPullRequestByNumber).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 8 })
+    );
+    expect(result.results.every(item => item.error === null)).toBe(true);
+    expect(result.results.every(item => item.associatedPr !== null)).toBe(true);
+  });
+
+  it('does not query the cache or GitHub when pr_number disagrees with the PR URL', async () => {
+    const mismatch = makeRow({
+      session: {
+        session_id: 'ses_mismatch',
+        pr_url: `${GIT_URL}/pull/8`,
+        pr_number: 7,
+        pr_link_verified_at: VERIFIED_AT,
+      },
+    });
+    mockLimit.mockResolvedValueOnce([mismatch]);
+
+    const result = await refreshMany(['ses_mismatch']);
+
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+    expect(mockGetIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSet).toHaveBeenCalledWith({ pr_link_verified_at: null });
+    expect(result.results).toEqual([
+      { sessionId: 'ses_mismatch', associatedPr: null, error: null },
+    ]);
+  });
+
+  it('revokes a stale verification when the PR URL number exceeds the PostgreSQL integer range', async () => {
+    const huge = makeRow({
+      session: {
+        session_id: 'ses_huge_verified',
+        pr_url: `${GIT_URL}/pull/2147483648`,
+        pr_number: null,
+        pr_link_verified_at: VERIFIED_AT,
+      },
+    });
+    mockLimit.mockResolvedValueOnce([huge]);
+
+    const result = await refreshMany(['ses_huge_verified']);
+
+    expect(mockGetIntegrationForOwner).not.toHaveBeenCalled();
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+    expect(mockUpdateSet).toHaveBeenCalledWith({ pr_link_verified_at: null });
+    expect(result.results).toEqual([
+      { sessionId: 'ses_huge_verified', associatedPr: null, error: null },
+    ]);
+  });
+});
+
+describe('cliSessionsV2.list review-decision refresh', () => {
+  test('does not claim a refresh for a UTS read grant', async () => {
+    mockLimit.mockResolvedValueOnce([makeListRow()]);
+
+    const result = await createCaller({ user, userBearerFamily: 'uts' }).list({
+      fetchReviewDecision: true,
+    });
+
+    expect(result.cliSessions).toHaveLength(1);
+    expect(jest.mocked(triggerBatchReviewDecisionFetchIfNeeded)).not.toHaveBeenCalled();
+    expect(jest.mocked(after)).not.toHaveBeenCalled();
+  });
+
+  test('still claims it for a legacy caller', async () => {
+    mockLimit.mockResolvedValueOnce([makeListRow(true)]);
+
+    await createCaller({ user }).list({ fetchReviewDecision: true });
+
+    const scheduled = jest.mocked(after).mock.calls[0]?.[0];
+    expect(typeof scheduled).toBe('function');
+    if (typeof scheduled === 'function') scheduled();
+    expect(jest.mocked(triggerBatchReviewDecisionFetchIfNeeded)).toHaveBeenCalledWith(true, {
+      userId: USER_ID,
+      organizationId: null,
+    });
   });
 });

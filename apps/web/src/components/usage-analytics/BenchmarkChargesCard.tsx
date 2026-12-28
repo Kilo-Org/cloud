@@ -78,7 +78,7 @@ type BenchmarkChargesCardProps = {
   data: BenchmarkChargesOutput | undefined;
   loading: boolean;
   isError: boolean;
-  onRetry: () => void;
+  onRetry?: () => void;
 };
 
 /**
@@ -106,9 +106,11 @@ export function BenchmarkChargesCard({
         {isError ? (
           <div role="alert" className="flex items-center justify-between gap-3">
             <p>Benchmark charges could not load.</p>
-            <Button variant="outline" size="sm" onClick={onRetry}>
-              Retry
-            </Button>
+            {onRetry && (
+              <Button variant="outline" size="sm" onClick={onRetry}>
+                Retry
+              </Button>
+            )}
           </div>
         ) : loading ? (
           <p role="status">Loading benchmark charges…</p>

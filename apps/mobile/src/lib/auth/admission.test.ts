@@ -12,9 +12,10 @@ import {
   AdmissionChallengeResponseSchema,
   clearAttestKeyOnRefusal,
   hasAttestationCapability,
+  persistAttestKey,
 } from './admission';
 import { ATTEST_KEY_ID_KEY } from '@/lib/storage-keys';
-import { type TelemetryEvent } from '@/lib/telemetry/error-sink';
+import { type TelemetryBreadcrumb, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
 /**
  * The Play Integrity provider is prepared once per module load, so each test
@@ -37,11 +38,15 @@ async function loadGetAdmissionWithEvents() {
   vi.resetModules();
   const sink = await import('@/lib/telemetry/error-sink');
   const events: TelemetryEvent[] = [];
+  const breadcrumbs: TelemetryBreadcrumb[] = [];
   sink.setTelemetrySink(event => {
     events.push(event);
   });
+  sink.setBreadcrumbSink(breadcrumb => {
+    breadcrumbs.push(breadcrumb);
+  });
   const fresh = await import('./admission');
-  return { getAdmission: fresh.getAdmission, events };
+  return { getAdmission: fresh.getAdmission, events, breadcrumbs };
 }
 
 const config = vi.hoisted(() => ({
@@ -223,7 +228,7 @@ describe('getAdmission', () => {
 
   // ── iOS ────────────────────────────────────────────────────────────────
 
-  it('attests a fresh key on the first call and stores the key id', async () => {
+  it('attests a fresh key without storing the key id before the server persists it', async () => {
     const fetchSpy = setupChallengeFetch();
     const getAdmission = await loadGetAdmission();
 
@@ -235,7 +240,9 @@ describe('getAdmission', () => {
       keyId: 'key-1',
     });
     expect(AppIntegrity.attestKeyAsync).toHaveBeenCalledWith('key-1', 'server-challenge');
-    expect(SecureStore.setItemAsync).toHaveBeenCalledWith(ATTEST_KEY_ID_KEY, 'key-1');
+    // No server endpoint has stored this key yet, so the next request must
+    // still attest cleanly instead of asserting against an unknown key.
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
     // The challenge names the requesting build, and the body stays the
     // platform the server validates.
     const init = fetchSpy.mock.calls[0]?.[1];
@@ -284,6 +291,8 @@ describe('getAdmission', () => {
       keyId: 'key-1',
     });
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(ATTEST_KEY_ID_KEY);
+    // The replacement key is only stored after an endpoint persists it.
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
   });
 
   it('keeps the stored key id when the assertion fails for another reason', async () => {
@@ -299,9 +308,9 @@ describe('getAdmission', () => {
     expect(AppIntegrity.generateKeyAsync).not.toHaveBeenCalled();
   });
 
-  it('files the invalid-input rejection, drops the stale id, and attests once', async () => {
+  it('records recovered invalid-input as a breadcrumb and files no event', async () => {
     const fetchSpy = setupChallengeFetch();
-    const { getAdmission, events } = await loadGetAdmissionWithEvents();
+    const { getAdmission, events, breadcrumbs } = await loadGetAdmissionWithEvents();
     vi.mocked(SecureStore.getItemAsync).mockResolvedValue('key-stale');
     vi.mocked(AppIntegrity.generateAssertionAsync).mockRejectedValue(invalidInputError());
 
@@ -313,13 +322,21 @@ describe('getAdmission', () => {
       keyId: 'key-1',
     });
 
-    expect(events.map(event => event.tags)).toEqual([
+    expect(events).toEqual([]);
+    expect(breadcrumbs).toEqual([
       {
-        'app_attest.step': 'generateAssertion',
-        'app_attest.error_domain': 'DCErrorDomain',
-        'app_attest.error_code': 2,
+        category: 'auth',
+        message: 'App Attest key recovery',
+        level: 'warning',
+        data: {
+          'app_attest.step': 'generateAssertion',
+          'app_attest.error_domain': 'DCErrorDomain',
+          'app_attest.error_code': 2,
+        },
       },
     ]);
+    expect(JSON.stringify(breadcrumbs)).not.toContain('key-stale');
+    expect(JSON.stringify(breadcrumbs)).not.toContain('server-challenge');
     expect(AppIntegrity.generateAssertionAsync).toHaveBeenCalledTimes(1);
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledExactlyOnceWith(ATTEST_KEY_ID_KEY);
     expect(AppIntegrity.generateKeyAsync).toHaveBeenCalledTimes(1);
@@ -330,9 +347,9 @@ describe('getAdmission', () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('reports a failed recovery attestation and leaves the attempt retryable', async () => {
+  it('breadcrumbs recovery and reports a failed re-attestation at warning', async () => {
     setupChallengeFetch();
-    const { getAdmission, events } = await loadGetAdmissionWithEvents();
+    const { getAdmission, events, breadcrumbs } = await loadGetAdmissionWithEvents();
     vi.mocked(SecureStore.getItemAsync).mockResolvedValue('key-stale');
     vi.mocked(AppIntegrity.generateAssertionAsync).mockRejectedValue(invalidInputError());
     const failure = Object.assign(new Error('[ExpoAppIntegrity]: Server unavailable'), {
@@ -342,18 +359,26 @@ describe('getAdmission', () => {
 
     await expect(getAdmission()).rejects.toBe(failure);
 
-    expect(events.map(event => event.tags)).toEqual([
+    expect(breadcrumbs).toEqual([
       {
-        'app_attest.step': 'generateAssertion',
-        'app_attest.error_domain': 'DCErrorDomain',
-        'app_attest.error_code': 2,
+        category: 'auth',
+        message: 'App Attest key recovery',
+        level: 'warning',
+        data: {
+          'app_attest.step': 'generateAssertion',
+          'app_attest.error_domain': 'DCErrorDomain',
+          'app_attest.error_code': 2,
+        },
       },
+    ]);
+    expect(events.map(event => event.tags)).toEqual([
       {
         'app_attest.step': 'attestKey',
         'app_attest.error_domain': 'DCErrorDomain',
         'app_attest.error_code': 4,
       },
     ]);
+    expect(events.map(event => event.level)).toEqual(['warning']);
     expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
   });
 
@@ -370,6 +395,7 @@ describe('getAdmission', () => {
     await expect(getAdmission()).rejects.toBe(failure);
 
     expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('error');
     expect(events[0]?.message).toBe('App Attest failure');
     expect(events[0]?.tags).toEqual({
       'app_attest.step': 'generateKey',
@@ -400,6 +426,7 @@ describe('getAdmission', () => {
         'app_attest.error_code': 4,
       },
     ]);
+    expect(events.map(event => event.level)).toEqual(['warning']);
     expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
   });
 
@@ -437,9 +464,9 @@ describe('getAdmission', () => {
     expect(events.map(event => event.tags)).toEqual([{ 'app_attest.step': 'generateAssertion' }]);
   });
 
-  it('files nothing for the expected invalid-key recovery and still re-attests', async () => {
+  it('breadcrumbs the invalid-key recovery and files no event', async () => {
     setupChallengeFetch();
-    const { getAdmission, events } = await loadGetAdmissionWithEvents();
+    const { getAdmission, events, breadcrumbs } = await loadGetAdmissionWithEvents();
     vi.mocked(SecureStore.getItemAsync).mockResolvedValue('key-gone');
     vi.mocked(AppIntegrity.generateAssertionAsync).mockRejectedValue(invalidKeyError());
 
@@ -449,6 +476,18 @@ describe('getAdmission', () => {
     });
 
     expect(events).toEqual([]);
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'auth',
+        message: 'App Attest key recovery',
+        level: 'warning',
+        data: {
+          'app_attest.step': 'generateAssertion',
+          'app_attest.error_domain': 'DCErrorDomain',
+          'app_attest.error_code': 3,
+        },
+      },
+    ]);
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(ATTEST_KEY_ID_KEY);
   });
 
@@ -602,6 +641,15 @@ describe('getAdmission', () => {
     await expect(getAdmission()).rejects.toThrow(ADMISSION_CHALLENGE_FAILED);
   });
 
+  it('throws a retryable error when the challenge body is malformed', async () => {
+    globalThis.fetch = vi
+      .fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValue(Response.json({}));
+    const getAdmission = await loadGetAdmission();
+
+    await expect(getAdmission()).rejects.toThrow(ADMISSION_CHALLENGE_FAILED);
+  });
+
   // No answer at all, and headers followed by a body that never completes: both
   // hold the caller's busy guard, so both must end at the deadline.
   it.each([{ headersArrive: false }, { headersArrive: true }])(
@@ -618,6 +666,22 @@ describe('getAdmission', () => {
       expect(signals.map(signal => signal.aborted)).toEqual([true]);
     }
   );
+
+  describe('persistAttestKey', () => {
+    it('stores the key id on iOS after the server persists it', async () => {
+      await persistAttestKey('key-1');
+
+      expect(SecureStore.setItemAsync).toHaveBeenCalledWith(ATTEST_KEY_ID_KEY, 'key-1');
+    });
+
+    it('does not store anything on Android', async () => {
+      vi.mocked(Platform).OS = 'android';
+
+      await persistAttestKey('key-1');
+
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    });
+  });
 
   describe('clearAttestKeyOnRefusal', () => {
     it('drops the stored key id so the next attempt re-attests', async () => {

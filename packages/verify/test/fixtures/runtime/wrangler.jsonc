@@ -8,6 +8,7 @@
   "name": "verify-runtime-test",
   "main": "worker.ts",
   "compatibility_date": "2026-06-10",
+  "compatibility_flags": ["webcrypto_modern_algorithms"],
   "observability": { "traces": { "enabled": false } },
   "services": [{ "binding": "SELF", "service": "verify-runtime-test" }],
 }

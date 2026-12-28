@@ -7,7 +7,6 @@ import {
   security_findings,
   security_analysis_queue,
   security_analysis_owner_state,
-  type SecurityFinding,
 } from '@kilocode/db/schema';
 import {
   SecurityAuditLogAction,
@@ -15,113 +14,70 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+  SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
+import { getSecuritySeverityRankSql } from '@kilocode/worker-utils/security-severity-sql';
 import {
-  eq,
-  and,
-  sql,
-  count,
-  countDistinct,
-  inArray,
-  isNotNull,
-  desc,
-  or,
-  isNull,
-  not,
-  like,
-} from 'drizzle-orm';
+  getSecuritySeverityThresholdRank,
+  LOWEST_SECURITY_SEVERITY_RANK,
+} from '@kilocode/worker-utils/security-severity';
+
+import { eq, and, sql, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type {
   AutoAnalysisMinSeverity,
-  SecuritySeverity,
   SecurityReviewOwner,
   SecurityFindingAnalysis,
   SecurityFindingAnalysisStatus,
 } from '../core/types';
-import { SECURITY_ANALYSIS_OWNER_CAP } from '../core/constants';
+import {
+  AUTO_ANALYSIS_MAX_ATTEMPTS,
+  AUTO_ANALYSIS_OWNER_CAP,
+  SECURITY_ANALYSIS_OWNER_CAP,
+} from '../core/constants';
+import type { Owner } from '@/lib/owner';
+import { toOwner } from './owner';
 
-type Owner = { type: 'org'; id: string } | { type: 'user'; id: string };
+export { AUTO_ANALYSIS_MAX_ATTEMPTS, AUTO_ANALYSIS_OWNER_CAP, SECURITY_ANALYSIS_OWNER_CAP };
 
-function toOwner(owner: SecurityReviewOwner): Owner {
-  if ('organizationId' in owner && owner.organizationId) {
-    return { type: 'org', id: owner.organizationId };
-  }
-  if ('userId' in owner && owner.userId) {
-    return { type: 'user', id: owner.userId };
-  }
-  throw new Error('Invalid owner: must have either organizationId or userId');
-}
+type TerminalAnalysisFinding = SecurityFindingAuditEventFinding & {
+  analysis_completed_at: string | null;
+};
 
-function toAuditOwner(
-  finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): SecurityFindingAuditOwner {
-  if (finding.owned_by_organization_id) {
-    return { type: 'organization', organizationId: finding.owned_by_organization_id };
-  }
-  if (finding.owned_by_user_id) {
-    return { type: 'user', userId: finding.owned_by_user_id };
-  }
-  throw new Error('Security finding has no audit owner');
-}
+const terminalAuditFindingColumns = {
+  id: security_findings.id,
+  owned_by_user_id: security_findings.owned_by_user_id,
+  owned_by_organization_id: security_findings.owned_by_organization_id,
+  repo_full_name: security_findings.repo_full_name,
+  source: security_findings.source,
+  source_id: security_findings.source_id,
+  severity: security_findings.severity,
+  ghsa_id: security_findings.ghsa_id,
+  cve_id: security_findings.cve_id,
+  package_name: security_findings.package_name,
+  package_ecosystem: security_findings.package_ecosystem,
+  patched_version: security_findings.patched_version,
+  manifest_path: security_findings.manifest_path,
+  title: security_findings.title,
+  status: security_findings.status,
+  fixed_at: security_findings.fixed_at,
+  sla_due_at: security_findings.sla_due_at,
+  dependabot_html_url: security_findings.dependabot_html_url,
+  cwe_ids: security_findings.cwe_ids,
+  cvss_score: security_findings.cvss_score,
+  session_id: security_findings.session_id,
+  first_detected_at: security_findings.first_detected_at,
+  analysis_completed_at: security_findings.analysis_completed_at,
+} satisfies Record<keyof TerminalAnalysisFinding, AnyPgColumn>;
 
-function ownerAuditKeyPart(
-  finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): string {
-  if (finding.owned_by_organization_id) return `organization:${finding.owned_by_organization_id}`;
-  if (finding.owned_by_user_id) return `user:${finding.owned_by_user_id}`;
-  throw new Error('Security finding has no audit owner');
-}
-
-function toAuditFinding(finding: SecurityFinding): SecurityFindingAuditEventFinding {
+function toAuditFinding(finding: TerminalAnalysisFinding): SecurityFindingAuditEventFinding {
   return finding;
-}
-
-export type AutoAnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'failed' | 'completed';
-
-export type AutoAnalysisFailureCode =
-  | 'NETWORK_TIMEOUT'
-  | 'UPSTREAM_5XX'
-  | 'TEMP_TOKEN_FAILURE'
-  | 'SKIPPED_NO_LONGER_ELIGIBLE'
-  | 'REOPEN_LOOP_GUARD'
-  | 'SKIPPED_ALREADY_IN_PROGRESS'
-  | 'ACTOR_RESOLUTION_FAILED'
-  | 'GITHUB_TOKEN_UNAVAILABLE'
-  | 'INVALID_CONFIG'
-  | 'MISSING_OWNERSHIP'
-  | 'PERMISSION_DENIED_PERMANENT'
-  | 'UNSUPPORTED_SEVERITY'
-  | 'STATE_GUARD_REJECTED'
-  | 'REQUEUE_TEMPORARY_PRECONDITION'
-  | 'INSUFFICIENT_CREDITS'
-  | 'START_CALL_AMBIGUOUS'
-  | 'RUN_LOST';
-
-export const AUTO_ANALYSIS_OWNER_CAP = 2;
-export const AUTO_ANALYSIS_MAX_ATTEMPTS = 5;
-
-const severityRankBySeverity = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: 3,
-} satisfies Record<SecuritySeverity, number>;
-
-function minSeverityToMaxRank(minSeverity: AutoAnalysisMinSeverity): number {
-  switch (minSeverity) {
-    case 'critical':
-      return severityRankBySeverity.critical;
-    case 'high':
-      return severityRankBySeverity.high;
-    case 'medium':
-      return severityRankBySeverity.medium;
-    case 'all':
-      return severityRankBySeverity.low;
-  }
 }
 
 /**
@@ -206,7 +162,7 @@ function analysisStatusUpdatePredicate(findingId: string) {
     eq(security_findings.id, findingId),
     or(
       isNull(security_findings.ignored_reason),
-      not(like(security_findings.ignored_reason, 'superseded:%'))
+      not(like(security_findings.ignored_reason, SECURITY_FINDING_SUPERSEDED_REASON_LIKE_PATTERN))
     )
   );
 }
@@ -222,7 +178,7 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
 ): Promise<Array<{ id: string }>> {
   return db.transaction(async tx => {
     const [previousFinding] = await tx
-      .select()
+      .select({ analysis_status: security_findings.analysis_status })
       .from(security_findings)
       .where(analysisStatusUpdatePredicate(findingId))
       .limit(1);
@@ -233,7 +189,7 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
       .update(security_findings)
       .set(updateData)
       .where(analysisStatusUpdatePredicate(findingId))
-      .returning();
+      .returning(terminalAuditFindingColumns);
 
     if (!updatedFinding) return [];
 
@@ -251,8 +207,8 @@ async function updateTerminalAnalysisStatusWithAuditEvent(
 async function insertAnalysisAuditEvent(
   db: Parameters<typeof insertSecurityFindingAuditEvent>[0],
   params: {
-    previousFinding: SecurityFinding;
-    updatedFinding: SecurityFinding;
+    previousFinding: { analysis_status: string | null };
+    updatedFinding: TerminalAnalysisFinding;
     status: 'completed' | 'failed';
     analysis?: SecurityFindingAnalysis;
   }
@@ -270,13 +226,13 @@ async function insertAnalysisAuditEvent(
   const suggestedAction = sandbox?.suggestedAction ?? triage?.suggestedAction;
 
   await insertSecurityFindingAuditEvent(db, {
-    owner: toAuditOwner(updatedFinding),
+    owner: toSecurityFindingAuditOwner(updatedFinding),
     finding: toAuditFinding(updatedFinding),
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
     action,
     occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      ownerAuditKeyPart(updatedFinding),
+      securityFindingAuditOwnerKeyPart(updatedFinding),
       updatedFinding.id,
       action,
       correlationId,
@@ -329,7 +285,7 @@ export async function clearAnalysisStatus(findingId: string): Promise<void> {
     .where(eq(security_findings.id, findingId));
 }
 
-export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<number> {
+async function listActiveAnalysisFindingIds(owner: SecurityReviewOwner): Promise<string[]> {
   try {
     const ownerConverted = toOwner(owner);
     const conditions = [];
@@ -343,12 +299,12 @@ export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<
       )
     );
 
-    const result = await db
-      .select({ count: count() })
+    const rows = await db
+      .select({ id: security_findings.id })
       .from(security_findings)
       .where(and(...conditions));
 
-    return result[0]?.count || 0;
+    return rows.map(row => row.id);
   } catch (error) {
     captureException(error, {
       tags: { operation: 'countRunningAnalyses' },
@@ -358,15 +314,26 @@ export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<
   }
 }
 
+export async function countRunningAnalyses(owner: SecurityReviewOwner): Promise<number> {
+  return (await listActiveAnalysisFindingIds(owner)).length;
+}
+
 export async function canStartAnalysis(
   owner: SecurityReviewOwner,
   maxConcurrent = SECURITY_ANALYSIS_OWNER_CAP
-): Promise<{ allowed: boolean; currentCount: number; limit: number }> {
-  const currentCount = await countRunningAnalyses(owner);
+): Promise<{
+  allowed: boolean;
+  currentCount: number;
+  limit: number;
+  activeAnalysisFindingIds: string[];
+}> {
+  const activeAnalysisFindingIds = await listActiveAnalysisFindingIds(owner);
+  const currentCount = activeAnalysisFindingIds.length;
   return {
     allowed: currentCount < maxConcurrent,
     currentCount,
     limit: maxConcurrent,
+    activeAnalysisFindingIds,
   };
 }
 
@@ -575,35 +542,6 @@ async function acquireAnalysisStartLease(
   return Boolean(lease);
 }
 
-export async function getFindingsPendingAnalysis(
-  owner: SecurityReviewOwner,
-  limit = 10
-): Promise<string[]> {
-  try {
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    conditions.push(ownerFindingsCondition(ownerConverted));
-
-    conditions.push(eq(security_findings.status, 'open'));
-    conditions.push(sql`${security_findings.analysis_status} IS NULL`);
-
-    const findings = await db
-      .select({ id: security_findings.id })
-      .from(security_findings)
-      .where(and(...conditions))
-      .limit(limit);
-
-    return findings.map(f => f.id);
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'getFindingsPendingAnalysis' },
-      extra: { owner, limit },
-    });
-    throw error;
-  }
-}
-
 /** Clean up stale "running" analyses from crashed sessions. */
 export async function cleanupStaleAnalyses(maxAgeMinutes = 30): Promise<number> {
   try {
@@ -668,64 +606,6 @@ export async function cleanupStaleStartReservations(maxAgeMinutes = 10): Promise
     captureException(error, {
       tags: { operation: 'cleanupStaleStartReservations' },
       extra: { maxAgeMinutes },
-    });
-    throw error;
-  }
-}
-
-export async function listSecurityFindingsWithAnalysis(params: {
-  owner: SecurityReviewOwner;
-  limit?: number;
-  offset?: number;
-}): Promise<SecurityFinding[]> {
-  try {
-    const { owner, limit = 10, offset = 0 } = params;
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    conditions.push(ownerFindingsCondition(ownerConverted));
-
-    conditions.push(isNotNull(security_findings.analysis_status));
-
-    const findings = await db
-      .select()
-      .from(security_findings)
-      .where(and(...conditions))
-      .orderBy(desc(security_findings.analysis_started_at))
-      .limit(limit)
-      .offset(offset);
-
-    return findings;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'listSecurityFindingsWithAnalysis' },
-      extra: { params },
-    });
-    throw error;
-  }
-}
-
-export async function countSecurityFindingsWithAnalysis(
-  owner: SecurityReviewOwner
-): Promise<number> {
-  try {
-    const ownerConverted = toOwner(owner);
-    const conditions = [];
-
-    conditions.push(ownerFindingsCondition(ownerConverted));
-
-    conditions.push(isNotNull(security_findings.analysis_status));
-
-    const result = await db
-      .select({ count: count() })
-      .from(security_findings)
-      .where(and(...conditions));
-
-    return result[0]?.count || 0;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'countSecurityFindingsWithAnalysis' },
-      extra: { owner },
     });
     throw error;
   }
@@ -818,7 +698,7 @@ export async function enqueueBacklogFindings(params: {
   admittedConfigRevision: number;
 }): Promise<number> {
   const ownerConverted = toOwner(params.owner);
-  const maxRank = minSeverityToMaxRank(params.autoAnalysisMinSeverity);
+  const maxRank = getSecuritySeverityThresholdRank(params.autoAnalysisMinSeverity);
 
   const ownerCondition =
     ownerConverted.type === 'org'
@@ -827,6 +707,9 @@ export async function enqueueBacklogFindings(params: {
 
   const executor = params.tx ?? db;
 
+  const severityRankSql = getSecuritySeverityRankSql(security_findings.severity, {
+    fallbackRank: LOWEST_SECURITY_SEVERITY_RANK,
+  });
   // severity_rank maps null severity to low (3).
   const result = await executor.execute<{ id: string }>(sql`
     INSERT INTO ${security_analysis_queue} (
@@ -844,26 +727,14 @@ export async function enqueueBacklogFindings(params: {
       ${security_findings.owned_by_organization_id},
       ${security_findings.owned_by_user_id},
       'queued',
-      CASE ${security_findings.severity}
-        WHEN 'critical' THEN 0
-        WHEN 'high' THEN 1
-        WHEN 'medium' THEN 2
-        WHEN 'low' THEN 3
-        ELSE 3
-      END,
+      ${severityRankSql},
       ${params.admittedConfigRevision},
       now(),
       now()
     FROM ${security_findings}
     WHERE ${ownerCondition}
       AND ${security_findings.status} = 'open'
-      AND CASE ${security_findings.severity}
-            WHEN 'critical' THEN 0
-            WHEN 'high' THEN 1
-            WHEN 'medium' THEN 2
-            WHEN 'low' THEN 3
-            ELSE 3
-          END <= ${maxRank}
+      AND ${severityRankSql} <= ${maxRank}
       AND (
         ${security_findings.analysis_status} IS NULL
         OR ${security_findings.analysis_status} IN ('completed', 'failed')
@@ -877,40 +748,4 @@ export async function enqueueBacklogFindings(params: {
   `);
 
   return result.rows.length;
-}
-
-export async function transitionAutoAnalysisQueueFromCallback(params: {
-  findingId: string;
-  attemptToken?: string;
-  toStatus: 'completed' | 'failed';
-  failureCode?: AutoAnalysisFailureCode;
-  errorMessage?: string;
-}): Promise<void> {
-  const values: {
-    queue_status: AutoAnalysisQueueStatus;
-    failure_code: string | null;
-    last_error_redacted: string | null;
-    updated_at: ReturnType<typeof sql>;
-  } = {
-    queue_status: params.toStatus,
-    failure_code: params.failureCode ?? null,
-    last_error_redacted: params.errorMessage ?? null,
-    updated_at: sql`now()`,
-  };
-
-  await db
-    .update(security_analysis_queue)
-    .set(values)
-    .where(
-      and(
-        eq(security_analysis_queue.finding_id, params.findingId),
-        params.attemptToken
-          ? eq(security_analysis_queue.claim_token, params.attemptToken)
-          : undefined,
-        or(
-          eq(security_analysis_queue.queue_status, 'running'),
-          eq(security_analysis_queue.queue_status, 'pending')
-        )
-      )
-    );
 }

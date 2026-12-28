@@ -1,5 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
+import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
+import { CONTROL_PLANE_SESSION_PREFIX } from '@kilocode/session-ingest-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   checkRuntimeAuthorization,
@@ -19,49 +21,62 @@ import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
-import type { SessionMetadata } from '../../persistence/session-metadata.js';
+import {
+  SIDEBAR_GRANT_PATH,
+  SidebarGrantProofSchema,
+  SidebarGrantStatusSchema,
+  SidebarOperationSchema,
+} from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   WorkspaceAuthorityRecordSchema,
+  WorkspaceIdentityRecordSchema,
   assertWorkspaceAuthority,
   deriveWorkspaceRuntimeAuthorization,
   matchesWorkspaceMcpBinding,
   signWorkspaceMcpGrant,
   workspaceAuthorityFromAnchor,
   workspaceAuthorityUnavailableReason,
+  workspacePrincipalSchema,
   workspaceSessionIdForScope,
-  workspaceSessionIdSchema,
   type WorkspaceAuthorityRecord,
-  type WorkspaceAuthoritySeed,
+  type WorkspaceIdentityRecord,
+  type WorkspacePrincipal,
   type WorkspaceSpawnContext,
   type WorkspaceChildEntry,
   type WorkspaceMcpBinding,
 } from '../../cloud-agent-authority.js';
 import { logger } from '../../logger.js';
-import { getSandboxSessionStub, type SessionStub } from '../../sandbox-session/session-stub.js';
+import {
+  readSessionMetadata,
+  readWorkspaceAuthoritySeed,
+} from '../../sandbox-session/session-rpc.js';
+import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { logRuntimeAuthorizationDiagnostic } from '../../session/runtime-authorization-diagnostics.js';
 import {
   issuedRuntimeTokens,
-  runtimeTokenAudienceMode,
   type DelegatedRuntimeTokens,
 } from '../../session/runtime-authorization-persistence.js';
 import { sessionIdFromDoName } from '../../session-identity.js';
+import { sameOrganizationId } from '../../shared/organization-id.js';
 import type { Env } from '../../types.js';
-import { withDORetry } from '../../utils/do-retry.js';
+import { callWorkspaceUtsGrant, discardResponseBody } from '../../workspace-uts-grants.js';
 
 const RECORD_KEY = 'authority';
 const DELETED_KEY = 'deleted';
 const UNADOPTABLE_UNTIL_KEY = 'unadoptable_until';
+const IDENTITY_KEY = 'identity';
 // A workspace whose creating chat cannot launch children is asked again only after this.
 const UNADOPTABLE_RECHECK_MS = 10 * 60_000;
 const CHILD_PREFIX = 'child:';
-
-const childSessionIdSchema = workspaceSessionIdSchema;
+const CHILD_WORKTREE_PREFIX = 'child_worktree:';
+const CHILD_WORKTREE_INDEX_READY_KEY = 'child_worktree_index_ready';
+export const STACK_TARGET_PROBE_CONCURRENCY = 8;
 
 /** A session id this Worker allocated; an RPC caller never chooses one. */
 function serverAllocatedSessionId(candidate: string): string {
-  const parsed = childSessionIdSchema.safeParse(candidate);
+  const parsed = cloudAgentSessionIdSchema.safeParse(candidate);
   if (!parsed.success) {
     throw new Error('Cloud Agent delegation requires a server-allocated session id');
   }
@@ -77,7 +92,7 @@ const childEntrySchema = z
   .strict();
 const childRegistrationSchema = z
   .object({
-    cloudAgentSessionId: childSessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
     initialMessageId: z.string().min(1).optional(),
     worktreeId: z.string().min(1).optional(),
   })
@@ -91,15 +106,30 @@ const childListSchema = z
 
 export type WorkspaceChildPage = { sessions: WorkspaceChildEntry[]; nextCursor?: string };
 
-/** `authorizationId` is null exactly when the workspace is unestablished or deleted. */
+/**
+ * `authorizationId` is null exactly when the workspace is unestablished or
+ * deleted. `delegationExpiresAt` is null exactly when there is no stored
+ * authorization, and lets callers bound caches of an active authority.
+ */
 export type WorkspaceAuthorityDescription = {
   state: 'unestablished' | 'deleted' | 'active' | 'expired' | 'revoked';
   authorizationId: string | null;
   worktreeId: string | null;
   organizationId: string | null;
+  delegationExpiresAt: string | null;
 };
 
 type LiveAuthority<T> = { record: WorkspaceAuthorityRecord; value: T };
+
+type WorkspaceLifecycleReason =
+  | 'workspace_identity_established'
+  | 'workspace_identity_unchanged'
+  | 'workspace_identity_conflict'
+  | 'workspace_identity_mismatch'
+  | 'workspace_deleted'
+  | 'workspace_deleted_unestablished';
+
+export type WorkspaceEstablishment = 'established' | 'unchanged' | 'denied';
 
 /**
  * The live renewal checks of the stored delegation, as `renewLive` passes them.
@@ -131,11 +161,12 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   private readonly ownerId: string | null;
   private readonly workspaceSessionId: string | null;
   private adopting: Promise<WorkspaceAuthorityRecord | undefined> | null = null;
+  private backfillingChildWorktreeIndex: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const name = ctx.id.name ?? '';
-    const workspaceSessionId = workspaceSessionIdSchema.safeParse(sessionIdFromDoName(name));
+    const workspaceSessionId = cloudAgentSessionIdSchema.safeParse(sessionIdFromDoName(name));
     const ownerId = name.slice(0, Math.max(0, name.lastIndexOf(':')));
     this.workspaceSessionId = workspaceSessionId.success ? workspaceSessionId.data : null;
     this.ownerId = workspaceSessionId.success && ownerId.length > 0 ? ownerId : null;
@@ -146,7 +177,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     renewRuntimeToken({
       ...input,
       destination: 'kilo-api',
-      audienceMode: runtimeTokenAudienceMode(this.env),
+      audienceMode: 'per-destination',
     });
 
   /** Issues the workspace MCP credential, or nothing when the workspace cannot launch. */
@@ -190,6 +221,72 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     await this.liveAuthority(authority, checkRuntimeAuthorization);
   }
 
+  /**
+   * Whether this workspace's stored sidebar grant would allow a sidebar
+   * operation now. A visibility hint for the scoped MCP tool list: it mints no
+   * proof and writes no audit event, and it never replaces the per-operation
+   * check `authorizeSidebar` runs on every call. A workspace that never
+   * registered a grant answers false without calling the grant service.
+   */
+  async sidebarGrantStatus(authority: unknown): Promise<{ allowed: boolean }> {
+    const { record } = await this.liveAuthority(authority, checkRuntimeAuthorization);
+    const parent = record.sidebarParent;
+    if (parent === undefined) return { allowed: false };
+    const response = await callWorkspaceUtsGrant(this.env, this.ctx, SIDEBAR_GRANT_PATH, {
+      action: 'status',
+      parent,
+    });
+    try {
+      assertWorkspaceAuthority(await this.requireUnchanged(record), authority);
+      return SidebarGrantStatusSchema.parse(await response.json());
+    } catch (error) {
+      discardResponseBody(response);
+      throw error;
+    }
+  }
+
+  async authorizeSidebar(input: {
+    authority: CloudAgentAuthority;
+    operation: unknown;
+    proof?: string;
+  }): Promise<{ proof: string } | { verified: true }> {
+    const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
+    const parent = record.sidebarParent;
+    if (parent === undefined) {
+      this.diagnostic('workspace_authority', 'sidebar_parent_missing');
+      throw denied();
+    }
+    const operation = SidebarOperationSchema.parse(input.operation);
+    if (operation.type === 'move') {
+      const child = await this.readChildMetadata(input.authority, operation.childSessionId);
+      if (
+        operation.childSessionId === record.workspaceSessionId ||
+        child?.workspace?.worktreeId !== operation.worktreeId
+      ) {
+        throw denied();
+      }
+    }
+    const response = await callWorkspaceUtsGrant(
+      this.env,
+      this.ctx,
+      SIDEBAR_GRANT_PATH,
+      input.proof === undefined
+        ? { action: 'derive', parent, operation }
+        : { action: 'verify', parent, operation, proof: input.proof }
+    );
+    try {
+      assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
+      if (input.proof === undefined) {
+        return { proof: SidebarGrantProofSchema.parse(await response.json()).token };
+      }
+      discardResponseBody(response);
+      return { verified: true };
+    } catch (error) {
+      discardResponseBody(response);
+      throw error;
+    }
+  }
+
   /** Authority check for a launch, plus the workspace policy the child inherits. */
   async getSpawnContext(authority: unknown): Promise<WorkspaceSpawnContext> {
     const live = await this.liveAuthority(authority, this.renewApiToken);
@@ -210,11 +307,14 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     stackOnWorktreeId?: string;
   }): Promise<DelegatedRuntimeTokens & { seal: string }> {
     const childSessionId = serverAllocatedSessionId(input.childSessionId);
-    const record = (await this.liveAuthority(input.authority, checkRuntimeAuthorization)).record;
+    const record = await this.record();
+    assertWorkspaceAuthority(record, input.authority);
+    const delegated = await this.delegate(record, childSessionId, input.authority);
     if (input.stackOnWorktreeId !== undefined) {
       await this.checkStackTarget(input.authority, input.stackOnWorktreeId, record);
+      assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
     }
-    return this.delegate(record, childSessionId, input.authority);
+    return delegated;
   }
 
   async assertStackTarget(authority: CloudAgentAuthority, worktreeId: string): Promise<void> {
@@ -228,32 +328,99 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     record: WorkspaceAuthorityRecord
   ): Promise<void> {
     if (record.worktreeId === worktreeId) return;
-    const registry = await this.ctx.storage.list<WorkspaceChildEntry>({ prefix: CHILD_PREFIX });
     const anchorId = workspaceSessionIdForScope(worktreeId, '');
-    const childIds = new Set([
-      ...[...registry]
-        .filter(([, entry]) => entry.worktreeId === worktreeId)
-        .map(([key]) => key.slice(CHILD_PREFIX.length)),
-      ...(anchorId ? [anchorId] : []),
-    ]);
     let readFailure: { error: unknown } | undefined;
-    for (const childId of childIds) {
+    if (anchorId) {
       try {
-        const metadata = await this.readChildMetadata(authority, childId);
+        const metadata = await this.readChildMetadata(authority, anchorId);
         if (metadata?.workspace?.worktreeId === worktreeId) return;
       } catch (error) {
-        readFailure ??= { error };
+        readFailure = { error };
       }
+    }
+    await this.ensureChildWorktreeIndex();
+    const prefix = `${CHILD_WORKTREE_PREFIX}${worktreeId}:`;
+    let cursor: string | undefined;
+    for (;;) {
+      const page = await this.ctx.storage.list<unknown>({
+        prefix,
+        ...(cursor === undefined ? {} : { startAfter: cursor }),
+        limit: 128,
+      });
+      if (page.size === 0) break;
+      const keys = [...page.keys()];
+      const childIds = keys
+        .map(key => key.slice(prefix.length))
+        .filter(childId => childId.length > 0 && childId !== anchorId);
+      for (let index = 0; index < childIds.length; index += STACK_TARGET_PROBE_CONCURRENCY) {
+        const batch = childIds.slice(index, index + STACK_TARGET_PROBE_CONCURRENCY);
+        const outcomes = await Promise.all(
+          batch.map(async (childId): Promise<{ matched: boolean; error?: unknown }> => {
+            try {
+              const metadata = await this.readChildMetadata(authority, childId);
+              return { matched: metadata?.workspace?.worktreeId === worktreeId };
+            } catch (error) {
+              return { matched: false, error };
+            }
+          })
+        );
+        let matched = false;
+        for (const outcome of outcomes) {
+          if (outcome.error !== undefined) readFailure ??= { error: outcome.error };
+          if (outcome.matched) matched = true;
+        }
+        if (matched) return;
+      }
+      if (page.size < 128) break;
+      const lastKey = keys.at(-1);
+      if (lastKey === undefined || lastKey === cursor) break;
+      cursor = lastKey;
     }
     if (readFailure) throw readFailure.error;
     throw new Error(CLOUD_AGENT_STACK_TARGET_DENIED);
   }
 
+  /**
+   * Pre-existing workspaces registered children before the per-worktree index
+   * existed. Backfill it once, paginated and deletion-safe, then mark it ready.
+   */
+  private async ensureChildWorktreeIndex(): Promise<void> {
+    if ((await this.ctx.storage.get(CHILD_WORKTREE_INDEX_READY_KEY)) !== undefined) return;
+    this.backfillingChildWorktreeIndex ??= this.backfillChildWorktreeIndex().finally(() => {
+      this.backfillingChildWorktreeIndex = null;
+    });
+    await this.backfillingChildWorktreeIndex;
+  }
+
+  private async backfillChildWorktreeIndex(): Promise<void> {
+    let cursor: string | undefined;
+    for (;;) {
+      if (await this.isDeleted()) return;
+      const page = await this.ctx.storage.list<unknown>({
+        prefix: CHILD_PREFIX,
+        ...(cursor === undefined ? {} : { startAfter: cursor }),
+        limit: 128,
+      });
+      if (page.size === 0) break;
+      const entries: Record<string, unknown> = {};
+      for (const [key, value] of page) {
+        const entry = childEntrySchema.safeParse(value);
+        if (!entry.success || entry.data.worktreeId === undefined) continue;
+        const childId = key.slice(CHILD_PREFIX.length);
+        entries[`${CHILD_WORKTREE_PREFIX}${entry.data.worktreeId}:${childId}`] = entry.data;
+      }
+      if (!this.putUnlessDeleted(entries)) return;
+      if (page.size < 128) break;
+      const lastKey = [...page.keys()].at(-1);
+      if (lastKey === undefined || lastKey === cursor) break;
+      cursor = lastKey;
+    }
+    this.putUnlessDeleted({ [CHILD_WORKTREE_INDEX_READY_KEY]: true });
+  }
+
   private async readChildMetadata(authority: CloudAgentAuthority, childSessionId: string) {
-    const metadata = await withDORetry(
-      () => getSandboxSessionStub(this.env, authority.ownerId, childSessionId),
-      (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
-      'getMetadata'
+    const metadata = await readSessionMetadata(
+      getSandboxSessionStub(this.env, authority.ownerId, childSessionId)
     );
     return metadata?.identity.sessionId === childSessionId &&
       metadata.identity.userId === authority.ownerId &&
@@ -269,25 +436,36 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     chatSessionId: string;
   }): Promise<DelegatedRuntimeTokens & { seal: string }> {
     const chatSessionId = serverAllocatedSessionId(input.chatSessionId);
-    const { record } = await this.liveAuthority(input.authority, checkRuntimeAuthorization);
+    const record = await this.record();
+    assertWorkspaceAuthority(record, input.authority);
+    const delegated = await this.delegate(record, chatSessionId, input.authority);
     if (
       !(await this.readChildMetadata(input.authority, input.childSessionId))?.workspace?.worktreeId
     )
       throw denied();
-    return this.delegate(record, chatSessionId, input.authority);
+    assertWorkspaceAuthority(await this.requireUnchanged(record), input.authority);
+    return delegated;
   }
 
   /** Delegates the workspace authority to a new chat in this workspace (a callback chat). */
-  async authorizeChat(input: { chatSessionId: string }): Promise<
+  async authorizeChat(input: {
+    chatSessionId: string;
+    expectedOrganizationId: string | null;
+  }): Promise<
     DelegatedRuntimeTokens & {
       seal: string;
-      worktreeId: string | null;
+      worktreeId: string;
       organizationId: string | null;
     }
   > {
     const chatSessionId = serverAllocatedSessionId(input.chatSessionId);
     const record = await this.record();
-    if (record === undefined || workspaceAuthorityUnavailableReason(record, Date.now())) {
+    if (
+      record === undefined ||
+      workspaceAuthorityUnavailableReason(record, Date.now()) ||
+      record.worktreeId === null ||
+      !sameOrganizationId(record.organizationId, input.expectedOrganizationId)
+    ) {
       throw denied();
     }
     const delegated = await this.delegate(record, chatSessionId);
@@ -295,10 +473,27 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   async describe(): Promise<WorkspaceAuthorityDescription> {
-    const absent = { authorizationId: null, worktreeId: null, organizationId: null };
+    const absent = {
+      authorizationId: null,
+      worktreeId: null,
+      organizationId: null,
+      delegationExpiresAt: null,
+    };
     if (await this.isDeleted()) return { state: 'deleted', ...absent };
     const record = await this.record();
-    if (record === undefined) return { state: 'unestablished', ...absent };
+    if (record === undefined) {
+      // A workspace-first sandbox has an identity before any chat gives it
+      // authority. It still reports unestablished: it may not launch children
+      // or issue an MCP credential.
+      const identity = await this.readIdentity();
+      return {
+        state: 'unestablished',
+        authorizationId: null,
+        worktreeId: identity?.worktreeId ?? null,
+        organizationId: identity?.organizationId ?? null,
+        delegationExpiresAt: null,
+      };
+    }
     const unavailable = workspaceAuthorityUnavailableReason(record, Date.now());
     return {
       state:
@@ -310,7 +505,71 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       authorizationId: record.authorization.id,
       worktreeId: record.worktreeId,
       organizationId: record.organizationId,
+      delegationExpiresAt: record.authorization.delegationExpiresAt,
     };
+  }
+
+  /**
+   * Records the identity of a workspace created before its first chat. This
+   * writes no authority record, so child launch, delegation and the MCP
+   * credential stay denied until an authorized chat is adopted. A repeat with
+   * the same identity succeeds; a different identity or a deleted workspace is
+   * denied.
+   */
+  async establishFromWorkspace(input: unknown): Promise<WorkspaceEstablishment> {
+    let principal: WorkspacePrincipal;
+    try {
+      principal = workspacePrincipalSchema.parse(input);
+    } catch {
+      return this.refuseEstablishment('workspace_identity_conflict');
+    }
+    if (
+      this.ownerId === null ||
+      this.workspaceSessionId === null ||
+      principal.ownerId !== this.ownerId
+    ) {
+      return this.refuseEstablishment('workspace_identity_conflict');
+    }
+    if (await this.isDeleted()) return this.refuseEstablishment('workspace_identity_mismatch');
+    let identity: WorkspaceIdentityRecord;
+    try {
+      identity = WorkspaceIdentityRecordSchema.parse({
+        version: 1,
+        workspaceSessionId: this.workspaceSessionId,
+        worktreeId: principal.worktreeId,
+        ownerId: principal.ownerId,
+        organizationId: principal.organizationId,
+        establishedAt: Date.now(),
+      });
+    } catch {
+      return this.refuseEstablishment('workspace_identity_mismatch');
+    }
+    const stored = await this.readIdentity();
+    if (stored !== undefined) {
+      if (
+        stored.ownerId !== identity.ownerId ||
+        stored.organizationId !== identity.organizationId ||
+        stored.worktreeId !== identity.worktreeId
+      ) {
+        return this.refuseEstablishment('workspace_identity_conflict');
+      }
+      this.lifecycleDiagnostic('workspace_identity_unchanged');
+      return 'unchanged';
+    }
+    const authority = await this.readRecord();
+    if (
+      authority !== undefined &&
+      (authority.ownerId !== identity.ownerId ||
+        authority.organizationId !== identity.organizationId ||
+        authority.worktreeId !== identity.worktreeId)
+    ) {
+      return this.refuseEstablishment('workspace_identity_mismatch');
+    }
+    if (!this.putUnlessDeleted({ [IDENTITY_KEY]: identity })) {
+      return this.refuseEstablishment('workspace_identity_mismatch');
+    }
+    this.lifecycleDiagnostic('workspace_identity_established');
+    return 'established';
   }
 
   /**
@@ -351,8 +610,12 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (unavailable === 'stored_authorization_revoked') return { status: 'denied' };
     if (unavailable === undefined) return { status: 'not-needed' };
     if (current.authorization.id !== input.expectedAuthorizationId) return { status: 'retry' };
-    const next = WorkspaceAuthorityRecordSchema.parse({ ...current, authorization: fresh });
-    await this.ctx.storage.put(RECORD_KEY, next);
+    const next = WorkspaceAuthorityRecordSchema.parse({
+      ...current,
+      authorization: fresh,
+      sidebarParent: undefined,
+    });
+    if (!this.putUnlessDeleted({ [RECORD_KEY]: next })) return { status: 'denied' };
     logger
       .withFields({ workspaceSessionId: current.workspaceSessionId })
       .info('Workspace Cloud Agent authority renewed');
@@ -368,23 +631,35 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     }
     const key = `${CHILD_PREFIX}${child.cloudAgentSessionId}`;
     if ((await this.ctx.storage.get(key)) === undefined) {
-      await this.ctx.storage.put(
-        key,
-        childEntrySchema.parse({
-          ...(child.initialMessageId === undefined
-            ? {}
-            : { initialMessageId: child.initialMessageId }),
-          ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-          createdAt: Date.now(),
-        })
-      );
+      const entry = childEntrySchema.parse({
+        ...(child.initialMessageId === undefined
+          ? {}
+          : { initialMessageId: child.initialMessageId }),
+        ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+        createdAt: Date.now(),
+      });
+      const recorded = this.putUnlessDeleted({
+        [key]: entry,
+        ...(entry.worktreeId === undefined
+          ? {}
+          : {
+              [`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${child.cloudAgentSessionId}`]: entry,
+            }),
+      });
+      if (!recorded) throw new Error('Cloud Agent child registry denied');
     }
     return { success: true };
   }
 
   async forgetChild(input: unknown): Promise<{ success: true }> {
-    const childSessionId = childSessionIdSchema.parse(input);
-    await this.ctx.storage.delete(`${CHILD_PREFIX}${childSessionId}`);
+    const childSessionId = cloudAgentSessionIdSchema.parse(input);
+    const key = `${CHILD_PREFIX}${childSessionId}`;
+    const keys = [key];
+    const entry = childEntrySchema.safeParse(await this.ctx.storage.get(key));
+    if (entry.success && entry.data.worktreeId !== undefined) {
+      keys.push(`${CHILD_WORKTREE_PREFIX}${entry.data.worktreeId}:${childSessionId}`);
+    }
+    await this.ctx.storage.delete(keys);
     return { success: true };
   }
 
@@ -395,7 +670,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       prefix: CHILD_PREFIX,
       ...(page.cursor === undefined
         ? {}
-        : { startAfter: `${CHILD_PREFIX}workspace_${page.cursor}` }),
+        : { startAfter: `${CHILD_PREFIX}${CONTROL_PLANE_SESSION_PREFIX}${page.cursor}` }),
       limit: page.limit + 1,
     });
     const sessions: WorkspaceChildEntry[] = [];
@@ -415,7 +690,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     return {
       sessions: visible,
       ...(entries.size > page.limit && last !== undefined
-        ? { nextCursor: last.cloudAgentSessionId.slice('workspace_'.length) }
+        ? { nextCursor: last.cloudAgentSessionId.slice(CONTROL_PLANE_SESSION_PREFIX.length) }
         : {}),
     };
   }
@@ -423,15 +698,32 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   /**
    * Permanently ends this workspace's authority. The tombstone is written
    * first, so a crash in between leaves a denied workspace rather than one that
-   * could be adopted again.
+   * could be adopted again. Calling it repeatedly keeps the first tombstone
+   * and clears any keys or registry entries a previous call left behind. A
+   * workspace that never established an authority is deleted the same way.
    */
   async markDeleted(): Promise<void> {
-    await this.ctx.storage.put(DELETED_KEY, { deletedAt: Date.now() });
-    await this.ctx.storage.delete([RECORD_KEY, UNADOPTABLE_UNTIL_KEY]);
-    for (;;) {
-      const batch = await this.ctx.storage.list({ prefix: CHILD_PREFIX, limit: 128 });
-      if (batch.size === 0) break;
-      await this.ctx.storage.delete([...batch.keys()]);
+    const alreadyDeleted = await this.isDeleted();
+    const hadIdentity = (await this.readIdentity()) !== undefined;
+    const hadAuthority = (await this.readRecord()) !== undefined;
+    if (!alreadyDeleted) await this.ctx.storage.put(DELETED_KEY, { deletedAt: Date.now() });
+    await this.ctx.storage.delete([
+      RECORD_KEY,
+      UNADOPTABLE_UNTIL_KEY,
+      IDENTITY_KEY,
+      CHILD_WORKTREE_INDEX_READY_KEY,
+    ]);
+    for (const prefix of [CHILD_PREFIX, CHILD_WORKTREE_PREFIX]) {
+      for (;;) {
+        const batch = await this.ctx.storage.list({ prefix, limit: 128 });
+        if (batch.size === 0) break;
+        await this.ctx.storage.delete([...batch.keys()]);
+      }
+    }
+    if (!alreadyDeleted) {
+      this.lifecycleDiagnostic(
+        hadIdentity || hadAuthority ? 'workspace_deleted' : 'workspace_deleted_unestablished'
+      );
     }
   }
 
@@ -489,7 +781,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
         authorization: delegated,
         secret,
         connectionString: this.env.HYPERDRIVE.connectionString,
-        audienceMode: runtimeTokenAudienceMode(this.env),
+        audienceMode: 'per-destination',
         onBindingRejected: reason => this.diagnostic('binding_check', reason),
       }));
     } catch (error) {
@@ -528,13 +820,11 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (current?.authorization.id !== authorizationId || current.authorization.state !== 'active') {
       return;
     }
-    await this.ctx.storage.put(
-      RECORD_KEY,
-      WorkspaceAuthorityRecordSchema.parse({
-        ...current,
-        authorization: { ...current.authorization, state: 'revoked' },
-      })
-    );
+    const revoked = WorkspaceAuthorityRecordSchema.parse({
+      ...current,
+      authorization: { ...current.authorization, state: 'revoked' },
+    });
+    if (!this.putUnlessDeleted({ [RECORD_KEY]: revoked })) return;
     this.diagnostic('workspace_authority', 'revocation_persisted');
   }
 
@@ -560,10 +850,8 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (this.ownerId === null || this.workspaceSessionId === null) return undefined;
     const ownerId = this.ownerId;
     const workspaceSessionId = this.workspaceSessionId;
-    const seed = await withDORetry<SessionStub, WorkspaceAuthoritySeed | null>(
-      () => getSandboxSessionStub(this.env, ownerId, workspaceSessionId),
-      stub => stub.exportWorkspaceAuthoritySeed(),
-      'exportWorkspaceAuthoritySeed'
+    const seed = await readWorkspaceAuthoritySeed(
+      getSandboxSessionStub(this.env, ownerId, workspaceSessionId)
     );
     const record = seed === null ? undefined : workspaceAuthorityFromAnchor(seed, Date.now());
     if (
@@ -573,35 +861,51 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       record.ownerId !== ownerId
     ) {
       this.diagnostic('workspace_authority', 'workspace_unestablished');
-      await this.ctx.storage.put(UNADOPTABLE_UNTIL_KEY, Date.now() + UNADOPTABLE_RECHECK_MS);
+      this.putUnlessDeleted({ [UNADOPTABLE_UNTIL_KEY]: Date.now() + UNADOPTABLE_RECHECK_MS });
       return undefined;
     }
     if (await this.isDeleted()) return undefined;
     const existing = await this.readRecord();
     if (existing !== undefined) return existing;
+    // A workspace-first sandbox recorded its identity before any chat. Only the
+    // same owner, tenant and worktree may adopt authority, so a first chat from
+    // another scope cannot take over the workspace.
+    const identity = await this.readIdentity();
+    if (
+      identity !== undefined &&
+      (identity.ownerId !== record.ownerId ||
+        identity.organizationId !== record.organizationId ||
+        identity.worktreeId !== record.worktreeId)
+    ) {
+      this.lifecycleDiagnostic('workspace_identity_mismatch');
+      this.putUnlessDeleted({ [UNADOPTABLE_UNTIL_KEY]: Date.now() + UNADOPTABLE_RECHECK_MS });
+      return undefined;
+    }
     const entries: Record<string, unknown> = {};
+    let childCount = 0;
     for (const child of seed.children) {
       const parsed = childRegistrationSchema.safeParse(child);
       if (!parsed.success || parsed.data.cloudAgentSessionId === workspaceSessionId) continue;
-      entries[`${CHILD_PREFIX}${parsed.data.cloudAgentSessionId}`] = childEntrySchema.parse({
+      childCount += 1;
+      const entry = childEntrySchema.parse({
         ...(parsed.data.initialMessageId === undefined
           ? {}
           : { initialMessageId: parsed.data.initialMessageId }),
         ...(parsed.data.worktreeId === undefined ? {} : { worktreeId: parsed.data.worktreeId }),
         createdAt: record.establishedAt,
       });
+      entries[`${CHILD_PREFIX}${parsed.data.cloudAgentSessionId}`] = entry;
+      if (entry.worktreeId !== undefined) {
+        entries[`${CHILD_WORKTREE_PREFIX}${entry.worktreeId}:${parsed.data.cloudAgentSessionId}`] =
+          entry;
+      }
     }
-    const keys = Object.keys(entries);
-    for (let index = 0; index < keys.length; index += 127) {
-      const batch = Object.fromEntries(
-        keys.slice(index, index + 127).map(key => [key, entries[key]])
-      );
-      await this.ctx.storage.put(batch);
-    }
-    await this.ctx.storage.put(RECORD_KEY, record);
+    entries[RECORD_KEY] = record;
+    entries[CHILD_WORKTREE_INDEX_READY_KEY] = true;
+    if (!this.putUnlessDeleted(entries)) return undefined;
     await this.ctx.storage.delete(UNADOPTABLE_UNTIL_KEY);
     logger
-      .withFields({ workspaceSessionId, children: keys.length })
+      .withFields({ workspaceSessionId, children: childCount })
       .info('Workspace Cloud Agent authority adopted from its creating chat');
     return record;
   }
@@ -616,6 +920,47 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       return undefined;
     }
     return parsed.data;
+  }
+
+  private async readIdentity(): Promise<WorkspaceIdentityRecord | undefined> {
+    const parsed = WorkspaceIdentityRecordSchema.safeParse(
+      await this.ctx.storage.get(IDENTITY_KEY)
+    );
+    if (
+      !parsed.success ||
+      parsed.data.ownerId !== this.ownerId ||
+      parsed.data.workspaceSessionId !== this.workspaceSessionId
+    ) {
+      return undefined;
+    }
+    return parsed.data;
+  }
+
+  private refuseEstablishment(reason: WorkspaceLifecycleReason): 'denied' {
+    this.lifecycleDiagnostic(reason);
+    return 'denied';
+  }
+
+  private lifecycleDiagnostic(reason: WorkspaceLifecycleReason): void {
+    try {
+      logger
+        .withFields({ event: 'cloud_agent_workspace_lifecycle', reason })
+        .info('Cloud Agent workspace lifecycle');
+    } catch {
+      // Logging must not change lifecycle decisions.
+    }
+  }
+
+  /**
+   * Writes every entry, or none once the workspace is deleted. The check and
+   * the writes are one synchronous step, so a deletion running at the same time
+   * either refuses them or sweeps them.
+   */
+  private putUnlessDeleted(entries: Record<string, unknown>): boolean {
+    const { kv } = this.ctx.storage;
+    if (kv.get(DELETED_KEY) !== undefined) return false;
+    for (const [key, value] of Object.entries(entries)) kv.put(key, value);
+    return true;
   }
 
   private async isDeleted(): Promise<boolean> {

@@ -1,32 +1,16 @@
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   SUPPORT_NEVER_KEYS,
   SUPPORT_READ_ALLOWLIST,
+  SUPPORT_REASON_MAX_LENGTH,
+  SUPPORT_REASON_MIN_LENGTH,
   SUPPORT_WRITE_ALLOWLIST,
   findSupportAllowEntry,
-  isSupportAccessEnabled,
   supportEntrySatisfiesRoles,
   supportStandInRole,
+  validateSupportReason,
 } from '@kilocode/web-shared/lib/admin/support-access';
-
-describe('support access switch', () => {
-  afterEach(() => {
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-  });
-
-  test('only the exact string true enables support access', () => {
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = '';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = 'false';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = '1';
-    expect(isSupportAccessEnabled()).toBe(false);
-    process.env.SUPPORT_ACCESS_ENABLED = 'true';
-    expect(isSupportAccessEnabled()).toBe(true);
-  });
-});
 
 describe('support access allowlists', () => {
   test('never list is disjoint from both allowlists', () => {
@@ -47,6 +31,43 @@ describe('support access allowlists', () => {
     for (const entry of SUPPORT_READ_ALLOWLIST) {
       expect(entry.actionClass).toBe('support_read');
     }
+  });
+
+  test('providers and models summary is readable by support read like available models', () => {
+    const entry = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.settings.getProvidersAndModelsSummary',
+      actionClass: 'support_read',
+    });
+    expect(entry?.key).toBe('organizations.settings.getProvidersAndModelsSummary');
+    expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
+    expect(
+      findSupportAllowEntry({
+        surface: 'trpc',
+        key: 'organizations.settings.getProvidersAndModelsSummary',
+        actionClass: 'support_write',
+      })
+    ).toBeUndefined();
+  });
+
+  test('organization expiring credits reuse the member stand-in beside credit blocks', () => {
+    const entry = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.getExpiringCredits',
+      actionClass: 'support_read',
+    });
+    expect(entry?.key).toBe('organizations.getExpiringCredits');
+    expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
+  });
+
+  test('organization security agent finding status polling is readable by support', () => {
+    const entry = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.securityAgent.getFindingStatuses',
+      actionClass: 'support_read',
+    });
+    expect(entry?.key).toBe('organizations.securityAgent.getFindingStatuses');
+    expect(entry && supportEntrySatisfiesRoles(entry, undefined)).toBe(true);
   });
 
   test('lookup is exact and action-class aware', () => {
@@ -95,6 +116,15 @@ describe('support access allowlists', () => {
     expect(read && supportEntrySatisfiesRoles(read, ['owner'])).toBe(false);
     expect(billing && supportEntrySatisfiesRoles(billing, ['billing_manager'])).toBe(true);
     expect(billing && supportEntrySatisfiesRoles(billing, ['member'])).toBe(false);
+    const creditPage = findSupportAllowEntry({
+      surface: 'trpc',
+      key: 'organizations.creditTransactionsPage',
+      actionClass: 'support_read',
+    });
+    expect(creditPage && supportEntrySatisfiesRoles(creditPage, ORGANIZATION_BILLING_ROLES)).toBe(
+      true
+    );
+    expect(creditPage && supportEntrySatisfiesRoles(creditPage, ['member'])).toBe(false);
     const manage = findSupportAllowEntry({
       surface: 'trpc',
       key: 'organizations.guardrails.get',
@@ -103,6 +133,39 @@ describe('support access allowlists', () => {
     // A manage stand-in is `admin`; it must not satisfy an owner-only set.
     expect(manage && supportEntrySatisfiesRoles(manage, ['owner'])).toBe(false);
     expect(manage && supportEntrySatisfiesRoles(manage, ['admin'])).toBe(true);
+  });
+});
+
+describe('support access reason validation', () => {
+  test('enforces the trimmed length bounds', () => {
+    expect(SUPPORT_REASON_MIN_LENGTH).toBe(10);
+    expect(SUPPORT_REASON_MAX_LENGTH).toBe(2000);
+    expect(validateSupportReason(`  ${'a'.repeat(9)}  `)).toEqual({
+      valid: false,
+      trimmed: 'a'.repeat(9),
+      error: 'too_short',
+    });
+    expect(validateSupportReason(`  ${'a'.repeat(10)}  `)).toEqual({
+      valid: true,
+      trimmed: 'a'.repeat(10),
+    });
+    expect(validateSupportReason(`  ${'a'.repeat(2000)}  `)).toEqual({
+      valid: true,
+      trimmed: 'a'.repeat(2000),
+    });
+    expect(validateSupportReason('a'.repeat(2001))).toEqual({
+      valid: false,
+      trimmed: 'a'.repeat(2001),
+      error: 'too_long',
+    });
+  });
+
+  test('rejects email-address-shaped reasons', () => {
+    expect(validateSupportReason('Contact user@example.com about billing')).toEqual({
+      valid: false,
+      trimmed: 'Contact user@example.com about billing',
+      error: 'email',
+    });
   });
 });
 

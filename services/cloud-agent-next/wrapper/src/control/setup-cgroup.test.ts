@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import {
   closeSync,
   constants,
+  existsSync,
   fstatSync,
   mkdtempSync,
   openSync,
@@ -13,7 +14,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { runProcess, type ProcessSpawn } from '../utils.js';
-import { applySetupLimits, createSetupSpawn, spawnInCgroup } from './setup-cgroup.js';
+import {
+  applySetupLimits,
+  closeExecCgroupLeaf,
+  createSetupSpawn,
+  execCgroupHasLiveMembers,
+  killExecCgroupLeaf,
+  removeExecCgroupLeaf,
+  signalExecCgroupMembers,
+  spawnInCgroup,
+  type ExecCgroupLeaf,
+} from './setup-cgroup.js';
 
 const directories: string[] = [];
 const descriptors: number[] = [];
@@ -116,4 +127,77 @@ describe('applySetupLimits', () => {
     expect(readFileSync(path.join(directory, 'memory.oom.group'), 'utf8')).toBe('0');
     expect(readFileSync(path.join(directory, 'memory.swap.max'), 'utf8')).toBe('0');
   });
+});
+
+function execLeafFixture(): ExecCgroupLeaf {
+  const directory = mkdtempSync(path.join(tmpdir(), 'exec-cgroup-'));
+  directories.push(directory);
+  const procsPath = path.join(directory, 'cgroup.procs');
+  writeFileSync(procsPath, '');
+  const directoryFd = openSync(
+    directory,
+    constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+  );
+  const procs = openSync(procsPath, constants.O_WRONLY);
+  const stat = fstatSync(directoryFd);
+  return {
+    procs,
+    procsPath,
+    directory,
+    reference: directory,
+    dev: stat.dev,
+    ino: stat.ino,
+    descriptors: [directoryFd, procs],
+  };
+}
+
+describe('exec cgroup leaf cleanup', () => {
+  it('refuses to remove a non-empty leaf instead of unlinking its files', () => {
+    const leaf = execLeafFixture();
+
+    expect(removeExecCgroupLeaf(leaf)).toBe(false);
+    expect(existsSync(leaf.procsPath)).toBe(true);
+    expect(existsSync(leaf.directory)).toBe(true);
+    closeExecCgroupLeaf(leaf);
+  });
+
+  it('makes a closed leaf inert instead of following a stale descriptor path', () => {
+    const leaf = execLeafFixture();
+
+    closeExecCgroupLeaf(leaf);
+
+    expect(leaf.closed).toBe(true);
+    expect(leaf.procs).toBe(-1);
+    expect(execCgroupHasLiveMembers(leaf)).toBe(false);
+    expect(removeExecCgroupLeaf(leaf)).toBe(false);
+    killExecCgroupLeaf(leaf, 'SIGKILL');
+    expect(existsSync(leaf.directory)).toBe(true);
+  });
+
+  it.skipIf(process.platform !== 'linux')(
+    'signals only live processes listed in the leaf',
+    async () => {
+      const leaf = execLeafFixture();
+      const member = Bun.spawn(['sleep', '30'], { stdout: 'ignore', stderr: 'ignore' });
+      const outsider = Bun.spawn(['sleep', '30'], { stdout: 'ignore', stderr: 'ignore' });
+      try {
+        writeFileSync(leaf.procsPath, `${member.pid}\n`);
+        signalExecCgroupMembers(leaf, 'SIGTERM');
+        await member.exited;
+        expect(process.kill(outsider.pid, 0)).toBe(true);
+      } finally {
+        for (const child of [member, outsider]) {
+          if (child.exitCode === null) {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // Already gone.
+            }
+          }
+        }
+        await Promise.allSettled([member.exited, outsider.exited]);
+        closeExecCgroupLeaf(leaf);
+      }
+    }
+  );
 });

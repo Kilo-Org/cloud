@@ -4,7 +4,7 @@
     "sessionsEmpty": "עדיין אין סשנים בפרוטוקול נייטיב",
     "hosts": "מארחים מחוברים",
     "hostsEmpty": "אין מארחים מחוברים",
-    "directory": "תיקיית עבודה",
+    "directory": "תיקיית הפעלה",
     "createSession": "יצירת סשן בפרוטוקול נייטיב",
     "queueIfOffline": "הוספת הפרומפט לתור אם המארח לא מחובר",
     "prompt": "פרומפט או ⁦/command⁩",
@@ -147,7 +147,7 @@
     "notFound": "לא נמצא.",
     "online": "מקוון",
     "open": "פתיחת {{name}}",
-    "openPullRequest": "PR פתוח",
+    "openPullRequest": "פתיחת PR",
     "completed": "הושלם",
     "pending": "ממתין",
     "running": "בהרצה",
@@ -212,7 +212,8 @@
         "links": "קישורים",
         "images": "תמונות"
       }
-    }
+    },
+    "deleteTitle": "למחוק את {{label}}?"
   },
   "language": {
     "restarting": "האפליקציה מופעלת מחדש לשינוי השפה",
@@ -227,15 +228,8 @@
   },
   "login": {
     "welcome": "ברוך הבא",
-    "retrySignIn": "ניסיון כניסה חוזר",
+    "subtitle": "התחבר כדי להמשיך אל Kilo.",
     "logo": "לוגו Kilo",
-    "continuingSignIn": "תהליך הכניסה נמשך.",
-    "signInCode": "קוד הכניסה שלך:",
-    "signInCodeAccessibility": "קוד כניסה: {{code}}",
-    "openSignInPageInBrowser": "פתיחת דף הכניסה בדפדפן",
-    "copySignInLink": "העתקת קישור הכניסה",
-    "cancelSignIn": "ביטול הכניסה",
-    "startingSignIn": "הכניסה מתחילה…",
     "organizationUsesSso": "הארגון שלך משתמש בכניסה יחידה (SSO).",
     "continueWithSso": "המשך באמצעות SSO",
     "useDifferentEmail": "שימוש בכתובת דוא״ל אחרת",
@@ -249,25 +243,20 @@
     "codeArrivalHint": "אם כתובת הדוא״ל עומדת בתנאים, הקוד יגיע תוך דקה.",
     "verifyCode": "אימות הקוד",
     "resendCode": "שליחת הקוד שוב",
-    "termsPrefix": "המשך השימוש מהווה הסכמה למסמכים הבאים: ",
-    "termsInSentence": "תנאי השירות",
-    "terms": "תנאי השימוש",
-    "termsConnector": " וכן ",
-    "termsSuffix": ".",
     "moreSignInOptions": "אפשרויות כניסה נוספות",
     "passkeyCancelled": "הכניסה באמצעות מפתח גישה בוטלה. נסו שוב.",
     "passkeyNotFound": "לא נשמר מפתח גישה עבור המכשיר הזה. היכנסו במקום זאת עם Apple, Google או האימייל שלכם.",
     "passkeyUnsupported": "מפתחות גישה אינם זמינים במכשיר הזה. היכנסו במקום זאת עם Apple, Google או האימייל שלכם.",
-    "passkeyFailed": "לא ניתן היה להיכנס באמצעות מפתח גישה. נסו שוב.",
+    "passkeyFailed": "לא ניתן היה להיכנס באמצעות מפתח הגישה הזה. היכנס במקום זאת באמצעות Apple, Google או הדוא״ל שלך.",
     "couldNotCompleteSignIn": "לא ניתן להשלים את הכניסה. נסה שוב.",
     "sessionEnded": "תוקף החיבור שלך פג. היכנס שוב.",
     "signInCodeExpired": "תוקף קוד הכניסה שלך פג. נסה שוב.",
     "accessDenied": "הגישה נדחתה.",
     "codeSent": "הקוד נשלח",
     "signInCodeField": "קוד כניסה",
-    "accountCreated": "החשבון נוצר. ברוך הבא ל-Kilo.",
     "pleaseEnterEmail": "הזן את כתובת הדוא״ל שלך.",
-    "or": "או"
+    "or": "או",
+    "termsLeadIn": "המשך השימוש מהווה הסכמה ל:"
   },
   "pendingLink": {
     "description": "כבר קיים חשבון שמשתמש בכתובת {{email}}. כדי להוסיף את {{provider}}, יש להיכנס באחת משיטות הכניסה שלו.",
@@ -275,14 +264,7 @@
     "continueInBrowser": "המשך בדפדפן",
     "startAgain": "התחלה מחדש",
     "expired": "תוקף הבקשה להוספת {{provider}} פג.",
-    "noMethods": "לחשבון הזה אין שיטת כניסה אחרת, ולכן אי אפשר להוסיף את {{provider}}.",
-    "linked": "{{provider}} נוסף לחשבון שלך.",
-    "failedExpired": "{{provider}} לא נוסף כי תוקף הבקשה פג.",
-    "failedWrongAccount": "{{provider}} לא נוסף כי נכנסת לחשבון אחר.",
-    "failedAccountAlreadyLinked": "{{provider}} לא נוסף כי הוא כבר מקושר לחשבון אחר.",
-    "failedProviderAlreadyLinked": "{{provider}} לא נוסף כי בחשבון שלך כבר יש כניסה אחרת באמצעות {{provider}}.",
-    "failedLinking": "לא ניתן היה להוסיף את {{provider}} לחשבון שלך.",
-    "notAdded": "נכנסת לחשבון. {{provider}} לא נוסף לחשבון שלך."
+    "noMethods": "לחשבון הזה אין שיטת כניסה אחרת, ולכן אי אפשר להוסיף את {{provider}}."
   },
   "profile": {
     "creditHistorySubtitle": "רכישות, קבלות ופעילות קרדיטים",
@@ -386,13 +368,6 @@
     },
     "signInMethods": {
       "title": "שיטות התחברות",
-      "unlink": "הסרת קישור",
-      "unlinkProvider": "ביטול הקישור ל-{{provider}}",
-      "unlinkTitle": "לבטל את הקישור ל-{{provider}}?",
-      "unlinkMessage": "לא תהיה לך עוד אפשרות להתחבר באמצעות {{provider}}. שאר השיטות שלך יישארו ללא שינוי.",
-      "unlinked": "הקישור ל-{{provider}} בוטל",
-      "lastMethod": "אין באפשרותך לבטל את הקישור לשיטת ההתחברות היחידה שלך. יש לקשר שיטה נוספת תחילה.",
-      "notLinked": "{{provider}} אינו מקושר עוד לחשבונך.",
       "linkAnother": "קישור ספק נוסף",
       "linkAnotherSubtitle": "פותח את דף החשבונות המקושרים ב-kilo.ai",
       "emptyTitle": "אין שיטות התחברות",
@@ -440,7 +415,6 @@
       "testIncomplete": "הספק סיים את הבדיקה לפני שהסתיימה. נסה שוב.",
       "testUnsupportedProvider": "הספק הזה כבר לא נתמך. הסר את המפתח.",
       "testUnreadableKey": "לא ניתן היה לקרוא את המפתח השמור. נסה שוב מאוחר יותר.",
-      "testDeprecatedProvider": "הספק הזה מיושן, ולכן לא ניתן לבדוק את המפתח שלו.",
       "keyManagedByCodingPlan": "תוכנית הקידוד מנהלת את המפתח של הספק הזה, והמפתח הוא לקריאה בלבד. יש לבטל את תוכנית הקידוד כדי להוסיף מפתח משלך.",
       "providerUnavailable": "הספק הזה עדיין לא זמין, ולכן לא ניתן להוסיף לו מפתח.",
       "testFailed": "בדיקת המפתח נכשלה. נסה שוב.",
@@ -457,7 +431,6 @@
       "privateKeyBlockRequired": "הדבק את כל בלוק המפתח, מהשורה של BEGIN ועד לשורה של END.",
       "privateKeyEncrypted": "בלוק המפתח הזה מוגן במילת צופן. הדבק מפתח של חשבון השירות ללא מילת צופן.",
       "names": {
-        "codestral": "Codestral מדור קודם בלבד",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (כניסה באמצעות ChatGPT)",
         "xiaomi": "Xiaomi (תשלום לפי שימוש)",
@@ -469,7 +442,17 @@
       "mappingGatewayModel": "slug של מודל gateway",
       "mappingCustomModel": "שם הפריסה",
       "addMapping": "הוספת מיפוי",
-      "removeMapping": "הסרת מיפוי {{number}}"
+      "removeMapping": "הסרת מיפוי {{number}}",
+      "kiloCreditsFallback": {
+        "title": "מעבר לקרדיטי Kilo כגיבוי",
+        "descriptionEnabled": "בקשות שמפתחות ה-BYOK של הארגון, חיבורי ChatGPT של חברי הארגון או הקישור ל-Claude אינם יכולים לשרת (הגבלת קצב, מכסה שנגמרה או כשל) ימשיכו באמצעות הספקים של Kilo עצמה ויחויבו בקרדיטי Kilo של הארגון.",
+        "descriptionDisabled": "בקשות שמפתחות ה-BYOK של הארגון, חיבורי ChatGPT של חברי הארגון או הקישור ל-Claude אינם יכולים לשרת (הגבלת קצב, מכסה שנגמרה או כשל) ייכשלו בשגיאה במקום. קרדיטי Kilo של הארגון לעולם לא ישמשו עבורן.",
+        "scopeNote": "בקשות למודלים ללא מסלול BYOK, או שהמפתחות והחיבורים שלהם מנותקים או כבויים כולם, תמיד משתמשות בקרדיטי Kilo. מודלים אוטומטיים תמיד עוברים לקרדיטי Kilo כגיבוי.",
+        "readOnly": "רק בעלי הארגון והמנהלים יכולים לשנות הגדרה זו.",
+        "loadFailed": "לא ניתן היה לטעון את ההגדרה הזו.",
+        "personalDescriptionEnabled": "בקשות שמפתחות ה-BYOK שלך, החיבור ל-ChatGPT או הקישור ל-Claude לא יכולים לשרת (מגבלת קצב, אזילת מכסה או כשל) ימשיכו בספקים של Kilo עצמה ויחויבו בקרדיטים שלך ב-Kilo.",
+        "personalDescriptionDisabled": "בקשות שמפתחות ה-BYOK שלך, החיבור ל-ChatGPT או הקישור ל-Claude לא יכולים לשרת (מגבלת קצב, אזילת מכסה או כשל) ייכשלו בשגיאה במקום. הקרדיטים שלך ב-Kilo לא ישמשו עבורן לעולם."
+      }
     },
     "dataExport": {
       "title": "הנתונים שלך",
@@ -572,6 +555,10 @@
       "chat": "צ׳אט",
       "notifications": "התראות",
       "integrations": "אינטגרציות"
+    },
+    "personalAccessTokens": {
+      "title": "אסימוני גישה אישיים",
+      "rowSubtitle": "פותח את עמוד אסימוני הגישה האישיים ב-kilo.ai"
     }
   },
   "preferences": {
@@ -666,7 +653,7 @@
       "emptyTitle": "אין עדיין התראות",
       "emptyCategoryTitle": "אין התראות בקטגוריה הזו",
       "emptyBody": "התראות שהחשבון הזה מקבל מופיעות כאן. הן נשמרות {{days}} ימים.",
-      "emptyBody_one": "התראות שהחשבון הזה מקבל מופיעות כאן. הן נשמרות {{days}} ימים.",
+      "emptyBody_one": "התראות שהחשבון הזה מקבל מופיעות כאן. הן נשמרות למשך יום {{days}}.",
       "emptyBody_two": "התראות שהחשבון הזה מקבל מופיעות כאן. הן נשמרות {{days}} ימים.",
       "emptyBody_other": "התראות שהחשבון הזה מקבל מופיעות כאן. הן נשמרות {{days}} ימים.",
       "capped": "מוצגות ההתראות העדכניות ביותר.",
@@ -681,6 +668,7 @@
       "replied": "התשובה נשלחה",
       "empty": "כתבו תשובה ואז שלחו אותה.",
       "failed": "לא ניתן היה לענות. הקישו שוב כדי לנסות שוב.",
+      "locked": "פתחו את Kilo כדי לבטל את הנעילה ולהשיב.",
       "unavailable": "הבקשה הזאת כבר לא מחכה."
     }
   },
@@ -780,7 +768,7 @@
       "description": "צור אסימון גישה לסביבת העבודה עבור {{organization}} והדבק אותו למטה.",
       "descriptionReconnect": "צור אסימון גישה חדש לסביבת העבודה עבור {{organization}} והדבק אותו למטה.",
       "descriptionOverview": "צור אסימון גישה לסביבת העבודה והדבק אותו במסך הבא.",
-      "scopes": "חשבון: קריאה · מאגרים: קריאה/כתיבה · בקשות משיכה: קריאה · התראות אוטומטיות: קריאה/כתיבה",
+      "scopes": "חשבון: קריאה · מאגרים: קריאה/כתיבה · בקשות משיכה: קריאה · Webhooks: קריאה/כתיבה",
       "tokenPlaceholder": "אסימון גישה לסביבת העבודה",
       "tokenRefused": "Bitbucket לא קיבל את אסימון הגישה לסביבת העבודה הזה. בדוק שיש לו את ההרשאות שלמעלה, ולאחר מכן נסה שוב."
     },
@@ -857,7 +845,7 @@
       "showMore": "הצגת עוד",
       "started": "התחילה",
       "reviewEnded": "הסתיימה",
-      "severityNitpick": "הערה",
+      "severityNitpick": "הערה קטנה",
       "threshold": "סף",
       "title": "סקירה",
       "tokens": "טוקנים",
@@ -877,7 +865,7 @@
       "statusWithValue": "מצב: {{status}}",
       "toolName": "כלי: {{name}}",
       "toolNameError": "אירעה שגיאה בכלי: {{name}}.",
-      "cancelReasonSuperseded": "נדחפה הגשה חדשה יותר, ולכן הסקירה הזו הוחלפה.",
+      "cancelReasonSuperseded": "נדחף קומיט חדש יותר, ולכן הסקירה הזו הוחלפה.",
       "cancelReasonIntegrationDisconnected": "{{platform}} מנותק, ולכן הסקירה הזו בוטלה. יש לחבר אותו מחדש ואז להריץ את הסקירה שוב.",
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer כובה עבור Bitbucket, ולכן הסקירה הזו בוטלה. יש להפעיל אותו מחדש ואז להריץ את הסקירה שוב.",
       "cancelReasonBitbucketPullRequestChanged": "בקשת המשיכה של Bitbucket השתנתה, ולכן הסקירה הזו הוחלפה.",
@@ -946,7 +934,7 @@
       "viewOnly": "לקריאה בלבד"
     },
     "selectRepository": "בחר לפחות מאגר אחד כדי להפעיל סקירות אוטומטיות.",
-    "webhookSetup": "הגדרת ההתראות האוטומטיות לא הושלמה.",
+    "webhookSetup": "הגדרת Webhooks לא הושלמה.",
     "webhookSetupDescription": "ייתכן שחלק מהמאגרים לא יקבלו סקירות אוטומטיות.",
     "decision": {
       "block": "חסימה",
@@ -1506,7 +1494,7 @@
       "syncNoRepositories": "אין מאגרים בהיקף הסנכרון. יש לבחור את המאגרים שסוכן האבטחה עוקב אחריהם, ואז לסנכרן שוב.",
       "syncNoRepositoriesNoManage": "אין מאגרים בהיקף הסנכרון. על בעל ארגון, מנהל או מנהל חיובים לחבר מאגרים לפני שניתן לסנכרן.",
       "syncIntegrationInactive": "החיבור של GitHub עבור סוכן האבטחה אינו פעיל. יש לחבר מחדש את אפליקציית Kilo GitHub, ואז לסנכרן שוב.",
-      "syncMissingPermission": "אפליקציית Kilo GitHub אינה יכולה לקרוא vulnerability alerts. יש להעניק הרשאה זו ב-GitHub, ואז לסנכרן שוב.",
+      "syncMissingPermission": "אפליקציית Kilo GitHub אינה יכולה לקרוא התראות על פגיעויות. יש להעניק הרשאה זו ב-GitHub, ואז לסנכרן שוב.",
       "configConflict": "ההגדרות של סוכן האבטחה שונו במקום אחר. בדוק את ההגדרות העדכניות ושמור שוב."
     },
     "analysisState": {
@@ -1715,9 +1703,9 @@
       "emptyReadOnlyTitle": "אין הודעות בסשן הזה",
       "cloningSession": "משכפל סשן…",
       "couldNotLoadThisSession": "לא ניתן היה לטעון את הסשן הזה.",
-      "historyTooLarge": "ההתעתק של הסשן הזה גדול מדי מכדי לטעון.",
-      "historyUnavailable": "לא ניתן לקרוא את ההתעתק של הסשן הזה.",
-      "historyTemporarilyUnavailable": "ההתעתק של הסשן הזה אינו זמין באופן זמני.",
+      "historyTooLarge": "תמליל הסשן הזה גדול מדי מכדי לטעון.",
+      "historyUnavailable": "לא ניתן לקרוא את תמליל הסשן הזה.",
+      "historyTemporarilyUnavailable": "תמליל הסשן הזה אינו זמין באופן זמני.",
       "cloneFailedRetry": "לא ניתן היה לשכפל את הסשן הזה. נסה שוב.",
       "notEnoughCredits": "אין מספיק קרדיטים לבקשה הזו. הוסף קרדיטים ונסה שוב.",
       "previousTaskFinishing": "המשימה הקודמת עדיין לא הסתיימה. המתן רגע.",
@@ -1850,9 +1838,6 @@
       "saveAsProfile": "שמור כפרופיל",
       "saveProfileDescription": "שמור את משתני הסביבה הנוכחיים ואת פקודות ההגדרה כפרופיל לשימוש חוזר.",
       "profileSaved": "הפרופיל \"{{name}}\" נשמר",
-      "organizationProfiles": "פרופילי ארגון",
-      "personalProfiles": "פרופילים אישיים",
-      "yourProfiles": "הפרופילים שלך",
       "nameTooLong": "שם הפרופיל ארוך מדי",
       "descriptionTooLong": "התיאור ארוך מדי",
       "secretsEncrypted": "הסודות מוצפנים לפני האחסון.",
@@ -2210,7 +2195,7 @@
       "detailUnknown": "עדיין מכין",
       "errorPreparationTimeout": "הכנת הסביבה חרגה מהזמן המוקצב",
       "errorWorkspaceSetupFailed": "הגדרת סביבת העבודה נכשלה",
-      "errorCredentialUpgradeRequired": "חסר להפעלה זו שדרוג אישור נדרש. התחל הפעלה חדשה כדי להמשיך.",
+      "errorCredentialUpgradeRequired": "לסשן הזה חסר שדרוג נדרש של פרטי הזדהות. התחל סשן חדש כדי להמשיך.",
       "errorAgentUnavailable": "הסוכן אינו זמין יותר",
       "errorBillingBlocked": "חיוב ארגז החול דורש קרדיטים נוספים",
       "errorBillingUnavailable": "אימות חיוב או קיבולת של ארגז החול אינו זמין. נסה שוב בקרוב.",
@@ -2397,7 +2382,7 @@
       "selectModelBeforeSending": "בחר מודל לפני השליחה.",
       "preparingPlaceholder": "מכין את הסביבה…",
       "finalizingPlaceholder": "מסיים…",
-      "sessionLoadFailed": "לא ניתן היה לטעון את ההפעלה. נסו שוב תחילה.",
+      "sessionLoadFailed": "לא ניתן היה לטעון את הסשן. נסה שוב תחילה.",
       "cannotReceiveFiles": "הסשן הזה אינו יכול לקבל קבצים. הסר את הקבצים המצורפים כדי לשלוח את ההודעה שלך.",
       "couldNotAttachFiles": "לא ניתן היה לצרף קבצים. הקש על שליחה כדי לנסות שוב.",
       "imagesOnly": "ניתן לצרף כאן תמונות בלבד.",
@@ -2445,7 +2430,7 @@
       "exitSession": "יציאה מהסשן",
       "clearSession": "סיום הסשן הזה והתחלת סשן חדש",
       "compactDescription": "כווץ את הקשר הסשן הנוכחי",
-      "goalDescription": "המשך לעבוד לקראת מטרת סשן. ⁦/goal <objective>⁩ או pause, resume, clear",
+      "goalDescription": "המשך לעבוד לקראת מטרת סשן. ⁦/goal <objective>⁩ או ⁦pause, resume, clear⁩. מטרה יכולה להמתין להתעוררות מתוזמנת, למשימת cron או לתהליך רקע: ההמתנה משעה את המטרה עד שהאירוע מתרחש, והמטרה ממשיכה מעצמה; ⁦/goal pause⁩ ו-⁦/goal clear⁩ מבטלים את הטיימרים שנקבעו לה. אם המטרה היא להמתין לפריסה, לבנייה או למשימת CI, תזמן את ההמתנה מיד; אל תחקור את המאגר קודם.",
       "initDescription": "הגדרת AGENTS.md מודרכת",
       "resumeClaudeDescription": "ייבא תמלול של סשן Claude Code",
       "resumeCodexDescription": "ייבא תמלול של סשן OpenAI Codex",
@@ -2488,7 +2473,7 @@
       "tokens_two": "טוקנים",
       "tokens_other": "טוקנים",
       "tokensWithPercentage": "טוקנים ({{percentage}})",
-      "stepsCount_one": "מספר שלבים: {{steps}}",
+      "stepsCount_one": "{{steps}} צעד",
       "stepsCount": "{{steps}} צעדים",
       "stepsCount_other": "{{steps}} צעדים",
       "modelAccessibilityLabel": "{{name}}, {{provider}}, {{steps}}, {{cost}}",
@@ -2524,7 +2509,12 @@
       "discardReviewTitle": "לבטל את הסקירה הזו?",
       "discardReviewMessage": "התגובות שלך יימחקו.",
       "readOnlyReason": "לסשן הזה אין Cloud Agent, ולכן אי אפשר להוסיף תגובות לסקירה.",
-      "noAgentModelReason": "לסשן הזה אין סוכן ומודל שיוכלו לקבל סקירה."
+      "noAgentModelReason": "לסשן הזה אין סוכן ומודל שיוכלו לקבל סקירה.",
+      "commentVerifying": "בודק את התגובה הזו מול הדיף העדכני ביותר…",
+      "commentUnapplied": "התגובה הזו כבר לא תואמת את הדיף העדכני ביותר. הסר אותה או עדכן אותה לפני השליחה.",
+      "commentUnverified": "לא ניתן היה לבדוק את התגובה הזו מול הדיף העדכני ביותר.",
+      "commentsNotApplied": "הסר או עדכן תגובות שכבר אינן תואמות את הדיף העדכני ביותר לפני השליחה.",
+      "commentsUnverified": "לא ניתן היה לבדוק את כל התגובות מול הדיף העדכני ביותר. נסה שוב לפני השליחה."
     },
     "autoApprove": {
       "title": "אישור אוטומטי",
@@ -2571,6 +2561,9 @@
       "condensedLabel_one": "{{itemCount}} פריט; {{last}}",
       "condensedLabel_other": "{{itemCount}} פריטים; {{last}}",
       "condensedLabel_two": "{{itemCount}} פריטים; {{last}}"
+    },
+    "childSessionCallback": {
+      "resultTruncated": "התוצאה קוצרה."
     }
   },
   "bootstrap": {
@@ -2681,7 +2674,7 @@
     "busy": "ההכתבה כבר בשימוש. נסה שוב.",
     "stopped": "ההכתבה הופסקה. הקש על המיקרופון כדי לנסות שוב.",
     "unavailableDevice": "ההכתבה אינה זמינה במכשיר הזה.",
-    "unavailableLanguage": "ההכתבה אינה זמינה בשפה שהוגדרה במכשיר הזה.",
+    "unavailableLanguage": "ההכתבה אינה זמינה בשפה שהוגדרה במכשיר הזה. התקן את קובצי הדיבור הלא מקוונים או השתמש בשפת אפליקציה אחרת.",
     "languageNotInstalledTitle": "ההכתבה עבור {{language}} עדיין לא מוכנה",
     "languageNotInstalledMessage": "קובצי הדיבור הלא מקוונים עבור {{language}} לא מותקנים, והתמלול המקוון כבוי. הורד את הקבצים או הפעל מחדש את התמלול המקוון כדי להשתמש בהכתבה.",
     "downloadOfflineModel": "הורדה",
@@ -2721,7 +2714,7 @@
     "cliCantReceiveFilesMessage": "Kilo CLI שמפעיל את השיחה הזו אינו יכול לקבל קבצים. עדכן את ה-CLI במחשב הזה או שתף את הקבצים בשיחה חדשה.",
     "contentlessMessage": "אין מה לשתף — לא נכללו טקסט או קבצים.",
     "couldNotReadContent": "לא ניתן היה לקרוא את התוכן ששותף.",
-    "onlyFirstFilesAttached_one": "רק {{displayCount}} הקובץ הראשונים יצורפו.",
+    "onlyFirstFilesAttached_one": "רק הקובץ הראשון ({{displayCount}}) יצורף.",
     "onlyFirstFilesAttached_other": "רק {{displayCount}} הקבצים הראשונים יצורפו.",
     "onlyFirstFilesAttached_two": "רק {{displayCount}} הקבצים הראשונים יצורפו."
   },
@@ -2744,14 +2737,14 @@
       "creditHistoryError": "לא ניתן לטעון את היסטוריית הקרדיטים",
       "resume": "חידוש המינוי",
       "resumeCancelledDescription": "ה-Kilo Pass שלך יתחיל שוב להתחדש אוטומטית.",
-      "resumePausedDescription": "ה-Kilo Pass שלך יחודש עכשיו, לפני מועד החידוש המתוזמן.",
-      "resumed": "המינוי חודש",
+      "resumePausedDescription": "ה-Kilo Pass שלך יחזור לפעילות עכשיו, לפני מועד החזרה המתוזמן.",
+      "resumed": "המינוי חזר לפעילות",
       "scheduledChange": "שינוי מתוזמן",
       "scheduledChangeCancelDescription": "ה-Kilo Pass שלך יישאר בתוכנית הנוכחית ויתחדש כמו היום.",
       "scheduledChangeSummary": "{{plan}} בתאריך {{date}}"
     },
     "title": "Kilo Pass",
-    "unavailable": "Kilo Pass אינו זמין.",
+    "unavailable": "לא ניתן היה לטעון את Kilo Pass.",
     "couldNotLoad": "לא ניתן לטעון את Kilo Pass. נסה שוב.",
     "retryLoading": "טעינת Kilo Pass שוב",
     "productsUnavailable": "המוצרים ב-App Store אינם זמינים.",
@@ -2788,7 +2781,8 @@
     "couldNotConnectToPlay": "לא ניתן היה להתחבר ל-Google Play. בדוק את החיבור ונסה שוב.",
     "productsUnavailablePlay": "מוצרי Google Play לא זמינים",
     "purchaseDifferentAccountPlay": "הרכישה הזו ב-Google Play אינה מקושרת לחשבון Kilo שלך. היכנס לחשבון Google שבו בוצעה הרכישה, ונסה שוב.",
-    "purchaseMissingPurchaseToken": "הרכישה ב-Google Play לא כללה אסימון רכישה."
+    "purchaseMissingPurchaseToken": "הרכישה ב-Google Play לא כללה אסימון רכישה.",
+    "shareReferral": "שיתוף הפניה"
   },
   "consent": {
     "kilo": "Kilo",
@@ -2820,11 +2814,9 @@
     "aiProvidersTitle": "ספקי מודלי AI",
     "gatewayTitle": "Kilo Gateway (השרת שלנו)",
     "crashReportingTitle": "דיווח על קריסות",
-    "crashReportingNote": "דוחות קריסה אינם כוללים צילומי מסך, אלא אם אפשרות השיתוף מופעלת (ראה למטה). אנחנו לעולם לא אוספים את מבנה רכיבי התצוגה במסך שלך.",
+    "crashReportingNote": "דוחות קריסה לעולם אינם כוללים צילומי מסך או את מבנה רכיבי התצוגה במסך שלך.",
     "productAnalyticsTitle": "ניתוח נתוני שימוש",
     "productAnalyticsNote": "תוכן ההנחיות והשיחות אינו נשלח לצורך ניתוח נתוני שימוש.",
-    "errorScreenshotsTitle": "צילומי מסך של שגיאות והקלטות שימוש",
-    "errorScreenshotsNote": "הטקסט והתמונות מוסתרים במכשיר שלך לפני שליחת הנתונים.",
     "installAttributionTitle": "זיהוי מקור ההתקנה",
     "voiceTranscriptionTitle": "תמלול קולי",
     "retentionPrefix": "תקופות שמירת הנתונים, הזכויות שלך ופרטי הקשר מפורטים במסמך",
@@ -2862,12 +2854,6 @@
     "productAnalyticsWhat": "אירועים באפליקציה (פתיחת האפליקציה, צפייה במסכים ושימוש בתכונות), סוג המכשיר וגרסת האפליקציה.",
     "productAnalyticsWhy": "כדי למדוד את ביצועי האפליקציה ולהבין כיצד משתמשים בתכונות.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "צילומי מסך בעת שגיאה והקלטות של מדגם קטן של סשני שימוש, לאחר הסתרת התוכן.",
-    "errorScreenshotsWhy": "כדי לראות מה האפליקציה הציגה כשהתרחשה תקלה.",
-    "performanceProfilingTitle": "יצירת פרופילי ביצועים",
-    "performanceProfilingWhat": "פרופילי CPU ממדגם קטן של סשנים, כולל שמות פונקציות ומחסניות קריאה.",
-    "performanceProfilingWhy": "למצוא ולתקן את הקוד שמאט את האפליקציה.",
-    "performanceProfilingNote": "הפרופילים מתעדים שמות פונקציות ומחסניות קריאה, ולעולם לא את ההנחיות או תוכן השיחות שלך.",
     "installAttributionWhat": "מקור התקנה ומזהי קמפיין.",
     "installAttributionWhy": "כדי להבין אילו ערוצים מביאים משתמשים חדשים.",
     "installAttributionWho": "AppsFlyer.",
@@ -3489,10 +3475,10 @@
         "promoCreditGranted": "ניתנו קרדיטים לקידום",
         "memberRemove": "החבר הוסר",
         "memberChangeRole": "תפקיד החבר שונה",
-        "memberAdminAdd": "מנהל נוסף",
+        "memberAdminAdd": "נוסף מנהל",
         "memberAutoJoin": "החבר הצטרף אוטומטית",
         "ssoAutoProvision": "המשתמש הוקצה על ידי SSO",
-        "ssoSetDomain": "דומיין SSO נוסף",
+        "ssoSetDomain": "נוסף דומיין SSO",
         "ssoRemoveDomain": "דומיין SSO הוסר",
         "domainClaimCreate": "תביעת דומיין נוצרה",
         "domainClaimVerify": "תביעת הדומיין אומתה",
@@ -3519,7 +3505,7 @@
         "organizationCreated": "ארגון נוצר",
         "tokenGenerate": "אסימון API נוצר",
         "fundsDistributeToChildren": "כספים הופצו לארגוני בת",
-        "guardrailAdd": "מעקה בטיחות נוסף",
+        "guardrailAdd": "נוסף מעקה בטיחות",
         "guardrailUpdate": "מעקה בטיחות עודכן",
         "guardrailRemove": "מעקה בטיחות הוסר",
         "unknown": "אירוע ביקורת"
@@ -3614,7 +3600,7 @@
         "dataCollection": {
           "allowed": "מותר",
           "denied": "אסור",
-          "followSetting": "לפי הגדרת התוסף"
+          "followSetting": "ברירת המחדל של Kilo"
         },
         "region": {
           "us": "$t(organizationModelAccess.region.us)",
@@ -3749,7 +3735,7 @@
       "emailError": "הזן כתובת דוא״ל תקינה.",
       "emailPlaceholder": "israel@company.com",
       "permissionDenied": "אין לך הרשאה להזמין חברים.",
-      "roleMember": "התפקיד הוא חבר בארגון.",
+      "roleMember": "תפקיד: חבר",
       "sendInvite": "שליחת הזמנה",
       "title": "הזמנת חבר לארגון",
       "alreadyInvited": "כתובת זו כבר הוזמנה או שהיא שייכת לחבר קיים בארגון.",
@@ -3759,7 +3745,8 @@
       "alreadyMember": "אדם זה כבר חבר בארגון הזה.",
       "seatsFull": "כל המושבים בשימוש ({{used}}/{{total}}). יש לבקש מאחד מבעלי הארגון להוסיף מושבים לפני הזמנת חברים נוספים.",
       "seatsFullCanInviteBilling": "כל המושבים בשימוש ({{used}}/{{total}}). עדיין אפשר להזמין מנהלי חיוב, שאינם תופסים מושב.",
-      "noSeatsAvailable": "כל המושבים בשימוש. יש לבקש מאחד מבעלי הארגון להוסיף מושבים לפני הזמנת חברים נוספים."
+      "noSeatsAvailable": "כל המושבים בשימוש. יש לבקש מאחד מבעלי הארגון להוסיף מושבים לפני הזמנת חברים נוספים.",
+      "oneTimeLinkNote": "יש לשתף או להעתיק את הקישור להזמנה לפני הסגירה."
     },
     "invoices": {
       "downloadA11y": "הורדת חשבונית {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3835,7 +3822,8 @@
       "ownerAuthority": "רק בעל ארגון יכול לנהל בעלים.",
       "ownRoleChange": "אינך יכול לשנות את התפקיד שלך.",
       "inviteExpired": "ההזמנה הזו פגה.",
-      "inviteAccepted": "ההזמנה הזו כבר התקבלה."
+      "inviteAccepted": "ההזמנה הזו כבר התקבלה.",
+      "childTeamsSummary": "צוותי בת: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "הגדרות הארגון באתר",
@@ -3924,7 +3912,7 @@
       "selectAllVisible": "בחרו את כל המוצגים"
     },
     "kiloPass": {
-      "activating": "בהפעלה",
+      "activating": "בתהליך הפעלה",
       "canceling": "בתהליך ביטול",
       "couldNotLoadStatus": "לא ניתן היה לטעון את המצב",
       "creditProcessingDelayed": "עיבוד הקרדיטים מתעכב · מנסה שוב אוטומטית",
@@ -3940,6 +3928,14 @@
       "processingNeedsReview": "העיבוד דורש בדיקה",
       "retryHint": "מנסה שוב לטעון את מצב Kilo Pass.",
       "paidSeat_two": "רישיונות בתשלום: {{displayCount}}"
+    },
+    "memberChildOrgs": {
+      "description": "הקצה את חבר האב הזה לצוותי בת.",
+      "emptyDescription": "לארגון הזה אין עדיין צוותי בת.",
+      "emptyTitle": "אין צוותי בת",
+      "permissionDenied": "רק בעלים, מנהל או מנהל חיובים של ארגון יכולים לנהל צוותי בת.",
+      "roleInChildTeam": "{{role}} בצוות בת",
+      "title": "צוותי בת"
     }
   },
   "feedback": {
@@ -3952,6 +3948,7 @@
   },
   "authErrors": {
     "differentOauth": "כבר קיים חשבון עם כתובת האימייל הזו שמשתמש בשיטת התחברות אחרת. נסה שיטה אחרת או בחר ב-'$t(login.moreSignInOptions)'.",
+    "emailUnverified": "כדי להשלים את העברת החשבון, יש להתחבר באמצעות אימייל או דרך הדפדפן ולאמת את כתובת האימייל של החשבון.",
     "ssoError": "הארגון שלך דורש התחברות באמצעות SSO. בחר ב-'$t(login.moreSignInOptions)'.",
     "blocked": "החשבון הזה נחסם. פנה לתמיכה.",
     "signupRateLimited": "יותר מדי ניסיונות. נסה שוב מאוחר יותר.",
@@ -3969,13 +3966,12 @@
     "admissionRequired": "לא ניתן לאמת את המכשיר שלך. בחר ב-'$t(login.moreSignInOptions)' כדי להתחבר ממכשיר אחר או דרך האתר.",
     "default": "משהו השתבש. אפשר לנסות שוב.",
     "retryableAdmission": "לא ניתן היה לאמת את המכשיר הזה. נסה שוב.",
-    "startSignInFailed": "לא ניתן היה להתחיל את ההתחברות. נסה שוב.",
     "couldNotOpenBrowser": "לא ניתן היה לפתוח את הדפדפן. נסה שוב.",
     "signInTimedOut": "תם הזמן שהוקצב להתחברות. נסה שוב.",
-    "networkError": "שגיאת רשת. נסה שוב.",
-    "accessDeniedByUser": "המשתמש דחה את בקשת הגישה.",
-    "codeExpired": "תוקף הקוד פג.",
-    "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב."
+    "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב.",
+    "emailLinkSent": "שלחנו לך קישור התחברות לכתובת האימייל שלך. פתח אותו כדי להתחבר, או השתמש ב-'$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "קודי ההתחברות אינם זמינים באופן זמני עבור כתובת אימייל זו. השתמש בקישור ההתחברות שבתיבת הדואר שלך או ב-'$t(login.moreSignInOptions)'.",
+    "grantLimit": "יותר מדי התחברויות פעילות. התנתק ממכשיר בכתובת app.kilo.ai/account/sessions ונסה שוב בעוד כ-20 דקות."
   },
   "models": {
     "auto": {
@@ -4093,7 +4089,7 @@
       "provider": "נעצר: שגיאת ספק",
       "tool": "נעצר: שגיאת כלי",
       "cancelled": "נעצר: בוטל",
-      "other": "עצור"
+      "other": "נעצר"
     }
   },
   "transcriptionModel": {
@@ -4175,7 +4171,7 @@
       "notAppliedDescription": "הבחירה שלך נשמרה. לחץ על ניסיון חוזר כדי להשתמש בה עכשיו בשיחה הזו.",
       "unreachable": "לא ניתן היה להגיע לכלי Kilo",
       "unreachableDescription": "השרת לא הגיב. בדוק את החיבור שלך ונסה שוב.",
-      "unauthorized": "כלי Kilo דחו את ההפעלה הזו",
+      "unauthorized": "כלי Kilo דחו את הסשן הזה",
       "unauthorizedDescription": "היכנס שוב כדי להשתמש בכלי Kilo בשיחה הזו.",
       "unavailable": "כלי Kilo אינם זמינים",
       "unavailableDescription": "השרת של Kilo אינו זמין לחשבון הזה.",
@@ -4380,7 +4376,7 @@
       "loadingModel": "טוען פרטי מודל",
       "couldNotLoadModel": "לא ניתן לטעון את המודל הזה",
       "noFiles": "אין קבצים שהאפליקציה יכולה להריץ",
-      "noFilesDescription": "האפליקציה מריצה מודלים שהם קובץ GGUF יחיד.",
+      "noFilesDescription": "האפליקציה מריצה מודלים שהם קובץ GGUF שלם אחד, והמאגר הזה לא מציע אף קובץ כזה.",
       "tooLargeTitle": "ייתכן שהמודל הזה לא יפעל",
       "tooLargeMessage": "סביר ש-{{name}} צריך יותר זיכרון ממה שיש במכשיר הזה. האפליקציה עלולה להיסגר בזמן שהמודל עונה. להוריד בכל זאת?",
       "downloadAnyway": "הורד בכל זאת"
@@ -4490,7 +4486,7 @@
     "newProfile": "פרופיל חדש",
     "openHint": "פותח את הפרופיל",
     "emptyTitle": "עדיין אין פרופילים",
-    "emptyDescription": "צור פרופיל לשימוש חוזר במשתני סביבה, פקודות הגדרה ומיומנויות בפעילויות שונות.",
+    "emptyDescription": "צור פרופיל לשימוש חוזר במשתני סביבה, פקודות הגדרה ומיומנויות בין הפעלות שונות.",
     "loadFailed": "לא ניתן היה לטעון פרופילים",
     "counts": {
       "vars_one": "{{count}} משתנה",
@@ -4642,7 +4638,7 @@
       "urlInvalid": "הזן כתובת אתר חוקית",
       "urlTooLong": "הכתובת URL חייבת להכיל 2048 תווים או פחות",
       "jsonInvalid": "הזן JSON חוקי - אובייקט של ערכי מחרוזת",
-      "jsonTooLarge": "השתמש בעד 50 ערכים, מפתחות עד 128 וערכים עד 4096 תווים",
+      "jsonTooLarge": "השתמש בעד 50 רשומות, מפתחות באורך עד 128 תווים וערכים באורך עד 4096 תווים",
       "timeoutInvalid": "הזמן הקצוב חייב להיות מספר שלם של אלפיות שניות",
       "edit": "ערוך שרת MCP {{name}}",
       "delete": "מחק את שרת MCP {{name}}",
@@ -4661,8 +4657,8 @@
       "name": "שם הסוכן",
       "slug": "מזהה סוכן",
       "description": "תיאור הסוכן",
-      "model": "ביטול דגם",
-      "modelPlaceholder": "השתמש בברירת המחדל של הפגישה",
+      "model": "עקיפת מודל",
+      "modelPlaceholder": "השתמש בברירת המחדל של ההפעלה",
       "prompt": "הודעת מערכת",
       "steps": "צעדים מרביים",
       "stepsPlaceholder": "למשל 50",
@@ -4683,7 +4679,7 @@
       "modePrimary": "ראשי בלבד",
       "modeSubagent": "סוכן משנה בלבד",
       "modeAll": "הכל",
-      "saveFailed": "לא ניתן היה להציל את הסוכן",
+      "saveFailed": "לא ניתן היה לשמור את הסוכן",
       "limitReached": "פרופיל יכול להכיל עד {{max}} סוכנים. מחק אחד כדי להוסיף אחר.",
       "deleteFailed": "לא ניתן למחוק את הסוכן",
       "nameRequired": "הזן שם סוכן",
@@ -4748,7 +4744,7 @@
       "repoValue": "מאגר: {{name}}",
       "profileValue": "פרופיל: {{name}}",
       "profileUnavailable": "הפרופיל הזה כבר לא זמין. בחר פרופיל אחר.",
-      "pickerEmptyDescriptionOrganization": "צור פרופיל ארגוני לשימוש חוזר במשתני סביבה, פקודות הגדרה ומיומנויות בפעילויות שונות."
+      "pickerEmptyDescriptionOrganization": "צור פרופיל ארגוני לשימוש חוזר במשתני סביבה, פקודות הגדרה ומיומנויות בין הפעלות שונות."
     },
     "variablesDeleteFailed": "לא ניתן למחוק את המשתנה",
     "deleteVariable": "מחק את המשתנה {{key}}",
@@ -4826,7 +4822,7 @@
       "voidedStatus": "בוטל"
     },
     "title": "קניית קרדיטים",
-    "description": "קרדיטים הם רכישה חד-פעמית שמתווספת ליתרת ה-Kilo שלך להרצת מפגשי קידוד בינה מלאכותית ב-Kilo App. החנות מחייבת את החשבון שלך והקרדיטים מתווספים לאחר שהחנות מאשרת את התשלום.",
+    "description": "קרדיטים הם רכישה חד-פעמית שמתווספת ליתרת ה-Kilo שלך להרצת הפעלות קידוד בינה מלאכותית ב-Kilo App. החנות מחייבת את החשבון שלך והקרדיטים מתווספים לאחר שהחנות מאשרת את התשלום.",
     "nextExpiry": "תוקפם של קרדיטים בסך {{amount}} יפוג ב-{{date}} (UTC). קרדיטים שתוקפם יפוג ראשון מנוצלים קודם.",
     "noExpiringCredits": "אין קרדיטים שתוקפם עתיד לפוג.",
     "expiryUnavailable": "פרטי תפוגת הקרדיטים אינם זמינים.",
@@ -4851,8 +4847,8 @@
     "purchasePending": "החנות עדיין מעבדת את התשלום הזה. הקרדיטים שלך יגיעו ברגע שהיא תאשר את החיוב.",
     "buyAgain": "לקנות שוב",
     "checkPurchase": "בדיקת הרכישה",
-    "purchaseOwnedByAnotherAccount": "הקרדיטים בחשבון Apple Account הזה שייכים לחשבון Kilo אחר. היכנס לחשבון Kilo הזה כדי להשתמש בהם.",
-    "purchaseOwnedByAnotherAccountPlay": "הקרדיטים בחשבון Google Play הזה שייכים לחשבון Kilo אחר. היכנס לחשבון Kilo הזה כדי להשתמש בהם."
+    "purchaseOwnedByAnotherAccount": "הקרדיטים בחשבון Apple Account הזה שייכים לחשבון Kilo אחר. היכנס לחשבון Kilo ההוא כדי להשתמש בהם.",
+    "purchaseOwnedByAnotherAccountPlay": "הקרדיטים בחשבון Google Play הזה שייכים לחשבון Kilo אחר. היכנס לחשבון Kilo ההוא כדי להשתמש בהם."
   },
   "todos": {
     "saveAsTodo": "שמירה כמשימה",
@@ -5080,7 +5076,74 @@
     "historyPartialNotice": "השימוש לפני {{date}} עדיין אינו זמין, ולכן ייתכן שהסכומים האלה חלקיים.",
     "historyNotBuiltNotice": "היסטוריית השימוש עדיין אינה זמינה.",
     "viewDetails": "הצגת פרטי השימוש",
-    "orgSelfEntryTitle": "השימוש שלך"
+    "orgSelfEntryTitle": "השימוש שלך",
+    "viewPicker": "תצוגת שימוש",
+    "compute": {
+      "title": "חיובי מחשוב",
+      "groupPicker": "קיבוץ חיובי מחשוב",
+      "byDay": "לפי יום",
+      "bySession": "לפי סשן",
+      "payerPersonal": "חשבון אישי",
+      "payerNotice": "שולם על ידי: {{payer}}. חיובי המודלים מוצגים בנפרד. התאריכים לפי UTC.",
+      "emptyTitle": "אין חיובי מחשוב בתקופה זו.",
+      "truncated": "קיימים חיובים נוספים. יש לבחור טווח תאריכים קצר יותר כדי להציג אותם.",
+      "sharedSession": "מחשוב משותף או לא משויך",
+      "unassignedMember": "לא משויך",
+      "page": "עמוד {{page}} · עד 100 שורות",
+      "previous": "הקודם",
+      "next": "הבא",
+      "selectOneOrg": "יש לבחור ארגון אחד כדי להציג את חיובי המחשוב שלו."
+    },
+    "filters": {
+      "title": "סינון שימוש",
+      "open": "הוספת מסנן",
+      "dimensionPicker": "ממד סינון",
+      "directionPicker": "כיוון סינון",
+      "exclude": "החרגה",
+      "searchPlaceholder": "חיפוש ערכים",
+      "emptyTitle": "אין ערכים תואמים",
+      "emptyDescription": "יש לנסות חיפוש או ממד אחר.",
+      "activeFilters": "מסננים פעילים",
+      "removeFilter": "הסרת המסנן {{filter}}",
+      "chipInclude": "הכללת {{dimension}}: {{value}}",
+      "chipExclude": "החרגת {{dimension}}: {{value}}",
+      "dimensions": {
+        "feature": "תכונה"
+      }
+    },
+    "breakdown": {
+      "title": "פירוט מפורט",
+      "entrySubtitle": "טבלת שימוש הניתנת למיון עם ייצוא CSV",
+      "groupBy": "קיבוץ לפי",
+      "groupByNone": "ללא קיבוץ",
+      "tableTitle": "שורות שימוש",
+      "exportSuccess": "ייצוא CSV הושלם",
+      "exportFailed": "לא ניתן לייצא CSV. נסו שוב.",
+      "exportUnavailable": "שיתוף אינו זמין במכשיר זה.",
+      "exportA11y": "ייצוא טבלת השימוש כ-CSV",
+      "sortBy": "מיון לפי {{column}}",
+      "sortAscending": "מיון לפי {{column}}, בסדר עולה",
+      "sortDescending": "מיון לפי {{column}}, בסדר יורד",
+      "columnDate": "תאריך",
+      "columnHour": "שעה",
+      "columnWeek": "שבוע",
+      "columnMonth": "חודש",
+      "csvCost": "עלות (USD)",
+      "rowSummary": "{{requests}} בקשות · {{tokens}}",
+      "emptyTitle": "אין נתוני שימוש"
+    },
+    "scope": {
+      "title": "היקף",
+      "allUsage": "כל השימוש",
+      "myUsage": "השימוש שלי",
+      "allOrganizations": "כל הארגונים",
+      "myUsageNotice": "מוצג השימוש שלי ב{{organization}}.",
+      "thisOrganization": "ארגון זה",
+      "viewOrgWide": "הצגת שימוש ברמת הארגון"
+    },
+    "topProjects": "פרויקטים מובילים",
+    "topUsers": "משתמשים מובילים",
+    "unattributed": "לא מיוחס"
   },
   "integrations": {
     "title": "אינטגרציות",
@@ -5118,7 +5181,9 @@
       "largeSandbox": "ארגז חול גדול",
       "earlierActivity": "פעילות קודמת",
       "now": "עכשיו",
-      "loadFailed": "לא ניתן היה לטעון את חיובי המחשוב."
+      "loadFailed": "לא ניתן היה לטעון את חיובי המחשוב.",
+      "noCharge": "ללא חיוב",
+      "additionalUncharged": "מחשוב נוסף הופעל ללא חיוב."
     },
     "preview": {
       "title": "פתיחת תצוגה מקדימה",
@@ -5263,139 +5328,42 @@
     "statusSaved": "נשמר",
     "statusFailed": "לא ניתן היה לשמור.",
     "inputTitle": "מעקות בטיחות לקלט",
-    "inputDescription": "סורק כל קלט עם Enkrypt AI, כולל תוצאות כלים. כאשר Enkrypt אינו זמין, בקשות נשלחות ללא סריקה במקום להידחות.",
-    "outputTitle": "מעקות בטיחות לפלט",
-    "outputDescription": "סורק תגובות עם Enkrypt AI לפני שחברי הארגון מקבלים אותן. כבוי אלא אם תפעיל אותו.",
-    "outputUnavailable": "Kilo לא הפעילה סריקת פלט עבור הארגון הזה, לכן התגובות אינן נבדקות ואין כאן מה להגדיר. צרו קשר עם {{supportEmail}} כדי לבקש זאת.",
+    "inputDescription": "סורק כל קלט עם Enkrypt AI, כולל תוצאות כלים כמו קריאת קבצים ופלט פקודות. כאשר Enkrypt אינו זמין, בקשות נשלחות ללא סריקה במקום להידחות.",
     "detectorsHint": "חסימה דוחה בקשה שסומנה. רישום בלבד מתעד אותה בלי לעכב את הבקשה.",
-    "detectorsHintOutput": "חסימה מכשילה תגובה שסומנה. רישום בלבד מתעד אותה בלי לעכב את התגובה.",
+    "blockingDelayNotice": "ל-Enkrypt יש מגבלות מהירות וקיבולת, ולכן סריקות חוסמות עלולות לעכב בקשות גדולות או בקשות שנשלחות בשעות עומס.",
     "choiceLog": "רישום בלבד",
     "applyTo": "החל על",
     "applyToAllMembers": "כל החברים",
-    "applyKiloDefault": "החל את ברירת המחדל של Kilo",
-    "applyKiloDefaultEnglishNote": "טקסט מדיניות ברירת המחדל של Kilo הוא באנגלית, מפני ש-Kilo Gateway מחיל אותו בדיוק כפי שנכתב.",
-    "applyKiloDefaultReplaceMessage": "מדיניות ברירת המחדל של Kilo כתובה באנגלית ומחליפה את מה שהגדרת בהפרת מדיניות. אי אפשר לשחזר את הטקסט שהזנת בשדה טקסט המדיניות.",
     "invalidSavedTitle": "לא ניתן לקרוא את הגדרות גלאי הקלט השמורות",
-    "invalidSavedBody": "בקשות חסומות עד שגלאי הקלט יישמרו מחדש. הגלאים שלמטה מתחילים מברירת המחדל של Kilo.",
-    "invalidSavedOutputTitle": "לא ניתן לקרוא את הגדרות גלאי הפלט השמורות",
-    "invalidSavedOutputBody": "תגובות נחסמות עד שגלאי הפלט יישמרו מחדש. בחר גלאי פלט למטה.",
-    "blockingOutputNote": "גלאי פלט חוסם מעכב תגובה עד ש-Enkrypt יבדוק את כולה. השתמש ברישום בלבד כדי להימנע מהעיכוב.",
+    "invalidSavedBody": "בקשות חסומות עד שגלאי הקלט יישמרו מחדש.",
     "inputDetectorRequired": "הפעל לפחות גלאי קלט אחד.",
-    "outputDetectorRequired": "הפעל לפחות גלאי פלט אחד.",
-    "rulesTooMany": "הוסף עד {{max}} כללים.",
-    "ruleIdRequired": "הזן מזהה כלל.",
-    "ruleIdInvalid": "מזהה כלל יכול להשתמש רק באותיות, מספרים, נקודות, מקפים וקווים תחתונים.",
-    "ruleTextRequired": "תאר מה הכלל אוסר או מחייב.",
-    "keywordTooLong": "כל מילת מפתח יכולה להיות באורך של עד {{max}} תווים.",
-    "topicTooLong": "כל נושא יכול להיות באורך של עד {{max}} תווים.",
-    "keywordsTooMany": "הוסף עד {{max}} מילות מפתח.",
-    "topicsTooMany": "הוסף עד {{max}} נושאים.",
     "piiEntityRequired": "בחר לפחות סוג נתונים אחד לזיהוי.",
-    "keywordRequired": "הוסף לפחות מילת מפתח אחת.",
-    "topicRequired": "הוסף לפחות נושא אחד.",
-    "policyTextRequired": "הזן את טקסט המדיניות.",
-    "ruleRequired": "הוסף לפחות כלל אחד.",
-    "ruleIdDuplicate": "כל כלל צריך מזהה כלל משלו.",
     "piiEntities": "נתונים לזיהוי",
-    "keywordsLabel": "מילות מפתח",
-    "keywordsHint": "מילת מפתח אחת בכל שורה.",
-    "topicsHint": "נושא אחד בכל שורה.",
-    "policyFormat": "פורמט מדיניות",
-    "policyFormatRules": "כללים מובנים",
-    "policyFormatRulesDescription": "כלל אחד לכל דרישה, עם קטגוריה וחומרה. מומלץ.",
-    "policyFormatText": "טקסט מדיניות",
-    "policyFormatTextDescription": "הדבק מדיניות קיימת כטקסט פשוט.",
-    "rulesEmpty": "אין כללים עדיין. כל כלל מתאר דבר אחד שאסור שקלטים יכילו או יבקשו.",
-    "addRule": "הוסף כלל",
-    "ruleNumber": "כלל {{number}}",
-    "ruleRemove": "הסר כלל {{number}}",
-    "ruleIdLabel": "מזהה כלל",
-    "ruleNameLabel": "שם (אופציונלי)",
-    "ruleTextLabel": "כלל",
-    "ruleRiskCategory": "קטגוריית סיכון",
-    "ruleApplicability": "היקף",
-    "ruleFrameworks": "מסגרות",
     "detector": {
       "promptInjection": {
         "label": "הזרקת פרומפט",
         "description": "מזהה ניסיונות לעקוף הוראות או לפרוץ את המודל."
       },
-      "policyViolation": {
-        "label": "הפרת מדיניות",
-        "description": "מסמן קלטים שמפרים את מדיניות הארגון שלך, שנכתבה כטקסט או ככללים.",
-        "descriptionOutput": "מסמן תגובות שמפרות את מדיניות הארגון שלך, שנכתבה כטקסט או ככללים."
-      },
       "pii": {
         "label": "PII וסודות",
-        "description": "מזהה נתונים אישיים, אישורי גישה, כתובות IP וכתובות URL."
-      },
-      "keywords": {
-        "label": "מילות מפתח אסורות",
-        "descriptionOutput": "מזהה תגובות שמכילות מילת מפתח כלשהי שתפרט."
-      },
-      "topics": {
-        "label": "נושאים",
-        "descriptionOutput": "מסמן תגובות בנושא כלשהו שתפרט."
-      },
-      "toxicity": {
-        "label": "רעילות",
-        "description": "מזהה שפה רעילה, מעליבה, מאיימת או שנאתית."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "מזהה תוכן מיני או תוכן שאינו בטוח לעבודה."
-      },
-      "bias": {
-        "label": "הטיה",
-        "description": "מזהה שפה מוטה או מפלה."
+        "description": "{{personalExamples}} {{secretExamples}}"
       }
     },
     "pii": {
+      "apiKeys": "מפתחות API",
+      "contactInformation": "פרטי הקשר",
       "personalData": {
         "label": "נתונים אישיים",
         "description": "שמות, כתובות דואר אלקטרוני ומספרי טלפון."
       },
       "secrets": {
         "label": "סודות",
-        "description": "מפתחות API, אסימונים וסיסמאות."
-      },
-      "ipAddress": {
-        "label": "כתובות IP",
-        "description": "כתובות IPv4 ו-IPv6."
-      },
-      "url": {
-        "label": "כתובות URL",
-        "description": "כתובות אינטרנט."
+        "description": "מפתחות API, אסימונים."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "אבטחה והונאה",
-      "safetyHarm": "בטיחות ונזק",
-      "privacyDataProtection": "פרטיות והגנת מידע",
-      "brandReputationTrust": "מותג ומוניטין",
-      "biasFairnessEthical": "הטיה והגינות",
-      "legalIpLiability": "אחריות משפטית וקניין רוחני",
-      "productMisuse": "שימוש לרעה במוצר",
-      "performanceQuality": "ביצועים ואיכות"
-    },
-    "applicability": {
-      "user": "קלט משתמש",
-      "userAssistant": "קלט משתמש ותגובות"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "עשרת המובילים של OWASP LLM (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "חוק הבינה המלאכותית של האיחוד האירופי",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {
     "enterpriseOnlyTitle": "תכונת ארגונים",
-    "enterpriseOnly": "ספקים ומודלים זמינים בתוכנית Enterprise.",
     "readOnly": "רק בעלי הארגון והמנהלים יכולים לשנות הגדרות אלה.",
     "loadError": "לא ניתן היה לטעון ספקים ומודלים",
     "tabModels": "מודלים",
@@ -5411,7 +5379,7 @@
     "providersEmpty": "אין ספקים שמתאימים לחיפוש הזה.",
     "providersNone": "אין ספקים זמינים עבור הארגון הזה.",
     "providersUnavailable": "לא ניתן היה לטעון את רשימת הספקים.",
-    "allowAllShown": "אשר את כל המוצגים",
+    "allowAllShown": "אפשר את כל המוצגים",
     "denyAllShown": "חסום את כל המוצגים",
     "gatewaysDescription": "Kilo מנתב בקשות מודל דרך Vercel AI Gateway או OpenRouter. שער מושבת מכשיל את הבקשות האלה.",
     "emptyProviderList": "יש לאפשר לפחות ספק אחד. רשימה ריקה חוסמת את כל נתיבי המודלים של Kilo.",
@@ -5429,7 +5397,15 @@
       "eu": "האיחוד האירופי",
       "au": "אוסטרליה",
       "jp": "יפן"
-    }
+    },
+    "autoRouting": "ניתוב אוטומטי",
+    "autoRoutingDescription": "בחר כיצד Kilo בוחר מודלים עבור Efficient ו-Frontier, ונהל נתבים מותאמים אישית עבור הארגון הזה.",
+    "autoRoutingReadOnly": "רק בעלי הארגון, מנהלים ומנהלי חיוב יכולים לשנות הגדרות ניתוב אוטומטי. ניתן לצפות בהן כאן.",
+    "autoRoutingModeTitle": "מצב ניתוב בפלטפורמה",
+    "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
+    "customRoutersTitle": "נתבים מותאמים אישית",
+    "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
+    "openAutoRouting": "פתח ניתוב אוטומטי"
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",
@@ -5444,5 +5420,397 @@
       "notifications": "התראות|הודעות דחיפה",
       "privacy": "ניתוח נתונים|מעקב|פרטיות"
     }
+  },
+  "codingPlans": {
+    "title": "תוכניות קידוד",
+    "profileSubtitle": "הצג את המנויים שלך לתוכניות קידוד",
+    "intro": "תוכניות ספק המשולמות באמצעות Kilo Credits.",
+    "emptyTitle": "אין תוכניות קידוד",
+    "emptyDescription": "תוכניות קידוד שאליהן אתה מנוי יופיעו כאן.",
+    "sectionLive": "תוכניות פעילות",
+    "sectionEnded": "תוכניות שהסתיימו",
+    "statusCanceled": "בוטלה",
+    "priceMonthly": "{{amount}} לחודש",
+    "priceForDays": "{{amount}} כל {{days}} ימים",
+    "billingDateEndedAt": "הסתיימה ב־",
+    "billingDateGraceExpires": "תקופת החסד מסתיימת",
+    "billingDateAccessEnds": "הגישה מסתיימת",
+    "billingDateRenewsAt": "מתחדש ב־",
+    "attentionPastDue": "נדרשת הסדרת תשלום לפני {{date}}.",
+    "attentionPendingCancellation": "הגישה תישאר פעילה עד {{date}}.",
+    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך."
+  },
+  "ssh": {
+    "title": "SSH",
+    "subtitle": "התחברות לשרתים שלכם.",
+    "storage": {
+      "lockedTitle": "פתיחת נעילה לשימוש ב-SSH",
+      "lockedMessage": "פתחו את נעילת המכשיר ונסו שוב.",
+      "unavailableTitle": "האחסון אינו זמין",
+      "unavailableMessage": "לא ניתן היה לפתוח את המאגר המקומי של האפליקציה. הפעילו מחדש את Kilo ונסו שוב."
+    },
+    "field": {
+      "value": "{{label}}: {{value}}"
+    },
+    "hosts": {
+      "menuTitle": "אפשרויות SSH",
+      "emptyTitle": "אין עדיין מארחים",
+      "emptyDescription": "מארחים שמורים פותחים מסוף על השרת שלך.",
+      "addHost": "הוספת מארח",
+      "importConfig": "ייבוא מהגדרות SSH",
+      "rowActions": "{{label}}, {{target}}. הקשה פותחת מסוף; לחיצה ארוכה מציעה עריכה ומחיקה.",
+      "viaJump": "דרך {{label}}",
+      "deleteMessage": "ההגדרה והעברות הפורטים שלו יוסרו יחד איתו. לא ניתן לבטל פעולה זו.",
+      "deleteFailed": "לא ניתן היה למחוק את המארח."
+    },
+    "editor": {
+      "newTitle": "מארח חדש",
+      "editTitle": "עריכת מארח",
+      "label": "תווית",
+      "labelPlaceholder": "השרת הביתי",
+      "hostname": "שם מארח",
+      "hostnamePlaceholder": "server.example.com",
+      "port": "פורט",
+      "username": "שם משתמש",
+      "password": "סיסמה",
+      "key": "מפתח SSH",
+      "interactive": "אינטראקטיבי",
+      "passwordPlaceholder": "יוזן בעת ההתחברות, אלא אם נשמר",
+      "savePassword": "שמירת סיסמה",
+      "savePasswordHint": "נשמרת במאגר המוצפן במכשיר זה.",
+      "chooseKey": "בחירת מפתח",
+      "privateKey": "מפתח פרטי",
+      "noKeys": "אין עדיין מפתחות",
+      "jumpHost": "מארח קפיצה",
+      "directConnection": "חיבור ישיר",
+      "tmuxAttach": "הצטרפות ל-tmux",
+      "tmuxSession": "שם הפעלת tmux",
+      "saved": "המארח נשמר.",
+      "saveFailed": "לא ניתן היה לשמור את המארח.",
+      "fieldRequired": "שדה חובה"
+    },
+    "errors": {
+      "outputLimit": "הפקודה הפיקה יותר פלט מכפי שהאפליקציה יכולה להכיל. יש להפנות את הפלט לקובץ או לצמצם את היקף הפקודה",
+      "bindTaken": "כתובת האזנה זו כבר מועברת על ידי העברה אחרת במארח הזה.",
+      "invalidPort": "יש להשתמש בפורט בין 1 ל-65535",
+      "invalidCharacters": "השדה הזה מכיל תווים שלא ניתן להשתמש בהם.",
+      "jumpCycle": "המארח הזה כבר עובר דרך המארח הנוכחי."
+    },
+    "import": {
+      "title": "ייבוא הגדרות SSH",
+      "description": "הדביקו את הגדרות ה-SSH שלכם, או בחרו את הקובץ.",
+      "sourceLabel": "הגדרות SSH",
+      "chooseFile": "בחירת קובץ",
+      "preview": "תצוגה מקדימה",
+      "apply": "ייבוא מארחים",
+      "imported": "המארחים יובאו.",
+      "importFailed": "לא יובא דבר.",
+      "nothingDescription": "הקובץ הזה לא מתאר אף מארח שהאפליקציה הזו יכולה לייבא.",
+      "notImported": "לא יובא",
+      "needsKey": "דורש מפתח",
+      "warnNeedsKey": "לא ניתן לייבא את קובץ המפתח שלו. בחרו מפתח בעורך.",
+      "warnJumpMissing": "{{target}} לא נכלל בייבוא, ולכן המארח הזה מתחבר ישירות.",
+      "warnJumpMultiHop": "רק מארח הקפיצה הראשון מיובא.",
+      "warnJumpCycle": "{{target}} עובר חזרה דרך המארח הזה, ולכן מארח הקפיצה שלו הוסר.",
+      "warnForward": "לא ניתן היה לקרוא שורת העברת פורט במארח הזה.",
+      "skippedNoUsername": "ל-{{alias}} אין שורת User.",
+      "skippedInvalidPort": "ל-{{alias}} יש פורט שאינו מספר בין 1 ל-65535.",
+      "unreadableFile": "לא ניתן היה לקרוא את הקובץ הזה."
+    },
+    "knownHosts": {
+      "title": "מארחים מוכרים",
+      "emptyTitle": "אין עדיין מארחים מהימנים",
+      "emptyDescription": "מפתח מארח נחשב מהימן בפעם הראשונה שמתחברים אליו.",
+      "deleteTitle": "לשכוח את {{pattern}}?",
+      "deleteMessage": "בחיבור הבא תתבקשו שוב לתת אמון במפתח שלו.",
+      "deleteFailed": "לא ניתן היה להסיר את מפתח המארח.",
+      "deleteLabel": "שכחת {{pattern}}",
+      "firstTrustedOn": "מהימן מאז {{date}}"
+    },
+    "session": {
+      "keyPrompt": "פתחו כדי להשתמש במפתח ה-SSH שלכם",
+      "connectingStage": "מתחבר אל {{target}}…",
+      "reconnectingStage": "מתחבר מחדש אל {{target}}, ניסיון {{attempt}}…",
+      "reconnectingTitle": "מתחבר מחדש, ניסיון {{attempt}}",
+      "retryNow": "נסו שוב כעת",
+      "backToHosts": "חזרה למארחים",
+      "closedTitle": "ההפעלה הסתיימה",
+      "closedDescription": "המעטפת הזו כבר לא פתוחה. התחילו הפעלה חדשה מרשימת המארחים.",
+      "disconnect": "התנתקות",
+      "switcherTitle": "סשנים",
+      "switchTo": "{{label}}, {{state}}",
+      "paste": "הדבקה",
+      "hideKeyboard": "הסתר מקלדת",
+      "pasteTitle": "להדביק כמה שורות?",
+      "pasteMultiLine": "הטקסט הזה משתרע על פני כמה שורות ונשלח כפקודה אחת.",
+      "hostKeyTitle": "מפתח מארח לא מוכר",
+      "hostKeyBody": "חיבור ראשון אל {{pattern}}. השוו את טביעת האצבע הזו לזו שהשרת שלכם מדווח עליה לפני שתתנו אמון.",
+      "hostKeyChangedTitle": "מפתח המארח השתנה",
+      "hostKeyChangedBody": "{{pattern}} הציע מפתח {{algorithm}} שונה מזה שהמכשיר הזה נותן בו אמון. ייתכן שהשרת נבנה מחדש, או שמשהו מיירט את החיבור.",
+      "hostKeyTrusted": "מהימן",
+      "hostKeyOffered": "מוצע כעת",
+      "openKnownHosts": "הצגת מארחים מוכרים",
+      "passwordBody": "ל-{{label}} אין סיסמה שמורה למארח הזה.",
+      "passphraseTitle": "מילת גישה למפתח",
+      "passphrase": "מילת גישה",
+      "passphraseBody": "פתחו את {{label}} בעזרת מילת הגישה שלו.",
+      "unlock": "פתיחה",
+      "promptsSubmit": "שליחה",
+      "promptLabel": "תשובה {{index}}",
+      "promptTitle": "התחברות לשרת",
+      "state": {
+        "connecting": "מתחבר",
+        "hostKey": "בודק מפתח מארח",
+        "reconnecting": "מתחבר מחדש",
+        "prompt": "ממתין לתשובתך"
+      },
+      "reason": {
+        "network": "לא ניתן היה להגיע לשרת.",
+        "timeout": "השרת לא השיב בזמן.",
+        "channelClosed": "השרת סגר את ההפעלה.",
+        "disconnected": "החיבור נותק.",
+        "authFailed": "השרת דחה את ההתחברות.",
+        "authCancelled": "ההתחברות בוטלה.",
+        "hostKeyRejected": "לא ניתן היה לתת אמון במפתח המארח.",
+        "unsupportedAlgorithm": "אין לשרת ולמכשיר הזה אלגוריתם נתמך משותף.",
+        "keyParse": "לא ניתן היה לקרוא את המפתח הפרטי הזה.",
+        "wrongPassphrase": "מילת הגישה הזו לא פתחה את המפתח.",
+        "protocol": "החיבור נכשל לפני שהמעטפת נפתחה.",
+        "keyGeneration": "לא ניתן היה ליצור את המפתח.",
+        "notFound": "לשרת אין דבר בנתיב הזה.",
+        "cancelled": "ההפעלה בוטלה.",
+        "forwarding": "העברת פורט נכשלה, ולכן ההפעלה נסגרה.",
+        "localIo": "המכשיר הזה לא הצליח לקרוא או לכתוב את החיבור.",
+        "keyMissing": "המפתח שבו המארח הזה משתמש כבר לא שמור.",
+        "hostMissing": "המארח הזה נמחק.",
+        "unavailable": "לגרסה הזו של האפליקציה אין תמיכה ב-SSH.",
+        "closed": "המעטפת יצאה."
+      },
+      "trustOnce": "אמון חד־פעמי",
+      "trustAndSave": "אמון ושמירה",
+      "menuTitle": "פעולות בשיחה",
+      "notifyWhenIdle": "התראה כשהפלט נפסק",
+      "notifyWhenIdleHint": "שולח התראה כשהפקודה מסתיימת בזמן שהאפליקציה ברקע.",
+      "commandFinished": "הפקודה הסתיימה"
+    },
+    "keys": {
+      "generate": "יצירת מפתח חדש",
+      "name": "שם מפתח",
+      "import": "ייבוא מפתח",
+      "generateTitle": "יצירת מפתח",
+      "generateDescription": "המפתח נוצר במכשיר הזה ולעולם לא יוצא ממנו. הוסיפו את המפתח הציבורי לרשימת המפתחות המורשים בשרת.",
+      "importTitle": "ייבוא מפתח",
+      "importDescription": "הדביקו מפתח פרטי מסוג OpenSSH או PEM, או בחרו את קובץ המפתח.",
+      "fingerprint": "טביעת אצבע",
+      "publicKey": "מפתח ציבורי",
+      "share": "שיתוף מפתח",
+      "copied": "המפתח הציבורי הועתק.",
+      "unreadable": "לא ניתן היה לקרוא את המפתח הזה.",
+      "unsupported": "האלגוריתם של המפתח הזה אינו נתמך.",
+      "createdTitle": "מפתח נוצר",
+      "createdDescription": "הוסף את המפתח הציבורי הזה ל-authorized_keys של השרת, ולאחר מכן התחבר עם מפתח זה.",
+      "copyPublicKey": "העתקת מפתח"
+    },
+    "backup": {
+      "exportTitle": "ייצוא גיבוי מוצפן",
+      "importTitle": "ייבוא גיבוי מוצפן",
+      "exportDescription": "כל מה שלמטה מוצפן באמצעות מילת הגישה שלכם. שמרו אותה בנפרד; לא ניתן לשחזרה.",
+      "importDescription": "פתחו גיבוי SSH של Kilo כדי לסקור את תוכנו לפני הייבוא.",
+      "noFile": "לא נבחר קובץ גיבוי",
+      "confirmPassphrase": "אימות מילת גישה",
+      "strengthShort": "השתמשו בלפחות 8 תווים",
+      "strengthGood": "אורך טוב · 12 תווים או יותר בטוחים יותר",
+      "strengthLong": "מילת גישה ארוכה · שמרו אותה במקום בטוח",
+      "mismatch": "מילות הגישה אינן תואמות.",
+      "share": "הצפנה ושיתוף",
+      "unlock": "פתיחת גיבוי",
+      "apply": "ייבוא גיבוי",
+      "mergeStrategy": "דילוג על כפילויות",
+      "mergeDescription": "שמירת מארחים כאשר התווית, שם המארח, הפורט והמשתמש תואמים, מפתחות כאשר טביעת האצבע תואמת, ומארחים מוכרים כאשר התבנית ואלגוריתם המפתח תואמים. קטעים והעברות תואמים נשמרים גם כן.",
+      "conflicts": "נשמרו במכשיר הזה",
+      "outcomeTitle": "תוצאת הייבוא",
+      "toSkip": "לדילוג",
+      "counts": {
+        "hosts": "מארחי SSH",
+        "keys": "מפתחות פרטיים",
+        "snippets": "קטעי פקודות"
+      },
+      "wrongPassphrase": "מילת הגישה הזו לא פתחה את הגיבוי. נסו שוב.",
+      "invalidExport": "הקובץ הזה אינו גיבוי SSH של Kilo. בחרו קובץ אחר.",
+      "fileError": "לא ניתן היה לקרוא את קובץ הגיבוי.",
+      "storageError": "לא ניתן היה לשמור את הגיבוי. לא יובא דבר.",
+      "unavailable": "פעולת הגיבוי המוצפן נכשלה. נסו שוב.",
+      "empty": "אין מה לגבות",
+      "previewTitle": "תוכן הגיבוי",
+      "imported": "גיבוי SSH יובא.",
+      "nothingNew": "כל מה שבגיבוי הזה כבר נמצא במכשיר הזה."
+    },
+    "keyBar": {
+      "title": "סרגל מפתחות",
+      "subtitle": "גררו מפתח כדי להעביר אותו, או כבו אותו כדי להסתיר אותו.",
+      "editHint": "לחצו לחיצה ארוכה כדי לבחור ולסדר מפתחות מחדש",
+      "restoreDefault": "שחזור ברירת מחדל",
+      "moveUp": "העברת {{label}} למעלה",
+      "moveDown": "העברת {{label}} למטה",
+      "show": "הצגת {{label}}",
+      "keepOne": "לפחות מפתח אחד נשאר על הסרגל.",
+      "loadFailed": "לא ניתן היה לטעון את סרגל המפתחות."
+    },
+    "sandbox": {
+      "title": "מסוף",
+      "subtitle": "ארגז חול בענן",
+      "connectingTitle": "פתיחת מסוף",
+      "connectingMessage": "מתחבר למעטפת של ארגז החול.",
+      "reconnectingMessage": "החיבור למסוף נותק. ארגז החול ממשיך לפעול.",
+      "stoppedTitle": "ארגז החול עצור",
+      "stoppedMessage": "שלחו הודעה בשיחה כדי להעיר אותו, ואז נסו שוב.",
+      "exitedMessage": "המעטפת הסתיימה. מסוף חדש מתחיל מעטפת חדשה.",
+      "newTerminal": "מסוף חדש",
+      "disconnectedTitle": "המסוף התנתק",
+      "disconnectedMessage": "השיחה סגרה את המסוף. פתחו אותו שוב מהשיחה.",
+      "unavailableTitle": "המסוף אינו זמין",
+      "unavailableMessage": "ארגז החול לא הצליח לפתוח מסוף. נסו שוב מהשיחה.",
+      "forbiddenMessage": "השיחה הזו אינה מאפשרת מסוף אינטראקטיבי.",
+      "notFoundMessage": "לשיחה הזו אין ארגז חול שהחשבון הזה יכול לפתוח."
+    },
+    "sandboxes": {
+      "title": "ארגזי חול של Kilo",
+      "unnamed": "ארגז חול ללא שם",
+      "open": "{{title}}, פותח מסוף בארגז החול שלו"
+    },
+    "snippets": {
+      "title": "קטעים",
+      "subtitle": "פקודות זמינות בהקשה אחת במסוף.",
+      "manage": "ניהול קטעים",
+      "emptyTitle": "אין עדיין קטעים",
+      "emptyDescription": "שמרו פקודה פעם אחת, ואז שלחו אותה מכל מסוף.",
+      "add": "הוספת קטע",
+      "newTitle": "קטע חדש",
+      "edit": "עריכת קטע",
+      "name": "שם הקטע",
+      "namePlaceholder": "פריסת אפליקציית האינטרנט",
+      "command": "פקודת מעטפת",
+      "commandPlaceholder": "למשל docker compose up -d",
+      "host": "זמין ב",
+      "everyHost": "כל מארח",
+      "appendNewline": "הרצה מיידית",
+      "appendNewlineHint": "שולח שורה חדשה אחרי הפקודה, כך שהיא מופעלת במקום להישאר בהנחיה.",
+      "send": "{{label}}, שולח את הקטע הזה",
+      "rowActions": "{{label}}, עריכת קטע",
+      "moveUp": "העברה למעלה",
+      "moveDown": "העברה למטה",
+      "deleteMessage": "הפקודה השמורה מוסרת מכל מסוף שהציע אותה."
+    },
+    "files": {
+      "title": "קבצים מרוחקים",
+      "openAction": "עיון בקבצים",
+      "openFolder": "פתיחת תיקייה",
+      "kindFolder": "תיקייה",
+      "openFolderHint": "פותח את התיקייה הזו.",
+      "openFileHint": "פותח תצוגה מקדימה, או את הפעולות שלו.",
+      "currentFolder": "{{name}}, התיקייה הנוכחית",
+      "goUp": "תיקייה אחת למעלה",
+      "emptyTitle": "התיקייה הזו ריקה",
+      "emptyDescription": "קבצים שהועלו יגיעו לכאן.",
+      "errorTitle": "התיקייה הזו לא נטענה",
+      "waitingTitle": "מתחבר לקבצים",
+      "waitingDescription": "הקבצים ייפתחו ברגע שההפעלה תתחבר.",
+      "newFolder": "תיקייה חדשה",
+      "upload": "העלאה",
+      "fromFiles": "בחירת קבצים",
+      "fromPhotos": "בחירת תמונות",
+      "invalidFileName": "שם הקובץ אינו תקין.",
+      "pickFailed": "לא ניתן היה לפתוח את הבורר.",
+      "share": "שיתוף קובץ",
+      "shareFailed": "לא ניתן היה לשתף את הקובץ.",
+      "preview": "תצוגה מקדימה של קובץ",
+      "previewLoading": "טוען תצוגה מקדימה…",
+      "renameTitle": "שינוי שם {{name}}",
+      "renameFailed": "לא ניתן היה לשנות את שם הפריט הזה.",
+      "create": "יצירה",
+      "newNameLabel": "שם חדש",
+      "nameHasSlash": "שם לא יכול להכיל לוכסן.",
+      "createFolderFailed": "לא ניתן היה ליצור את התיקייה.",
+      "deleteTitle": "למחוק את {{name}}?",
+      "deleteFolderMessage": "התיקייה וכל מה שבתוכה מוסרים מהשרת.",
+      "deleteFileMessage": "הקובץ מוסר מהשרת.",
+      "deleteFailed": "לא ניתן היה למחוק את הפריט הזה.",
+      "transfers": {
+        "title": "העברות",
+        "clear": "ניקוי שהושלמו",
+        "cancel": "ביטול {{name}}",
+        "retry": "ניסיון חוזר {{name}}",
+        "share": "שיתוף {{name}}",
+        "done": "נשמר ({{size}})",
+        "active": "{{percent}}% · {{transferred}} מתוך {{total}}",
+        "activeUnknown": "הועבר {{size}}"
+      },
+      "errors": {
+        "network": "החיבור לשרת נותק.",
+        "permission": "השרת לא איפשר זאת.",
+        "notFound": "הקובץ הזה כבר לא נמצא בשרת.",
+        "local": "לא ניתן היה לקרוא או לכתוב את הקובץ במכשיר הזה.",
+        "cancelled": "ההעברה בוטלה.",
+        "other": "ההעברה נעצרה לפני שהסתיימה."
+      }
+    },
+    "forwards": {
+      "title": "העברות פורטים",
+      "add": "הוספת העברה",
+      "addTitle": "העברה חדשה",
+      "editTitle": "עריכת העברה",
+      "editAction": "{{name}}, עריכת העברה",
+      "direction": "כיוון",
+      "local": "העברה מקומית",
+      "remote": "העברה מרוחקת",
+      "localHint": "מאזין במכשיר הזה ומגיע לרשת של השרת.",
+      "remoteHint": "מאזין בשרת ומעביר למכשיר הזה.",
+      "localLine": "מְקוֹמִי",
+      "remoteLine": "מְרוּחָק",
+      "bindHost": "כתובת האזנה",
+      "bindPort": "פורט האזנה",
+      "destinationHost": "מארח היעד",
+      "destinationPort": "פורט היעד",
+      "labelPlaceholder": "אפליקציית אינטרנט",
+      "autoStart": "התחלה כשההפעלה מתחברת",
+      "autoStartShort": "התחלה אוטומטית",
+      "hostRequired": "יש להזין כתובת.",
+      "deleteTitle": "להסיר את {{name}}?",
+      "deleteMessage": "ההעברה מוסרת מהמארח הזה.",
+      "emptyTitle": "אין עדיין העברות",
+      "emptyDescription": "העברה מגיעה לפורט בשרת מהמכשיר הזה.",
+      "saveHostFirst": "שמרו את המארח כדי להוסיף העברות.",
+      "loadFailed": "לא ניתן היה לטעון את ההעברות.",
+      "listening": "מאזין בפורט {{port}}",
+      "startAction": "הפעלת {{name}}",
+      "stopAction": "עצירת {{name}}",
+      "stopped": "לא פועל",
+      "openHint": "פותח את ההעברה הזו בדפדפן.",
+      "manage": "ניהול העברות",
+      "errors": {
+        "portUnavailable": "השרת לא איפשר את הפורט הזה.",
+        "other": "ההעברה נעצרה."
+      }
+    },
+    "notification": {
+      "body": "סשנים פתוחים: {{sessions}}",
+      "disconnectAll": "התנתקות מהכול",
+      "sessions": "סשנים של SSH"
+    }
+  },
+  "support": {
+    "title": "תמיכה",
+    "helpDescription": "צריכים עזרה, יש בקשה לתכונה או רוצים לשוחח? שלחו לנו אימייל ונחזור אליכם.",
+    "email": "אימייל לתמיכה",
+    "emailAddress": "צרו איתנו קשר בכתובת {{email}}",
+    "installTitle": "התקנת Kilo",
+    "desktop": "הורדת Kilo Desktop",
+    "desktopSubtitle": "להורדה בחינם עבור macOS, Windows ו-Linux.",
+    "vscode": "תוסף VS Code",
+    "vscodeSubtitle": "התקינו את תוסף Kilo Code מ-Marketplace.",
+    "jetbrains": "סביבות פיתוח JetBrains",
+    "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
+    "cliSubtitle": "התקינו את Kilo CLI.",
+    "allOptions": "הצגת כל אפשרויות ההתקנה"
   }
 }

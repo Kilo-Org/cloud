@@ -2,14 +2,14 @@ import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profile_commands } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
+import {
+  MAX_PROFILE_COMMAND_LENGTH,
+  MAX_PROFILE_COMMANDS,
+} from '@kilocode/app-shared/agent-profile';
 import type { ProfileOwner, ProfileCommandResponse } from './types';
 import { verifyProfileOwnership } from './profile-utils';
 
-/** A profile holds at most this many setup commands. */
-export const MAX_PROFILE_COMMANDS = 20;
-
-/** Each setup command is at most this many characters. */
-export const MAX_PROFILE_COMMAND_LENGTH = 500;
+export { MAX_PROFILE_COMMAND_LENGTH, MAX_PROFILE_COMMANDS };
 
 /**
  * The commands a write stores: whitespace-only rows never reach the table, and

@@ -2,17 +2,23 @@ import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import AppleProvider from 'next-auth/providers/apple';
 import { decode, encode } from 'next-auth/jwt';
+import { POST as nextAuthCallback } from '@/app/api/auth/[...nextauth]/route';
+import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import {
+  consumeWorkOsProvenanceReceipt,
   LEGACY_BROWSER_CONFIRM_PATH,
   LEGACY_OAUTH_PKCE_COOKIE,
   legacyBrowserAttempt,
+  legacyBrowserFactsSchema,
   legacyOAuthAttemptOptions,
   parkLegacyBrowserVerification,
   pendingLegacyBrowserProof,
   withLegacyBrowserAttempt,
+  workosProvenanceProofHash,
   type LegacyBrowserFacts,
 } from './legacy-browser-attempt';
 import {
+  deleteBrowserContinuation,
   readBrowserAuthority,
   readBrowserContinuation,
   recoverBrowserAuthority,
@@ -23,11 +29,17 @@ import {
   type BrowserAuthority,
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { MOVE_ACCOUNT_PATH } from './guided-migration-config';
-import { PENDING_LINK_COOKIE } from './pending-link';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { WEB_OAUTH_AND_WORKOS_PROVIDERS } from '@kilocode/web-shared/lib/auth/constants';
 
+jest.mock('@/lib/user/next-auth-options', () => ({ nextAuthHttpHandler: jest.fn() }));
+jest.mock('@/lib/auth/web-sign-in-device', () => ({
+  withWebSignInDevice: (_request: NextRequest, run: () => Promise<Response>) => run(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  consumeBrowserContinuation: jest.fn(),
+  deleteBrowserContinuation: jest.fn(),
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
   recoverBrowserAuthority: jest.fn(),
@@ -36,9 +48,16 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   replaceOAuthStartWithVerification: jest.fn(),
   storeBrowserContinuation: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
+  getBrowserSessionState: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: () => ({ appOrigin: 'https://app.example.test', environment: 'staging' }),
+  browserSessionSetup: () => ({
+    appOrigin: 'https://app.example.test',
+    environment: 'development',
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/tokens', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
@@ -66,17 +85,18 @@ const base = {
   },
 };
 
+const originalBrowserEnv = {
+  VERCEL: process.env.VERCEL,
+  VERCEL_ENV: process.env.VERCEL_ENV,
+  VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
+};
 let stored: Map<string, BrowserContinuation>;
 beforeEach(() => {
   jest.resetAllMocks();
   stored = new Map();
-  process.env.UTS_BROWSER_SESSIONS = 'on';
-  process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-secret';
-  delete process.env.UTS_BROWSER_SESSION_COHORT;
-  delete process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
-  delete process.env.VERCEL;
-  delete process.env.VERCEL_ENV;
-  delete process.env.VERCEL_TARGET_ENV;
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_TARGET_ENV = 'preview';
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
   jest
     .mocked(storeBrowserContinuation)
@@ -91,6 +111,7 @@ beforeEach(() => {
         expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
         ...init,
       });
+      return true;
     });
   jest.mocked(readBrowserContinuation).mockImplementation(async (key, kind) => {
     const pending = stored.get(key);
@@ -108,6 +129,15 @@ beforeEach(() => {
       stored.set(proof, { ...row, kind: 'legacy_sign_in', facts });
       return true;
     });
+});
+
+afterAll(() => {
+  if (originalBrowserEnv.VERCEL === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = originalBrowserEnv.VERCEL;
+  if (originalBrowserEnv.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = originalBrowserEnv.VERCEL_ENV;
+  if (originalBrowserEnv.VERCEL_TARGET_ENV === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = originalBrowserEnv.VERCEL_TARGET_ENV;
 });
 
 function request(path: string, headers: Record<string, string> = {}, body?: URLSearchParams) {
@@ -128,6 +158,11 @@ function verifiedFacts(provider: Provider): LegacyBrowserFacts {
       google_user_name: 'Fixture',
       google_user_image_url: '',
       hosted_domain: null,
+      // A WorkOS proof parks only with both verified ids; parking strips
+      // them from the main row onto the sibling provenance receipt.
+      ...(provider === 'workos'
+        ? { organization_id: 'workos-org', connection_id: 'conn-123' }
+        : {}),
     },
     verifiedEmail: true,
     githubMailboxProof: null,
@@ -196,7 +231,7 @@ function finish(
   state: string,
   cookie: string,
   verified = true,
-  mode: 'issue' | 'reauth' = 'issue'
+  mode: 'issue' | 'reauth' | 'link' = 'issue'
 ) {
   const params = new URLSearchParams({ state, code: 'synthetic-code' });
   const bounced =
@@ -241,6 +276,52 @@ function finish(
     mode
   );
 }
+
+test('legacy browser facts accept every derived Web OAuth provider and reject anthropic', () => {
+  const facts = {
+    account: {
+      google_user_email: 'fixture@example.test',
+      google_user_name: 'Fixture',
+      google_user_image_url: '',
+      hosted_domain: null,
+      provider_account_id: 'provider-account-fixture',
+    },
+    verifiedEmail: true,
+    githubMailboxProof: null,
+    returnPath: '/users/after-sign-in',
+  };
+  for (const provider of WEB_OAUTH_AND_WORKOS_PROVIDERS) {
+    expect(
+      legacyBrowserFactsSchema.safeParse({
+        ...facts,
+        account: { ...facts.account, provider },
+      }).success
+    ).toBe(true);
+  }
+  expect(
+    legacyBrowserFactsSchema.safeParse({
+      ...facts,
+      account: { ...facts.account, provider: 'anthropic' },
+    }).success
+  ).toBe(false);
+});
+
+test('a stored signup OAuth attempt is unavailable without a session', async () => {
+  const state = 'retired-signup-state';
+  const started = await start('github', state);
+  const [row] = [...stored.values()];
+  row.facts = { ...(row.facts as Record<string, unknown>), mode: 'signup' };
+  const callback = await finish(
+    'github',
+    state,
+    started.headers.getSetCookie().map(pair).join('; '),
+    true,
+    'link'
+  );
+  expect(callback.status).toBe(503);
+  expect(callback.headers.get('location')).toBeNull();
+  expect(callback.headers.getSetCookie()).toEqual([]);
+});
 
 test.each(['old first', 'old last'])(
   'Apple signed state/PKCE and completion proofs survive both starts: %s',
@@ -301,6 +382,35 @@ test.each(['old first', 'old last'])(
     );
   }
 );
+
+test('Apple dispatches a saved link without the original rollout cookie or Web session', async () => {
+  const state = 'cross-site-link-state';
+  const started = await start('apple', state);
+  for (const row of stored.values()) {
+    row.facts = { ...(row.facts as object), mode: 'link', linkFingerprint: 'a'.repeat(64) };
+  }
+  jest.mocked(nextAuthHttpHandler).mockImplementation(async (_request, _context, options) => {
+    const attempt = legacyBrowserAttempt();
+    expect(attempt).toMatchObject({ mode: 'link', linkFingerprint: 'a'.repeat(64) });
+    expect(options).toBeDefined();
+    return Response.redirect(app);
+  });
+  const cookies = started.headers.getSetCookie().map(pair);
+  const invoke = (cookie: string) =>
+    nextAuthCallback(
+      request(
+        'callback/apple',
+        { cookie, origin: 'https://issuer.example.test', 'sec-fetch-site': 'cross-site' },
+        new URLSearchParams({ state, code: 'synthetic-code' })
+      ),
+      { params: Promise.resolve({ nextauth: ['callback', 'apple'] }) }
+    );
+  expect((await invoke(cookies.join('; '))).status).toBe(302);
+  expect((await invoke(cookies.filter(value => value.includes('-state=')).join('; '))).status).toBe(
+    503
+  );
+  expect(nextAuthHttpHandler).toHaveBeenCalledTimes(1);
+});
 
 test('Apple refuses expired, mismatched and duplicated state without parking', async () => {
   const first = await start('apple', 'first-synthetic-state');
@@ -386,6 +496,196 @@ test('an inconsistent reservation refuses the provider start before calling the 
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
+test.each([
+  ['/organizations/new?from=fallback', '/organizations/new?from=fallback'],
+  ['https://other.example/signed-in', '/users/after-sign-in'],
+])(
+  'a scoped credentials fallback parks a safe return path (%s)',
+  async (callbackUrl, returnPath) => {
+    jest.mocked(readBrowserAuthority).mockResolvedValue({
+      kind: 'ended',
+      authority: { ...authority, state: 'ended' },
+    });
+    jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+    const facts = verifiedFacts('apple');
+    const response = await withLegacyBrowserAttempt(
+      request('callback/fake-login', {}, new URLSearchParams({ callbackUrl })),
+      ['callback', 'fake-login'],
+      async () => {
+        const location = await parkLegacyBrowserVerification(
+          { ...facts, account: { ...facts.account, provider: 'fake-login' } },
+          null,
+          null
+        );
+        return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+      },
+      'reauth'
+    );
+    expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+    expect([...stored.values()][0]?.facts).toMatchObject({ scopedReauth: true, returnPath });
+  }
+);
+
+test.each<[string, URLSearchParams, string | undefined]>([
+  [
+    'a same-origin callback',
+    new URLSearchParams({ callbackUrl: '/profile?tab=keys' }),
+    '/profile?tab=keys',
+  ],
+  [
+    'a cross-origin callback',
+    new URLSearchParams({ callbackUrl: 'https://other.example/signed-in' }),
+    '/users/after-sign-in',
+  ],
+  [
+    'a duplicated callback',
+    new URLSearchParams([
+      ['callbackUrl', '/profile'],
+      ['callbackUrl', '/other'],
+    ]),
+    undefined,
+  ],
+])('a magic link issue attempt carries the return path of %s', async (_case, body, returnPath) => {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
+  jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+  let seen: string | undefined = 'not-run';
+  const response = await withLegacyBrowserAttempt(
+    request('callback/email', {}, body),
+    ['callback', 'email'],
+    async () => {
+      seen = legacyBrowserAttempt()?.returnPath;
+      return Response.json({ url: '/users/after-sign-in' });
+    },
+    'issue'
+  );
+  expect(response.status).toBe(200);
+  expect(seen).toBe(returnPath);
+});
+
+test('a parked WorkOS proof carries only the merge-base account keys', async () => {
+  const state = 'workos-parked-keys-state';
+  const started = await start('workos', state, '/users/after-sign-in');
+  const cookieHeader = [
+    'binding-marker=fixture',
+    ...started.headers.getSetCookie().map(value => value.split(';')[0]),
+  ].join('; ');
+  const facts = verifiedFacts('workos');
+  const params = new URLSearchParams({ state, code: 'synthetic-code' });
+  const response = await withLegacyBrowserAttempt(
+    request(`callback/workos?${params}`, { cookie: cookieHeader }),
+    ['callback', 'workos'],
+    async () => {
+      const location = await parkLegacyBrowserVerification(
+        {
+          ...facts,
+          account: {
+            ...facts.account,
+            organization_id: 'workos-org',
+            connection_id: 'conn-123',
+          },
+        },
+        null,
+        null
+      );
+      return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+    }
+  );
+  expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+  const rows = [...stored.values()].filter(row => row.kind === 'legacy_sign_in');
+  const parked = rows.find(
+    row => (row.facts as { account?: unknown } | null)?.account !== undefined
+  );
+  const parkedAccount = legacyBrowserFactsSchema.parse(parked?.facts).account;
+  expect(parkedAccount).toEqual({
+    provider: 'workos',
+    provider_account_id: 'provider-subject-fixture',
+    google_user_email: 'fixture@example.test',
+    google_user_name: 'Fixture',
+    google_user_image_url: '',
+    hosted_domain: null,
+  });
+  expect(parkedAccount).not.toHaveProperty('organization_id');
+  expect(parkedAccount).not.toHaveProperty('connection_id');
+  // The sibling provenance receipt carries exactly the verified ids, keyed
+  // by the domain-separated hash of the main proof's stored hash.
+  const receiptRow = rows.find(
+    row => (row.facts as { organizationId?: unknown } | null)?.organizationId !== undefined
+  );
+  expect(receiptRow?.facts).toEqual({ organizationId: 'workos-org', connectionId: 'conn-123' });
+  const [receiptKey] = [...stored.entries()].find(([, row]) => row === receiptRow) ?? [];
+  const mainProof = pair(response.headers.getSetCookie()[0] ?? '').split('=')[1] ?? '';
+  expect(receiptKey).toBe(
+    workosProvenanceProofHash(createHash('sha256').update(mainProof).digest('hex'))
+  );
+});
+
+test('consumeWorkOsProvenanceReceipt returns the verified ids only for the bound generation', async () => {
+  const proofHash = createHash('sha256').update('main-proof-fixture').digest('hex');
+  const sibling = {
+    proof_hash: workosProvenanceProofHash(proofHash),
+    binding_hash: authority.binding_hash,
+    generation: authority.generation,
+    kind: 'legacy_sign_in',
+    user_id: null,
+    captcha_guid: null,
+    facts: { organizationId: 'workos-org', connectionId: 'conn-123' },
+    expires_at: new Date(Date.now() + 120_000).toISOString(),
+  } satisfies BrowserContinuation;
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue(sibling);
+
+  await expect(
+    consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
+  ).resolves.toEqual({ organizationId: 'workos-org', connectionId: 'conn-123' });
+  expect(deleteBrowserContinuation).toHaveBeenCalledWith(
+    workosProvenanceProofHash(proofHash),
+    authority.binding_hash,
+    authority.generation,
+    'legacy_sign_in'
+  );
+
+  // The row guard rejects a receipt bound to another generation.
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue({
+    ...sibling,
+    generation: 'd1d235bd-0ca4-46b0-bc85-074fcacbb2f4',
+  });
+  await expect(
+    consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
+  ).resolves.toBeNull();
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue({ ...sibling, facts: { nope: 1 } });
+  await expect(
+    consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
+  ).resolves.toBeNull();
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue(undefined);
+  await expect(
+    consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
+  ).resolves.toBeNull();
+});
+
+test('a WorkOS proof without both verified ids is never parked', async () => {
+  const state = 'workos-unverified-park-state';
+  const started = await start('workos', state, '/users/after-sign-in');
+  const cookieHeader = [
+    'binding-marker=fixture',
+    ...started.headers.getSetCookie().map(value => value.split(';')[0]),
+  ].join('; ');
+  const facts = verifiedFacts('workos');
+  const params = new URLSearchParams({ state, code: 'synthetic-code' });
+  const response = await withLegacyBrowserAttempt(
+    request(`callback/workos?${params}`, { cookie: cookieHeader }),
+    ['callback', 'workos'],
+    async () => {
+      const location = await parkLegacyBrowserVerification(
+        { ...facts, account: { ...facts.account, organization_id: null } },
+        null,
+        null
+      );
+      return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+    }
+  );
+  expect(response.headers.get('location')).toBeNull();
+  expect([...stored.values()].some(row => row.kind === 'legacy_sign_in')).toBe(false);
+});
+
 test('switch-off accepts only an ended generation and its own Apple attempt', async () => {
   const handle = jest.fn(async () => Response.redirect(authorization));
   const oldState = 'first-synthetic-state';
@@ -422,6 +722,84 @@ test('switch-off accepts only an ended generation and its own Apple attempt', as
   expect([...stored.values()].find(row => row.kind === 'legacy_sign_in')?.facts).toEqual(
     expect.objectContaining({ returnPath: '/users/after-sign-in', scopedReauth: true })
   );
+});
+
+// The browser kept a live NextAuth generation whose session was revoked elsewhere (a rotated
+// pepper): the app answers it as signed out, so the sign-in page offers a provider again.
+const staleGeneration = '5b8f0f8e-7a43-4b4e-9b1c-3f2d6f1e9a01';
+const stale = {
+  ...authority,
+  generation: staleGeneration,
+  state: 'live',
+  family: 'nextauth',
+  user_id: 'synthetic-user',
+  credential_hash: 'synthetic-credential-hash',
+} as const;
+const staleCookie = `__Host-kilo-web-authority-${staleGeneration}=synthetic-stale`;
+const staleClear = `__Host-kilo-web-authority-${staleGeneration}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+
+test('a reauth ends a signed-out NextAuth generation, then a Google sign-in finishes', async () => {
+  const selected = { kind: 'current', authority: stale, credential: 'synthetic-stale' } as const;
+  const ended = { ...authority, state: 'ended' } as const;
+  jest.mocked(readBrowserAuthority).mockResolvedValue(selected);
+  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
+  jest
+    .mocked(recoverBrowserAuthority)
+    .mockResolvedValue({ authority: ended, setCookies: [staleClear] });
+
+  const state = 'stale-google-synthetic-state';
+  const started = await start('google', state, '/profile', 'reauth', staleCookie);
+  expect(started.headers.getSetCookie()).toEqual([expect.stringContaining('-state='), staleClear]);
+  expect(recoverBrowserAuthority).toHaveBeenCalledWith(selected, staleCookie, true);
+  expect([...stored.values()]).toEqual([
+    expect.objectContaining({
+      kind: 'oauth_start',
+      generation: ended.generation,
+      facts: expect.objectContaining({ provider: 'google', mode: 'reauth' }),
+    }),
+  ]);
+
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
+  const stateCookie = started.headers.getSetCookie().filter(header => header.includes('-state='));
+  const finished = await finish('google', state, stateCookie.map(pair).join('; '), true, 'reauth');
+  expect(finished.status).toBe(302);
+  expect(finished.headers.get('location')).toContain(`${LEGACY_BROWSER_CONFIRM_PATH}?attempt=`);
+  expect([...stored.values()].find(row => row.kind === 'legacy_sign_in')?.facts).toEqual(
+    expect.objectContaining({ scopedReauth: true, returnPath: '/profile' })
+  );
+});
+
+test.each([
+  ['a session that still answers', 'nextauth', { status: 'signed_in' }],
+  ['an unchecked session', 'nextauth', { status: 'unavailable', retryAfterSeconds: null }],
+  ['a UTS generation', 'uts', { status: 'signed_out' }],
+] as const)('a reauth never replaces %s', async (_case, family, sessionState) => {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    kind: 'current',
+    authority: { ...stale, family },
+    credential: 'synthetic-stale',
+  });
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValue(
+      sessionState.status === 'signed_in'
+        ? { status: 'signed_in', family, expires: '2027-01-01T00:00:00.000Z', isNewUser: false }
+        : sessionState
+    );
+  const handle = jest.fn(async () => Response.redirect(authorization));
+  const response = await withLegacyBrowserAttempt(
+    request('signin/google', { cookie: staleCookie }),
+    ['signin', 'google'],
+    handle,
+    'reauth'
+  );
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({
+    url: `${app}/users/sign_in?error=SIGN-IN-UNFINISHED`,
+  });
+  expect(handle).not.toHaveBeenCalled();
+  expect(recoverBrowserAuthority).not.toHaveBeenCalled();
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });
 
 test('a winning legacy recovery settles all responses but issues only on a saved start or proof', async () => {
@@ -575,86 +953,3 @@ test.each([true, false])(
     expect(recoverBrowserAuthority).toHaveBeenCalledTimes(1);
   }
 );
-
-const assignmentCookie = (response: Response) =>
-  response.headers.getSetCookie().find(value => value.startsWith('__Host-kilo-web-cohort='));
-const assignedId = (cookie: string | undefined) =>
-  cookie?.split(';')[0]?.split('=')[1]?.split('.')[0] ?? '';
-
-test('an ordinary sign-in keeps its provider flow and gets the signed assignment', async () => {
-  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
-  const started = await start('google', 'assign-synthetic-state');
-  expect(started.status).toBe(200);
-  const assigned = assignmentCookie(started);
-  expect(assigned).toBeDefined();
-  expect([...stored.values()].map(row => row.facts)).toEqual([
-    expect.objectContaining({
-      provider: 'google',
-      cohortId: assignedId(assigned),
-    }),
-  ]);
-});
-
-test('a browser keeps its bucket across attempts instead of re-rolling', async () => {
-  process.env.UTS_BROWSER_SESSION_COHORT = 'canary';
-  const first = await start('github', 'first-synthetic-state');
-  const cookie = assignmentCookie(first)?.split(';')[0] ?? '';
-  expect(cookie).toMatch(/^__Host-kilo-web-cohort=/);
-  const second = await start(
-    'github',
-    'second-synthetic-state',
-    '/users/after-sign-in',
-    'issue',
-    cookie
-  );
-  expect(assignmentCookie(second)).toBeUndefined();
-  expect([...stored.values()].map(row => row.facts)).toEqual([
-    expect.objectContaining({ cohortId: assignedId(cookie) }),
-    expect.objectContaining({ cohortId: assignedId(cookie) }),
-  ]);
-});
-
-test('SSO sign-in stays legacy and establishes no assignment of its own', async () => {
-  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
-  const started = await start('workos', 'sso-synthetic-state');
-  expect(started.status).toBe(200);
-  expect(assignmentCookie(started)).toBeUndefined();
-  expect([...stored.values()].map(row => row.facts)).toEqual([
-    expect.not.objectContaining({ cohortId: expect.anything() }),
-  ]);
-});
-
-test('a signup, device request, pending link or guided return stays as it was', async () => {
-  process.env.UTS_BROWSER_SESSION_COHORT = 'all';
-  const signup = await start(
-    'google',
-    'signup-synthetic-state',
-    '/users/after-sign-in?signup=true'
-  );
-  expect(signup.status).toBe(200);
-  expect(assignmentCookie(signup)).toBeUndefined();
-  const deviceReturn = `/users/after-sign-in?${new URLSearchParams({ callbackPath: '/device-auth?code=ABCD' })}`;
-  const device = await start('google', 'device-synthetic-state', deviceReturn);
-  expect(assignmentCookie(device)).toBeUndefined();
-  const pending = await start(
-    'google',
-    'pending-synthetic-state',
-    '/users/after-sign-in',
-    'issue',
-    `${PENDING_LINK_COOKIE}=fixture`
-  );
-  expect(assignmentCookie(pending)).toBeUndefined();
-  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'on';
-  const guided = await start(
-    'google',
-    'guided-synthetic-state',
-    `/users/after-sign-in?${new URLSearchParams({ callbackPath: MOVE_ACCOUNT_PATH })}`
-  );
-  expect(guided.status).toBe(200);
-  expect([...stored.values()].map(row => row.facts)).toEqual([
-    expect.not.objectContaining({ cohortId: expect.anything() }),
-    expect.not.objectContaining({ cohortId: expect.anything() }),
-    expect.not.objectContaining({ cohortId: expect.anything() }),
-    expect.not.objectContaining({ cohortId: expect.anything() }),
-  ]);
-});

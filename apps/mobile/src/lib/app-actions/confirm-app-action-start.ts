@@ -10,9 +10,12 @@
 import { Alert, AppState, type AppStateStatus } from 'react-native';
 
 import { i18n } from '@/i18n';
+import { isAppUnlocked, whenAppUnlocked } from '@/lib/app-lock-state';
 
 /** How long a backgrounded request waits for the app to reach an activity. */
 const ACTIVATION_TIMEOUT_MS = 10_000;
+/** How long a request waits for the person to open the app's own lock. */
+const UNLOCK_TIMEOUT_MS = 30_000;
 
 /**
  * Wait until the app is attached to an activity.
@@ -84,11 +87,15 @@ function displayRepository(repository: string | undefined): string {
  * reach an activity; an app that does not reach one inside the bound resolves
  * false, so the request is refused instead of left unanswered.
  *
+ * App Unlock guards the run like it guards every screen: a request waits for the
+ * unlock before it shows its prompt, one that is not unlocked inside the bound is
+ * refused, and a lock that engages while the question is up refuses it as well.
+ *
  * The dispatcher only calls `startAgent` after this resolves true, so a
  * confirmed run is the one the person agreed to.
  */
 export async function confirmAppActionStart(input: StartConfirmationInput): Promise<boolean> {
-  if (!(await waitUntilActive())) {
+  if (!(await waitUntilActive()) || !(await whenAppUnlocked(UNLOCK_TIMEOUT_MS))) {
     return false;
   }
   const { promise, resolve } = Promise.withResolvers<boolean>();
@@ -114,7 +121,7 @@ export async function confirmAppActionStart(input: StartConfirmationInput): Prom
       {
         text: i18n.t('common.continue'),
         onPress: () => {
-          resolve(true);
+          resolve(isAppUnlocked());
         },
       },
     ],

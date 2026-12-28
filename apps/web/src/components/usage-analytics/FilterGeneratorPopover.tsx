@@ -21,8 +21,23 @@ import {
 } from '@/components/ui/select';
 import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { DIMENSION_LABELS, type CostSource, type Dimension, type FilterDirection } from './types';
-import { useResolveOrgUsers, type DateRange, type PersonalScope, type UsageFilters } from './hooks';
+import { EMPTY_FILTERS, commonFilters, filterKeyForDimension } from './usage-query-inputs';
+import {
+  DIMENSION_LABELS,
+  type AccountFilter,
+  type CostSource,
+  type Dimension,
+  type FilterDirection,
+} from './types';
+import { dimensionOptionsFor } from './control-derivations';
+import {
+  USAGE_QUERY_TRPC_OPTIONS,
+  USAGE_STALE_TIME_MS,
+  shouldRetryUsageQuery,
+  type DateRange,
+  type PersonalScope,
+  type UsageFilters,
+} from './hooks';
 import type { Granularity } from './types';
 
 type FilterGeneratorPopoverProps = {
@@ -38,6 +53,8 @@ type FilterGeneratorPopoverProps = {
    * with owner/billing_manager role viewing the entire org).
    */
   canFilterByUser: boolean;
+  /** Accounts the report covers, so suggestions only name values it can show. */
+  accountFilter: AccountFilter;
   /**
    * Scope applied to the breakdown query that populates the value suggestions.
    * When `'self'`, the server will restrict suggestions to the caller's own
@@ -56,15 +73,13 @@ type FilterGeneratorPopoverProps = {
   granularity?: Granularity;
 };
 
-const DIMENSIONS_PERSONAL: Dimension[] = ['feature', 'model', 'mode', 'provider', 'project'];
-const DIMENSIONS_ORG: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
-
 export function FilterGeneratorPopover({
   organizationId,
   organizationIds,
   dateRange,
   personalScope,
   canFilterByUser,
+  accountFilter,
   viewAs,
   activeFilters,
   onAdd,
@@ -77,86 +92,56 @@ export function FilterGeneratorPopover({
   const [dimension, setDimension] = useState<Dimension>('feature');
   const [direction, setDirection] = useState<FilterDirection>('include');
 
-  const dimensionOptions = canFilterByUser ? DIMENSIONS_ORG : DIMENSIONS_PERSONAL;
-
-  const scopeOrganizationIds =
-    organizationIds && organizationIds.length > 0 ? organizationIds : undefined;
+  const dimensionOptions = dimensionOptionsFor(canFilterByUser);
 
   const trpc = useTRPC();
   const { data: breakdown, isLoading } = useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions({
-      startDate: dateRange.startDate,
-      endDate: dateRange.endDate,
-      granularity,
-      costSource,
-      // In multi-org aggregate mode the server keys off `organizationIds`.
-      organizationId: scopeOrganizationIds ? undefined : (organizationId ?? undefined),
-      organizationIds: scopeOrganizationIds,
-      personalScope,
-      viewAs,
-      // The dashboard flags missing history itself (UsageHistoryNotice).
-      allowPartialHistory: true,
-      dimension,
-      metric,
-      limit: 100,
-    }),
+    ...trpc.usageAnalytics.getBreakdown.queryOptions(
+      {
+        ...commonFilters({
+          organizationId,
+          organizationIds,
+          dateRange,
+          granularity,
+          costSource,
+          // The popover evaluates active filters locally, so default suggestions are not hidden here.
+          filters: EMPTY_FILTERS,
+          personalScope,
+          viewAs,
+          accountFilter,
+          // The dashboard flags missing history itself (UsageHistoryNotice).
+          allowPartialHistory: true,
+        }),
+        dimension,
+        metric,
+        limit: 100,
+      },
+      USAGE_QUERY_TRPC_OPTIONS
+    ),
     enabled: open,
+    retry: shouldRetryUsageQuery,
+    staleTime: USAGE_STALE_TIME_MS,
   });
-
-  const suggestionKeys = useMemo(
-    () => (breakdown?.breakdown ?? []).filter(i => i.key).map(i => i.key),
-    [breakdown]
-  );
-  const userSuggestionIds = useMemo(
-    () => (dimension === 'user' ? suggestionKeys : []),
-    [dimension, suggestionKeys]
-  );
-  const resolutionOrgIds = useMemo(
-    () => scopeOrganizationIds ?? (organizationId ? [organizationId] : []),
-    [scopeOrganizationIds, organizationId]
-  );
-  const { data: userSuggestionResolution, isLoading: userSuggestionResolutionLoading } =
-    useResolveOrgUsers(resolutionOrgIds, userSuggestionIds);
-  const isResolvingUserSuggestions =
-    dimension === 'user' && userSuggestionIds.length > 0 && userSuggestionResolutionLoading;
-  const resolvedUsersById = useMemo(
-    () => new Map(userSuggestionResolution?.users.map(user => [user.id, user]) ?? []),
-    [userSuggestionResolution]
-  );
 
   const suggestions = useMemo(
     () =>
-      suggestionKeys.map(key => {
-        const resolvedUser = resolvedUsersById.get(key);
-        return {
-          key,
+      (breakdown?.breakdown ?? [])
+        .filter(item => item.key)
+        .map(item => ({
+          key: item.key,
           label:
-            resolvedUser?.email ||
-            resolvedUser?.name ||
-            (labelForDimensionValue ? labelForDimensionValue(dimension, key) : key),
-        };
-      }),
-    [dimension, labelForDimensionValue, resolvedUsersById, suggestionKeys]
+            item.label && item.label !== item.key
+              ? item.label
+              : labelForDimensionValue
+                ? labelForDimensionValue(dimension, item.key)
+                : item.key,
+        })),
+    [breakdown, dimension, labelForDimensionValue]
   );
 
   const activeSet = useMemo(() => {
-    const keyFor = (d: Dimension, dir: FilterDirection): keyof UsageFilters => {
-      switch (d) {
-        case 'feature':
-          return dir === 'include' ? 'features' : 'excludedFeatures';
-        case 'model':
-          return dir === 'include' ? 'models' : 'excludedModels';
-        case 'mode':
-          return dir === 'include' ? 'modes' : 'excludedModes';
-        case 'user':
-          return dir === 'include' ? 'userIds' : 'excludedUserIds';
-        case 'provider':
-          return dir === 'include' ? 'providers' : 'excludedProviders';
-        case 'project':
-          return dir === 'include' ? 'projects' : 'excludedProjects';
-      }
-    };
-    return new Set((activeFilters[keyFor(dimension, direction)] as string[]) ?? []);
+    const key = filterKeyForDimension(dimension, direction);
+    return new Set(activeFilters[key] ?? []);
   }, [activeFilters, dimension, direction]);
 
   const handleSelect = (value: string): void => {
@@ -166,12 +151,16 @@ export function FilterGeneratorPopover({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className="w-full justify-start">
+        <Button
+          variant="outline"
+          size="sm"
+          className="pointer-coarse:min-h-11 w-full justify-start"
+        >
           <Plus className="mr-2 h-3.5 w-3.5" />
           Add filter
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-80 p-0" align="start">
+      <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] p-0" align="start">
         <div className="flex flex-col gap-2 border-b p-3">
           <div className="flex items-center gap-2">
             <span className="text-muted-foreground text-xs">Field</span>
@@ -192,7 +181,7 @@ export function FilterGeneratorPopover({
             <Button
               size="sm"
               variant={direction === 'include' ? 'default' : 'outline'}
-              className="h-7 flex-1 text-xs"
+              className="pointer-coarse:min-h-11 h-7 flex-1 text-xs"
               onClick={() => setDirection('include')}
             >
               Include
@@ -200,7 +189,7 @@ export function FilterGeneratorPopover({
             <Button
               size="sm"
               variant={direction === 'exclude' ? 'default' : 'outline'}
-              className="h-7 flex-1 text-xs"
+              className="pointer-coarse:min-h-11 h-7 flex-1 text-xs"
               onClick={() => setDirection('exclude')}
             >
               Exclude
@@ -210,7 +199,7 @@ export function FilterGeneratorPopover({
         <Command>
           <CommandInput placeholder={`Search ${DIMENSION_LABELS[dimension].toLowerCase()}…`} />
           <CommandList>
-            {isLoading || isResolvingUserSuggestions ? (
+            {isLoading ? (
               <div className="text-muted-foreground px-2 py-6 text-center text-sm">Loading…</div>
             ) : (
               <>

@@ -1,6 +1,6 @@
 import { Effect, Ref } from 'effect';
 import { promptedOf } from './compact.js';
-import type { ModelEvent, ModelUsage, StopReason } from './model.js';
+import type { ModelEvent, ModelUsage } from './model.js';
 import { appendTurn, type Session } from './session.js';
 import { onStore, type StoreError } from './storage.js';
 import type { ToolCall } from './tool.js';
@@ -69,14 +69,12 @@ interface Exchange {
    * They are written to the store together, once, when the loop ends.
    */
   readonly written: Ref.Ref<readonly Turn[]>;
-  /** Why the model stopped the round that just ended. `tools` means ask again. */
-  readonly stop: Ref.Ref<StopReason>;
-  /** How many times the model has been asked. See `maxRounds`. */
-  readonly rounds: Ref.Ref<number>;
   /** True once the store has it. See `rollback`. */
   readonly answered: Ref.Ref<boolean>;
   /** The session as it stood before the question, to go back to. */
   readonly before: Session;
+  /** The prompted count as it stood before the question, to go back to. */
+  readonly prompted: number;
 }
 
 /**
@@ -117,7 +115,7 @@ const collect = (wiring: Wiring, exchange: Exchange, turn: Turn): Effect.Effect<
 const endRound = (
   wiring: Wiring,
   exchange: Exchange,
-  ended: { readonly usage: ModelUsage; readonly stop: StopReason; readonly model?: string }
+  ended: { readonly usage: ModelUsage; readonly model?: string }
 ): Effect.Effect<Turn> =>
   Ref.get(exchange.spoken).pipe(
     Effect.flatMap(spoken =>
@@ -128,8 +126,6 @@ const endRound = (
       })
     ),
     Effect.tap(answer => collect(wiring, exchange, answer)),
-    Effect.tap(() => Ref.set(exchange.stop, ended.stop)),
-    Effect.tap(() => Ref.update(exchange.rounds, held => held + 1)),
     Effect.tap(() => Ref.set(wiring.prompted, promptedOf(ended.usage))),
     Effect.tap(() => countUsage(wiring, ended))
   );
@@ -194,7 +190,12 @@ const thinking = (
  */
 const rollback = (wiring: Wiring, exchange: Exchange): Effect.Effect<void> =>
   Effect.flatMap(Ref.get(exchange.answered), done =>
-    done ? Effect.void : Ref.set(wiring.state, exchange.before)
+    done
+      ? Effect.void
+      : Effect.all(
+          [Ref.set(wiring.state, exchange.before), Ref.set(wiring.prompted, exchange.prompted)],
+          { discard: true }
+        )
   );
 
 /** Everything one question needs before it goes out, made in one place. */
@@ -204,6 +205,7 @@ const exchangeFor = (
 ): Effect.Effect<Exchange> =>
   Effect.all({
     before: Ref.get(wiring.state),
+    prompted: Ref.get(wiring.prompted),
     question: makeTurn(wiring.entropy, {
       sessionId: wiring.id,
       role: 'user',
@@ -211,8 +213,6 @@ const exchangeFor = (
     }),
     spoken: Ref.make(nothingSaid),
     written: Ref.make<readonly Turn[]>([]),
-    stop: Ref.make<StopReason>('unknown'),
-    rounds: Ref.make(0),
     answered: Ref.make(false),
   });
 

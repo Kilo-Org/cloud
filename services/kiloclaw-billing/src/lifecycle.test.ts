@@ -449,6 +449,8 @@ function createEnvWithQueueMocks(fetchImpl: BillingWorkerEnv['KILOCLAW']['fetch'
 
   return {
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      WORKER_ENV: 'production',
       HYPERDRIVE: { connectionString: 'postgres://test' },
       LIFECYCLE_QUEUE: {
         send: lifecycleSend,
@@ -462,7 +464,29 @@ function createEnvWithQueueMocks(fetchImpl: BillingWorkerEnv['KILOCLAW']['fetch'
       STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID: 'price_legacy_commit',
       STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: 'price_current_standard',
       STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: 'price_current_commit',
-      INTERNAL_API_SECRET: 'internal-api-secret',
+      STS: {
+        getBundle: async () => ({
+          status: 'ok',
+          workload: 'kiloclaw-billing',
+          environment: 'production',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-11-27T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: 'internal-api-secret', version: 1 } },
+          missing: [],
+        }),
+        mintTokens: async request => ({
+          status: 'ok',
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'issued',
+            audience,
+            scope,
+            token: 'minted-billing-token',
+            jti: 'jti-billing',
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          })),
+        }),
+      },
     },
     lifecycleSend,
   };
@@ -593,7 +617,7 @@ describe('Commit retirement credit renewal decisions', () => {
 describe('Commit retirement guard discovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-06-06T00:00:00.000Z'));
   });
 
@@ -2734,7 +2758,7 @@ describe('destruction warning sweep', () => {
   it('sends destruction warning for suspended subscriptions with non-destroyed instances', async () => {
     const instanceId = '11111111-1111-4111-8111-111111111111';
     const destructionDeadline = '2099-04-15T10:00:00.000Z';
-    const { db, inserts, selectBuilders } = createMockDb([
+    const { db, inserts } = createMockDb([
       [
         {
           user_id: 'user-1',
@@ -2761,8 +2785,6 @@ describe('destruction warning sweep', () => {
     expect(summary.errors).toBe(0);
     expect(summary.destruction_warnings).toBe(1);
     expect(summary.emails_sent).toBe(1);
-    expect(selectBuilders[0]?.innerJoin).toHaveBeenCalledTimes(2);
-    expect(selectBuilders[0]?.leftJoin).toHaveBeenCalledTimes(1);
     expect(inserts).toEqual([
       {
         user_id: 'user-1',

@@ -6,7 +6,6 @@ import {
   claimLiveRoster,
   clearLiveRosterOrganizationClaims,
   LIVE_ROSTER_LEASE_MS,
-  liveRosterEnabled,
   readInterruptFence,
   readLiveRoster,
   releaseLiveRoster,
@@ -17,10 +16,15 @@ const owner = `oauth/live-roster-${nonce}`;
 const peer = `oauth/live-roster-peer-${nonce}`;
 const organizationA = crypto.randomUUID();
 const organizationB = crypto.randomUUID();
+const childOrganization = crypto.randomUUID();
+const combinedOrganization = crypto.randomUUID();
 const personalSession = `ses_personal_${nonce}`;
 const orgASession = `ses_org_a_${nonce}`;
 const orgBSession = `ses_org_b_${nonce}`;
+const childSession = `ses_child_org_${nonce}`;
 const peerSession = `ses_peer_${nonce}`;
+const combinedKeepSession = `ses_combined_keep_${nonce}`;
+const combinedDropSession = `ses_combined_drop_${nonce}`;
 
 let connectionString: string;
 let client: DrizzleClient;
@@ -73,21 +77,27 @@ beforeAll(async () => {
            (${peer}, ${`live-roster-peer-${nonce}@example.invalid`}, 'Live Roster Peer', '', ${`cus_peer_${nonce}`}, 'live-roster-peer-pepper')
   `);
   await client.db.execute(sql`
-    INSERT INTO organizations (id, name, created_by_kilo_user_id)
-    VALUES (${organizationA}, 'Live Roster A', ${owner}),
-           (${organizationB}, 'Live Roster B', ${owner})
+    INSERT INTO organizations (id, name, created_by_kilo_user_id, parent_organization_id)
+    VALUES (${organizationA}, 'Live Roster A', ${owner}, NULL),
+           (${organizationB}, 'Live Roster B', ${owner}, NULL),
+           (${childOrganization}, 'Live Roster Child of A', ${owner}, ${organizationA}),
+           (${combinedOrganization}, 'Live Roster Combined', ${owner}, NULL)
   `);
   await client.db.execute(sql`
     INSERT INTO organization_memberships (organization_id, kilo_user_id, role)
     VALUES (${organizationA}, ${owner}, 'owner'),
-           (${organizationB}, ${owner}, 'owner')
+           (${organizationB}, ${owner}, 'owner'),
+           (${combinedOrganization}, ${owner}, 'owner')
   `);
   await client.db.execute(sql`
     INSERT INTO cli_sessions_v2 (session_id, kilo_user_id, organization_id, title)
     VALUES (${personalSession}, ${owner}, NULL, 'Personal'),
            (${orgASession}, ${owner}, ${organizationA}, 'Org A'),
            (${orgBSession}, ${owner}, ${organizationB}, 'Org B'),
-           (${peerSession}, ${peer}, NULL, 'Peer')
+           (${childSession}, ${owner}, ${childOrganization}, 'Child of Org A'),
+           (${peerSession}, ${peer}, NULL, 'Peer'),
+           (${combinedKeepSession}, ${owner}, ${combinedOrganization}, 'Combined Keep'),
+           (${combinedDropSession}, ${owner}, ${combinedOrganization}, 'Combined Drop')
   `);
 });
 
@@ -96,19 +106,10 @@ afterAll(async () => {
   await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, owner));
   await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, peer));
   await client.db.execute(
-    sql`DELETE FROM organizations WHERE id IN (${organizationA}, ${organizationB})`
+    sql`DELETE FROM organizations WHERE id IN (${organizationA}, ${organizationB}, ${childOrganization}, ${combinedOrganization})`
   );
   await client.db.execute(sql`DELETE FROM kilocode_users WHERE id IN (${owner}, ${peer})`);
   await client.pool.end();
-});
-
-describe('live roster selector', () => {
-  it('registers only for the exact on value', () => {
-    expect(liveRosterEnabled({})).toBe(false);
-    expect(liveRosterEnabled({ SESSION_INGEST_LIVE_ROSTER: 'off' })).toBe(false);
-    expect(liveRosterEnabled({ SESSION_INGEST_LIVE_ROSTER: 'legacy-and-uts' })).toBe(false);
-    expect(liveRosterEnabled({ SESSION_INGEST_LIVE_ROSTER: 'on' })).toBe(true);
-  });
 });
 
 describe('live roster claim', () => {
@@ -328,6 +329,75 @@ describe('live roster correctness invariants', () => {
       .from(cli_sessions_v2)
       .where(eq(cli_sessions_v2.session_id, sessionId));
     expect(row && new Date(row.updatedAt).toISOString()).toBe(updatedAt);
+  });
+
+  it('fences parent and child claims while unrelated claims stay visible and renew', async () => {
+    const incarnation = 'conn-parent-removal';
+    await expireLease(orgASession);
+    await expireLease(orgBSession);
+    await expireLease(personalSession);
+    await claim([orgASession], organizationA, incarnation);
+    await claim([childSession], childOrganization, incarnation);
+    const unrelated = await claim([orgBSession], organizationB, incarnation);
+    await claim([personalSession], null, incarnation);
+    expect((await read(organizationA)).map(row => row.sessionId)).toContain(orgASession);
+    expect((await read(childOrganization)).map(row => row.sessionId)).toContain(childSession);
+    expect(unrelated.claimed).toEqual([{ sessionId: orgBSession, fence: expect.any(String) }]);
+
+    await clearLiveRosterOrganizationClaims(workerDb(), {
+      kiloUserId: owner,
+      organizationId: organizationA,
+      allSessions: true,
+    });
+
+    await expect(read(organizationA)).resolves.toEqual([]);
+    await expect(read(childOrganization)).resolves.toEqual([]);
+    expect((await read(null)).map(row => row.sessionId)).toContain(personalSession);
+    expect(
+      (await read(organizationB)).map(({ sessionId, fence }) => ({ sessionId, fence }))
+    ).toEqual(unrelated.claimed);
+    await expect(claim([orgBSession], organizationB, incarnation)).resolves.toEqual(unrelated);
+  });
+
+  it('claims and releases in one call, with claiming taking precedence over release', async () => {
+    const incarnation = 'conn-combined';
+    const readCombined = () =>
+      readLiveRoster(workerDb(), { kiloUserId: owner, organizationId: combinedOrganization });
+    const initial = await claimLiveRoster(workerDb(), {
+      kiloUserId: owner,
+      organizationId: combinedOrganization,
+      incarnation,
+      sessionIds: [combinedKeepSession, combinedDropSession],
+    });
+    expect(initial.claimed.map(row => row.sessionId).sort()).toEqual(
+      [combinedKeepSession, combinedDropSession].sort()
+    );
+
+    const overlap = await claimLiveRoster(workerDb(), {
+      kiloUserId: owner,
+      organizationId: combinedOrganization,
+      incarnation,
+      sessionIds: [combinedKeepSession, combinedDropSession],
+      releaseSessionIds: [combinedKeepSession, combinedDropSession],
+    });
+    expect(overlap.claimed.map(row => row.sessionId).sort()).toEqual(
+      [combinedKeepSession, combinedDropSession].sort()
+    );
+    expect((await readCombined()).map(row => row.sessionId).sort()).toEqual(
+      [combinedKeepSession, combinedDropSession].sort()
+    );
+
+    const droppedFence = await fenceOf(combinedDropSession);
+    const dropped = await claimLiveRoster(workerDb(), {
+      kiloUserId: owner,
+      organizationId: combinedOrganization,
+      incarnation,
+      sessionIds: [combinedKeepSession],
+      releaseSessionIds: [combinedDropSession],
+    });
+    expect(dropped.claimed.map(row => row.sessionId)).toEqual([combinedKeepSession]);
+    expect((await readCombined()).map(row => row.sessionId)).toEqual([combinedKeepSession]);
+    expect(await fenceOf(combinedDropSession)).not.toBe(droppedFence);
   });
 
   it('never returns a claim whose recorded fence is NULL', async () => {

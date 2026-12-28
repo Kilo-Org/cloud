@@ -1,29 +1,32 @@
 import { formatDollars, formatIsoDateString_UsaDateOnlyFormat } from '@/lib/utils';
+import {
+  getCodingPlanBillingDate as getSharedCodingPlanBillingDate,
+  getKiloPassTierDisplayName,
+  isKiloPassSubscriptionEndedStatus,
+  isTerminalOrganizationSeatPurchaseStatus,
+  type CodingPlanBillingDateKind,
+} from '@kilocode/app-shared/commerce';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { KiloPassCadence, type KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { formatKiloClawPlanPrice } from '@/app/(app)/claw/components/billing/billing-types';
 import { isMonthlyCodingPlan } from '@/lib/coding-plans/pricing';
 
 export function isKiloPassTerminal(status: string): boolean {
-  return status === 'canceled' || status === 'incomplete_expired';
+  return isKiloPassSubscriptionEndedStatus(status);
 }
 
 export function isKiloclawTerminal(status: string): boolean {
   return status === 'canceled';
 }
 
-export function isCodingPlanTerminal(status: string): boolean {
-  return status === 'canceled';
-}
+export { getCodingPlanDisplayStatus, isCodingPlanTerminal } from '@kilocode/app-shared/commerce';
 
-export function getCodingPlanDisplayStatus(params: {
-  status: string;
-  cancelAtPeriodEnd: boolean;
-}): string {
-  return params.status === 'active' && params.cancelAtPeriodEnd
-    ? 'pending_cancellation'
-    : params.status;
-}
+const CODING_PLAN_BILLING_DATE_LABELS = {
+  ended: 'Ended at',
+  grace: 'Grace expires',
+  'access-ends': 'Access ends',
+  renews: 'Renews at',
+} satisfies Record<CodingPlanBillingDateKind, string>;
 
 export function getCodingPlanBillingDate(params: {
   status: string;
@@ -33,22 +36,8 @@ export function getCodingPlanBillingDate(params: {
   paymentGraceExpiresAt: string | null;
   canceledAt: string | null;
 }): { label: string; date: string } {
-  if (params.status === 'canceled') {
-    return { label: 'Ended at', date: params.canceledAt ?? params.currentPeriodEnd };
-  }
-
-  if (params.status === 'past_due') {
-    return {
-      label: 'Grace expires',
-      date: params.paymentGraceExpiresAt ?? params.currentPeriodEnd,
-    };
-  }
-
-  if (params.cancelAtPeriodEnd) {
-    return { label: 'Access ends', date: params.currentPeriodEnd };
-  }
-
-  return { label: 'Renews at', date: params.creditRenewalAt };
+  const { kind, date } = getSharedCodingPlanBillingDate(params);
+  return { label: CODING_PLAN_BILLING_DATE_LABELS[kind], date };
 }
 
 export function getCodingPlanPriceParts(
@@ -113,7 +102,7 @@ export function getKiloclawStatusNote(params: { activationState?: string | null 
 }
 
 export function isSeatsTerminal(status: string): boolean {
-  return status === 'ended' || status === 'canceled';
+  return isTerminalOrganizationSeatPurchaseStatus(status);
 }
 
 export function isWarningStatus(status: string): boolean {
@@ -132,12 +121,10 @@ export function formatKiloPassPrice(tier: KiloPassTier, cadence: KiloPassCadence
 }
 
 export function formatKiloPassTierLabel(tier: KiloPassTier): string {
-  if (tier === 'tier_19') return 'Starter';
-  if (tier === 'tier_49') return 'Pro';
-  return 'Expert';
+  return getKiloPassTierDisplayName(tier);
 }
 
-export function formatKiloPassCadenceLabel(cadence: KiloPassCadence): string {
+export function formatKiloPassCadenceLabel(cadence: KiloPassCadence): 'Monthly' | 'Yearly' {
   return cadence === KiloPassCadence.Yearly ? 'Yearly' : 'Monthly';
 }
 
@@ -177,6 +164,15 @@ export function formatLocalDateTimeLabel(date: string | null, fallback: string =
   return date
     ? new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
     : fallback;
+}
+
+export function formatCodingPlanBillingDate(params: {
+  status: string;
+  date: string | null;
+}): string {
+  return params.status === 'past_due'
+    ? formatLocalDateTimeLabel(params.date)
+    : formatDateLabel(params.date);
 }
 
 export function formatPaymentSummary(params: {

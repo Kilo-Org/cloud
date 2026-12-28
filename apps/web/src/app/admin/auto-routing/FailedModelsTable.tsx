@@ -6,6 +6,7 @@ import {
   type BenchmarkPair,
   type BenchmarkProfileFailure,
   type BenchmarkRegistryFailedEntry,
+  type BenchmarkRegistryResponse,
   type RefreshBenchmarkProfilesResponse,
 } from '@kilocode/auto-routing-contracts';
 import React from 'react';
@@ -41,6 +42,23 @@ function nextRetryText(failure: BenchmarkRegistryFailedEntry['failure'], now: Da
   return Date.parse(failure.retryAfter) <= now.getTime()
     ? 'Eligible now'
     : formatAdminTime(failure.retryAfter, now.getTime()).local;
+}
+
+/**
+ * Failed platform-queue pairs a bulk requeue can move now. The worker's own eligible count
+ * wins because it applies the shared live-chunk guard; older replies fall back to filtering
+ * every failed entry (never the console's search filter), which cannot see a live chunk.
+ */
+export function countRetryablePlatformFailedEntries(data: BenchmarkRegistryResponse): number {
+  if (typeof data.requeueablePlatformFailed === 'number') {
+    return data.requeueablePlatformFailed;
+  }
+  if (data.failedEntries !== undefined) {
+    return data.failedEntries.filter(
+      entry => entry.queues.includes('platform') && entry.failure.kind === 'retryable'
+    ).length;
+  }
+  return data.platform.failed;
 }
 
 /**
@@ -91,9 +109,10 @@ function FailureTimes({ failure, now }: { failure: BenchmarkProfileFailure; now:
 }
 
 /**
- * Failed registry pairs of the live identity across both queues. Retryable ones go back
- * with "Requeue retryable" once their retry window passes; permanent ones only through
- * their own Re-admit, which also clears the attempt history behind the diagnosis.
+ * Failed registry pairs of the live identity across both queues. The console's **Requeue
+ * failed models** moves every retryable platform pair now, ignoring its retry window;
+ * permanent ones only through their own Re-admit, which also clears the attempt history
+ * behind the diagnosis.
  */
 export function FailedModelsTable({
   entries,

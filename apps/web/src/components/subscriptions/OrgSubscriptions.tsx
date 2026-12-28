@@ -3,19 +3,24 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { PageLayout } from '@/components/PageLayout';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { useTRPC } from '@/lib/trpc/utils';
 import { isSeatsTerminal } from './helpers';
 import { TerminalToggle } from './TerminalToggle';
 import { SeatsGroup } from './seats/SeatsGroup';
 import { OrgKiloPassGroup } from './org-kilo-pass/OrgKiloPassGroup';
+import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 
-export function OrgSubscriptions({ organizationId }: { organizationId: string }) {
+export function OrgSubscriptions({
+  organizationId,
+  organizationName,
+  organizationPlan,
+}: {
+  organizationId: string;
+  organizationName: string;
+  organizationPlan: OrganizationPlan;
+}) {
   const [showTerminal, setShowTerminal] = useState(false);
   const trpc = useTRPC();
-  const organizationQuery = useOrganizationWithMembers(organizationId, {
-    enabled: !!organizationId,
-  });
   const subscriptionQuery = useQuery(
     trpc.organizations.subscription.get.queryOptions(
       { organizationId },
@@ -39,7 +44,7 @@ export function OrgSubscriptions({ organizationId }: { organizationId: string })
   return (
     <PageLayout
       title="Subscriptions"
-      subtitle={`Manage subscriptions for ${organizationQuery.data?.name ?? 'your organization'}.`}
+      subtitle={`Manage subscriptions for ${organizationName || 'your organization'}.`}
       headerActions={
         hasTerminalSubscriptions ? (
           <TerminalToggle
@@ -52,7 +57,7 @@ export function OrgSubscriptions({ organizationId }: { organizationId: string })
     >
       <SeatsGroup
         organizationId={organizationId}
-        organizationPlan={organizationQuery.data?.plan ?? 'teams'}
+        organizationPlan={organizationPlan}
         showTerminal={showTerminal}
         addOn={
           <OrgKiloPassGroup organizationId={organizationId} showTerminal={showTerminal} unframed />

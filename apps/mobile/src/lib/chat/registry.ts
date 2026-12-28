@@ -13,6 +13,7 @@ import {
   ToolMissingError,
   type Turn,
 } from '@kilocode/harness-sdk';
+import { promptedOf } from '@kilocode/harness-sdk/core';
 import { type Part } from '@kilocode/cloud-agent-sdk';
 import { type SQLiteDatabase } from 'expo-sqlite';
 
@@ -26,6 +27,7 @@ import {
   forgetState,
   moveState,
   NOTHING,
+  notifyChatsChanged,
   type Question,
   resolveSessionId,
   snapshotOf,
@@ -47,13 +49,14 @@ import { countSessionUsage } from './chat-usage';
 import {
   ensureKiloMcp,
   forgetMcpEnabled,
+  kiloMcpToolNames,
   mcpChoiceFor,
   mcpEnabledFor,
   moveMcpEnabled,
   setMcpEnabled as persistMcpEnabled,
 } from './kilo-mcp';
 import { releaseNativeModelRound } from './native-round-slot';
-import { ensureRemoteMcp } from './remote-mcp';
+import { ensureRemoteMcp, remoteServerToolNames } from './remote-mcp';
 import { type ChatPlace } from './scope';
 import { questionSearches } from './web-search-budget';
 import {
@@ -251,6 +254,21 @@ async function open(): Promise<SQLiteDatabase> {
   return sqlite;
 }
 
+/**
+ * Whether a chat belongs to a place, so an operation asked from another account
+ * or organization cannot read, change or move it.
+ *
+ * A live chat's place is the one it was opened in; a stored one's is the row
+ * the store keeps, and an id the store never recorded belongs to no place.
+ */
+async function belongsToPlace(place: ChatPlace, sessionId: string): Promise<boolean> {
+  const held = chats.get(sessionId);
+  if (held !== undefined) {
+    return held.chatScope === place.chatScope;
+  }
+  return scopeOfChat(await open(), sessionId) === place.chatScope;
+}
+
 async function runtimeFor(place: ChatPlace): Promise<ChatRuntime> {
   await waitForChatBackends();
   const held = runtimes.get(place.chatScope);
@@ -329,6 +347,39 @@ async function discoverServers(place: ChatPlace, kiloEnabled: boolean): Promise<
 }
 
 /**
+ * Discovers the servers after a stored chat has already published its local
+ * history, so the open never waits on the network. Discovery runs whatever
+ * model the chat holds now, so a later switch to a model that takes tools
+ * still finds them ready. When discovery finishes, finds server tools, and the
+ * chat is still live in this place, its tools are marked pending so the next
+ * question moves onto whatever was discovered.
+ */
+function discoverInBackground(place: ChatPlace, sessionId: string): void {
+  void (async () => {
+    let kiloEnabled = false;
+    try {
+      kiloEnabled = await mcpEnabledFor(sessionId);
+      await discoverServers(place, kiloEnabled);
+    } catch {
+      /* Discovery is best-effort: the chat stays usable on the tools it has. */
+      return;
+    }
+    const current = resolveSessionId(sessionId);
+    const live = chats.get(current);
+    if (live === undefined || live.closing || live.chatScope !== place.chatScope) {
+      return;
+    }
+    /* A discovery that found no server tools changes nothing about what the
+       next question can name, so it does not mark the chat for a move. */
+    const foundKilo = kiloEnabled && kiloMcpToolNames().length > 0;
+    if (!foundKilo && remoteServerToolNames().length === 0) {
+      return;
+    }
+    live.tools = pendingToolsChange();
+  })();
+}
+
+/**
  * Runs a step that gives something back, and lets it fail on its own.
  *
  * These run while a failure is already being reported, and often against the
@@ -384,7 +435,7 @@ export async function startChat(
 ): Promise<string> {
   const { model, effort } = target;
   const runtime = await runtimeFor(place);
-  const toolsSupported = targetSupportsTools(model);
+  const toolsSupported = targetSupportsTools(model, organizationIdOf(place.org));
   if (toolsSupported) {
     await discoverServers(place, mcpEnabled);
   }
@@ -434,9 +485,11 @@ export async function startChat(
       ...NOTHING,
       model,
       effort,
+      selection: null,
       status: 'idle',
       record,
     });
+    notifyChatsChanged();
     return handle.id;
   } catch (error) {
     await abandonStart(runtime, handle.id, scope);
@@ -635,6 +688,7 @@ async function settleUnavailable(sessionId: string): Promise<void> {
     status: 'idle',
     model: '',
     effort: null,
+    selection: null,
     ...NOTHING,
     failed: 'the chat does not belong to this place',
     failureKey: CHAT_UNAVAILABLE_KEY,
@@ -709,9 +763,9 @@ async function openRecords(sessionId: string, turns: readonly Turn[]) {
 
 async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
   /* The row is what says whose chat this is. It is read on the same handle the
-     rest of the open reads, before the session, its servers or its history are
-     asked for anything: a chat this place did not record is settled as not
-     here, and nothing of it is opened. */
+     rest of the open reads, before the session or its history is asked for
+     anything: a chat this place did not record is settled as not here, and
+     nothing of it is opened. */
   if (scopeOfChat(await open(), sessionId) !== place.chatScope) {
     await settleUnavailable(sessionId);
     return;
@@ -721,12 +775,6 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
   if (storedModel !== null) {
     await migrateAsked(sessionId, storedModel);
   }
-  /* An open, so the four-second bound: a server that is slow or down leaves the
-     chat opening on the base tools rather than holding it here. The stored
-     names are what the session was opened with, and a continued session may
-     not change them. Discovering the servers first is what makes them resolve
-     again after a restart. */
-  await discoverServers(place, await mcpEnabledFor(sessionId));
   const opened = await openOrMissing(runtime, continueSession(sessionId));
   if (!opened.opened) {
     /* The stored names no longer resolve: the server's tool list moved on, or
@@ -736,28 +784,41 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       tools: await chatToolNames(organizationIdOf(place.org), sessionId, storedModel ?? ''),
     });
     const moved = chats.get(current);
-    const history =
-      moved === undefined ? [] : await runtime.runPromise(moved.handle.history).catch(() => []);
-    const { asked, kept } = await openRecords(current, history);
-    const database = await open();
-    change(current, {
-      model: modelOfSession(database, current) ?? '',
-      effort: effortOfSession(database, current),
-      asked: asked?.text ?? null,
-      askedImages: asked?.images ?? [],
-      askedModel: asked?.model ?? null,
-      askedEffort: asked?.effort ?? null,
-      /* The slot's question names the kept record it asks again, when it is a
-         retry: that record is the bubble, so it stays in the transcript where
-         it was said and the slot draws no second one. */
-      askedFrom: asked?.from ?? null,
-      askedAnswer: asked?.answer ?? null,
-      displaced: kept,
-      status: 'idle',
-      failed: null,
-      failureKey: asked?.failureKey ?? null,
-      record: recordOfChat(database, current),
-    });
+    try {
+      const history = moved === undefined ? [] : await runtime.runPromise(moved.handle.history);
+      const { asked, kept } = await openRecords(current, history);
+      const database = await open();
+      change(current, {
+        model: modelOfSession(database, current) ?? '',
+        effort: effortOfSession(database, current),
+        asked: asked?.text ?? null,
+        askedImages: asked?.images ?? [],
+        askedModel: asked?.model ?? null,
+        askedEffort: asked?.effort ?? null,
+        /* The slot's question names the kept record it asks again, when it is a
+           retry: that record is the bubble, so it stays in the transcript where
+           it was said and the slot draws no second one. */
+        askedFrom: asked?.from ?? null,
+        askedAnswer: asked?.answer ?? null,
+        displaced: kept,
+        status: 'idle',
+        failed: null,
+        failureKey: asked?.failureKey ?? null,
+        record: recordOfChat(database, current),
+      });
+    } catch (error) {
+      /* A failure after the move installed its session leaves nothing holding
+         it: it is dropped from the live chats and its scope closed here, or the
+         session leaks and a later entry finds it live without retrying. The
+         move stays — the row and the pointer from the id it left — so entering
+         the chat again retries on the session it moved onto. */
+      chats.delete(current);
+      if (moved !== undefined) {
+        await bestEffort(() => runtime.runPromise(Scope.close(moved.scope, Exit.void)));
+      }
+      throw error;
+    }
+    discoverInBackground(place, current);
     return;
   }
   const { handle, scope } = opened;
@@ -794,6 +855,7 @@ async function reopen(place: ChatPlace, sessionId: string): Promise<void> {
       askedEffort: asked?.effort ?? null,
       failureKey: asked?.failureKey ?? null,
     });
+    discoverInBackground(place, sessionId);
   } catch (error) {
     /* Reading the history or the pending question failed after the session
        opened. The screen settles idle with the reason, so entering the chat
@@ -931,6 +993,7 @@ async function askInTurn(
   let { model, effort } = question;
   let from = question.from;
   let current = resolveSessionId(sessionId);
+  let firstQuestionRemembered = false;
   try {
     const held = chats.get(current);
     if (held?.answering !== undefined) {
@@ -964,6 +1027,7 @@ async function askInTurn(
     await keepAsked(current);
     if (before.turns.length === 0 && before.asked === null && before.displaced.length === 0) {
       await rememberFirstQuestion(current, text);
+      firstQuestionRemembered = true;
     }
     change(current, {
       asked: text,
@@ -1019,6 +1083,11 @@ async function askInTurn(
       failed: reason(error),
       failureKey,
     });
+    /* A question that named the chat but failed before it started working
+       leaves the chat idle, so the working transition cannot tell the list. */
+    if (firstQuestionRemembered) {
+      notifyChatsChanged();
+    }
   }
 }
 
@@ -1153,10 +1222,7 @@ async function countCall(
     record: {
       ...record,
       usage,
-      prompted:
-        last === undefined
-          ? record.prompted
-          : last.inputTokens + last.cacheReadTokens + last.cacheWriteTokens + last.outputTokens,
+      prompted: last === undefined ? record.prompted : promptedOf(last),
     },
   });
   try {
@@ -1543,6 +1609,9 @@ type Onto = {
  * holds now rather than reporting the send as failed.
  */
 async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<string> {
+  if (!(await belongsToPlace(place, sessionId))) {
+    throw new Error('the chat does not belong to this place');
+  }
   const chat = chats.get(sessionId);
   const held = snapshotOf(sessionId);
   const model = move.model === undefined || move.model === '' ? held.model : move.model;
@@ -1680,6 +1749,9 @@ async function onto(place: ChatPlace, sessionId: string, move: Onto): Promise<st
     sessionId: handle.id,
     model,
     effort,
+    // The composer selection was chosen for the session the chat left; the
+    // moved session shows and sends its own resolved target.
+    selection: null,
     turns,
     record: { ...held.record, effort },
   });
@@ -1781,7 +1853,7 @@ async function holdsTools(sessionId: string, names: readonly string[]): Promise<
 async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Promise<string> {
   const consumed = chat.tools;
   const marked = consumed.kind === 'pending';
-  const names = targetSupportsTools(target.model)
+  const names = targetSupportsTools(target.model, organizationIdOf(chat.org))
     ? await chatToolNames(organizationIdOf(chat.org), sessionId, target.model)
     : [];
   const stored = toolsOfSession(await open(), sessionId);
@@ -1815,7 +1887,7 @@ async function ontoForUse(sessionId: string, target: ChatTarget, chat: Chat): Pr
  */
 async function ontoTools(sessionId: string, place: ChatPlace): Promise<string> {
   const { model } = snapshotOf(sessionId);
-  const names = targetSupportsTools(model)
+  const names = targetSupportsTools(model, organizationIdOf(place.org))
     ? await chatToolNames(organizationIdOf(place.org), sessionId, model)
     : [];
   if (await holdsTools(sessionId, names)) {
@@ -1935,6 +2007,12 @@ export async function setChatFlag(options: {
     /* Resolved inside the turn rather than at the call: a chat that moved while
        this waited is the one the choice belongs to. */
     const id = resolveSessionId(sessionId);
+    if (place !== null && !(await belongsToPlace(place, id))) {
+      return;
+    }
+    if (!isFlagAccountActive(signal)) {
+      return;
+    }
     writeFlagOf(flag, id, flagPicked(readFlagOf(flag, id), next));
     try {
       await Effect.runPromise(
@@ -1995,6 +2073,12 @@ export async function retryChatFlag(options: {
     }
     const id = resolveSessionId(sessionId);
     if (place === null || !chatFlagBehind(readFlagOf(flag, id))) {
+      return;
+    }
+    if (!(await belongsToPlace(place, id))) {
+      return;
+    }
+    if (!isFlagAccountActive(signal)) {
       return;
     }
     writeFlagOf(flag, id, flagApplication(readFlagOf(flag, id), 'moving'));
@@ -2121,16 +2205,17 @@ export async function retryKiloMcp(sessionId: string): Promise<void> {
  * adds nothing.
  */
 export async function stopChat(sessionId: string): Promise<void> {
-  const chat = chats.get(sessionId);
+  const current = resolveSessionId(sessionId);
+  const chat = chats.get(current);
   if (chat === undefined) {
     return;
   }
-  const stopped = await halt(sessionId, chat);
+  const stopped = await halt(current, chat);
   if (stopped !== null) {
-    await keepPartialAnswer(sessionId, stopped);
+    await keepPartialAnswer(current, stopped);
     const runtime = await runtimeFor(chat);
-    await countCall(sessionId, chat, { total: await runtime.runPromise(chat.handle.usageByModel) });
-    await drain(sessionId, chat, false);
+    await countCall(current, chat, { total: await runtime.runPromise(chat.handle.usageByModel) });
+    await drain(current, chat, false);
   }
 }
 

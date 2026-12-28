@@ -10,6 +10,7 @@ import {
   container_usage_interval,
   container_usage_segment,
   organization_memberships,
+  organization_sso_domains,
 } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -21,13 +22,13 @@ import { formatComputePrice } from '@/lib/cloud-agent/compute-price';
 import { containerInstanceForSku, readComputeCharges } from '@/lib/cloud-agent/compute-billing';
 import type * as CodeReviewComputeBilling from '@/lib/code-reviews/compute-billing';
 import {
-  isCodeReviewComputeBillingEnabled,
+  readCodeReviewComputeBilling,
   readCodeReviewContainerCost,
 } from '@/lib/code-reviews/compute-billing';
 
 jest.mock('@/lib/code-reviews/compute-billing', () => ({
   ...jest.requireActual<typeof CodeReviewComputeBilling>('@/lib/code-reviews/compute-billing'),
-  isCodeReviewComputeBillingEnabled: jest.fn(),
+  readCodeReviewComputeBilling: jest.fn(),
 }));
 
 const createCaller = createCallerFactory(computeBillingRouter);
@@ -73,6 +74,7 @@ async function charge(input: {
   seconds?: number;
   day?: string;
   unlinked?: boolean;
+  uncharged?: boolean;
 }) {
   const id = crypto.randomUUID();
   const date = input.day ?? monthDay(15);
@@ -85,6 +87,7 @@ async function charge(input: {
       start_epoch_ms: Date.parse(date),
       cloud_billing_sku_id: input.skuId,
       context_fingerprint: 'a'.repeat(64),
+      billing_mode: input.uncharged ? 'shadow' : 'paid',
       subject_type: input.orgId ? 'org' : 'user',
       subject_id: input.orgId ?? input.userId!,
       actor_type: input.bot ? 'bot' : 'user',
@@ -103,6 +106,7 @@ async function charge(input: {
       received_at: date,
     });
   }
+  if (input.uncharged) return;
   await db.insert(compute_usage_charge).values({
     usage_source: 'container_usage_segment',
     usage_source_id: id,
@@ -208,6 +212,30 @@ describe('session compute charges', () => {
     expect(await caller.sessionCharges({ cloudAgentSessionId: sibling })).toMatchObject(expected);
   });
 
+  it('distinguishes uncharged usage and scopes it to the payer', async () => {
+    const { owner, outsider, skuId } = await fixture();
+    const id = await session({ userId: owner.id });
+    const read = () => createCaller({ user: owner }).sessionCharges({ cloudAgentSessionId: id });
+    await charge({ userId: outsider.id, sessionId: id, skuId, uncharged: true });
+    expect((await read()).hasUnchargedUsage).toBeFalsy();
+    await charge({ userId: owner.id, sessionId: id, skuId, uncharged: true });
+    expect(await read()).toMatchObject({
+      hasUnchargedUsage: true,
+      amountMicrodollars: 0,
+      runs: [],
+    });
+  });
+
+  it('rejects other organizations before a policy lookup', async () => {
+    const { org, outsider } = await fixture();
+    await expect(
+      createCaller({ user: outsider }).containerPolicy({
+        organizationId: org.id,
+        instance: 'standard-3',
+      })
+    ).rejects.toThrow();
+  });
+
   it('returns zero without paid charges and does not combine worktree-less sessions', async () => {
     const { owner, skuId } = await fixture();
     const first = await session({ userId: owner.id });
@@ -273,6 +301,36 @@ describe('session compute charges', () => {
         )
       );
     await expect(caller.sessionCharges(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('enforces the organization SSO policy before reading session charges', async () => {
+    const { member, org, skuId } = await fixture();
+    await db.insert(organization_sso_domains).values({
+      organization_id: org.id,
+      domain: `${crypto.randomUUID()}.compute-billing.test`,
+    });
+    const id = await session({ userId: member.id, orgId: org.id });
+    await charge({ skuId, orgId: org.id, actorId: member.id, sessionId: id, seconds: 200 });
+    const input = { cloudAgentSessionId: id, organizationId: org.id };
+
+    try {
+      await expect(
+        createCaller({ user: member, browserSso: {} }).sessionCharges(input)
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+      expect(
+        await createCaller({
+          user: member,
+          browserSso: { ssoOrganizationId: org.id },
+        }).sessionCharges(input)
+      ).toMatchObject({ amountMicrodollars: 20_000, seconds: 200 });
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, org.id));
+    }
   });
 
   it('lists the most recent runs with their duration, rate, and amount, and reconciles earlier runs', async () => {
@@ -358,7 +416,7 @@ describe('session compute charges', () => {
 describe('customer compute billing PostgreSQL queries', () => {
   it('prices paid code reviews from their dedicated SKU, not a chat container SKU', async () => {
     const user = await insertTestUser();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(true);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: true });
     await db.insert(cloud_billing_sku).values({
       id: SANDBOX_USAGE_SKUS.SandboxContainersCodeReview,
       name: 'Code review compute',
@@ -369,10 +427,13 @@ describe('customer compute billing PostgreSQL queries', () => {
       enabled: true,
       hourlyUsd: 0.18,
     });
-    expect(isCodeReviewComputeBillingEnabled).toHaveBeenLastCalledWith({
-      type: 'user',
-      id: user.id,
-    });
+    expect(readCodeReviewComputeBilling).toHaveBeenLastCalledWith(
+      {
+        type: 'user',
+        id: user.id,
+      },
+      undefined
+    );
     await db
       .delete(cloud_billing_sku)
       .where(eq(cloud_billing_sku.id, SANDBOX_USAGE_SKUS.SandboxContainersCodeReview));
@@ -380,7 +441,7 @@ describe('customer compute billing PostgreSQL queries', () => {
 
   it('does not show paid pricing for shadow-mode accounts', async () => {
     const user = await insertTestUser();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(false);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: false });
     await expect(createCaller({ user }).codeReviewRate({})).resolves.toEqual({
       enabled: false,
       hourlyUsd: null,
@@ -389,7 +450,7 @@ describe('customer compute billing PostgreSQL queries', () => {
 
   it('does not invent a missing code review price', async () => {
     const user = await insertTestUser();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(true);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: true });
     await expect(createCaller({ user }).codeReviewRate({})).resolves.toEqual({
       enabled: true,
       hourlyUsd: null,
@@ -401,7 +462,7 @@ describe('customer compute billing PostgreSQL queries', () => {
     { unit: 'hour', accepts_new_usage: true },
   ] as const)('does not advertise an unusable code review SKU: %o', async sku => {
     const user = await insertTestUser();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(true);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: true });
     await db.insert(cloud_billing_sku).values({
       id: SANDBOX_USAGE_SKUS.SandboxContainersCodeReview,
       name: 'Unavailable code review compute',
@@ -423,9 +484,12 @@ describe('customer compute billing PostgreSQL queries', () => {
 
   it('authorizes organization pricing and uses the organization payer', async () => {
     const { owner, outsider, org } = await fixture();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(false);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: false });
     await createCaller({ user: owner }).codeReviewRate({ organizationId: org.id });
-    expect(isCodeReviewComputeBillingEnabled).toHaveBeenLastCalledWith({ type: 'org', id: org.id });
+    expect(readCodeReviewComputeBilling).toHaveBeenLastCalledWith(
+      { type: 'org', id: org.id },
+      undefined
+    );
     await expect(
       createCaller({ user: outsider }).codeReviewRate({ organizationId: org.id })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
@@ -632,6 +696,26 @@ describe('customer compute billing PostgreSQL queries', () => {
     expect(second.rows).toHaveLength(1);
     expect(second.hasMore).toBe(false);
     expect(new Set([...first.rows, ...second.rows].map(row => row.sessionId)).size).toBe(101);
+  });
+});
+
+describe('compute charges date range bounds', () => {
+  it('accepts the shared maximum range and rejects one millisecond more', () => {
+    const startDate = '2026-01-01T00:00:00.000Z';
+    const startMs = Date.parse(startDate);
+    const maxRangeMs = 366 * 86_400_000;
+    expect(
+      computeChargesInputSchema.safeParse({
+        startDate,
+        endDate: new Date(startMs + maxRangeMs).toISOString(),
+      }).success
+    ).toBe(true);
+    expect(
+      computeChargesInputSchema.safeParse({
+        startDate,
+        endDate: new Date(startMs + maxRangeMs + 1).toISOString(),
+      }).success
+    ).toBe(false);
   });
 });
 

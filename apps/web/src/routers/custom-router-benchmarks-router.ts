@@ -1,6 +1,8 @@
 import {
   canManageOrganization,
   canManageOrganizationBilling,
+  canonicalOrganizationIdSchema,
+  normalizeOrganizationId,
 } from '@kilocode/app-shared/organizations';
 import {
   AutoRouterSchema,
@@ -24,9 +26,19 @@ import {
   startPaidBenchmark,
   type PaidBenchmarkWorkerError,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import type { CustomRouterOwner } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
+import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
@@ -39,7 +51,7 @@ import {
 
 const BenchmarkRouterScopeInput = z.object({
   slug: CustomRouterSlugSchema,
-  organizationId: z.uuid().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 const StartBenchmarkInput = BenchmarkRouterScopeInput.extend({ quoteId: PaidBenchmarkIdSchema });
@@ -59,7 +71,7 @@ const BlockedModelsInput = z.object({
     .min(1)
     .max(MAX_CUSTOM_ROUTER_ENTRIES),
   baseRouter: AutoRouterSchema,
-  organizationId: z.uuid().optional(),
+  organizationId: canonicalOrganizationIdSchema.optional(),
 });
 
 /**
@@ -71,12 +83,15 @@ const BlockedModelsInput = z.object({
  * is owner/admin; a billing manager can pause (which only stops spend) but cannot start.
  */
 async function resolveOwner(
-  ctx: Parameters<typeof ensureOrganizationAccess>[0],
+  ctx: TRPCContext,
   organizationId: string | undefined,
   action: 'read' | 'start' | 'pause'
 ): Promise<CustomRouterOwner> {
-  if (!organizationId) return { type: 'user', id: ctx.user.id };
-  const role = await ensureOrganizationAccess(ctx, organizationId);
+  const canonicalOrganizationId =
+    organizationId === undefined ? undefined : normalizeOrganizationId(organizationId);
+  assertSignedOrganizationScope(ctx, canonicalOrganizationId);
+  if (!canonicalOrganizationId) return { type: 'user', id: ctx.user.id };
+  const role = await ensureOrganizationAccess(ctx, canonicalOrganizationId);
   if (action === 'start' && !canManageOrganization(role)) {
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -89,12 +104,17 @@ async function resolveOwner(
       message: 'Only organization owners, admins, and billing managers can pause a benchmark',
     });
   }
-  return { type: 'org', id: organizationId };
+  return { type: 'org', id: canonicalOrganizationId };
 }
 
-function routerNotFoundError(error: unknown): never {
-  if (error instanceof CustomRouterApiError && error.code === 'router_not_found') {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Custom router not found' });
+function customRouterBenchmarkError(error: unknown): never {
+  if (error instanceof CustomRouterApiError) {
+    if (error.code === 'router_not_found') {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Custom router not found' });
+    }
+    if (error.code === 'invalid_request') {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+    }
   }
   throw error;
 }
@@ -103,7 +123,7 @@ async function loadSubjectOrThrow(
   owner: CustomRouterOwner,
   slug: string
 ): Promise<CustomRouterBenchmarkSubject> {
-  return loadCustomRouterBenchmarkSubject({ owner, slug }).catch(routerNotFoundError);
+  return loadCustomRouterBenchmarkSubject({ owner, slug }).catch(customRouterBenchmarkError);
 }
 
 function workerRef(subject: CustomRouterBenchmarkSubject) {
@@ -117,8 +137,9 @@ function workerRef(subject: CustomRouterBenchmarkSubject) {
 function paidBenchmarkError(result: {
   status: number;
   error: PaidBenchmarkWorkerError;
+  retryAfterSeconds?: number;
 }): TRPCError {
-  const { status, error } = result;
+  const { status, error, retryAfterSeconds } = result;
   if (error.code === 'insufficient_balance' || status === 402) {
     return new TRPCError({
       code: 'PRECONDITION_FAILED',
@@ -139,14 +160,31 @@ function paidBenchmarkError(result: {
       message: 'The benchmark worker did not answer. Try again.',
     });
   }
-  // No STS service token yet (`AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH=sts`): nothing was sent,
+  // No STS service token yet: nothing was sent,
   // and a later attempt may hold one.
   if (error.code === 'token_unavailable') {
     return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: error.message });
   }
+  // The worker's retryable overload (its D1 is busy). The UI offers the same request again, and
+  // the wait the worker named is repeated when it sent one — as typed error data so the browser
+  // backoff can honour it too.
+  if (status === 503) {
+    return new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message:
+        retryAfterSeconds === undefined
+          ? error.message
+          : `Benchmark service is temporarily overloaded. Try again in ${retryAfterSeconds}s.`,
+      ...(retryAfterSeconds === undefined ? {} : { cause: new RetryAfterError(retryAfterSeconds) }),
+    });
+  }
   if (status === 404) return new TRPCError({ code: 'NOT_FOUND', message: error.message });
   if (status === 429) {
-    return new TRPCError({ code: 'TOO_MANY_REQUESTS', message: error.message });
+    return new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: error.message,
+      ...(retryAfterSeconds === undefined ? {} : { cause: new RetryAfterError(retryAfterSeconds) }),
+    });
   }
   if (status === 400 || status === 422) {
     return new TRPCError({ code: 'BAD_REQUEST', message: error.message });
@@ -168,6 +206,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
    * the target base router. It never admits or spends; a previously saved model stays in the pool.
    */
   blockedModels: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.autoRoutingRead, utsOrganizationBound: true })
     .input(BlockedModelsInput)
     .output(CustomRouterBlockedModelsResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -216,15 +255,14 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
    * (an unusual constructor) is also refused. Quotes, reads and pause keep their authority.
    *
    * A pool holds one live request, so a second confirmation answers with that request's
-   * progress (`status: 'started'` with `alreadyInProgress: true`, plus the tolerated legacy
-   * `already_in_progress` during a worker rollout) rather than an error: the UI shows the run in
-   * flight and no second request, quote consumption or charge happens.
+   * progress (`status: 'started'` with `alreadyInProgress: true`) rather than an error: the UI
+   * shows the run in flight and no second request, quote consumption or charge happens.
    */
   start: baseProcedure
     .input(StartBenchmarkInput)
     .output(PaidBenchmarkStartResultSchema)
     .mutation(async ({ ctx, input }) => {
-      if (ctx.authViaToken || ctx.credential !== 'session') {
+      if (ctx.authViaToken || !isBrowserSessionCredential(ctx.credential)) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'Start a benchmark from the Kilo web app, not from an API token.',
@@ -245,7 +283,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
         });
         if (!result.ok) throw paidBenchmarkError(result);
         return result.body;
-      }).catch(routerNotFoundError);
+      }).catch(customRouterBenchmarkError);
     }),
 
   /** Per-case progress and spend for this pool's current or named request. */
@@ -291,6 +329,7 @@ export const customRouterBenchmarksRouter = createTRPCRouter({
       if (result.status !== 200 || !('table' in result.body)) {
         throw paidBenchmarkError({
           status: result.status,
+          retryAfterSeconds: result.retryAfterSeconds,
           error: {
             code: null,
             message:

@@ -3,19 +3,23 @@ import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { kilocode_users, support_access_grants } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { refreshUtsPasskeyVerifiedAt } from '@kilocode/web-shared/lib/user/server';
+import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { freshUtsSessionStepUpState } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
+  SUPPORT_REASON_MAX_LENGTH,
+  SUPPORT_REASON_MIN_LENGTH,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
-  isSupportAccessEnabled,
+  clampSupportDuration,
+  validateSupportReason,
 } from '@kilocode/web-shared/lib/admin/support-access';
-import {
-  supportStepUpCredential,
-  supportStepUpPort,
-} from '@kilocode/web-shared/lib/admin/support-step-up';
+
+import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
+import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
+import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 import {
   addAdminAuditMetadata,
   organizationActionTarget,
@@ -41,26 +45,23 @@ import {
   toSupportGrantSummary,
 } from '@/lib/admin/support-access-service';
 
-const ReasonSchema = z.string().trim().min(10).max(2000);
+const ReasonSchema = z
+  .string()
+  .trim()
+  .superRefine((value, ctx) => {
+    const result = validateSupportReason(value);
+    if (!result.valid) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          result.error === 'email'
+            ? 'Reason must not contain email addresses'
+            : `Reason must be between ${SUPPORT_REASON_MIN_LENGTH} and ${SUPPORT_REASON_MAX_LENGTH} characters`,
+      });
+    }
+  });
 const TicketReferenceSchema = z.string().trim().max(200).optional();
 const ActionClassSchema = z.enum(['support_read', 'support_write']);
-
-function assertSupportAccessEnabled(): void {
-  if (!isSupportAccessEnabled()) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Support access is disabled',
-      cause: { supportAccessReason: 'support_access_disabled' },
-    });
-  }
-}
-
-async function dbUserIsSuperadmin(userId: string): Promise<boolean> {
-  const user = await db.query.kilocode_users.findFirst({
-    where: eq(kilocode_users.id, userId),
-  });
-  return user !== undefined && !isBlockedAccount(user) && userIsSuperadmin(user);
-}
 
 export const adminSupportAccessRouter = createTRPCRouter({
   request: adminProcedure
@@ -71,9 +72,9 @@ export const adminSupportAccessRouter = createTRPCRouter({
         actionClass: ActionClassSchema,
         reason: ReasonSchema,
         ticketReference: TicketReferenceSchema,
-        // Both classes share this bound. clampDuration in
-        // support-access-service.ts limits a support_write grant to
-        // SUPPORT_WRITE_MAX_DURATION_SECONDS before it is stored.
+        // Both classes share this bound. clampSupportDuration limits a
+        // support_write grant to SUPPORT_WRITE_MAX_DURATION_SECONDS before it
+        // is stored.
         durationSeconds: z
           .number()
           .int()
@@ -84,21 +85,52 @@ export const adminSupportAccessRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
-      assertSupportAccessEnabled();
       // Both classes are checked here: the resolver knows the organization, and
+
       // a read grant is cross-organization read authority in its own right.
-      await supportStepUpPort.requireFresh({
-        userId: ctx.user.id,
-        action:
-          input.actionClass === 'support_write' ? 'support_write_request' : 'support_read_request',
-        actionClass: input.actionClass,
-        organizationId: input.organizationId,
-        credential: supportStepUpCredential(ctx.credential),
-        webSessionId: ctx.webSessionId ?? null,
-        route: ctx.trpcPath ?? null,
-        method: ctx.trpcType ?? null,
-        surface: 'trpc',
-      });
+      const checkStepUp = (utsPasskeyVerifiedAt: Date | undefined) =>
+        supportStepUpPort.requireFresh({
+          userId: ctx.user.id,
+          action:
+            input.actionClass === 'support_write'
+              ? 'support_write_request'
+              : 'support_read_request',
+          actionClass: input.actionClass,
+          organizationId: input.organizationId,
+          credential: ctx.credential,
+          webSessionId: ctx.webSessionId ?? null,
+          utsPasskeyVerifiedAt,
+          route: ctx.trpcPath ?? null,
+          method: ctx.trpcType ?? null,
+          surface: 'trpc',
+        });
+      try {
+        await checkStepUp(ctx.utsPasskeyVerifiedAt);
+      } catch (error) {
+        if (
+          error instanceof TRPCError &&
+          error.cause instanceof StepUpRequiredError &&
+          input.actionClass === 'support_read' &&
+          ctx.browserSessionFamily === 'uts' &&
+          ctx.webSessionId &&
+          ctx.headersList &&
+          freshUtsSessionStepUpState(ctx.utsPasskeyVerifiedAt, 'support_read') === null
+        ) {
+          const refreshed = await refreshUtsPasskeyVerifiedAt(
+            ctx.headersList,
+            ctx.user.id,
+            ctx.webSessionId
+          );
+          if (freshUtsSessionStepUpState(refreshed, 'support_read') !== null) {
+            ctx.utsPasskeyVerifiedAt = refreshed ?? undefined;
+            await checkStepUp(ctx.utsPasskeyVerifiedAt);
+          } else {
+            throw error;
+          }
+        } else {
+          throw error;
+        }
+      }
       const grant = await requestSupportGrant({
         actorKiloUserId: ctx.user.id,
         organizationId: input.organizationId,
@@ -134,61 +166,66 @@ export const adminSupportAccessRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      assertSupportAccessEnabled();
-      if (isSupportAccessEnabled()) {
-        // The organization is a property of the grant, and the proof must name
-        // it, so read it before the proof is claimed. A missing grant refuses
-        // here without spending a proof.
-        const [grant] = await db
-          .select({
-            organization_id: support_access_grants.organization_id,
-            actor_kilo_user_id: support_access_grants.actor_kilo_user_id,
-            status: support_access_grants.status,
-            action_class: support_access_grants.action_class,
-            request_expires_at: support_access_grants.request_expires_at,
-          })
-          .from(support_access_grants)
-          .where(eq(support_access_grants.id, input.grantId))
-          .limit(1);
-        if (!grant) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Grant not found' });
-        }
-        // The transaction's approvability rules run here first, before the
-        // single-use proof is claimed. approveSupportGrant re-checks them under
-        // the grant locks.
-        const requester = await db.query.kilocode_users.findFirst({
-          where: eq(kilocode_users.id, grant.actor_kilo_user_id),
-        });
-        assertGrantApprovable({
-          approverKiloUserId: ctx.user.id,
-          grant,
-          requester,
-        });
-        // The transaction marks an elapsed pending window expired, then answers
-        // the same conflict. Reading the window here keeps the proof unspent.
-        if (
-          grant.request_expires_at !== null &&
-          Date.parse(grant.request_expires_at) <= Date.now()
-        ) {
-          throw new TRPCError({ code: 'CONFLICT', message: 'Grant is not pending' });
-        }
-        await assertSupportOrganizationLive(grant.organization_id);
-        await supportStepUpPort.requireFresh({
-          userId: ctx.user.id,
-          action: 'support_approval',
-          actionClass: 'support_write',
-          organizationId: grant.organization_id,
-          credential: supportStepUpCredential(ctx.credential),
-          webSessionId: ctx.webSessionId ?? null,
-          route: ctx.trpcPath ?? null,
-          method: ctx.trpcType ?? null,
-          surface: 'trpc',
-        });
+      let durationSeconds = input.durationSeconds;
+      // The organization is a property of the grant, and the proof must name
+      // it, so read it before the proof is claimed. A missing grant refuses
+      // here without spending a proof.
+      const [grant] = await db
+        .select({
+          organization_id: support_access_grants.organization_id,
+          actor_kilo_user_id: support_access_grants.actor_kilo_user_id,
+          status: support_access_grants.status,
+          action_class: support_access_grants.action_class,
+          request_expires_at: support_access_grants.request_expires_at,
+          requested_duration_seconds: support_access_grants.requested_duration_seconds,
+        })
+        .from(support_access_grants)
+        .where(eq(support_access_grants.id, input.grantId))
+        .limit(1);
+      if (!grant) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Grant not found' });
       }
+      // The transaction's approvability rules run here first, before the
+      // single-use proof is claimed. approveSupportGrant re-checks them under
+      // the grant locks.
+      const requester = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, grant.actor_kilo_user_id),
+      });
+      assertGrantApprovable({
+        approverKiloUserId: ctx.user.id,
+        grant,
+        requester,
+      });
+      // The transaction marks an elapsed pending window expired, then answers
+      // the same conflict. Reading the window here keeps the proof unspent.
+      if (grant.request_expires_at !== null && Date.parse(grant.request_expires_at) <= Date.now()) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Grant is not pending' });
+      }
+      await assertSupportOrganizationLive(grant.organization_id);
+      // The proof names this grant and the window this approval issues, and the approval
+      // issues exactly that window, so a proof confirmed for one grant or duration approves
+      // no other.
+      durationSeconds = clampSupportDuration(
+        'support_write',
+        input.durationSeconds ?? grant.requested_duration_seconds
+      );
+      await supportStepUpPort.requireFresh({
+        userId: ctx.user.id,
+        action: 'support_approval',
+        actionClass: 'support_write',
+        organizationId: grant.organization_id,
+        approval: { grantId: input.grantId, durationSeconds },
+        credential: ctx.credential,
+        webSessionId: ctx.webSessionId ?? null,
+        utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
+        route: ctx.trpcPath ?? null,
+        method: ctx.trpcType ?? null,
+        surface: 'trpc',
+      });
       const approved = await approveSupportGrant({
         approverKiloUserId: ctx.user.id,
         grantId: input.grantId,
-        durationSeconds: input.durationSeconds,
+        durationSeconds,
       });
       await recordAdminAction(ctx, {
         action: 'support_access.approve',
@@ -204,7 +241,6 @@ export const adminSupportAccessRouter = createTRPCRouter({
     .input(z.object({ grantId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      assertSupportAccessEnabled();
       const grant = await denySupportGrant({
         approverKiloUserId: ctx.user.id,
         grantId: input.grantId,
@@ -223,7 +259,6 @@ export const adminSupportAccessRouter = createTRPCRouter({
     .input(z.object({ grantId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      assertSupportAccessEnabled();
       const grant = await cancelSupportGrant({
         actorKiloUserId: ctx.user.id,
         grantId: input.grantId,
@@ -273,17 +308,19 @@ export const adminSupportAccessRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
-      assertSupportAccessEnabled();
-      if (!(await dbUserIsSuperadmin(ctx.user.id))) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
-      }
+      assertPrivilegedPermission('superadmin', ctx.user);
+      // The effective duration after the writer's default and cap: the proof
+      // binds this exact value and the grant writes it.
+      const effectiveDurationSeconds = clampSupportDuration('support_write', input.durationSeconds);
       await supportStepUpPort.requireFresh({
         userId: ctx.user.id,
         action: 'support_emergency_issue',
         actionClass: 'support_write',
         organizationId: input.organizationId,
-        credential: supportStepUpCredential(ctx.credential),
+        durationSeconds: effectiveDurationSeconds,
+        credential: ctx.credential,
         webSessionId: ctx.webSessionId ?? null,
+        utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
         route: ctx.trpcPath ?? null,
         method: ctx.trpcType ?? null,
         surface: 'trpc',
@@ -293,7 +330,7 @@ export const adminSupportAccessRouter = createTRPCRouter({
         organizationId: input.organizationId,
         reason: input.reason,
         ticketReference: input.ticketReference,
-        durationSeconds: input.durationSeconds,
+        durationSeconds: effectiveDurationSeconds,
       });
       await recordAdminAction(ctx, {
         action: 'support_access.emergency_issue',
@@ -304,15 +341,11 @@ export const adminSupportAccessRouter = createTRPCRouter({
       return toSupportGrantSummary(grant);
     }),
 
-  review: adminProcedure
+  review: superadminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['support_access.review'] } })
     .input(z.object({ grantId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      assertSupportAccessEnabled();
-      if (!(await dbUserIsSuperadmin(ctx.user.id))) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
-      }
       const grant = await reviewSupportGrant({
         reviewerKiloUserId: ctx.user.id,
         grantId: input.grantId,
@@ -341,10 +374,7 @@ export const adminSupportAccessRouter = createTRPCRouter({
     return toSupportGrantListItems(grants);
   }),
 
-  listUnreviewedEmergency: adminProcedure.query(async ({ ctx }) => {
-    if (!(await dbUserIsSuperadmin(ctx.user.id))) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
-    }
+  listUnreviewedEmergency: superadminProcedure.query(async () => {
     const grants = await listUnreviewedEmergencyGrants();
     return toSupportGrantListItems(grants);
   }),
@@ -352,7 +382,6 @@ export const adminSupportAccessRouter = createTRPCRouter({
   viewAccess: adminProcedure
     .input(z.object({ organizationId: z.uuid() }))
     .query(async ({ ctx, input }) => {
-      if (!isSupportAccessEnabled()) return { grantRequired: false, expiresAt: null };
       const [memberships, grants] = await Promise.all([
         loadEffectiveMembershipRows(ctx.user.id, input.organizationId),
         getActiveSupportGrantsForOrganization(input.organizationId),

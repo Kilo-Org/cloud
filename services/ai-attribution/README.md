@@ -8,7 +8,7 @@ There's still some rough edges which means you need to setup your local secret s
 
 ```sh
 npx wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name NEXTAUTH_SECRET_DEV --scopes workers --value 'SECRET_HERE'
-npx wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name ADMIN_SECRET --scopes workers --value 'SECRET_HERE'
+npx wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name AI_ATTRIBUTION_ADMIN_SECRET_DEV --scopes workers --value 'SECRET_HERE'
 ```
 
 ```bash

@@ -1,3 +1,12 @@
+import {
+  MODERATION_APPEAL_STATUS,
+  MODERATION_REASON,
+  MODERATION_TARGET_KIND,
+  MODERATION_TRIAGE_STATUS,
+  type ModerationAppealStatus,
+  type ModerationTriageStatus,
+} from '@kilocode/app-shared/moderation';
+
 import { i18n } from '@/i18n';
 
 /**
@@ -7,33 +16,33 @@ import { i18n } from '@/i18n';
  * status reads the same on both.
  */
 export const TRIAGE_KEYS = {
-  received: 'profile.reportReceipt.triageReceived',
-  open: 'profile.reportReceipt.triageOpen',
-  actioned: 'profile.reportReceipt.triageActioned',
-  rejected: 'profile.reportReceipt.triageRejected',
-} as const;
+  [MODERATION_TRIAGE_STATUS.received]: 'profile.reportReceipt.triageReceived',
+  [MODERATION_TRIAGE_STATUS.open]: 'profile.reportReceipt.triageOpen',
+  [MODERATION_TRIAGE_STATUS.actioned]: 'profile.reportReceipt.triageActioned',
+  [MODERATION_TRIAGE_STATUS.rejected]: 'profile.reportReceipt.triageRejected',
+} satisfies Record<ModerationTriageStatus, string>;
 
 export const APPEAL_KEYS = {
-  none: 'profile.reportReceipt.appealNone',
-  submitted: 'profile.reportReceipt.appealSubmitted',
-  accepted: 'profile.reportReceipt.appealAccepted',
-  rejected: 'profile.reportReceipt.appealRejected',
-} as const;
+  [MODERATION_APPEAL_STATUS.none]: 'profile.reportReceipt.appealNone',
+  [MODERATION_APPEAL_STATUS.submitted]: 'profile.reportReceipt.appealSubmitted',
+  [MODERATION_APPEAL_STATUS.accepted]: 'profile.reportReceipt.appealAccepted',
+  [MODERATION_APPEAL_STATUS.rejected]: 'profile.reportReceipt.appealRejected',
+} satisfies Record<ModerationAppealStatus, string>;
 
 /** What the report was filed against, as the server names it. */
 export const TARGET_KEYS = {
-  message: 'profile.reportReceipt.targetMessage',
-  comment: 'profile.reportReceipt.targetComment',
-  user: 'profile.reportReceipt.targetUser',
+  [MODERATION_TARGET_KIND.message]: 'profile.reportReceipt.targetMessage',
+  [MODERATION_TARGET_KIND.comment]: 'profile.reportReceipt.targetComment',
+  [MODERATION_TARGET_KIND.user]: 'profile.reportReceipt.targetUser',
 } as const;
 
 /** Why the reader says they reported it, as the server names it. */
 export const REASON_KEYS = {
-  harmful: 'profile.reportReceipt.reasonHarmful',
-  illegal: 'profile.reportReceipt.reasonIllegal',
-  harassment: 'profile.reportReceipt.reasonHarassment',
-  spam: 'profile.reportReceipt.reasonSpam',
-  other: 'profile.reportReceipt.reasonOther',
+  [MODERATION_REASON.harmful]: 'profile.reportReceipt.reasonHarmful',
+  [MODERATION_REASON.illegal]: 'profile.reportReceipt.reasonIllegal',
+  [MODERATION_REASON.harassment]: 'profile.reportReceipt.reasonHarassment',
+  [MODERATION_REASON.spam]: 'profile.reportReceipt.reasonSpam',
+  [MODERATION_REASON.other]: 'profile.reportReceipt.reasonOther',
 } as const;
 
 /**

@@ -66,9 +66,13 @@ export async function run(...args: string[]): Promise<void> {
   );
 
   if (flags.reset) {
-    await cliConfirm(
-      `--reset will DELETE all personal-scope microdollar_usage rows for this user. Continue?`
-    );
+    if (
+      !(await cliConfirm(
+        `--reset will DELETE all personal-scope microdollar_usage rows for this user. Continue?`
+      ))
+    ) {
+      return;
+    }
     const { deleted } = await deletePersonalUsageFor(userId);
     console.log(`Deleted ${deleted} existing personal-scope microdollar_usage rows.`);
   }

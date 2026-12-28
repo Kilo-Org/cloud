@@ -9,21 +9,15 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { type UserWebConnection } from '@kilocode/cloud-agent-sdk';
-// Use the narrow subpath: the barrel also loads web-only transport imports.
-import { createUserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import { useAuth } from '@/lib/auth/auth-context';
-import { getActiveToken } from '@/lib/auth/token-owner';
-import { SESSION_INGEST_WS_URL } from '@/lib/config';
 import {
   type AuthenticatedOwner,
-  confirmAuthenticatedOwner,
   getAuthenticatedOwner,
   isCurrentOwner,
   subscribeAuthenticatedOwner,
 } from '@/lib/context-scope';
-import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
-import { trpcClient } from '@/lib/trpc';
+import { createMobileUserWebConnection } from '@/lib/user-web-connection-factory';
 
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
 
@@ -40,9 +34,9 @@ type UserWebConnectionProviderProps = {
 };
 
 export function UserWebConnectionProvider({ children }: Readonly<UserWebConnectionProviderProps>) {
-  const { token, isLoading, isSigningOut, sessionEnded } = useAuth();
+  const { hasSession, isLoading, isSigningOut, sessionEnded } = useAuth();
   const owner = useSyncExternalStore(subscribeAuthenticatedOwner, getAuthenticatedOwner);
-  if (!token || isLoading || isSigningOut || sessionEnded || !isCurrentOwner(owner)) {
+  if (!hasSession || isLoading || isSigningOut || sessionEnded || !isCurrentOwner(owner)) {
     return null;
   }
   return (
@@ -66,50 +60,21 @@ function OwnedUserWebConnectionProvider({
     isError: false,
   });
   const retryRef = useRef<(() => void) | null>(null);
-  const nativeLifecycle = useMemo(() => createNativeUserWebConnectionLifecycleHooks(), []);
   const connectionRef = useRef<UserWebConnection | null>(null);
-  connectionRef.current ??= createUserWebConnection({
-    websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
-    getAuthToken: async () => {
-      if (!isCurrentOwner(captured) || !getActiveToken()) {
-        throw new Error('Authenticated owner changed');
-      }
-      if (getAuthenticatedOwner().userId === null) {
-        setConfirmation(state => ({ ...state, isPending: true }));
-        try {
-          // Never confirm from a cached getMe result or a decoded bearer token.
-          const user = await trpcClient.user.getMe.query();
-          if (!confirmAuthenticatedOwner(captured, user.id)) {
-            throw new Error('Authenticated owner changed');
-          }
-          setConfirmation({ isPending: false, isError: false });
-        } catch (error) {
-          if (isCurrentOwner(captured) && getAuthenticatedOwner().userId === null) {
-            setConfirmation({ isPending: false, isError: true });
-          }
-          throw error;
-        }
-      }
-      if (!isCurrentOwner(captured)) {
-        throw new Error('Authenticated owner changed');
-      }
-      const result = await trpcClient.activeSessions.createWebTicket.mutate();
-      if (!isCurrentOwner(captured)) {
-        throw new Error('Authenticated owner changed');
-      }
-      return result.token;
+  connectionRef.current ??= createMobileUserWebConnection({
+    owner: captured,
+    onIdentityPending: () => {
+      setConfirmation(state => ({ ...state, isPending: true }));
     },
-    lifecycleHooks: {
-      ...nativeLifecycle,
-      onOnline: retry => {
-        // Reuse SDK recovery before a socket exists, including its backoff and single-flight guard.
-        retryRef.current = retry;
-        const unsubscribe = nativeLifecycle.onOnline?.(retry);
-        return () => {
-          retryRef.current = null;
-          unsubscribe?.();
-        };
-      },
+    onIdentityConfirmed: () => {
+      setConfirmation({ isPending: false, isError: false });
+    },
+    onIdentityError: () => {
+      setConfirmation(state => ({ ...state, isPending: false, isError: true }));
+    },
+    // Reuse SDK recovery before a socket exists, including its backoff and single-flight guard.
+    onRetryChange: retry => {
+      retryRef.current = retry;
     },
   });
   const connection = connectionRef.current;

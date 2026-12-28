@@ -1,11 +1,27 @@
 import { describe, expect, it } from '@jest/globals';
-import type { CouncilSpecialist } from '@kilocode/db/schema-types';
+import type * as SchemaTypes from '@kilocode/db/schema-types';
+import {
+  COUNCIL_BLOCKING_SEVERITY,
+  COUNCIL_FINDING_SEVERITIES,
+  type CouncilSpecialist,
+} from '@kilocode/db/schema-types';
 import { COUNCIL_RESULT_MARKER_TAG } from '@kilocode/worker-utils/code-review-council';
 import {
   buildCouncilOrchestratorPrompt,
   buildCouncilRuntimeAgents,
   buildSpecialistAgentPrompt,
 } from './council-prompt';
+
+// Use a non-default scale order and blocking severity so the prompts must read the
+// canonical constants instead of matching today's literal values by coincidence.
+jest.mock('@kilocode/db/schema-types', () => {
+  const actual = jest.requireActual<typeof SchemaTypes>('@kilocode/db/schema-types');
+  return {
+    ...actual,
+    COUNCIL_FINDING_SEVERITIES: ['nitpick', 'suggestion', 'warning', 'critical'],
+    COUNCIL_BLOCKING_SEVERITY: 'suggestion',
+  };
+});
 
 const specialist = (
   overrides: Partial<CouncilSpecialist> & Pick<CouncilSpecialist, 'id'>
@@ -89,9 +105,12 @@ describe('buildCouncilOrchestratorPrompt', () => {
         specialist({ id: 'performance', name: 'Performance', role: 'performance' }),
       ],
       aggregationStrategy: 'majority',
+      manifestNonce: 'run-nonce-123',
     });
 
     expect(prompt).toContain(COUNCIL_RESULT_MARKER_TAG);
+    expect(prompt).toContain(`<!-- ${COUNCIL_RESULT_MARKER_TAG} nonce=run-nonce-123 {`);
+    expect(prompt).toContain('emit EXACTLY ONE machine-readable manifest');
     expect(prompt).toContain('subagent_type "security"');
     expect(prompt).toContain('subagent_type "performance"');
     expect(prompt).toContain('BASE REVIEW CONTEXT');
@@ -108,6 +127,7 @@ describe('buildCouncilOrchestratorPrompt', () => {
         specialist({ id: 'performance', name: 'Performance', role: 'performance' }),
       ],
       aggregationStrategy: 'majority',
+      manifestNonce: 'run-nonce-123',
     });
 
     // Owns publishing (specialists are read-only), following the base publication instructions.
@@ -130,6 +150,7 @@ describe('buildCouncilOrchestratorPrompt', () => {
         specialist({ id: 'correctness', name: 'Correctness', role: 'correctness' }),
       ],
       aggregationStrategy: 'unanimous',
+      manifestNonce: 'run-nonce-123',
     });
 
     // Distinct findings that share a line must NOT be deduped away; group and keep every lens.
@@ -150,6 +171,7 @@ describe('buildCouncilOrchestratorPrompt', () => {
         specialist({ id: 'performance', name: 'Performance', role: 'performance' }),
       ],
       aggregationStrategy: 'majority',
+      manifestNonce: 'run-nonce-123',
     });
 
     // 1. Startup line names the specialists AND the formatted governance label.
@@ -168,7 +190,7 @@ describe('buildSpecialistAgentPrompt', () => {
     const prompt = buildSpecialistAgentPrompt(specialist({ id: 'security', name: 'Security' }));
     expect(prompt).toContain('security concerns');
     expect(prompt).toContain('"findings"');
-    expect(prompt).toContain('critical|warning|suggestion|nitpick');
+    expect(prompt).toContain(`"severity":"${COUNCIL_FINDING_SEVERITIES.join('|')}"`);
     // The specialist must NOT vote — the vote is code-derived from severities.
     expect(prompt).toContain('Do NOT cast a vote');
     expect(prompt).not.toContain('"vote"');
@@ -180,5 +202,37 @@ describe('buildSpecialistAgentPrompt', () => {
     expect(prompt).toContain('Do NOT run, execute, build, or test anything');
     expect(prompt).toContain('ONLY the changed files');
     expect(prompt).toContain('report and STOP');
+  });
+
+  it('derives the severity scale and blocking guidance from the canonical constants', () => {
+    const scale = COUNCIL_FINDING_SEVERITIES.join('|');
+    const specialistPrompt = buildSpecialistAgentPrompt(
+      specialist({ id: 'security', name: 'Security' })
+    );
+    const orchestratorPrompt = buildCouncilOrchestratorPrompt({
+      basePrompt: 'BASE',
+      specialists: [specialist({ id: 'security', name: 'Security' })],
+      aggregationStrategy: 'majority',
+      manifestNonce: 'run-nonce-123',
+    });
+
+    expect(specialistPrompt).toContain(`"severity":"${scale}"`);
+    const guidanceLines = specialistPrompt.split('\n');
+    const lineFor = (severity: string) =>
+      guidanceLines.find(line => line.startsWith(`- ${severity} —`));
+    const blockingLine = lineFor(COUNCIL_BLOCKING_SEVERITY);
+    expect(blockingLine).toContain('a genuinely blocking problem');
+    expect(blockingLine).toContain('This is the ONLY severity');
+    expect(blockingLine).not.toContain('non-blocking');
+    for (const severity of COUNCIL_FINDING_SEVERITIES) {
+      if (severity === COUNCIL_BLOCKING_SEVERITY) continue;
+      const nonBlockingLine = lineFor(severity);
+      expect(nonBlockingLine).toBeDefined();
+      expect(nonBlockingLine).not.toContain('genuinely blocking');
+      expect(nonBlockingLine).not.toContain('ONLY severity');
+      expect(nonBlockingLine).not.toContain('blocks a merge');
+    }
+    expect(orchestratorPrompt).toContain(`"severity":"${scale}"`);
+    expect(orchestratorPrompt).toContain(`each severity MUST be one of ${scale}`);
   });
 });

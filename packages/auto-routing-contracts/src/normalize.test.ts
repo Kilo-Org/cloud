@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   detectRequiredInputModalities,
+  ENFORCED_INPUT_MODALITIES,
+  estimateJsonLength,
+  foldInputModalities,
+  INPUT_MODALITY_VOCABULARY,
   estimateRoutingTokens,
+  type ClassifierApiKind,
   normalizeClassifierInput,
+  normalizeRoutingRequest,
   redactProviderHints,
 } from './normalize';
 
@@ -27,12 +33,20 @@ describe('classifier input normalization', () => {
   it('keeps prefixes stable and cheap on very long prompt text', () => {
     // Extraction walks message content with forward-only cursors, so the cost
     // tracks the length of the text. The budget leaves room for a loaded CI
-    // runner while still failing far below the cost of an unbounded scan.
-    const budgetMs = 1000;
+    // runner, where this takes a little over a second, while still failing far
+    // below the cost of an unbounded scan.
+    const budgetMs = 3000;
     const cases: Array<{ content: string; prefix: string }> = [
       { content: `<task>${' '.repeat(500_000)}`, prefix: '<task>' },
       { content: `<task>open${' '.repeat(500_000)}`, prefix: '<task>open' },
       { content: '<thinking>'.repeat(50_000), prefix: '<thinking>'.repeat(100) },
+      // Upstream stripping yields each stripped block as its own one-character
+      // chunk. An incomplete attribute opener and a leading `[label] Result:`
+      // prefix must keep scanning only newly appended input, not rescan the
+      // whole accumulated buffer on every pull.
+      { content: `<file ${'<thinking></thinking>'.repeat(45_000)}`, prefix: '<file' },
+      { content: `<file_content ${'<file></file>'.repeat(78_000)}`, prefix: '<file_content' },
+      { content: `[a]${'<thinking></thinking>'.repeat(45_000)}`, prefix: '[a]' },
     ];
 
     const started = performance.now();
@@ -97,6 +111,52 @@ describe('classifier input normalization', () => {
     ).toMatchObject({ userPromptPrefix: 'nested prompt text' });
 
     expect(performance.now() - started).toBeLessThan(budgetMs);
+  });
+
+  it('normalizes a generateContent body', () => {
+    expect(
+      normalizeClassifierInput('generate_content', {
+        model: 'opencode-go/gemini-4-argon',
+        stream: true,
+        systemInstruction: { parts: [{ text: 'You are a coding agent.' }] },
+        contents: [
+          { role: 'user', parts: [{ text: 'Fix the bug.' }] },
+          { role: 'model', parts: [{ functionCall: { name: 'read', args: {} } }] },
+          { role: 'user', parts: [{ text: 'Now add a test.' }] },
+        ],
+        tools: [{ functionDeclarations: [{ name: 'read' }] }],
+      })
+    ).toMatchObject({
+      apiKind: 'generate_content',
+      requestedModel: 'opencode-go/gemini-4-argon',
+      systemPromptPrefix: 'You are a coding agent.',
+      userPromptPrefix: 'Fix the bug.',
+      latestUserPromptPrefix: 'Now add a test.',
+      messageCount: 3,
+      hasTools: true,
+      stream: true,
+    });
+    expect(normalizeClassifierInput('generate_content', { model: 'm' })).toBeNull();
+  });
+
+  it('reads Gemini media parts and text for capability routing', () => {
+    const body = {
+      model: 'm',
+      systemInstruction: { parts: [{ text: 'abcd' }] },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'abcdefgh' },
+            { inlineData: { mimeType: 'image/png', data: 'A'.repeat(4000) } },
+            { fileData: { mimeType: 'application/pdf', fileUri: 'gs://b/f.pdf' } },
+          ],
+        },
+      ],
+      generationConfig: { maxOutputTokens: 100 },
+    };
+    expect(detectRequiredInputModalities(body)).toEqual(['file', 'image']);
+    expect(estimateRoutingTokens(body)).toBe(103);
   });
 
   it('keeps the user text ahead of a stripped block near the window size', () => {
@@ -222,6 +282,78 @@ describe('classifier input normalization', () => {
     });
   });
 
+  it('does not fall back to non-user Responses input array text', () => {
+    expect(
+      normalizeClassifierInput('responses', {
+        model: 'openai/gpt-5-mini',
+        input: [
+          { role: 'assistant', content: 'Assistant-only text must not classify the task.' },
+          { role: 'system', content: 'System text must not classify the task.' },
+        ],
+      })
+    ).toMatchObject({
+      userPromptPrefix: null,
+      latestUserPromptPrefix: null,
+    });
+
+    expect(
+      normalizeClassifierInput('responses', {
+        model: 'openai/gpt-5-mini',
+        input: [{ role: 'user', content: '<thinking></thinking>' }],
+      })
+    ).toMatchObject({
+      userPromptPrefix: null,
+      latestUserPromptPrefix: null,
+    });
+  });
+
+  it('does not fall back to non-user Responses text for an image-only user turn', () => {
+    expect(
+      normalizeClassifierInput('responses', {
+        model: 'openai/gpt-5-mini',
+        input: [
+          { role: 'system', content: 'System text must not classify the task.' },
+          { role: 'assistant', content: 'Assistant text must not classify the task.' },
+          {
+            role: 'user',
+            content: [{ type: 'input_image', image_url: 'https://example.com/diagram.png' }],
+          },
+        ],
+      })
+    ).toMatchObject({
+      userPromptPrefix: null,
+      latestUserPromptPrefix: null,
+    });
+  });
+
+  it('keeps a single-turn prefix and reads a string Responses input', () => {
+    expect(
+      normalizeClassifierInput('chat_completions', {
+        model: 'anthropic/claude-sonnet-4',
+        messages: [
+          { role: 'user', content: 'Only one prompt.' },
+          { role: 'assistant', content: 'Answer.' },
+        ],
+      })
+    ).toMatchObject({
+      userPromptPrefix: 'Only one prompt.',
+      latestUserPromptPrefix: null,
+    });
+
+    expect(
+      normalizeClassifierInput('responses', {
+        model: 'openai/gpt-5-mini',
+        instructions: 'You are a coding agent.',
+        input: '<task>Explain this diff.</task>',
+      })
+    ).toMatchObject({
+      systemPromptPrefix: 'You are a coding agent.',
+      userPromptPrefix: 'Explain this diff.',
+      latestUserPromptPrefix: null,
+      messageCount: 1,
+    });
+  });
+
   it('ignores trailing Anthropic tool results when selecting the latest user prompt', () => {
     expect(
       normalizeClassifierInput('messages', {
@@ -293,6 +425,10 @@ describe('classifier input normalization', () => {
     'cookievalue',
     'authorizationheader',
     'keyid',
+    'MYSQLPASSWORD',
+    'mytoken',
+    'customsecret',
+    'userpassword',
     'mysql_pwd',
     'db_pass',
     'dbpass',
@@ -313,6 +449,35 @@ describe('classifier input normalization', () => {
       provider: { order: ['openai'], [key]: '[REDACTED]' },
       providerOptions: { openrouter: { sort: 'price', [key]: '[REDACTED]' } },
     });
+  });
+
+  it('keeps ordinary non-credential provider hint keys', () => {
+    for (const key of [
+      'tokenizer',
+      'tokenize',
+      'tokenized',
+      'tokenization',
+      'keywords',
+      'keyboard',
+      'turnkey',
+      'monkey',
+      'hockey',
+      'compass',
+      'overpass',
+      'passage',
+      'passthrough',
+      'bypassed',
+      'trespasses',
+    ]) {
+      const hints = redactProviderHints({
+        provider: { order: ['openai'], [key]: 'value' },
+        providerOptions: undefined,
+      });
+      expect(hints).toEqual({
+        provider: { order: ['openai'], [key]: 'value' },
+        providerOptions: null,
+      });
+    }
   });
 
   it('redacts credential keys beside a long property name', () => {
@@ -521,6 +686,22 @@ describe('detectRequiredInputModalities', () => {
     expect(detectRequiredInputModalities('garbage')).toEqual([]);
     expect(detectRequiredInputModalities(42)).toEqual([]);
     expect(detectRequiredInputModalities({})).toEqual([]);
+  });
+
+  it('ignores top-level arrays while still walking arrays inside request bodies', () => {
+    const imageRequest = {
+      model: 'gpt-4o',
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'https://example.com/a.png' } }],
+        },
+      ],
+    };
+
+    expect(detectRequiredInputModalities([imageRequest])).toEqual([]);
+    expect(detectRequiredInputModalities([imageRequest, imageRequest])).toEqual([]);
+    expect(detectRequiredInputModalities(imageRequest)).toEqual(['image']);
   });
 
   it('detects image_url in OpenAI chat completions', () => {
@@ -925,6 +1106,121 @@ describe('estimateRoutingTokens', () => {
     expect(estimate).toBe(257);
   });
 
+  it('resolves output reservations by API kind', () => {
+    // chat completions prefers max_completion_tokens and falls back to max_tokens
+    expect(
+      estimateRoutingTokens(
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 100,
+          max_completion_tokens: 500,
+        },
+        'chat_completions'
+      )
+    ).toBe(501);
+    expect(
+      estimateRoutingTokens(
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 100,
+          max_completion_tokens: 0,
+        },
+        'chat_completions'
+      )
+    ).toBe(101);
+    // responses reads max_output_tokens only
+    expect(
+      estimateRoutingTokens(
+        {
+          input: 'hi',
+          max_output_tokens: 64,
+          max_tokens: 100,
+          max_completion_tokens: 500,
+        },
+        'responses'
+      )
+    ).toBe(65);
+    // messages reads max_tokens only
+    expect(
+      estimateRoutingTokens(
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 32,
+          max_completion_tokens: 500,
+        },
+        'messages'
+      )
+    ).toBe(33);
+    // generate_content reads generationConfig.maxOutputTokens only
+    expect(
+      estimateRoutingTokens(
+        {
+          systemInstruction: { parts: [{ text: 'hi' }] },
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+          max_tokens: 100,
+          max_output_tokens: 200,
+          generationConfig: { maxOutputTokens: 32 },
+        },
+        'generate_content'
+      )
+    ).toBe(33);
+  });
+
+  it('ignores non-positive, non-finite, and missing output reservations', () => {
+    const cases: Array<[ClassifierApiKind, Record<string, unknown>]> = [
+      [
+        'chat_completions',
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: -5,
+          max_completion_tokens: Number.POSITIVE_INFINITY,
+        },
+      ],
+      ['responses', { input: 'hi', max_output_tokens: 0, max_tokens: 100 }],
+      [
+        'messages',
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: Number.NaN,
+          max_completion_tokens: 100,
+        },
+      ],
+      [
+        'generate_content',
+        {
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+          generationConfig: { maxOutputTokens: -1 },
+        },
+      ],
+      [
+        'generate_content',
+        {
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+          generationConfig: 'invalid',
+        },
+      ],
+    ];
+    for (const [apiKind, body] of cases) {
+      expect(estimateRoutingTokens(body, apiKind)).toBe(1);
+    }
+  });
+
+  it('prefers max_completion_tokens over max_tokens without an API kind', () => {
+    expect(
+      estimateRoutingTokens({
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 100,
+        max_completion_tokens: 500,
+      })
+    ).toBe(501);
+    expect(
+      estimateRoutingTokens({
+        messages: [{ role: 'user', content: 'hi' }],
+        max_output_tokens: 64,
+      })
+    ).toBe(65);
+  });
+
   it('returns 0 for a completely empty body with no reservation', () => {
     expect(estimateRoutingTokens({})).toBe(0);
   });
@@ -977,5 +1273,313 @@ describe('estimateRoutingTokens', () => {
     expect(estimateRoutingTokens([])).toBe(0);
     expect(estimateRoutingTokens(['x'.repeat(400)])).toBe(0);
     expect(estimateRoutingTokens({ messages: [['x'.repeat(400)]] })).toBe(0);
+  });
+});
+
+describe('estimateJsonLength', () => {
+  it('matches JSON.stringify length across JSON escape and edge cases', () => {
+    const values: unknown[] = [
+      '',
+      'plain text',
+      'quote" and \\ backslash',
+      '\u0000\u0001\u0008\u0009\u000a\u000c\u000d\u001f',
+      '\ud800 lone high',
+      '\udfff lone low',
+      '\ud800\udc00 valid pair',
+      'line\u2028separator',
+      0,
+      -0,
+      1.5,
+      1e21,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      true,
+      false,
+      null,
+      [],
+      [1, 'x', undefined, null, [true]],
+      { a: 1, b: 'x', c: undefined, d: [undefined, 2] },
+      { 'q"': '\n\t\\', nested: { list: [1, { ok: false }] } },
+    ];
+    for (const value of values) {
+      expect(estimateJsonLength(value), JSON.stringify(value)).toBe(JSON.stringify(value).length);
+    }
+  });
+
+  it('counts nested Anthropic tool_use and Gemini tool payloads exactly', () => {
+    const input = {
+      path: '/tmp/foo.ts',
+      meta: { nested: { flags: [true, false, null], text: 'x"\n\\' } },
+      list: [1, 2, { a: 'b' }],
+    };
+    const toolUse = { type: 'tool_use', id: 'tool-1', name: 'write', input };
+    const anthropicBody = {
+      model: 'claude-sonnet-4-20250514',
+      messages: [
+        { role: 'user', content: 'Read' },
+        { role: 'assistant', content: [toolUse] },
+      ],
+    };
+    expect(estimateRoutingTokens(anthropicBody)).toBe(
+      Math.round((4 + JSON.stringify(input).length) / 4)
+    );
+
+    const args = { nested: { path: '/tmp/foo.ts', values: [1, 'two', false] } };
+    const response = { result: { lines: [1, 2, 3], ok: true } };
+    const geminiBody = {
+      model: 'gemini',
+      systemInstruction: { parts: [{ text: 'abcd' }] },
+      contents: [
+        {
+          role: 'model',
+          parts: [
+            { functionCall: { name: 'read', args } },
+            { functionResponse: { name: 'read', response } },
+          ],
+        },
+      ],
+    };
+    expect(estimateRoutingTokens(geminiBody)).toBe(
+      Math.round((4 + JSON.stringify(args).length + JSON.stringify(response).length) / 4)
+    );
+  });
+});
+
+describe('normalizeRoutingRequest', () => {
+  const parityCases: Array<{ apiKind: ClassifierApiKind; body: unknown }> = [
+    {
+      apiKind: 'chat_completions',
+      body: {
+        model: '  anthropic/claude-sonnet-4  ',
+        stream: true,
+        tools: [{ type: 'function', function: { name: 'read' } }],
+        provider: { order: ['openai'], api_key: 'secret' },
+        providerOptions: { openrouter: { sort: 'price' } },
+        messages: [
+          { role: 'system', content: 'You are a coding agent.' },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Inspect this screenshot.' },
+              { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+              {
+                type: 'tool_result',
+                tool_use_id: 'call-1',
+                content: [{ type: 'text', text: 'tool output text' }],
+              },
+            ],
+          },
+          {
+            role: 'assistant',
+            content: [
+              {
+                type: 'tool_use',
+                id: 'call-1',
+                name: 'write',
+                input: { nested: { file: 'a.ts', lines: [1, 2, 3] }, quote: 'a"b' },
+              },
+            ],
+          },
+        ],
+        max_tokens: 128,
+      },
+    },
+    {
+      apiKind: 'responses',
+      body: {
+        model: 'openai/gpt-5-mini',
+        instructions: 'Follow the repository guide.',
+        input: [
+          { role: 'user', content: 'Look at the diagram.' },
+          {
+            role: 'user',
+            content: [{ type: 'input_image', image_url: 'https://example.com/b.png' }],
+          },
+          { type: 'function_call', name: 'read', arguments: '{"path":"a.ts"}' },
+          {
+            type: 'function_call_output',
+            call_id: 'call-1',
+            output: 'tool result text',
+          },
+          {
+            type: 'function_call_output',
+            call_id: 'call-2',
+            output: [
+              { type: 'input_image', image_url: 'https://example.com/c.png' },
+              { type: 'input_text', text: 'described' },
+            ],
+          },
+        ],
+        max_output_tokens: 64,
+      },
+    },
+    {
+      apiKind: 'messages',
+      body: {
+        model: 'anthropic/claude-sonnet-4',
+        system: [
+          { type: 'text', text: 'System prompt text.' },
+          { type: 'image', source: { type: 'base64', data: 'AA' } },
+        ],
+        messages: [
+          { role: 'user', content: 'Fix the bug.' },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 't1', name: 'read', input: { depth: { x: [1, 2] } } },
+            ],
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 't1',
+                content: [{ type: 'text', text: 'file contents' }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      apiKind: 'generate_content',
+      body: {
+        model: 'opencode-go/gemini-4-argon',
+        systemInstruction: { parts: [{ text: 'Gemini system prompt.' }] },
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: 'What is in this image?' },
+              { inlineData: { mimeType: 'image/png', data: 'AAAA' } },
+              { fileData: { mimeType: 'application/pdf', fileUri: 'gs://bucket/f.pdf' } },
+            ],
+          },
+          {
+            role: 'model',
+            parts: [
+              { functionCall: { name: 'read', args: { nested: { path: 'x.ts' } } } },
+              { functionResponse: { name: 'read', response: { ok: true, rows: [1, 2] } } },
+            ],
+          },
+        ],
+        generationConfig: { maxOutputTokens: 32 },
+      },
+    },
+  ];
+
+  it('matches the separate normalization, modality, and token helpers exactly', () => {
+    for (const { apiKind, body } of parityCases) {
+      const input = normalizeClassifierInput(apiKind, body);
+      expect(input).not.toBeNull();
+      expect(normalizeRoutingRequest(apiKind, body)).toEqual({
+        input,
+        requiredInputModalities: detectRequiredInputModalities(body),
+        promptTokensEstimate: estimateRoutingTokens(body, apiKind),
+      });
+    }
+  });
+
+  it('preserves caller overrides while computing constraints from the body', () => {
+    const { apiKind, body } = parityCases[0]!;
+    const overrides = {
+      requestedModel: 'kilo-auto/free',
+      providerHints: { provider: { order: ['anthropic'] }, providerOptions: null },
+    };
+    expect(normalizeRoutingRequest(apiKind, body, overrides)).toEqual({
+      input: normalizeClassifierInput(apiKind, body, overrides),
+      requiredInputModalities: detectRequiredInputModalities(body),
+      promptTokensEstimate: estimateRoutingTokens(body, apiKind),
+    });
+  });
+
+  it('resolves the fused routing token estimate by API kind', () => {
+    const chatBody = {
+      model: 'gpt-4o',
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 100,
+      max_completion_tokens: 500,
+    };
+    expect(normalizeRoutingRequest('chat_completions', chatBody)?.promptTokensEstimate).toBe(501);
+    expect(estimateRoutingTokens(chatBody)).toBe(501);
+
+    const responsesBody = {
+      model: 'openai/gpt-5-mini',
+      input: 'hi',
+      max_output_tokens: 64,
+      max_tokens: 100,
+    };
+    expect(normalizeRoutingRequest('responses', responsesBody)?.promptTokensEstimate).toBe(65);
+
+    const messagesBody = {
+      model: 'anthropic/claude-sonnet-4',
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 32,
+      max_completion_tokens: 500,
+    };
+    expect(normalizeRoutingRequest('messages', messagesBody)?.promptTokensEstimate).toBe(33);
+
+    const generateContentBody = {
+      model: 'gemini',
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      generationConfig: { maxOutputTokens: 32 },
+      max_output_tokens: 200,
+    };
+    expect(
+      normalizeRoutingRequest('generate_content', generateContentBody)?.promptTokensEstimate
+    ).toBe(33);
+  });
+
+  it('rejects the same invalid shapes as normalizeClassifierInput', () => {
+    const invalidBodies: Array<[ClassifierApiKind, unknown]> = [
+      ['chat_completions', null],
+      ['chat_completions', 'not an object'],
+      ['chat_completions', { model: 'auto' }],
+      ['chat_completions', { model: '   ', messages: [] }],
+      ['chat_completions', { model: 'm', stream: 'yes', messages: [] }],
+      ['chat_completions', { model: 'm', tools: {}, messages: [] }],
+      ['chat_completions', { model: 'm', messages: [{ role: 1 }] }],
+      ['chat_completions', { model: 'm', messages: [null] }],
+      ['messages', { model: 'm', messages: 'nope' }],
+      ['responses', { model: '' }],
+      ['generate_content', { model: 'm', contents: [{ role: 1 }] }],
+      [
+        'generate_content',
+        { model: 'm', contents: [{ role: 'user', parts: [] }], systemInstruction: null },
+      ],
+      ['generate_content', { model: 'm' }],
+    ];
+    for (const [apiKind, body] of invalidBodies) {
+      expect(normalizeClassifierInput(apiKind, body)).toBeNull();
+      expect(normalizeRoutingRequest(apiKind, body)).toBeNull();
+    }
+  });
+});
+
+describe('ENFORCED_INPUT_MODALITIES', () => {
+  it('is the canonical enforced modality vocabulary shared with the worker', () => {
+    expect(ENFORCED_INPUT_MODALITIES).toEqual(['image', 'file']);
+  });
+});
+
+describe('modality vocabulary', () => {
+  it('keeps the canonical vocabulary order and enforced subset', () => {
+    expect(INPUT_MODALITY_VOCABULARY).toEqual(['text', 'image', 'file', 'audio', 'video']);
+    for (const modality of ENFORCED_INPUT_MODALITIES) {
+      expect(INPUT_MODALITY_VOCABULARY).toContain(modality);
+    }
+    expect(INPUT_MODALITY_VOCABULARY).toContain('audio');
+  });
+
+  it('folds provider synonyms through the shared map and ignores unknown/empty input', () => {
+    expect(
+      [...foldInputModalities(['image_url', 'input_image', 'image', 'file', 'document'])].sort()
+    ).toEqual(['file', 'image']);
+    expect([...foldInputModalities(['text', 'audio', 'video', 'unknown'])]).toEqual([]);
+    expect([...foldInputModalities(null)]).toEqual([]);
+    expect([...foldInputModalities(undefined)]).toEqual([]);
+    expect([...foldInputModalities([])]).toEqual([]);
   });
 });

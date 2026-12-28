@@ -3,7 +3,7 @@
 // own field and Add-button contract lives in
 // `repo-bindings-screen.add-form.mounted.test.tsx`.
 
-import { createElement, type ReactNode } from 'react';
+import { createElement, Fragment, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -41,9 +41,7 @@ const h = vi.hoisted(() => ({
     refetch: vi.fn(),
   },
   profileList: {
-    orgProfiles: [] as TestProfile[],
-    personalProfiles: [] as TestProfile[],
-    effectiveDefaultId: null as string | null,
+    profiles: [] as TestProfile[],
     isLoading: false,
     isError: false,
     error: undefined,
@@ -53,13 +51,31 @@ const h = vi.hoisted(() => ({
 }));
 const routerPush = vi.hoisted(() => vi.fn<(href: string) => void>());
 
+vi.mock('@shopify/flash-list', () => ({
+  FlashList: (props: {
+    data?: unknown[];
+    keyExtractor?: (item: unknown, index: number) => string;
+    renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+  }) =>
+    createElement(
+      'FlashList',
+      { ...props, ref: undefined },
+      (props.data ?? []).map((item, index) =>
+        createElement(
+          Fragment,
+          { key: props.keyExtractor?.(item, index) ?? index },
+          props.renderItem?.({ item, index }) ?? null
+        )
+      )
+    ),
+}));
 vi.mock('@/lib/hooks/use-repo-bindings', () => ({
   useRepoBindings: () => h.bindingsQuery,
   useRepoBindingMutations: () => h.mutations,
   useRepoOptions: () => h.repoOptions,
 }));
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfileList: () => h.profileList,
+  useAgentProfileMetadataList: () => h.profileList,
 }));
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
   useOrganizationProfilePermission: () => 'allowed',
@@ -128,9 +144,7 @@ describe('RepoBindingsScreen add form profile picker', () => {
     vi.clearAllMocks();
     Object.assign(h.bindingsQuery, { bindings: [], isLoading: false, isError: false });
     Object.assign(h.profileList, {
-      orgProfiles: [],
-      personalProfiles: [PROFILE],
-      effectiveDefaultId: null,
+      profiles: [PROFILE],
       isLoading: false,
       isError: false,
       isRefetching: false,
@@ -139,7 +153,7 @@ describe('RepoBindingsScreen add form profile picker', () => {
   });
 
   it('empty picker: create opens the profile form for this context and returns to it', async () => {
-    Object.assign(h.profileList, { personalProfiles: [] });
+    Object.assign(h.profileList, { profiles: [] });
 
     const { renderer, unmount } = await mountScreen();
     pressButton(renderer.root, 'Add default');
@@ -164,7 +178,7 @@ describe('RepoBindingsScreen add form profile picker', () => {
   });
 
   it('empty picker: a screen opened from the composer hands the opener to the create form', async () => {
-    Object.assign(h.profileList, { orgProfiles: [], personalProfiles: [PROFILE] });
+    Object.assign(h.profileList, { profiles: [] });
 
     const { renderer, unmount } = await mountScreen('org-1', 'composer');
     pressButton(renderer.root, 'Add default');
@@ -184,7 +198,7 @@ describe('RepoBindingsScreen add form profile picker', () => {
   });
 
   it('empty picker: an organization context names an organization profile and creates one', async () => {
-    Object.assign(h.profileList, { orgProfiles: [], personalProfiles: [PROFILE] });
+    Object.assign(h.profileList, { profiles: [] });
 
     const { renderer, unmount } = await mountScreen('org-1');
     pressButton(renderer.root, 'Add default');

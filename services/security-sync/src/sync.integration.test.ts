@@ -9,6 +9,7 @@ import {
   security_analysis_owner_state,
   security_analysis_queue,
   security_findings,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import type { PlatformRepository } from '@kilocode/db/schema-types';
 import { and, eq, sql } from 'drizzle-orm';
@@ -219,6 +220,173 @@ describe('security sync owner lease in PostgreSQL', () => {
     await client.db.delete(kilocode_users).where(eq(kilocode_users.id, testUserId));
     await client.pool.end();
   });
+
+  it('does not restore old consent after a provider auth-invalid marker clears', async () => {
+    const repository = `acme/revoke-${randomUUID()}`;
+    const integration = await insertSyncIntegration(repository);
+    const otherIntegration = randomUUID();
+    const root = `security-config:${agentConfigId}`;
+    const otherRoot = `review-installation:${otherIntegration}`;
+    const grant = randomUUID();
+    const otherGrant = randomUUID();
+    const retirement = eq(work_grant_root_retirements.grant_id, grant);
+    const retirementQuery = client.db
+      .select({
+        grant_id: work_grant_root_retirements.grant_id,
+        target: work_grant_root_retirements.target,
+      })
+      .from(work_grant_root_retirements)
+      .where(retirement);
+    try {
+      await resetRuntimeState({
+        uts_work_grants: { [root]: grant, [otherRoot]: otherGrant },
+        uts_work_grant_integrations: { [root]: integration, [otherRoot]: otherIntegration },
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 401 }))
+      );
+      const deps = createSyncOwnerDeps();
+      await expect(
+        syncOwner({ ...deps, runId: 'revoke-auth', chunkIndex: 0 })
+      ).resolves.toMatchObject({ authInvalid: 1 });
+      expect((await readRuntimeState()).uts_work_grants).toEqual({ [otherRoot]: otherGrant });
+      expect(await retirementQuery).toEqual([{ grant_id: grant, target: root }]);
+
+      await client.db
+        .update(platform_integrations)
+        .set({ auth_invalid_at: '2000-01-01T00:00:00Z' })
+        .where(eq(platform_integrations.id, integration));
+      stubRelinkFetch([]);
+      await expect(
+        syncOwner({ ...deps, runId: 'recovered-auth', chunkIndex: 0 })
+      ).resolves.toMatchObject({ authInvalid: 0 });
+      const [recovered] = await client.db
+        .select({ at: platform_integrations.auth_invalid_at })
+        .from(platform_integrations)
+        .where(eq(platform_integrations.id, integration));
+      expect(recovered?.at).toBeNull();
+      expect((await readRuntimeState()).uts_work_grants).toEqual({ [otherRoot]: otherGrant });
+      expect(await retirementQuery).toEqual([{ grant_id: grant, target: root }]);
+    } finally {
+      await client.db.delete(work_grant_root_retirements).where(retirement);
+      await cleanupRelink(repository, [integration]);
+    }
+  });
+
+  it.each(['before prune', 'during prune'])(
+    'preserves a newly selected repository when a newer config commits %s',
+    async when => {
+      const repository = `acme/prune-${randomUUID()}`;
+      const integration = await insertSyncIntegration(repository);
+      const scope = eq(agent_configs.id, agentConfigId);
+      const firstConfig = {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [1, 2, 3],
+        auto_sync_enabled: true,
+        unrelated: 'initial',
+      };
+      const narrowed = {
+        ...firstConfig,
+        selected_repository_ids: [1, 4],
+        unrelated: 'operator save',
+      };
+      const repositories = [
+        { id: 1, name: 'first', full_name: repository, private: true },
+        { id: 2, name: 'second', full_name: `${repository}-two`, private: true },
+      ];
+      const fetching = Promise.withResolvers<void>();
+      const continueSync = Promise.withResolvers<void>();
+      try {
+        await client.db
+          .update(platform_integrations)
+          .set({ repositories })
+          .where(eq(platform_integrations.id, integration));
+        await client.db
+          .update(agent_configs)
+          .set({ config: firstConfig, config_revision: 10, is_enabled: true })
+          .where(scope);
+        vi.stubGlobal('fetch', async () => {
+          fetching.resolve();
+          await continueSync.promise;
+          return Response.json([]);
+        });
+        const sync = syncOwner({
+          ...createSyncOwnerDeps(),
+          runId: 'stale-prune',
+          repoFullName: repository,
+        });
+        try {
+          await Promise.race([
+            fetching.promise,
+            sync.then(() => {
+              throw new Error('Sync did not reach provider');
+            }),
+          ]);
+          await client.db
+            .update(platform_integrations)
+            .set({
+              repositories: [
+                ...repositories,
+                { id: 4, name: 'new', full_name: `${repository}-four`, private: true },
+              ],
+            })
+            .where(eq(platform_integrations.id, integration));
+          if (when === 'before prune') {
+            await client.db
+              .update(agent_configs)
+              .set({ config: narrowed, config_revision: 11 })
+              .where(scope);
+          } else {
+            await client.db.transaction(async tx => {
+              await tx
+                .update(agent_configs)
+                .set({ config: narrowed, config_revision: 11 })
+                .where(scope);
+              const { rows: backend } = await tx.execute<{ pid: number }>(
+                sql`SELECT pg_backend_pid() AS pid`
+              );
+              continueSync.resolve();
+              let blocked = false;
+              for (let i = 0; i < 2000 && !blocked; i++) {
+                const { rows } = await client.db.execute(sql`SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND ${backend[0].pid} = ANY(pg_blocking_pids(pid))
+              AND query ILIKE 'update "agent_configs" set "config"%'`);
+                blocked = rows.length > 0;
+              }
+              expect(blocked).toBe(true);
+            });
+          }
+        } finally {
+          continueSync.resolve();
+          await sync;
+        }
+        expect(await client.db.query.agent_configs.findFirst({ where: scope })).toMatchObject({
+          config: narrowed,
+          config_revision: 11,
+        });
+        await client.db
+          .update(agent_configs)
+          .set({ config: firstConfig, config_revision: 12 })
+          .where(scope);
+        await syncOwner({
+          ...createSyncOwnerDeps(),
+          runId: 'fresh-prune',
+          repoFullName: repository,
+        });
+        expect(await client.db.query.agent_configs.findFirst({ where: scope })).toMatchObject({
+          config: { ...firstConfig, selected_repository_ids: [1, 2] },
+          config_revision: 13,
+        });
+      } finally {
+        await cleanupRelink(repository, [integration]);
+        await client.db
+          .update(agent_configs)
+          .set({ config: {}, config_revision: 1, is_enabled: true })
+          .where(scope);
+      }
+    }
+  );
 
   it('denies a claim while another run holds the lease', async () => {
     const before = Date.now();
@@ -905,18 +1073,35 @@ describe('security sync owner lease in PostgreSQL', () => {
     function stubProvider(params: {
       grants: Record<string, number[]>;
       alertsById: Record<number, unknown[]>;
+      alertStatusById?: Record<string, number>;
     }) {
       const fetchStub = vi.fn(async (input: unknown, init?: RequestInit) => {
-        const match = /^https:\/\/api\.github\.com\/repositories\/(\d+)\/dependabot\/alerts\?/.exec(
-          String(input)
-        );
+        const url = String(input);
         const token = new Headers(init?.headers).get('authorization')?.replace('Bearer ', '');
-        const repositoryId = Number(match?.[1]);
         const installationId = token?.replace('token-', '') ?? '';
-        if (!match || !params.grants[installationId]?.includes(repositoryId)) {
-          return new Response('Not Found', { status: 404 });
+        const listMatch =
+          /^https:\/\/api\.github\.com\/repositories\/(\d+)\/dependabot\/alerts\?/.exec(url);
+        if (listMatch) {
+          const repositoryId = Number(listMatch[1]);
+          if (!params.grants[installationId]?.includes(repositoryId)) {
+            return new Response('Not Found', { status: 404 });
+          }
+          return new Response(JSON.stringify(params.alertsById[repositoryId] ?? []), {
+            status: 200,
+          });
         }
-        return new Response(JSON.stringify(params.alertsById[repositoryId] ?? []), { status: 200 });
+        const singleMatch =
+          /^https:\/\/api\.github\.com\/repositories\/(\d+)\/dependabot\/alerts\/(\d+)$/.exec(url);
+        if (singleMatch) {
+          const repositoryId = Number(singleMatch[1]);
+          const alertNumber = singleMatch[2];
+          if (!params.grants[installationId]?.includes(repositoryId)) {
+            return new Response('Not Found', { status: 404 });
+          }
+          const status = params.alertStatusById?.[`${repositoryId}:${alertNumber}`] ?? 404;
+          return new Response(null, { status });
+        }
+        return new Response('Not Found', { status: 404 });
       });
       vi.stubGlobal('fetch', fetchStub);
       return fetchStub;
@@ -1552,6 +1737,139 @@ describe('security sync owner lease in PostgreSQL', () => {
 
         expect(result).toMatchObject({ errors: 0, synced: 0, skipped: 1 });
         expect(await findingsFor(repo)).toEqual([before]);
+      } finally {
+        await cleanupRelink(repo, [integrationId]);
+      }
+    });
+
+    it('renames all non-conflicting findings for a repository ID even when alerts are no longer returned', async () => {
+      const oldName = `acme/provenance-bulk-old-${randomUUID()}`;
+      const newName = `acme/provenance-bulk-new-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(oldName);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1801, full_name: oldName }]);
+        stubProvider({
+          grants: { [installationId]: [1801] },
+          alertsById: {
+            1801: [
+              { ...relinkAlert, number: 1, state: 'fixed', fixed_at: '2026-02-15T00:00:00Z' },
+              { ...relinkAlert, number: 2, state: 'open' },
+            ],
+          },
+        });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-bulk-1' });
+
+        await setInstallationRepos(integrationId, [{ id: 1801, full_name: newName }]);
+        stubProvider({
+          grants: { [installationId]: [1801] },
+          alertsById: {
+            1801: [{ ...relinkAlert, number: 2, state: 'open' }],
+          },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-bulk-2' });
+
+        expect(result.errors).toBe(0);
+        expect(await findingsFor(oldName)).toHaveLength(0);
+        const renamed = await findingsFor(newName);
+        expect(renamed.map(r => r.source_id).sort()).toEqual(['1', '2']);
+        expect(renamed.find(r => r.source_id === '1')?.dependabot_html_url).toBe(
+          `https://github.com/${newName}/security/dependabot/1`
+        );
+      } finally {
+        await cleanupRelink(oldName, [integrationId]);
+        await cleanupRelink(newName, []);
+      }
+    });
+
+    it('closes missing open findings only when GitHub explicitly returns 410 and leaves 404 and NULL-ID rows open', async () => {
+      const repo = `acme/provenance-withdrawn-${randomUUID()}`;
+      const integrationId = await insertSyncIntegration(repo);
+      try {
+        const installationId = await installationOf(integrationId);
+        await setInstallationRepos(integrationId, [{ id: 1901, full_name: repo }]);
+        stubProvider({
+          grants: { [installationId]: [1901] },
+          alertsById: {
+            1901: [
+              {
+                ...relinkAlert,
+                number: 10,
+                state: 'open',
+                security_advisory: {
+                  ...relinkAlert.security_advisory,
+                  ghsa_id: 'GHSA-1010-1010-1010',
+                },
+              },
+              {
+                ...relinkAlert,
+                number: 11,
+                state: 'open',
+                security_advisory: {
+                  ...relinkAlert.security_advisory,
+                  ghsa_id: 'GHSA-1111-1111-1111',
+                },
+              },
+              {
+                ...relinkAlert,
+                number: 12,
+                state: 'open',
+                security_advisory: {
+                  ...relinkAlert.security_advisory,
+                  ghsa_id: 'GHSA-1212-1212-1212',
+                },
+              },
+            ],
+          },
+        });
+        await syncOwner({ ...syncDeps(), runId: 'provenance-withdrawn-1' });
+
+        // Strip provider_repository_id from alert #12 to simulate an unadopted legacy row.
+        await client.db
+          .update(security_findings)
+          .set({ provider_repository_id: null })
+          .where(
+            and(
+              eq(security_findings.repo_full_name, repo),
+              eq(security_findings.owned_by_user_id, testUserId),
+              eq(security_findings.source_id, '12')
+            )
+          );
+
+        // Next sync omits all three from the list; #10 returns 410, #11 returns 404, #12 has NULL repo ID.
+        const fetchStub = stubProvider({
+          grants: { [installationId]: [1901] },
+          alertsById: { 1901: [] },
+          alertStatusById: { '1901:10': 410, '1901:11': 404, '1901:12': 410 },
+        });
+        const result = await syncOwner({ ...syncDeps(), runId: 'provenance-withdrawn-2' });
+
+        expect(result.errors).toBe(0);
+        const rows = await findingsFor(repo);
+        const bySourceId = new Map(rows.map(r => [r.source_id, r]));
+        expect(bySourceId.get('10')).toMatchObject({
+          status: 'ignored',
+          ignored_reason: 'withdrawn',
+          ignored_by: 'dependabot:withdrawn',
+        });
+        expect(bySourceId.get('11')).toMatchObject({
+          status: 'open',
+          ignored_reason: null,
+        });
+        expect(bySourceId.get('12')).toMatchObject({
+          status: 'open',
+          provider_repository_id: null,
+        });
+        const probedUrls = fetchStub.mock.calls.map(([url]) => String(url));
+        expect(probedUrls).toContain(
+          'https://api.github.com/repositories/1901/dependabot/alerts/10'
+        );
+        expect(probedUrls).toContain(
+          'https://api.github.com/repositories/1901/dependabot/alerts/11'
+        );
+        expect(probedUrls).not.toContain(
+          'https://api.github.com/repositories/1901/dependabot/alerts/12'
+        );
       } finally {
         await cleanupRelink(repo, [integrationId]);
       }

@@ -27,6 +27,9 @@ const PADDING = 0.128;
 
 type FontMetrics = { ascent: number; box: number };
 
+/** The line box and ascent one line draws in, in dp. */
+export type LineMetrics = { ascent: number; box: number };
+
 /** Every script without a measured fallback font draws in Roboto. */
 const ROBOTO: FontMetrics = { ascent: BASELINE, box: LATIN_LINE };
 
@@ -106,51 +109,83 @@ const SCRIPTS: readonly ScriptMetrics[] = [
 /** No measured fallback font starts below Armenian, so Latin, Greek and Cyrillic skip the search. */
 const FIRST_FALLBACK = 0x05_30;
 
-/** The font Android draws one character in. */
-function metricsOf(char: string): FontMetrics {
-  if ((char.codePointAt(0) ?? 0) < FIRST_FALLBACK) {
-    return ROBOTO;
-  }
-  for (const metrics of SCRIPTS) {
-    if (metrics.match.test(char)) {
-      return metrics;
-    }
-  }
-  return ROBOTO;
+/** The most codepoints the per-codepoint font metrics cache keeps before evicting the oldest. */
+export const SCRIPT_METRICS_CACHE_LIMIT = 512;
+
+/** How long a cached per-codepoint font metric stays valid. */
+export const SCRIPT_METRICS_CACHE_TTL_MS = 5 * 60_000;
+
+type CacheEntry = { metrics: FontMetrics; expiresAt: number };
+
+const metricsCache = new Map<number, CacheEntry>();
+
+/** Drop every cached per-codepoint font metric. */
+export function clearScriptMetricsCache(): void {
+  metricsCache.clear();
 }
 
-/** The line box a TextView draws `value` in, in em. */
-function boxOf(value: string): number {
+/** The font Android draws one codepoint in, cached for repeated occurrences and passes. */
+function metricsOfCodePoint(code: number, now: number): FontMetrics {
+  if (code < FIRST_FALLBACK) {
+    return ROBOTO;
+  }
+  const cached = metricsCache.get(code);
+  if (cached !== undefined && cached.expiresAt > now) {
+    return cached.metrics;
+  }
+  const char = String.fromCodePoint(code);
+  let metrics: FontMetrics = ROBOTO;
+  for (const candidate of SCRIPTS) {
+    if (candidate.match.test(char)) {
+      metrics = candidate;
+      break;
+    }
+  }
+  if (cached !== undefined) {
+    metricsCache.delete(code);
+  } else if (metricsCache.size >= SCRIPT_METRICS_CACHE_LIMIT) {
+    const oldest = metricsCache.keys().next().value;
+    if (oldest !== undefined) {
+      metricsCache.delete(oldest);
+    }
+  }
+  metricsCache.set(code, { metrics, expiresAt: now + SCRIPT_METRICS_CACHE_TTL_MS });
+  return metrics;
+}
+
+/** The tallest line box and ascent `value` draws in, in em, in one codepoint pass. */
+function metricsOf(value: string): FontMetrics {
+  const now = Date.now();
   let box = LATIN_LINE;
-  for (const char of value) {
-    const metrics = metricsOf(char);
+  let tallest = BASELINE;
+  for (let index = 0; index < value.length;) {
+    const code = value.codePointAt(index) ?? 0;
+    index += code > 65_535 ? 2 : 1;
+    const metrics = metricsOfCodePoint(code, now);
     if (metrics.box > box) {
       box = metrics.box;
     }
-  }
-  return box;
-}
-
-/** The ascent above the line's baseline, in em. */
-function ascentOf(value: string): number {
-  let tallest = BASELINE;
-  for (const char of value) {
-    const metrics = metricsOf(char);
     if (metrics.ascent > tallest) {
       tallest = metrics.ascent;
     }
   }
-  return tallest;
+  return { ascent: tallest, box };
 }
 
 /** The line box one line of `value` draws in at `size`: the tallest among its characters. */
 export function lineBox(value: string, size: number): number {
-  return Math.ceil(size * boxOf(value));
+  return Math.ceil(size * metricsOf(value).box);
 }
 
 /** The ascent of one line of `value` at `size`; Latin-only text keeps Roboto's. */
 export function ascent(value: string, size: number): number {
-  return size * ascentOf(value);
+  return size * metricsOf(value).ascent;
+}
+
+/** The line box and ascent one line of `value` draws in at `size`, in one codepoint pass. */
+export function lineMetrics(value: string, size: number): LineMetrics {
+  const metrics = metricsOf(value);
+  return { ascent: size * metrics.ascent, box: Math.ceil(size * metrics.box) };
 }
 
 /**

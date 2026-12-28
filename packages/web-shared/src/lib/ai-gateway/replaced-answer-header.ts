@@ -1,8 +1,8 @@
 /**
  * Names a gateway decline that replaced a model answer the gateway already
  * accounted. `x-should-retry` reports the replacement's own condition, such as an
- * output guardrail that was unavailable, not the charge, so a client that must not
- * pay twice reads this marker before it repeats the request.
+ * upstream response that broke off, not the charge, so a client that must not pay
+ * twice reads this marker before it repeats the request.
  *
  * Pure: no `server-only`, so the gateway handler and a calling route share one name.
  */

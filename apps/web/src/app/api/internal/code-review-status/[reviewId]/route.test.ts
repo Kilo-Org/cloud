@@ -1,15 +1,30 @@
 import { describe, expect, it, jest, afterEach, beforeEach } from '@jest/globals';
-import type { NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import type * as nextServerModule from 'next/server';
 import type * as codeReviewsDbModule from '@/lib/code-reviews/db/code-reviews';
+import type * as recordPublicationOutcomeModule from '@/lib/code-reviews/summary/record-publication-outcome';
+import type * as codeReviewLedgerModule from '@/lib/code-reviews/code-review-ledger';
+import type * as publicationStatusModule from '@/lib/code-reviews/summary/publication-status';
 import { gitLabPublicationMarker } from '@/lib/code-reviews/summary/gitlab-publication-marker';
 import type * as analyticsDbModule from '@/lib/code-reviews/analytics/db';
 import type * as platformIntegrationsModule from '@/lib/integrations/db/platform-integrations';
+import type * as gitlabAdapterModule from '@/lib/integrations/platforms/gitlab/adapter';
+import type * as internalApiAuthModule from '@/lib/internal-api-auth';
+import type * as callbackAuthModule from './callback-auth';
 import type {
   CloudAgentCodeReview,
   CloudAgentCodeReviewAttempt,
   PlatformIntegration,
 } from '@kilocode/db/schema';
+import {
+  CODE_REVIEW_ATTEMPT_PROOF_HEADER,
+  deriveCallbackToken,
+} from '@kilocode/worker-utils/callback-token';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  CALLBACK_DELIVERY_ATTEMPT_HEADER,
+  CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER,
+} from '@kilocode/worker-utils/callback-delivery-attempt';
 import {
   COUNCIL_RESULT_MARKER_TAG,
   COUNCIL_VERDICT_BLOCK_START,
@@ -17,6 +32,7 @@ import {
 import { eq, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  agent_configs,
   analytics_event_outbox,
   cloud_agent_code_reviews,
   kilocode_users,
@@ -26,6 +42,16 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admitOperation } from '@kilocode/db/operation-ledger';
 import { MODEL_NOT_FOUND_SUMMARY_BODY } from '@/lib/code-reviews/terminal-reason-copy';
+import {
+  GitLabCommitStatusPermissionError,
+  GitLabNotesObservationError,
+} from '@/lib/integrations/platforms/gitlab/adapter';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
+import {
+  GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+  GITHUB_CHECK_RUN_UPDATE_REQUEST,
+  GitHubCheckRunUpdateError,
+} from '@/lib/integrations/platforms/github/check-run-update-error';
 
 // --- Mock functions ---
 
@@ -35,9 +61,8 @@ const mockGetCodeReviewById = jest.fn() as jest.MockedFunction<
 const mockUpdateCodeReviewStatus = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.updateCodeReviewStatus
 >;
-const mockUpdateCodeReviewStatusIfNonTerminal = jest.fn() as jest.MockedFunction<
-  typeof codeReviewsDbModule.updateCodeReviewStatusIfNonTerminal
->;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockUpdateCodeReviewStatusIfNonTerminal = jest.fn<any>();
 const mockBackfillCodeReviewUsage = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.backfillCodeReviewUsage
 >;
@@ -47,8 +72,13 @@ const mockGetSessionUsageFromBilling = jest.fn() as jest.MockedFunction<
 const mockUpdateCodeReviewAttemptForCallback = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.updateCodeReviewAttemptForCallback
 >;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockTransitionCodeReviewCallback = jest.fn<any>();
 const mockGetLatestCodeReviewAttempt = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.getLatestCodeReviewAttempt
+>;
+const mockGetCodeReviewAttemptForReview = jest.fn() as jest.MockedFunction<
+  typeof codeReviewsDbModule.getCodeReviewAttemptForReview
 >;
 const mockListCodeReviewAttempts = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.listCodeReviewAttempts
@@ -58,6 +88,9 @@ const mockCreateInfraRetryAttemptIfMissing = jest.fn() as jest.MockedFunction<
 >;
 const mockRecordCodeReviewAttemptPublicationStatus = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.recordCodeReviewAttemptPublicationStatus
+>;
+const mockRecordGitLabRunningStatus = jest.fn() as jest.MockedFunction<
+  typeof codeReviewsDbModule.recordGitLabRunningStatus
 >;
 const mockSetCodeReviewCouncilResult = jest.fn() as jest.MockedFunction<
   typeof codeReviewsDbModule.setCodeReviewCouncilResult
@@ -81,7 +114,23 @@ const mockFindKiloReviewComment = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockUpdateKiloReviewComment = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockReadKiloReviewCommentIfFresh = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockCreateGitHubInstallationClientScope = jest.fn<any>();
+const mockGitHubClientScope = { get: jest.fn() };
+const mockGitHubAdapterScopes: Record<string, unknown[]> = {
+  updateCheckRun: [],
+  addReactionToPR: [],
+  createPRComment: [],
+  hasPRCommentWithMarker: [],
+  findKiloReviewComment: [],
+  updateKiloReviewComment: [],
+  readKiloReviewCommentIfFresh: [],
+};
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockSetCommitStatus = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockResolveGitLabCommitStatusRef = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockAddReactionToMR = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -113,6 +162,8 @@ const mockBuildReviewSummaryFooter = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRetryReviewFresh = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockMintRetryWorkflowToken = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDisableCodeReviewForActionRequiredFailure = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDisableCodeReviewForRepeatedCloneTimeoutsToday = jest.fn<any>();
@@ -120,7 +171,22 @@ const mockDisableCodeReviewForRepeatedCloneTimeoutsToday = jest.fn<any>();
 const mockClassifyCodeReviewPublication = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRecordCodeReviewPublicationOutcome = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockSettleCodeReviewLedgerRow = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockGetCodeReviewAttemptPublicationStatus = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockClaimCodeReviewAttemptPublicationOutcome = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockResolveConfirmedReviewThreads = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockVerifyBitbucketReviewSummaryForCompletion = jest.fn<any>();
+const mockGetValidGitLabProjectAccessToken = jest.fn<(...args: unknown[]) => Promise<string>>();
+const mockLogExceptInTest = jest.fn();
 const mockWarnExceptInTest = jest.fn();
+const mockAuthState: { credential: { credential: 'sts'; scope: string } | null } = {
+  credential: null,
+};
 
 // --- Module mocks ---
 
@@ -141,29 +207,40 @@ jest.mock('next/server', () => {
   };
 });
 
-jest.mock('./callback-auth', () => ({
-  authorizeCodeReviewCallback: jest.fn(async () => null),
-}));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = 'test-callback-token-secret';
+});
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
-  logExceptInTest: jest.fn(),
+  logExceptInTest: mockLogExceptInTest,
   errorExceptInTest: jest.fn(),
   warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
   sentryLogger: () => (): void => {},
 }));
 
+jest.mock('@/lib/code-reviews/thread-resolution/completion', () => ({
+  resolveConfirmedReviewThreads: (...args: unknown[]) => mockResolveConfirmedReviewThreads(...args),
+}));
+
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   getCodeReviewById: mockGetCodeReviewById,
   updateCodeReviewStatus: mockUpdateCodeReviewStatus,
-  updateCodeReviewStatusIfNonTerminal: mockUpdateCodeReviewStatusIfNonTerminal,
+  updateCodeReviewStatusIfNonTerminal: jest.fn(() => Promise.resolve(true)),
   backfillCodeReviewUsage: mockBackfillCodeReviewUsage,
   getSessionUsageFromBilling: mockGetSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback: mockUpdateCodeReviewAttemptForCallback,
+  transitionCodeReviewCallback: mockTransitionCodeReviewCallback,
   getLatestCodeReviewAttempt: mockGetLatestCodeReviewAttempt,
+  getCodeReviewAttemptForReview: mockGetCodeReviewAttemptForReview,
   listCodeReviewAttempts: mockListCodeReviewAttempts,
   createInfraRetryAttemptIfMissing: mockCreateInfraRetryAttemptIfMissing,
   setCodeReviewCouncilResult: mockSetCodeReviewCouncilResult,
   recordCodeReviewAttemptPublicationStatus: mockRecordCodeReviewAttemptPublicationStatus,
+  getCodeReviewAttemptPublicationStatus: (...args: unknown[]) =>
+    mockGetCodeReviewAttemptPublicationStatus(...args),
+  claimCodeReviewAttemptPublicationOutcome: (...args: unknown[]) =>
+    mockClaimCodeReviewAttemptPublicationOutcome(...args),
+  recordGitLabRunningStatus: mockRecordGitLabRunningStatus,
   failCodeReviewAttemptAndParentForMissingPublication:
     mockFailCodeReviewAttemptAndParentForMissingPublication,
 }));
@@ -178,6 +255,10 @@ jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
   },
 }));
 
+jest.mock('@/lib/code-reviews/workflow-token', () => ({
+  mintRetryWorkflowToken: mockMintRetryWorkflowToken,
+}));
+
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationById: mockGetIntegrationById,
 }));
@@ -190,30 +271,58 @@ jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: mockGetBotUserId,
 }));
 
-jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
-  updateCheckRun: mockUpdateCheckRun,
-  addReactionToPR: mockAddReactionToPR,
-  createPRComment: mockCreatePRComment,
-  hasPRCommentWithMarker: mockHasPRCommentWithMarker,
-  findKiloReviewComment: mockFindKiloReviewComment,
-  updateKiloReviewComment: mockUpdateKiloReviewComment,
-}));
+jest.mock('@/lib/integrations/platforms/github/adapter', () => {
+  const wrap =
+    (name: string, mock: jest.Mock) =>
+    (...args: unknown[]) => {
+      const last = args.at(-1);
+      if (last && typeof last === 'object' && 'get' in last && typeof last.get === 'function') {
+        mockGitHubAdapterScopes[name]?.push(last);
+        return mock(...args.slice(0, -1));
+      }
+      return mock(...args);
+    };
+  return {
+    updateCheckRun: wrap('updateCheckRun', mockUpdateCheckRun),
+    addReactionToPR: wrap('addReactionToPR', mockAddReactionToPR),
+    createPRComment: wrap('createPRComment', mockCreatePRComment),
+    hasPRCommentWithMarker: wrap('hasPRCommentWithMarker', mockHasPRCommentWithMarker),
+    findKiloReviewComment: wrap('findKiloReviewComment', mockFindKiloReviewComment),
+    updateKiloReviewComment: wrap('updateKiloReviewComment', mockUpdateKiloReviewComment),
+    readKiloReviewCommentIfFresh: wrap(
+      'readKiloReviewCommentIfFresh',
+      mockReadKiloReviewCommentIfFresh
+    ),
+    createGitHubInstallationClientScope: mockCreateGitHubInstallationClientScope,
+  };
+});
 
-jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
-  setCommitStatus: mockSetCommitStatus,
-  addReactionToMR: mockAddReactionToMR,
-  createMRNote: mockCreateMRNote,
-  hasMRNoteWithMarker: mockHasMRNoteWithMarker,
-  findKiloReviewNote: mockFindKiloReviewNote,
-  observeKiloReviewNotes: mockObserveKiloReviewNotes,
-  updateKiloReviewNote: mockUpdateKiloReviewNote,
-}));
+jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
+  const actual = jest.requireActual<typeof gitlabAdapterModule>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  );
+  return {
+    GitLabCommitStatusPermissionError: actual.GitLabCommitStatusPermissionError,
+    GitLabListingTimeoutError: actual.GitLabListingTimeoutError,
+    GitLabNotesObservationError: actual.GitLabNotesObservationError,
+    setCommitStatus: mockSetCommitStatus,
+    addReactionToMR: mockAddReactionToMR,
+    createMRNote: mockCreateMRNote,
+    hasMRNoteWithMarker: mockHasMRNoteWithMarker,
+    findKiloReviewNote: mockFindKiloReviewNote,
+    observeKiloReviewNotes: mockObserveKiloReviewNotes,
+    updateKiloReviewNote: mockUpdateKiloReviewNote,
+  };
+});
 
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: jest.fn<() => Promise<string>>().mockResolvedValue('mock-token'),
-  getValidGitLabProjectAccessToken: jest
-    .fn<() => Promise<string>>()
-    .mockResolvedValue('mock-token'),
+  getValidGitLabProjectAccessToken: (...args: unknown[]) =>
+    mockGetValidGitLabProjectAccessToken(...args),
+}));
+
+jest.mock('@/lib/integrations/platforms/gitlab/commit-status-ref', () => ({
+  resolveGitLabCommitStatusRef: (...args: unknown[]) => mockResolveGitLabCommitStatusRef(...args),
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -246,6 +355,65 @@ jest.mock('@/lib/code-reviews/summary/record-publication-outcome', () => ({
     mockRecordCodeReviewPublicationOutcome(...args),
 }));
 
+jest.mock('@/lib/internal-api-auth', () => {
+  const actual = jest.requireActual<typeof internalApiAuthModule>('@/lib/internal-api-auth');
+  return {
+    ...actual,
+    authorizeInternalServiceRequest: (
+      ...args: Parameters<typeof actual.authorizeInternalServiceRequest>
+    ) =>
+      mockAuthState.credential
+        ? Promise.resolve(mockAuthState.credential)
+        : actual.authorizeInternalServiceRequest(...args),
+    authorizeInternalStsOnlyRequest: (
+      ...args: Parameters<typeof actual.authorizeInternalStsOnlyRequest>
+    ) =>
+      mockAuthState.credential
+        ? Promise.resolve(mockAuthState.credential)
+        : actual.authorizeInternalStsOnlyRequest(...args),
+  };
+});
+
+jest.mock('./callback-auth', () => {
+  const actual = jest.requireActual<typeof callbackAuthModule>('./callback-auth');
+  const { NextResponse } = jest.requireActual<typeof nextServerModule>('next/server');
+  return {
+    authorizeCodeReviewCallback: (
+      request: Request,
+      reviewId: string,
+      attemptId: string | undefined
+    ) => {
+      const headers = new Headers(request.headers);
+      if (!headers.has(CODE_REVIEW_ATTEMPT_PROOF_HEADER)) {
+        return Promise.resolve(
+          headers.has('x-callback-token')
+            ? { kind: 'admitted', proofAttempt: null, stsPreloaded: null }
+            : {
+                kind: 'refused',
+                response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+              }
+        );
+      }
+      return actual.authorizeCodeReviewCallback(request, reviewId, attemptId);
+    },
+  };
+});
+
+jest.mock('@/lib/code-reviews/code-review-ledger', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@/lib/code-reviews/code-review-ledger'
+  );
+  return {
+    ...actual,
+    settleCodeReviewLedgerRow: (...args: unknown[]) => mockSettleCodeReviewLedgerRow(...args),
+  };
+});
+
+jest.mock('@/lib/code-reviews/summary/bitbucket-publication', () => ({
+  verifyBitbucketReviewSummaryForCompletion: (...args: unknown[]) =>
+    mockVerifyBitbucketReviewSummaryForCompletion(...args),
+}));
+
 jest.mock('@/lib/code-reviews/summary/usage-footer', () => {
   const actual = jest.requireActual<Record<string, unknown>>(
     '@/lib/code-reviews/summary/usage-footer'
@@ -273,32 +441,46 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
 }));
 
 jest.mock('@/lib/integrations/core/constants', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/integrations/core/constants'),
   PLATFORM: { GITHUB: 'github', GITLAB: 'gitlab', BITBUCKET: 'bitbucket' },
 }));
 
 // --- Helpers ---
 
+const CALLBACK_SECRET = 'test-callback-token-secret';
 const REVIEW_ID = '00000000-0000-0000-0000-000000000001';
 /** A genuine GitLab summary note; fake adapter evidence returns it by default. */
 const VERIFIED_GITLAB_NOTE_BODY =
   '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
 const GITLAB_NOTE_UPDATED_AT = '2025-01-01T00:01:00Z';
+let defaultCallbackToken: string;
 
 function makeRequest(
   body: Record<string, unknown>,
   options: {
+    callbackToken?: string | null;
     attemptId?: string;
+    reviewId?: string;
+    proof?: string;
+    callbackDelivery?: { attempt: number; limit: number };
   } = {}
 ): NextRequest {
-  const url = new URL(`https://test.kilo.ai/api/internal/code-review-status/${REVIEW_ID}`);
+  const reviewId = options.reviewId ?? REVIEW_ID;
+  const url = new URL(`https://test.kilo.ai/api/internal/code-review-status/${reviewId}`);
   if (options.attemptId) {
     url.searchParams.set('attemptId', options.attemptId);
   }
 
-  return {
-    nextUrl: url,
-    json: () => Promise.resolve(body),
-  } as unknown as NextRequest;
+  const headers = new Headers();
+  const callbackToken =
+    options.callbackToken === undefined ? defaultCallbackToken : options.callbackToken;
+  if (callbackToken !== null) headers.set('x-callback-token', callbackToken);
+  if (options.proof) headers.set(CODE_REVIEW_ATTEMPT_PROOF_HEADER, options.proof);
+  if (options.callbackDelivery) {
+    headers.set(CALLBACK_DELIVERY_ATTEMPT_HEADER, String(options.callbackDelivery.attempt));
+    headers.set(CALLBACK_DELIVERY_ATTEMPT_LIMIT_HEADER, String(options.callbackDelivery.limit));
+  }
+  return new NextRequest(url, { method: 'POST', headers, body: JSON.stringify(body) });
 }
 
 function makeParams(reviewId: string): { params: Promise<{ reviewId: string }> } {
@@ -332,6 +514,8 @@ function makeReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCo
     terminal_reason: null,
     agent_version: 'v2',
     check_run_id: 12345,
+    gitlab_running_status_sha: null,
+    gitlab_running_status_attempt_id: null,
     repository_review_instructions_used: false,
     repository_review_instructions_ref: null,
     repository_review_instructions_truncated: false,
@@ -375,6 +559,7 @@ function makeAttempt(
     started_at: '2025-01-01T00:00:00Z',
     completed_at: null,
     publication_status: null,
+    thread_resolution: null,
     created_at: '2025-01-01T00:00:00Z',
     updated_at: '2025-01-01T00:00:00Z',
     ...overrides,
@@ -402,7 +587,7 @@ function makeIntegration(overrides: Partial<PlatformIntegration> = {}): Platform
     metadata: null,
     kilo_requester_user_id: null,
     platform_requester_account_id: null,
-    integration_status: null,
+    integration_status: 'active',
     suspended_at: null,
     suspended_by: null,
     github_app_type: 'standard',
@@ -462,18 +647,28 @@ function mockCreatedInfraRetryFlow(
 
 // --- Tests ---
 
+import type { deriveCouncilManifestNonce as deriveCouncilManifestNonceType } from '@/lib/code-reviews/council/finalize-council-result';
 import type {
   POST as POSTType,
   isWorkspaceCapacityFailure as isWorkspaceCapacityFailureType,
+  getGitHubFailureStatus as getGitHubFailureStatusType,
 } from './route';
 
 let POST: typeof POSTType;
 let isWorkspaceCapacityFailure: typeof isWorkspaceCapacityFailureType;
+let getGitHubFailureStatus: typeof getGitHubFailureStatusType;
+let deriveCouncilManifestNonce: typeof deriveCouncilManifestNonceType;
 let USAGE_LAG_RECHECK_DELAY_MS: number;
 let AUTOMATIC_RETRY_ATTEMPT_LIMIT: number;
 
 beforeEach(async () => {
   jest.clearAllMocks();
+  mockAuthState.credential = null;
+  defaultCallbackToken = await deriveCallbackToken({
+    secret: CALLBACK_SECRET,
+    scope: 'code-review-status-callback',
+    resourceParts: [REVIEW_ID, ''],
+  });
   mockUpdateCodeReviewAttemptForCallback.mockImplementation(async params =>
     makeAttempt({
       status: params.status,
@@ -484,7 +679,96 @@ beforeEach(async () => {
       terminal_reason: params.terminalReason ?? null,
     })
   );
+  mockTransitionCodeReviewCallback.mockImplementation(
+    async (params: {
+      codeReviewId: string;
+      attemptId?: string;
+      verifiedAttempt?: unknown;
+      status: string;
+      sessionId?: string;
+      cliSessionId?: string;
+      executionId?: string;
+      errorMessage?: string;
+      terminalReason?: string;
+      startedAt?: Date;
+      completedAt?: Date;
+      parent?: { updates: Record<string, unknown> };
+      deferInfraRetryAttempt?: boolean;
+      retryAttempt?: { retryReason?: string };
+    }) => {
+      const attempt = await mockUpdateCodeReviewAttemptForCallback({
+        codeReviewId: params.codeReviewId,
+        attemptId: params.attemptId,
+        verifiedAttempt: params.verifiedAttempt as Parameters<
+          typeof mockUpdateCodeReviewAttemptForCallback
+        >[0]['verifiedAttempt'],
+        status: params.status as Parameters<
+          typeof mockUpdateCodeReviewAttemptForCallback
+        >[0]['status'],
+        sessionId: params.sessionId,
+        cliSessionId: params.cliSessionId,
+        executionId: params.executionId,
+        errorMessage: params.errorMessage,
+        terminalReason: params.terminalReason as Parameters<
+          typeof mockUpdateCodeReviewAttemptForCallback
+        >[0]['terminalReason'],
+        startedAt: params.startedAt,
+        completedAt: params.completedAt,
+      });
+      const latestAttempt = await mockGetLatestCodeReviewAttempt(params.codeReviewId);
+      if (latestAttempt && attempt.id !== latestAttempt.id) {
+        return { outcome: 'stale-attempt', attempt, latestAttempt, committedUsage: null };
+      }
+      if (params.status === 'running' && attempt.status !== 'running') {
+        return {
+          outcome: 'attempt-not-claimed',
+          attempt,
+          latestAttempt,
+          committedUsage: null,
+        };
+      }
+      if (params.status !== 'running' && attempt.status !== params.status) {
+        return {
+          outcome: 'attempt-not-claimed',
+          attempt,
+          latestAttempt,
+          committedUsage: null,
+        };
+      }
+      if (!params.parent) {
+        const retryAttemptResult = params.retryAttempt
+          ? await mockCreateInfraRetryAttemptIfMissing({
+              codeReviewId: params.codeReviewId,
+              retryOfAttemptId: attempt.id,
+              retryReason: params.retryAttempt.retryReason ?? 'infra_failure',
+            })
+          : undefined;
+        return {
+          outcome: 'attempt-updated',
+          attempt,
+          latestAttempt,
+          committedUsage: null,
+          ...(retryAttemptResult ? { retryAttemptResult } : {}),
+        };
+      }
+      const parentUpdate = await mockUpdateCodeReviewStatusIfNonTerminal(
+        params.codeReviewId,
+        params.status,
+        params.parent.updates
+      );
+      if (!parentUpdate?.updated) {
+        return { outcome: 'parent-not-claimed', attempt, latestAttempt, committedUsage: null };
+      }
+      return {
+        outcome: 'updated',
+        attempt,
+        latestAttempt,
+        committedUsage: parentUpdate.committedUsage ?? null,
+      };
+    }
+  );
   mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt());
+  mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
   mockListCodeReviewAttempts.mockResolvedValue([makeAttempt()]);
   mockCreateInfraRetryAttemptIfMissing.mockResolvedValue({
     outcome: 'existing-for-review',
@@ -496,17 +780,25 @@ beforeEach(async () => {
     }),
   });
   mockRetryReviewFresh.mockResolvedValue({ success: true, reviewId: REVIEW_ID });
+  mockMintRetryWorkflowToken.mockResolvedValue('retry-workflow-token');
   mockTryDispatchPendingReviews.mockResolvedValue(undefined);
   mockGetBotUserId.mockResolvedValue(null);
+  mockGetValidGitLabProjectAccessToken.mockResolvedValue('mock-token');
   mockGetIntegrationById.mockResolvedValue(makeIntegration());
   mockUpdateCheckRun.mockResolvedValue(undefined);
   mockSetCommitStatus.mockResolvedValue(undefined);
+  mockResolveGitLabCommitStatusRef.mockImplementation(
+    async ({ fallbackRef }: { fallbackRef: string }) => fallbackRef
+  );
   mockAddReactionToPR.mockResolvedValue(undefined);
   mockCreatePRComment.mockResolvedValue(undefined);
   mockHasPRCommentWithMarker.mockResolvedValue(false);
   mockCreateMRNote.mockResolvedValue(undefined);
   mockHasMRNoteWithMarker.mockResolvedValue(false);
   mockFindKiloReviewComment.mockResolvedValue({ commentId: 99, body: 'existing body' });
+  mockReadKiloReviewCommentIfFresh.mockResolvedValue(null);
+  mockCreateGitHubInstallationClientScope.mockReturnValue(mockGitHubClientScope);
+  for (const calls of Object.values(mockGitHubAdapterScopes)) calls.length = 0;
   mockUpdateKiloReviewComment.mockResolvedValue(undefined);
   mockFindKiloReviewNote.mockResolvedValue({ noteId: 88, body: 'existing note body' });
   mockObserveKiloReviewNotes.mockResolvedValue({
@@ -520,14 +812,31 @@ beforeEach(async () => {
   mockUpdateKiloReviewNote.mockResolvedValue(undefined);
   mockGetSessionUsageFromBilling.mockResolvedValue(null);
   mockBackfillCodeReviewUsage.mockResolvedValue(undefined);
-  mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
+  mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
   mockSetCodeReviewCouncilResult.mockResolvedValue(undefined);
-  mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue(undefined);
-  mockRecordCodeReviewPublicationOutcome.mockResolvedValue('recorded');
+  mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue('recorded');
+  mockRecordGitLabRunningStatus.mockResolvedValue(undefined);
+  mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+    result: 'recorded',
+    observation: { kind: 'not_read' },
+  });
+  const actualCodeReviewLedger = jest.requireActual<typeof codeReviewLedgerModule>(
+    '@/lib/code-reviews/code-review-ledger'
+  );
+  mockSettleCodeReviewLedgerRow.mockImplementation(
+    (params: Parameters<typeof codeReviewLedgerModule.settleCodeReviewLedgerRow>[0]) =>
+      actualCodeReviewLedger.settleCodeReviewLedgerRow(params)
+  );
+  mockGetCodeReviewAttemptPublicationStatus.mockResolvedValue(null);
+  mockClaimCodeReviewAttemptPublicationOutcome.mockResolvedValue('recorded');
   mockClassifyCodeReviewPublication.mockImplementation((observation: { kind: string }) => {
     if (observation.kind === 'not_applicable') return 'not_applicable';
     if (observation.kind === 'unknown') return 'unknown';
     return 'published';
+  });
+  mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+    kind: 'unknown',
+    reason: 'summary_read_failed',
   });
   mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({ outcome: 'applied' });
   mockAppendPreviousReviewSummaryHistory.mockImplementation((body: string) => body);
@@ -541,12 +850,25 @@ beforeEach(async () => {
   );
   mockDisableCodeReviewForActionRequiredFailure.mockResolvedValue(undefined);
   mockDisableCodeReviewForRepeatedCloneTimeoutsToday.mockResolvedValue(null);
-  ({ POST, isWorkspaceCapacityFailure, USAGE_LAG_RECHECK_DELAY_MS } = await import('./route'));
+  // Load after the module mocks above are registered so the council persistence write stays mocked.
+  ({ deriveCouncilManifestNonce } =
+    await import('@/lib/code-reviews/council/finalize-council-result'));
+  ({ POST, isWorkspaceCapacityFailure, getGitHubFailureStatus, USAGE_LAG_RECHECK_DELAY_MS } =
+    await import('./route'));
   ({ AUTOMATIC_RETRY_ATTEMPT_LIMIT } = await import('@/lib/code-reviews/retry-review'));
 });
 
 afterEach(() => {
   jest.useRealTimers();
+});
+
+describe('getGitHubFailureStatus', () => {
+  it('reads the wrapped adapter status, a raw Octokit status, and nothing else', () => {
+    expect(getGitHubFailureStatus({ httpStatus: 404 })).toBe(404);
+    expect(getGitHubFailureStatus({ status: 500 })).toBe(500);
+    expect(getGitHubFailureStatus(new Error('boom'))).toBeUndefined();
+    expect(getGitHubFailureStatus(null)).toBeUndefined();
+  });
 });
 
 describe('isWorkspaceCapacityFailure', () => {
@@ -580,6 +902,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           owned_by_user_id: user.id,
           platform: 'gitlab',
           integration_type: 'pat',
+          integration_status: 'active',
           metadata: { gitlab_instance_url: 'https://gitlab.example.com/work' },
         })
         .returning();
@@ -627,6 +950,229 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     }
   );
 
+  describe('STS callback reads', () => {
+    const STS_REVIEW_ID = '00000000-0000-4000-8000-000000000701';
+    const STS_ATTEMPT_ID = '00000000-0000-4000-8000-000000000702';
+
+    async function makeStsProof(reviewId: string, attemptId: string): Promise<string> {
+      return deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-attempt-proof',
+        resourceParts: [reviewId, attemptId],
+      });
+    }
+
+    it('starts the proof attempt, review and latest attempt reads concurrently', async () => {
+      const proofAttemptGate = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
+      const proofAttemptStarted = Promise.withResolvers<void>();
+      const proofAttempt = makeAttempt({
+        id: STS_ATTEMPT_ID,
+        code_review_id: STS_REVIEW_ID,
+        status: 'running',
+      });
+      const review = makeReview({ id: STS_REVIEW_ID, status: 'running' });
+      const latestAttempt = makeAttempt({
+        id: STS_ATTEMPT_ID,
+        code_review_id: STS_REVIEW_ID,
+        status: 'running',
+        analytics_enabled_at_dispatch: true,
+      });
+      mockGetCodeReviewAttemptForReview.mockImplementation(() => {
+        proofAttemptStarted.resolve();
+        return proofAttemptGate.promise;
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(latestAttempt);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+      const pendingResponse = POST(
+        makeRequest(
+          {
+            status: 'completed',
+            sessionId: 'agent-sts',
+            lastAssistantMessageText: 'Review complete.',
+          },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+      await proofAttemptStarted.promise;
+
+      // The review reads must be in flight before the proof attempt row resolves;
+      // a serial second round trip would leave both uncalled here.
+      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledWith(STS_REVIEW_ID, STS_ATTEMPT_ID);
+      expect(mockGetCodeReviewById).toHaveBeenCalledWith(STS_REVIEW_ID);
+      expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledWith(STS_REVIEW_ID);
+
+      proofAttemptGate.resolve(proofAttempt);
+      const response = await pendingResponse;
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledTimes(1);
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+      expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns 401 when the proof attempt row is missing before parsing an invalid body', async () => {
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
+      mockGetCodeReviewById.mockResolvedValue(null);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+      const response = await POST(
+        makeRequest(
+          { status: 'unknown' },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    });
+
+    it('returns 401 for a missing proof attempt even when the review preload rejects', async () => {
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
+      mockGetCodeReviewById.mockRejectedValue(new Error('review read failed'));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+      const request = makeRequest(
+        { status: 'unknown' },
+        { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+      );
+
+      const response = await POST(request, makeParams(STS_REVIEW_ID));
+
+      expect(response.status).toBe(401);
+      await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+      expect(request.bodyUsed).toBe(false);
+    });
+
+    it('returns 401 for a missing proof attempt while the review preload is still pending', async () => {
+      const reviewGate = Promise.withResolvers<CloudAgentCodeReview | null>();
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(null);
+      mockGetCodeReviewById.mockReturnValue(reviewGate.promise);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+      const request = makeRequest(
+        { status: 'unknown' },
+        { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+      );
+
+      const response = await POST(request, makeParams(STS_REVIEW_ID));
+
+      expect(response.status).toBe(401);
+      expect(request.bodyUsed).toBe(false);
+      reviewGate.resolve(null);
+    });
+
+    it('returns 400 for an invalid payload even when the review preload rejects', async () => {
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(
+        makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
+      );
+      mockGetCodeReviewById.mockRejectedValue(new Error('review read failed'));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+      const response = await POST(
+        makeRequest(
+          { status: 'unknown' },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
+    });
+
+    it.each(['review', 'latestAttempt'] as const)(
+      'surfaces a rejected %s preload as 500 while its sibling read stays pending',
+      async read => {
+        mockGetCodeReviewAttemptForReview.mockResolvedValue(
+          makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
+        );
+        const reviewGate = Promise.withResolvers<CloudAgentCodeReview | null>();
+        const latestAttemptGate = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
+        if (read === 'review') {
+          mockGetCodeReviewById.mockRejectedValue(new Error('review read failed'));
+          mockGetLatestCodeReviewAttempt.mockReturnValue(latestAttemptGate.promise);
+        } else {
+          mockGetCodeReviewById.mockReturnValue(reviewGate.promise);
+          mockGetLatestCodeReviewAttempt.mockRejectedValue(new Error('latest attempt read failed'));
+        }
+        mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+        const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+        const response = await POST(
+          makeRequest(
+            { status: 'running' },
+            { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+          ),
+          makeParams(STS_REVIEW_ID)
+        );
+
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toMatchObject({
+          error: 'Failed to process status update',
+        });
+        reviewGate.resolve(null);
+        latestAttemptGate.resolve(null);
+      }
+    );
+
+    it('fails closed before any database read when the proof is invalid', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ id: STS_REVIEW_ID, status: 'running', session_id: 'agent-sts' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
+      );
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, '00000000-0000-4000-8000-000000000799');
+
+      const response = await POST(
+        makeRequest(
+          { status: 'running' },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+
+      expect(response.status).toBe(401);
+      expect(mockGetCodeReviewAttemptForReview).not.toHaveBeenCalled();
+      expect(mockGetCodeReviewById).not.toHaveBeenCalled();
+      expect(mockGetLatestCodeReviewAttempt).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 for an invalid payload before 404 when the preloaded review is missing', async () => {
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(
+        makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID, status: 'running' })
+      );
+      mockGetCodeReviewById.mockResolvedValue(null);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(null);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+
+      const response = await POST(
+        makeRequest(
+          { status: 'unknown' },
+          { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+        ),
+        makeParams(STS_REVIEW_ID)
+      );
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('analytics completion callbacks', () => {
     it('rejects invalid callback payloads at runtime', async () => {
       const response = await POST(makeRequest({ status: 'unknown' }), makeParams(REVIEW_ID));
@@ -635,6 +1181,56 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       await expect(response.json()).resolves.toEqual({ error: 'Invalid callback payload' });
       expect(mockGetCodeReviewById).not.toHaveBeenCalled();
     });
+
+    it.each([
+      ['critical', 'critical', 'failure'],
+      ['warning', 'critical', 'success'],
+      ['warning', 'warning', 'failure'],
+      ['suggestion', 'all', 'failure'],
+      ['critical', 'off', 'success'],
+    ])(
+      'gates a %s finding under the %s threshold as %s when the agent reports a pass',
+      async (severity, gateThreshold, conclusion) => {
+        const user = await insertTestUser();
+        await db.insert(agent_configs).values({
+          owned_by_user_id: user.id,
+          agent_type: 'code_review',
+          platform: 'github',
+          config: { gate_threshold: gateThreshold },
+          is_enabled: true,
+          created_by: user.id,
+        });
+        try {
+          mockGetCodeReviewById.mockResolvedValue(makeReview({ owned_by_user_id: user.id }));
+          mockGetIntegrationById.mockResolvedValue(makeIntegration({ owned_by_user_id: user.id }));
+          mockGetLatestCodeReviewAttempt.mockResolvedValue(
+            makeAttempt({ analytics_enabled_at_dispatch: true })
+          );
+          const manifest = {
+            schemaVersion: 1,
+            taxonomyVersion: 1,
+            change: { type: 'feature', impact: 'medium', complexity: 'high', confidence: 'high' },
+            findings: [{ severity, category: 'correctness', securityClass: null }],
+          };
+
+          const response = await POST(
+            makeRequest({
+              status: 'completed',
+              sessionId: 'agent-session',
+              gateResult: 'pass',
+              lastAssistantMessageText: `Done.\n<!-- kilo-review-analytics:v1 ${JSON.stringify(manifest)} -->`,
+            }),
+            makeParams(REVIEW_ID)
+          );
+
+          expect(response.status).toBe(200);
+          expect(mockUpdateCheckRun.mock.calls.at(-1)?.[4]).toMatchObject({ conclusion });
+        } finally {
+          await db.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, user.id));
+          await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+        }
+      }
+    );
 
     it('finalizes an enrolled captured result before provider side effects', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
@@ -760,7 +1356,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         makeAttempt({ status: 'completed', analytics_enabled_at_dispatch: true })
       );
       mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({ outcome: 'repaired' });
-      mockRecordCodeReviewPublicationOutcome.mockResolvedValue('write_failed');
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'write_failed',
+        observation: { kind: 'not_read' },
+      });
 
       const response = await POST(
         makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
@@ -930,7 +1529,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'action_required',
           output: expect.objectContaining({ title: 'Code Reviewer disabled: BYOK key issue' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -996,6 +1597,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           owner: { type: 'user', id: 'user-1', userId: 'user-1' },
           platform: 'gitlab',
           reviewId: REVIEW_ID,
+          platformProjectId: 42,
           reason: 'gitlab_project_access_required',
           errorMessage,
         })
@@ -1048,6 +1650,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         },
         platform: 'bitbucket',
         reviewId: REVIEW_ID,
+        platformProjectId: null,
         reason: 'selected_model_unavailable',
         errorMessage,
       });
@@ -1106,7 +1709,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'action_required',
           output: expect.objectContaining({ title: 'Code Reviewer disabled: model unavailable' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
     });
@@ -1148,7 +1753,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'action_required',
           output: expect.objectContaining({ title: 'Code Reviewer disabled: model unavailable' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -1219,7 +1826,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt());
       mockGetIntegrationById.mockResolvedValue(makeIntegration());
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
       mockDisableCodeReviewForActionRequiredFailure.mockResolvedValue(undefined);
 
       await POST(
@@ -1355,7 +1962,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         })
       );
       mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt());
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
       mockGetIntegrationById.mockResolvedValue(makeIntegration());
 
       await POST(
@@ -1416,6 +2023,27 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('persists upstream_error for a prepareSession 500 Authentication unavailable callback', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          errorMessage:
+            'prepareSession failed (500): {"error":{"message":"Authentication unavailable","code":-32603,"data":{"code":"INTERNAL_SERVER_ERROR","httpStatus":500,"path":"prepareSession"}}}',
+          terminalReason: 'upstream_error',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'upstream_error' })
+      );
+    });
+
     it('accepts sandbox_error terminalReason', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
 
@@ -1445,6 +2073,49 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'completed',
         expect.objectContaining({ terminalReason: undefined })
       );
+    });
+
+    it('persists a user cancellation with the caller terminal reason', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      await POST(
+        makeRequest({
+          status: 'cancelled',
+          errorMessage: 'Review cancelled: Cancelled by user',
+          terminalReason: 'user_cancelled',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'cancelled',
+        expect.objectContaining({ terminalReason: 'user_cancelled' })
+      );
+    });
+
+    it('keeps a superseded cancellation when a user cancellation arrives later', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'cancelled', terminal_reason: 'superseded' })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'cancelled',
+          errorMessage: 'Review cancelled: Cancelled by user',
+          terminalReason: 'user_cancelled',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Review already in terminal state',
+        currentStatus: 'cancelled',
+        terminalReason: 'superseded',
+      });
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
 
     it('derives the terminal reason from the structured failure payload', async () => {
@@ -1482,6 +2153,122 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         expect.objectContaining({ status: 'failed', terminalReason: 'assistant_rate_limited' })
       );
     });
+
+    it('classifies a compute account limit separately from the container limit', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const errorMessage =
+        'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.';
+
+      await POST(
+        makeRequest({
+          cloudAgentSessionId: 'agent_1',
+          status: 'failed',
+          errorMessage,
+          failure: {
+            stage: 'pre_dispatch',
+            code: 'compute_account_limit_reached',
+            message:
+              'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'failed',
+          terminalReason: 'compute_account_limit_reached',
+        })
+      );
+    });
+
+    it('records a confirmed account quota separately from an unattributed rate limit', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      await POST(
+        makeRequest({
+          cloudAgentSessionId: 'agent_1',
+          status: 'failed',
+          errorMessage: 'The usage limit for this account is reached. Try again later',
+          failure: {
+            stage: 'agent_activity',
+            code: 'assistant_error',
+            assistantReason: 'account_quota_exceeded',
+            message: 'The usage limit for this account is reached. Try again later',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'failed',
+          terminalReason: 'assistant_account_quota_exceeded',
+        })
+      );
+    });
+
+    it.each([
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'byok',
+        terminalReason: 'assistant_rate_limited_byok',
+      },
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'managed',
+        terminalReason: 'assistant_rate_limited_managed',
+      },
+      {
+        assistantReason: 'rate_limited',
+        providerOwnership: 'unknown',
+        terminalReason: 'assistant_rate_limited',
+      },
+      {
+        assistantReason: 'provider_authentication',
+        providerOwnership: 'byok',
+        terminalReason: 'byok_invalid_key',
+      },
+      {
+        assistantReason: 'provider_authentication',
+        providerOwnership: 'managed',
+        terminalReason: 'assistant_unauthorized',
+      },
+    ] as const)(
+      'records $terminalReason on the status-update event for $assistantReason/$providerOwnership',
+      async ({ assistantReason, providerOwnership, terminalReason }) => {
+        mockGetCodeReviewById.mockResolvedValue(makeReview());
+        const errorMessage =
+          assistantReason === 'provider_authentication'
+            ? 'Assistant request was not authorized'
+            : 'Assistant request was rate limited';
+
+        await POST(
+          makeRequest({
+            cloudAgentSessionId: 'agent_1',
+            status: 'failed',
+            errorMessage,
+            failure: {
+              code: 'assistant_error',
+              assistantReason,
+              providerOwnership,
+              message: errorMessage,
+            },
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        const logExceptInTest = (
+          jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+            logExceptInTest: jest.Mock;
+          }
+        ).logExceptInTest;
+        expect(logExceptInTest).toHaveBeenCalledWith(
+          '[code-review-status] Received status update',
+          expect.objectContaining({ status: 'failed', terminalReason })
+        );
+      }
+    );
 
     it.each(['byok', 'managed', 'unknown', undefined] as const)(
       'handles invalid-request callback ownership %s without disabling reviews',
@@ -1536,7 +2323,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
                 summary: errorMessage,
               }),
             }),
-            'standard'
+            'standard',
+            'int-1',
+            'workflow'
           );
           expect(mockUpdateKiloReviewComment).toHaveBeenCalledWith(
             'inst-1',
@@ -1544,7 +2333,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             'repo',
             99,
             expect.stringContaining('Your provider rejected the request.'),
-            'standard'
+            'standard',
+            'int-1',
+            'workflow'
           );
         } else {
           await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
@@ -1558,6 +2349,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             reason: errorMessage,
             failedAttemptId: retryFlow.failedAttemptId,
             retryAttemptId: retryFlow.retryAttemptId,
+            authToken: 'retry-workflow-token',
           });
           expect(mockUpdateCheckRun).not.toHaveBeenCalled();
         }
@@ -1715,6 +2507,395 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('passes the latest attempt read as the verified attempt for its explicit callback', async () => {
+      const verifiedAttemptId = '00000000-0000-4000-8000-000000000515';
+      const latestAttempt = makeAttempt({ id: verifiedAttemptId, status: 'running' });
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(latestAttempt);
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
+        makeAttempt({ id: verifiedAttemptId, status: 'failed' })
+      );
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, verifiedAttemptId],
+      });
+
+      const response = await POST(
+        makeRequest(
+          {
+            status: 'failed',
+            terminalReason: 'billing',
+            errorMessage: 'Insufficient credits',
+          },
+          { attemptId: verifiedAttemptId, callbackToken }
+        ),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attemptId: verifiedAttemptId,
+          verifiedAttempt: latestAttempt,
+        })
+      );
+    });
+
+    it('passes the STS proof attempt as the verified attempt when it is not the latest read', async () => {
+      const reviewId = '00000000-0000-4000-8000-000000000591';
+      const verifiedAttemptId = '00000000-0000-4000-8000-000000000592';
+      const proofAttempt = makeAttempt({
+        id: verifiedAttemptId,
+        code_review_id: reviewId,
+        status: 'running',
+      });
+      const laterAttempt = makeAttempt({
+        id: verifiedAttemptId,
+        code_review_id: reviewId,
+        status: 'failed',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ id: reviewId, status: 'running', session_id: 'agent-sts' })
+      );
+      mockGetLatestCodeReviewAttempt
+        .mockResolvedValueOnce(
+          makeAttempt({
+            id: '00000000-0000-4000-8000-000000000593',
+            code_review_id: reviewId,
+            status: 'running',
+          })
+        )
+        .mockResolvedValue(laterAttempt);
+      mockGetCodeReviewAttemptForReview.mockResolvedValue(proofAttempt);
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(laterAttempt);
+      mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+      const proof = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-attempt-proof',
+        resourceParts: [reviewId, verifiedAttemptId],
+      });
+
+      const response = await POST(
+        makeRequest(
+          {
+            status: 'failed',
+            terminalReason: 'billing',
+            errorMessage: 'Insufficient credits',
+          },
+          { reviewId, attemptId: verifiedAttemptId, callbackToken: null, proof }
+        ),
+        makeParams(reviewId)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewAttemptForReview).toHaveBeenCalledWith(reviewId, verifiedAttemptId);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attemptId: verifiedAttemptId,
+          verifiedAttempt: proofAttempt,
+        })
+      );
+    });
+
+    it('posts one GitLab running status for the two running callbacks of an attempt', async () => {
+      const queuedReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        gitlab_running_status_sha: null,
+      });
+      const runningReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'running',
+        session_id: 'agent-current',
+        // The first callback's post was confirmed by GitLab for this attempt.
+        gitlab_running_status_sha: 'abc123',
+        gitlab_running_status_attempt_id: '00000000-0000-0000-0000-000000000101',
+      });
+      mockGetCodeReviewById
+        .mockResolvedValueOnce(queuedReview)
+        .mockResolvedValueOnce(runningReview);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ status: 'running', session_id: 'agent-current' })
+      );
+
+      // The orchestrator posts running before session preparation...
+      const first = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      expect(first.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        attemptId: '00000000-0000-0000-0000-000000000101',
+        sha: 'abc123',
+      });
+
+      // ...and again after it with the session. GitLab has no running -> running
+      // transition, so that callback must not post a second status.
+      const second = await POST(
+        makeRequest({
+          status: 'running',
+          sessionId: 'agent-current',
+          cliSessionId: 'ses_current',
+        }),
+        makeParams(REVIEW_ID)
+      );
+      expect(second.status).toBe(200);
+
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'running',
+        expect.objectContaining({ description: 'Kilo Code Review in progress' }),
+        'https://gitlab.com'
+      );
+      // The later callback still records the session metadata.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenLastCalledWith(
+        REVIEW_ID,
+        'running',
+        expect.objectContaining({
+          sessionId: 'agent-current',
+          cliSessionId: 'ses_current',
+        })
+      );
+    });
+
+    it('retries the GitLab running post when the first post failed', async () => {
+      const queuedReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        gitlab_running_status_sha: null,
+      });
+      const runningReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'running',
+        session_id: 'agent-current',
+        // The failed first post wrote no confirmation.
+        gitlab_running_status_sha: null,
+      });
+      mockGetCodeReviewById
+        .mockResolvedValueOnce(queuedReview)
+        .mockResolvedValueOnce(runningReview);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ status: 'running', session_id: 'agent-current' })
+      );
+      mockSetCommitStatus.mockRejectedValueOnce(new Error('GitLab set commit status failed: 409'));
+
+      const first = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      expect(first.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+
+      const second = await POST(
+        makeRequest({
+          status: 'running',
+          sessionId: 'agent-current',
+          cliSessionId: 'ses_current',
+        }),
+        makeParams(REVIEW_ID)
+      );
+      expect(second.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(2);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledTimes(1);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        attemptId: '00000000-0000-0000-0000-000000000101',
+        sha: 'abc123',
+      });
+    });
+
+    it('keeps the confirmation write failure free of bound identifiers', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        head_sha: 'invented-sha-9c1f',
+        gitlab_running_status_sha: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'running' }));
+      mockRecordGitLabRunningStatus.mockRejectedValueOnce(
+        new Error(`write failed for ${REVIEW_ID} ${review.head_sha}: sensitive-write-detail`)
+      );
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Failed to record GitLab running status',
+        { reason: 'write_failed' }
+      );
+      const stableCall = logExceptInTest.mock.calls.find(
+        ([message]) => message === '[code-review-status] Failed to record GitLab running status'
+      );
+      expect(JSON.stringify(stableCall)).not.toContain(REVIEW_ID);
+      expect(JSON.stringify(stableCall)).not.toContain('invented-sha-9c1f');
+      expect(JSON.stringify(stableCall)).not.toContain('sensitive-write-detail');
+    });
+
+    it('does not log a status update when GitLab accepts a duplicate', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'queued',
+        started_at: null,
+        repo_full_name: 'invented-org/invented-repo',
+        pr_number: 4242,
+        head_sha: 'invented-sha-7b21',
+        gitlab_running_status_sha: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'running' }));
+      mockSetCommitStatus.mockResolvedValueOnce('already-running');
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        attemptId: '00000000-0000-0000-0000-000000000101',
+        sha: 'invented-sha-7b21',
+      });
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      const serialized = JSON.stringify(logExceptInTest.mock.calls);
+      expect(serialized).not.toContain('invented-org/invented-repo');
+      expect(serialized).not.toContain('4242');
+    });
+
+    it('posts running for a migrated merge-commit head after the old commit ran', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          platform: 'gitlab',
+          platform_project_id: 42,
+          check_run_id: null,
+          status: 'running',
+          session_id: 'agent-current',
+          head_sha: 'merge-sha',
+          // The old commit's status was confirmed running before the migration.
+          gitlab_running_status_sha: 'old-sha',
+          gitlab_running_status_attempt_id: '00000000-0000-0000-0000-000000000101',
+        })
+      );
+      mockGitLabReviewIntegration();
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ status: 'running', session_id: 'agent-current' })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+      expect(mockSetCommitStatus.mock.calls[0]?.slice(0, 4)).toEqual([
+        'mock-token',
+        42,
+        'merge-sha',
+        'running',
+      ]);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        attemptId: '00000000-0000-0000-0000-000000000101',
+        sha: 'merge-sha',
+      });
+    });
+
+    it('posts for a retry after a delayed confirmation from the attempt it replaced', async () => {
+      const replacedAttemptId = '00000000-0000-0000-0000-0000000001a1';
+      const retryAttemptId = '00000000-0000-0000-0000-0000000002b2';
+      const retryAttempt = makeAttempt({
+        id: retryAttemptId,
+        attempt_number: 2,
+        retry_of_attempt_id: replacedAttemptId,
+        retry_reason: 'user_retry',
+        status: 'running',
+        session_id: 'agent-retry',
+      });
+      // The retry was reset and its first post failed, so it wrote no confirmation.
+      const resetReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'running',
+        session_id: 'agent-retry',
+        gitlab_running_status_sha: null,
+        gitlab_running_status_attempt_id: null,
+      });
+      // The replaced attempt's confirmation write landed after the reset. Its
+      // commit matches head, but GitLab still shows pending for the retry.
+      const delayedConfirmationReview = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        status: 'running',
+        session_id: 'agent-retry',
+        gitlab_running_status_sha: 'abc123',
+        gitlab_running_status_attempt_id: replacedAttemptId,
+      });
+      mockGetCodeReviewById
+        .mockResolvedValueOnce(resetReview)
+        .mockResolvedValueOnce(delayedConfirmationReview);
+      mockGitLabReviewIntegration();
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(retryAttempt);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(retryAttempt);
+      mockSetCommitStatus.mockRejectedValueOnce(new Error('GitLab set commit status failed: 409'));
+
+      const first = await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-retry' }),
+        makeParams(REVIEW_ID)
+      );
+      expect(first.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+      expect(mockRecordGitLabRunningStatus).not.toHaveBeenCalled();
+
+      const second = await POST(
+        makeRequest({
+          status: 'running',
+          sessionId: 'agent-retry',
+          cliSessionId: 'ses_retry',
+        }),
+        makeParams(REVIEW_ID)
+      );
+      expect(second.status).toBe(200);
+      expect(mockSetCommitStatus).toHaveBeenCalledTimes(2);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledTimes(1);
+      expect(mockRecordGitLabRunningStatus).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        attemptId: retryAttemptId,
+        sha: 'abc123',
+      });
+    });
+
     it('retries a first SIGTERM infra failure without marking parent terminal', async () => {
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ status: 'running', session_id: 'agent-old' })
@@ -1766,6 +2947,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Container shutdown: SIGTERM',
         failedAttemptId: '00000000-0000-0000-0000-000000000201',
         retryAttemptId: '00000000-0000-0000-0000-000000000202',
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -1825,6 +3007,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: errorMessage,
         failedAttemptId: '00000000-0000-0000-0000-000000000203',
         retryAttemptId: '00000000-0000-0000-0000-000000000204',
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -1862,10 +3045,50 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Unexpected backend failure while publishing results',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
       expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+    });
+
+    it('does not fresh-retry a compute account limit failure', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-compute-quota-old',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      const errorMessage =
+        'The AWS account reached an EC2 quota limit (volumes, vCPU, instances, IP addresses or Spot capacity). Free unused resources or request a quota increase in the AWS account, then try again.';
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          errorMessage,
+          failure: {
+            stage: 'pre_dispatch',
+            code: 'compute_account_limit_reached',
+            message:
+              'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockDisableCodeReviewForActionRequiredFailure).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({
+          errorMessage,
+          terminalReason: 'compute_account_limit_reached',
+        })
+      );
     });
 
     it.each([
@@ -1943,7 +3166,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'model_catalog_unavailable',
         'unknown',
         'The Kilo model catalog could not be loaded',
-        'assistant_failed',
+        'model_catalog_unavailable',
       ],
       [
         'provider_unavailable',
@@ -1985,6 +3208,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           reason: errorMessage,
           failedAttemptId: retryFlow.failedAttemptId,
           retryAttemptId: retryFlow.retryAttemptId,
+          authToken: 'retry-workflow-token',
         });
       }
     );
@@ -2060,6 +3284,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: errorMessage,
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -2152,6 +3377,64 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('allows one infra retry for a zero-cost rate-limited failure over the token bound', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        failedAttemptId: '00000000-0000-0000-0000-000000000213',
+        retryAttemptId: '00000000-0000-0000-0000-000000000214',
+        sessionId: 'agent-zero-cost-rate-limited',
+        cliSessionId: 'ses_zero_cost_rate_limited',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'anthropic/claude-sonnet-4.6',
+        totalTokensIn: 100_001,
+        totalTokensOut: 0,
+        tokensIn: 100_001,
+        tokensOut: 0,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Assistant request was rate limited',
+          failure: {
+            stage: 'agent_activity',
+            code: 'assistant_error',
+            assistantReason: 'rate_limited',
+            providerOwnership: 'unknown',
+            message: 'Assistant request was rate limited',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+        'ses_zero_cost_rate_limited',
+        '2025-01-01T00:00:00Z'
+      );
+      expect(mockCreateInfraRetryAttemptIfMissing).toHaveBeenCalledWith({
+        codeReviewId: REVIEW_ID,
+        retryOfAttemptId: retryFlow.failedAttemptId,
+        retryReason: 'infra_failure',
+      });
+      expect(mockRetryReviewFresh).toHaveBeenCalledWith(REVIEW_ID, {
+        sessionId: retryFlow.sessionId,
+        reason: 'Assistant request was rate limited',
+        failedAttemptId: retryFlow.failedAttemptId,
+        retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
+      });
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+    });
+
     it('allows one fresh retry for a pre-dispatch sandbox connection failure when usage is unavailable', async () => {
       const retryFlow = mockCreatedInfraRetryFlow({
         sessionId: 'agent-sandbox-connect-failed',
@@ -2195,6 +3478,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Could not connect to the sandbox',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -2243,6 +3527,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Workspace setup failed',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
@@ -2301,6 +3586,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           reason: message,
           failedAttemptId: retryFlow.failedAttemptId,
           retryAttemptId: retryFlow.retryAttemptId,
+          authToken: 'retry-workflow-token',
         });
         expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       }
@@ -2566,6 +3852,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Unexpected backend failure after a bounded run',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
@@ -2650,6 +3937,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Assistant request failed',
         failedAttemptId: '00000000-0000-0000-0000-000000000601',
         retryAttemptId: '00000000-0000-0000-0000-000000000602',
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
@@ -3045,6 +4333,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: errorMessage,
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
@@ -3055,6 +4344,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         .mockResolvedValueOnce(makeReview({ status: 'running', session_id: 'agent-old' }))
         .mockResolvedValueOnce(makeReview({ status: 'cancelled', terminal_reason: 'superseded' }));
       mockUpdateCodeReviewAttemptForCallback
+        .mockResolvedValueOnce(
+          makeAttempt({
+            id: '00000000-0000-0000-0000-000000000221',
+            status: 'failed',
+            session_id: 'agent-old',
+          })
+        )
         .mockResolvedValueOnce(
           makeAttempt({
             id: '00000000-0000-0000-0000-000000000221',
@@ -3220,7 +4516,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       // one with a retryable reason is handled by the infra-retry branch above, which owns its
       // own gate, so it would never prove this path.
       mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(false);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: false });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -3250,7 +4546,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById
         .mockResolvedValueOnce(makeReview({ status: 'running' }))
         .mockResolvedValueOnce(makeReview({ status: 'running' }));
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(false);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: false });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -3267,7 +4563,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById
         .mockResolvedValueOnce(makeReview({ status: 'running' }))
         .mockResolvedValueOnce(makeReview({ status: 'failed', terminal_reason: 'upstream_error' }));
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(false);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: false });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -3282,9 +4578,12 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
     it('returns without a parent update or provider side effects when a failed callback hits a terminal attempt', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
-      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
-        makeAttempt({ id: '00000000-0000-0000-0000-000000000311', status: 'cancelled' })
-      );
+      const terminalAttempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000311',
+        status: 'cancelled',
+      });
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(terminalAttempt);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(terminalAttempt);
 
       const response = await POST(
         makeRequest({
@@ -3310,7 +4609,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
     });
 
-    it('keeps normal handling when a running callback reads back a terminal attempt', async () => {
+    it('does not advance the parent when a running callback reads back a terminal attempt', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
       mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
         makeAttempt({ id: '00000000-0000-0000-0000-000000000312', status: 'failed' })
@@ -3325,13 +4624,185 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
 
       expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toMatchObject({ success: true });
-      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
-        REVIEW_ID,
-        'running',
-        expect.objectContaining({ sessionId: 'agent-current' })
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Callback attempt was not claimed',
+      });
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+    });
+
+    it('does not report a stale terminal attempt for an unclaimed running callback', async () => {
+      const failedAttempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000313',
+        status: 'failed',
+      });
+      mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(failedAttempt);
+      mockTransitionCodeReviewCallback.mockResolvedValueOnce({
+        outcome: 'attempt-not-claimed',
+        attempt: failedAttempt,
+        latestAttempt: failedAttempt,
+        committedUsage: null,
+      });
+
+      const response = await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
       );
-      expect(mockUpdateCheckRun).toHaveBeenCalled();
+
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.success).toBe(true);
+      expect(body.message).not.toBe('Stale callback for a terminal attempt');
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+    });
+
+    it('returns stale without parent effects when a callback transition detects a stale session', async () => {
+      const attempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000314',
+        status: 'running',
+        session_id: 'agent-old',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-new' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(attempt);
+      mockTransitionCodeReviewCallback.mockResolvedValueOnce({
+        outcome: 'stale-session',
+        attempt,
+        latestAttempt: attempt,
+        committedUsage: null,
+      });
+
+      const response = await POST(
+        makeRequest({ status: 'completed', cloudAgentSessionId: 'agent-old' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Stale callback from superseded session',
+      });
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+    });
+
+    it('stops before parent effects when a matching terminal attempt is not claimed', async () => {
+      const attempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000315',
+        status: 'completed',
+      });
+      mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'running' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(attempt);
+      mockTransitionCodeReviewCallback.mockResolvedValueOnce({
+        outcome: 'attempt-not-claimed',
+        attempt,
+        latestAttempt: attempt,
+        committedUsage: null,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Stale callback for a terminal attempt',
+      });
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+      expect(mockAddReactionToPR).not.toHaveBeenCalled();
+      expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale retry callback before retry evaluation or escalation', async () => {
+      const failedAttempt = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000316',
+        status: 'failed',
+        session_id: 'agent-old',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-old' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ id: '00000000-0000-0000-0000-000000000317', status: 'running' })
+      );
+      mockTransitionCodeReviewCallback.mockResolvedValueOnce({
+        outcome: 'stale-attempt',
+        attempt: failedAttempt,
+        latestAttempt: makeAttempt({
+          id: '00000000-0000-0000-0000-000000000317',
+          status: 'running',
+        }),
+        committedUsage: null,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent-old',
+          errorMessage: 'Container shutdown: SIGTERM',
+          terminalReason: 'sandbox_error',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Stale callback from superseded attempt',
+      });
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockWarnExceptInTest).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+    });
+
+    it('rejects an already-terminal retry callback before retry escalation logging', async () => {
+      const terminalRetry = makeAttempt({
+        id: '00000000-0000-0000-0000-000000000318',
+        status: 'failed',
+        session_id: 'agent-retry',
+        cli_session_id: 'ses_retry_failed',
+        retry_reason: 'usage_unavailable',
+        retry_of_attempt_id: '00000000-0000-0000-0000-000000000317',
+        terminal_reason: 'assistant_failed',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-retry' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(terminalRetry);
+      mockTransitionCodeReviewCallback.mockResolvedValueOnce({
+        outcome: 'attempt-not-claimed',
+        attempt: terminalRetry,
+        latestAttempt: terminalRetry,
+        committedUsage: null,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent-retry',
+          kiloSessionId: 'ses_retry_failed',
+          errorMessage: 'Assistant request failed',
+          terminalReason: 'assistant_failed',
+          failure: {
+            stage: 'agent_activity',
+            code: 'assistant_error',
+            message: 'Assistant request failed',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Stale callback for a terminal attempt',
+      });
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockWarnExceptInTest).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
 
     it('ignores duplicate failed callbacks after a fresh retry was already queued', async () => {
@@ -3495,7 +4966,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: 'Review failed.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(JSON.stringify(mockUpdateCheckRun.mock.calls)).not.toContain(errorMessage);
     });
@@ -3564,7 +5037,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
               'Code Reviewer was disabled after three repository clone timeouts today. Contact hi@kilo.ai for help, then enable Code Reviewer again.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -3647,6 +5122,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         )
         .mockResolvedValueOnce(
           makeAttempt({
+            id: '00000000-0000-0000-0000-000000000501',
+            status: 'failed',
+            session_id: 'agent-old',
+          })
+        )
+        .mockResolvedValueOnce(
+          makeAttempt({
             id: '00000000-0000-0000-0000-000000000502',
             attempt_number: 2,
             status: 'failed',
@@ -3686,12 +5168,451 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           codeReviewId: REVIEW_ID,
           attemptId: '00000000-0000-0000-0000-000000000502',
           status: 'failed',
+          sessionId: 'agent-old',
+        })
+      );
+    });
+
+    it('mints a fresh workflow token for the retry owner and passes it to the worker', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-token-refresh',
+        cliSessionId: 'ses_token_refresh',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
+      expect(mockMintRetryWorkflowToken).toHaveBeenCalledWith(REVIEW_ID, {
+        type: 'user',
+        id: 'user-1',
+        userId: 'user-1',
+      });
+      expect(mockRetryReviewFresh).toHaveBeenCalledWith(
+        REVIEW_ID,
+        expect.objectContaining({ authToken: 'retry-workflow-token' })
+      );
+    });
+
+    it('skips the retry and records a known reason when the workflow token cannot be minted', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-token-unavailable',
+        cliSessionId: 'ses_token_unavailable',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+      mockMintRetryWorkflowToken.mockResolvedValue(null);
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          attemptId: retryFlow.retryAttemptId,
+          status: 'failed',
+          terminalReason: 'sandbox_error',
+        })
+      );
+      // The callback carried no terminal reason; the review must not end with NULL.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'sandbox_error' })
+      );
+    });
+
+    it('skips the retry and records a known reason when the owner lookup throws', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-owner-lookup',
+        cliSessionId: 'ses_owner_lookup',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          status: 'running',
+          session_id: retryFlow.sessionId,
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+      // The organisation bot lookup keeps failing, and the review must still reach
+      // the gate and check publication.
+      mockGetBotUserId.mockRejectedValue(new Error('bot lookup unavailable'));
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockMintRetryWorkflowToken).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockWarnExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Retry owner lookup failed; retry not dispatched',
+        expect.objectContaining({
+          event: 'code_review.retry_owner_lookup_failed',
+          reviewId: REVIEW_ID,
+        })
+      );
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          attemptId: retryFlow.retryAttemptId,
+          status: 'failed',
+          terminalReason: 'sandbox_error',
+        })
+      );
+      // The callback carried no terminal reason; the review must not end with NULL.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'sandbox_error' })
+      );
+      // The failing lookup must not stop the check publication.
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({
+          conclusion: 'failure',
+          output: expect.objectContaining({ title: 'Kilo Code Review failed' }),
+        }),
+        'standard',
+        'int-1',
+        'workflow'
+      );
+    });
+
+    it('still publishes the failed check when the owner lookup fails after the retry owner resolved', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-terminal-owner',
+        cliSessionId: 'ses_terminal_owner',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          status: 'running',
+          session_id: retryFlow.sessionId,
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+      // The retry resolves the bot user, then the token mint fails and the
+      // callback continues to its terminal handling. The later terminal owner
+      // lookup rejects, which must not throw after the parent is terminalized.
+      mockGetBotUserId
+        .mockResolvedValueOnce('bot-1')
+        .mockRejectedValue(new Error('bot lookup unavailable'));
+      mockMintRetryWorkflowToken.mockResolvedValue(null);
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockWarnExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Terminal owner lookup failed',
+        expect.objectContaining({
+          event: 'code_review.terminal_owner_lookup_failed',
+          reviewId: REVIEW_ID,
+        })
+      );
+      // The callback carried no terminal reason; the review must not end with NULL.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'sandbox_error' })
+      );
+      // The failing lookup must not stop the check publication.
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({
+          conclusion: 'failure',
+          output: expect.objectContaining({ title: 'Kilo Code Review failed' }),
+        }),
+        'standard',
+        'int-1',
+        'workflow'
+      );
+    });
+
+    it('mints the retry token for the integration requester when the organization has no bot', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-requester-retry',
+        cliSessionId: 'ses_requester_retry',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          status: 'running',
+          session_id: retryFlow.sessionId,
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+      // Dispatch attributes this organization's reviews to the integration requester
+      // when the code-review bot user does not exist yet.
+      mockGetBotUserId.mockResolvedValue(null);
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+          kilo_requester_user_id: 'requester-1',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
+      expect(mockMintRetryWorkflowToken).toHaveBeenCalledWith(REVIEW_ID, {
+        type: 'org',
+        id: '123e4567-e89b-12d3-a456-426614174099',
+        userId: 'requester-1',
+      });
+      expect(mockRetryReviewFresh).toHaveBeenCalledWith(
+        REVIEW_ID,
+        expect.objectContaining({ authToken: 'retry-workflow-token' })
+      );
+    });
+
+    it.each([
+      {
+        outcome: 'declines the retry',
+        arrange: () =>
+          mockRetryReviewFresh.mockResolvedValue({ success: false, reviewId: REVIEW_ID }),
+      },
+      {
+        outcome: 'fails to start the retry',
+        arrange: () => mockRetryReviewFresh.mockRejectedValue(new Error('worker retry failed')),
+      },
+    ])(
+      'records sandbox_error on the review when the worker $outcome and the callback has no reason',
+      async ({ arrange }) => {
+        const retryFlow = mockCreatedInfraRetryFlow({
+          sessionId: 'agent-retry-no-start',
+          cliSessionId: 'ses_retry_no_start',
+        });
+        mockGetCodeReviewById.mockResolvedValue(
+          makeReview({ status: 'running', session_id: retryFlow.sessionId })
+        );
+        mockGetSessionUsageFromBilling.mockResolvedValue({
+          model: 'test/model',
+          totalTokensIn: 1_000,
+          totalTokensOut: 100,
+          tokensIn: 1_000,
+          tokensOut: 100,
+          cachedTokens: 0,
+          totalCostMusd: 0,
+        });
+        arrange();
+
+        const response = await POST(
+          makeRequest({
+            status: 'failed',
+            cloudAgentSessionId: retryFlow.sessionId,
+            kiloSessionId: retryFlow.cliSessionId,
+            errorMessage: 'Wrapper failed',
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockRetryReviewFresh).toHaveBeenCalled();
+        expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+          expect.objectContaining({
+            codeReviewId: REVIEW_ID,
+            attemptId: retryFlow.retryAttemptId,
+            status: 'failed',
+            terminalReason: 'sandbox_error',
+          })
+        );
+        // A retry that did not start must not leave the review with NULL.
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+          REVIEW_ID,
+          'failed',
+          expect.objectContaining({ terminalReason: 'sandbox_error' })
+        );
+      }
+    );
+
+    it('records the retry attempt terminal outcome on the parent review', async () => {
+      const retryAttemptId = '00000000-0000-0000-0000-000000000513';
+      const retryOfAttemptId = '00000000-0000-0000-0000-000000000512';
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-retry-outcome' })
+      );
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
+        makeAttempt({
+          id: retryAttemptId,
+          status: 'failed',
+          session_id: 'agent-retry-outcome',
+          cli_session_id: 'ses_retry_outcome',
+          retry_reason: 'infra_failure',
+          retry_of_attempt_id: retryOfAttemptId,
+        })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({
+          id: retryAttemptId,
+          status: 'failed',
+          session_id: 'agent-retry-outcome',
+          cli_session_id: 'ses_retry_outcome',
+          retry_reason: 'infra_failure',
+          retry_of_attempt_id: retryOfAttemptId,
+        })
+      );
+      // The callback arrives for the retry attempt, with the credential scoped to it.
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, retryAttemptId],
+      });
+
+      const response = await POST(
+        makeRequest(
+          {
+            status: 'failed',
+            cloudAgentSessionId: 'agent-retry-outcome',
+            kiloSessionId: 'ses_retry_outcome',
+            errorMessage: 'Model request timed out',
+            terminalReason: 'timeout',
+          },
+          { attemptId: retryAttemptId, callbackToken }
+        ),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          attemptId: retryAttemptId,
+          status: 'failed',
+          terminalReason: 'timeout',
+        })
+      );
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      // The review keeps the reason the retry attempt actually ended with.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({
+          errorMessage: 'Model request timed out',
+          terminalReason: 'timeout',
         })
       );
     });
   });
 
   describe('best-effort terminal gate publication', () => {
+    const logExceptInTestMock = () =>
+      (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+
     it('persists GitLab terminal status before failed publication and continues dispatch', async () => {
       const callOrder: string[] = [];
       mockGetCodeReviewById.mockResolvedValue(
@@ -3700,7 +5621,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGitLabReviewIntegration();
       mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(async () => {
         callOrder.push('persist');
-        return true;
+        return { updated: true };
       });
       mockSetCommitStatus.mockImplementation(async () => {
         callOrder.push('publish');
@@ -3741,7 +5662,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(async () => {
         callOrder.push('persist');
-        return true;
+        return { updated: true };
       });
       mockUpdateCheckRun.mockImplementation(async () => {
         callOrder.push('publish');
@@ -3770,11 +5691,195 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           conclusion: 'failure',
           output: expect.objectContaining({ title: 'Kilo Code Review found issues' }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCaptureException).toHaveBeenCalledWith(
         expect.any(Error),
         expect.objectContaining({ tags: { source: 'code-review-status-gate-check' } })
+      );
+    });
+
+    it('records a GitLab status permission refusal without a gate-check Sentry error', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockSetCommitStatus.mockRejectedValue(
+        new GitLabCommitStatusPermissionError(
+          42,
+          'abc123',
+          'failed',
+          '/api/v4/projects/42/statuses/abc123',
+          'permission_denied',
+          403
+        )
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'fail' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockCaptureException).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tags: { source: 'code-review-status-gate-check' } })
+      );
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_status_forbidden',
+        expect.objectContaining({
+          event: 'code_review_gitlab_status_forbidden',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          projectId: 42,
+          requestPath: '/api/v4/projects/42/statuses/abc123',
+          reason: 'permission_denied',
+        })
+      );
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalled();
+    });
+
+    it('treats a missing check run as expected without reporting to Sentry', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      mockUpdateCheckRun.mockRejectedValue(new GitHubCheckRunUpdateError(404, 1));
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCheckRun).toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_missing',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'check_run_update',
+          request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: null,
+          httpStatus: 404,
+        })
+      );
+    });
+
+    it('reports a persistent check run failure with its HTTP status and request', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const updateError = new GitHubCheckRunUpdateError(500, 3);
+      mockUpdateCheckRun.mockRejectedValue(updateError);
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_update_failed',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'check_run_update',
+          request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: null,
+          httpStatus: 500,
+        })
+      );
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        updateError,
+        expect.objectContaining({
+          tags: { source: 'code-review-status-gate-check' },
+          extra: expect.objectContaining({
+            stage: 'check_run_update',
+            httpStatus: 500,
+            request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          }),
+        })
+      );
+    });
+
+    it('still reports a token issuance 404 and labels the setup stage', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const tokenError = Object.assign(new Error('Not Found'), { status: 404 });
+      mockUpdateCheckRun.mockRejectedValue(tokenError);
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_update_failed',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'gate_check_setup',
+          request: null,
+          reason: null,
+          httpStatus: 404,
+        })
+      );
+      expect(logExceptInTestMock()).not.toHaveBeenCalledWith(
+        expect.stringContaining('code_review_gate_check_missing')
+      );
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        tokenError,
+        expect.objectContaining({
+          tags: { source: 'code-review-status-gate-check' },
+          extra: expect.objectContaining({
+            stage: 'gate_check_setup',
+            httpStatus: 404,
+            request: null,
+          }),
+        })
+      );
+    });
+
+    it('reports a check run update deadline as a failure, not as a missing check run', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const deadlineError = new GitHubCheckRunUpdateError(undefined, 2, {
+        reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+      });
+      mockUpdateCheckRun.mockRejectedValue(deadlineError);
+
+      const response = await POST(
+        makeRequest({ status: 'completed', gateResult: 'pass' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(logExceptInTestMock()).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'code_review_gate_check_update_failed',
+          reviewId: REVIEW_ID,
+          status: 'completed',
+          checkRunId: '12345',
+          stage: 'check_run_update',
+          request: GITHUB_CHECK_RUN_UPDATE_REQUEST,
+          reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+          httpStatus: null,
+        })
+      );
+      expect(logExceptInTestMock()).not.toHaveBeenCalledWith(
+        expect.stringContaining('code_review_gate_check_missing')
+      );
+      expect(mockCaptureException).toHaveBeenCalledWith(
+        deadlineError,
+        expect.objectContaining({
+          tags: { source: 'code-review-status-gate-check' },
+          extra: expect.objectContaining({
+            stage: 'check_run_update',
+            httpStatus: null,
+            reason: GITHUB_CHECK_RUN_UPDATE_DEADLINE_REASON,
+          }),
+        })
       );
     });
   });
@@ -3782,8 +5887,11 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
   describe('council decision gate', () => {
     const crit = [{ path: 'a.ts', line: 1, severity: 'critical', rationale: 'x' }];
 
-    const councilManifest = (specialists: unknown[]): string =>
-      `Council review complete.\n<!-- ${COUNCIL_RESULT_MARKER_TAG} ${JSON.stringify({ specialists })} -->`;
+    const councilManifest = (specialists: unknown[], nonce?: string | null): string => {
+      const manifestNonce =
+        nonce === undefined ? deriveCouncilManifestNonce(REVIEW_ID, CALLBACK_SECRET) : nonce;
+      return `Council review complete.\n<!-- ${COUNCIL_RESULT_MARKER_TAG}${manifestNonce ? ` nonce=${manifestNonce}` : ''} ${JSON.stringify({ specialists })} -->`;
+    };
 
     const makeCouncilReview = (
       aggregationStrategy: 'advisory' | 'unanimous' | 'majority',
@@ -3830,6 +5938,67 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       const call = mockUpdateCheckRun.mock.calls.at(-1) as any[] | undefined;
       return call?.[4]?.conclusion as string | undefined;
     };
+
+    it('returns 503 without persisting a result when the derivation value is unavailable', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+      const previousRead = globalThis.__kilocodeServerSecretRead;
+      let callbackSecretReads = 0;
+      installServerSecretRead(async (name, fallback) => {
+        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
+        callbackSecretReads += 1;
+        if (callbackSecretReads === 1) return fallback;
+        throw Object.assign(new Error('synthetic secret outage'), {
+          name: 'SecretUnavailableError',
+        });
+      });
+      try {
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(503);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousRead;
+      }
+    });
+
+    it('returns 503 without persisting a result when the callback value cannot be read', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+      const previousRead = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(async (name, fallback) => {
+        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
+        throw Object.assign(new Error('synthetic secret outage'), {
+          name: 'SecretUnavailableError',
+        });
+      });
+      try {
+        const response = await POST(
+          makeRequest({
+            status: 'completed',
+            lastAssistantMessageText: councilManifest([
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ]),
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(503);
+        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousRead;
+      }
+    });
 
     it('reports a block decision but does NOT gate a manual council run (check stays green)', async () => {
       // Council is manual-only today, so a council review is always a manual run. Manual runs never
@@ -3902,6 +6071,54 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
       expect(response.status).toBe(200);
       expect(findCheckRunConclusion()).toBe('success');
+    });
+
+    it('records a block decision when a second top-level marker is appended', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          lastAssistantMessageText: `${councilManifest([
+            { specialistId: 'security', findings: crit },
+            { specialistId: 'performance', findings: [] },
+          ])}\n${councilManifest([
+            { specialistId: 'security', findings: [] },
+            { specialistId: 'performance', findings: [] },
+          ])}`,
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSetCodeReviewCouncilResult).toHaveBeenCalledWith(
+        REVIEW_ID,
+        expect.objectContaining({ decision: 'block' })
+      );
+    });
+
+    it('records a block decision when the completion marker omits the run token', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          lastAssistantMessageText: councilManifest(
+            [
+              { specialistId: 'security', findings: [] },
+              { specialistId: 'performance', findings: [] },
+            ],
+            null
+          ),
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockSetCodeReviewCouncilResult).toHaveBeenCalledWith(
+        REVIEW_ID,
+        expect.objectContaining({ decision: 'block' })
+      );
     });
 
     it('never gates in advisory mode even with a blocking finding', async () => {
@@ -3978,6 +6195,97 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     });
   });
 
+  describe('running callback gate check ownership', () => {
+    it('skips the GitHub in-progress check run for the sessionless first running callback', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'running' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'running',
+        expect.any(Object)
+      );
+      expect(mockGetIntegrationById).not.toHaveBeenCalled();
+      expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+    });
+
+    it('updates the GitHub check run to in_progress when the running callback carries a session', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      const response = await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({ status: 'in_progress', conclusion: undefined }),
+        'standard',
+        'int-1',
+        'workflow'
+      );
+    });
+
+    it('sends the terminal GitHub check run when a failure arrives before any session callback', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          errorMessage: 'Insufficient credits',
+          terminalReason: 'billing',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({
+          status: 'completed',
+          conclusion: 'action_required',
+        }),
+        'standard',
+        'int-1',
+        'workflow'
+      );
+    });
+
+    it('still posts the GitLab running commit status for a sessionless callback', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+
+      const response = await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockSetCommitStatus).toHaveBeenCalledWith(
+        'mock-token',
+        42,
+        'abc123',
+        'running',
+        expect.objectContaining({ description: 'Kilo Code Review in progress' }),
+        'https://gitlab.com'
+      );
+    });
+  });
+
   describe('GitHub check run billing messaging', () => {
     it('uses action_required conclusion for billing failures', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
@@ -4004,7 +6312,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: 'Review could not start because the account has insufficient credits.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4036,7 +6346,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: 'Your provider API key hit its rate limit.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4125,7 +6437,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             title: 'Kilo Code Review failed',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4156,7 +6470,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: 'Review failed.',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       const published = JSON.stringify(mockUpdateCheckRun.mock.calls);
       expect(published).not.toContain('upstream 502');
@@ -4209,7 +6525,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockGetIntegrationById.mockResolvedValue(makeIntegration({ github_app_type: 'lite' }));
 
-      await POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      await POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
+      );
 
       expect(mockUpdateCheckRun).toHaveBeenCalledWith(
         'inst-1',
@@ -4220,7 +6539,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           status: 'in_progress',
           conclusion: undefined,
         }),
-        'lite'
+        'lite',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4246,7 +6567,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             title: 'Insufficient credits to run review',
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
   });
@@ -4271,7 +6594,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         '<!-- kilo-billing-notice -->',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCreatePRComment).toHaveBeenCalledWith(
         'inst-1',
@@ -4279,7 +6604,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('your account is out of credits'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4387,7 +6714,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('https://app.kilo.ai/'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4410,7 +6739,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('switch to a free model'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
   });
@@ -4440,7 +6771,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             summary: expect.stringContaining('https://app.kilo.ai/code-reviews'),
           }),
         }),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       const publicOutputs = JSON.stringify({
         githubCheck: mockUpdateCheckRun.mock.calls,
@@ -4498,7 +6831,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'owner',
         'repo',
         1,
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCreatePRComment).toHaveBeenCalledWith(
         'inst-1',
@@ -4506,7 +6841,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('<!-- kilo-review -->'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCreatePRComment).toHaveBeenCalledWith(
         'inst-1',
@@ -4514,7 +6851,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         expect.stringContaining('https://app.kilo.ai/code-reviews'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockHasPRCommentWithMarker).not.toHaveBeenCalled();
     });
@@ -4534,7 +6873,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         123,
         expect.stringContaining('selected model is no longer available'),
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockCreatePRComment).not.toHaveBeenCalled();
     });
@@ -4544,7 +6885,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(async () => {
         callOrder.push('persist');
-        return true;
+        return { updated: true };
       });
       mockUpdateCheckRun.mockImplementation(async () => {
         callOrder.push('publish-gate');
@@ -4621,7 +6962,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
 
       jest.clearAllMocks();
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(true);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: true });
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
       );
@@ -4650,7 +6991,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockUpdateCodeReviewStatusIfNonTerminal.mockImplementation(async () => {
         callOrder.push('update-parent');
-        return true;
+        return { updated: true };
       });
       mockFindKiloReviewComment.mockImplementation(async () => {
         callOrder.push('find-summary');
@@ -4670,7 +7011,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
     it('does not publish a duplicate summary if another callback claimed cancellation', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
-      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue(false);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({ updated: false });
 
       const response = await POST(
         makeRequest({ status: 'failed', errorMessage: 'Model not found: kilo/retired-model' }),
@@ -4712,7 +7053,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         99,
         'body with history',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4736,7 +7079,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         99,
         'body with bounded history',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4769,7 +7114,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'owner',
         'repo',
         1,
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
       expect(mockAppendPreviousReviewSummaryHistory).toHaveBeenCalledWith(
         'existing body',
@@ -4802,7 +7149,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         99,
         'body with footer',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4890,6 +7239,218 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     });
   });
 
+  describe('request-scoped GitHub reuse and completion usage', () => {
+    const markedSummary =
+      '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
+
+    it('scans once, reads the observed comment fresh once, and skips the paginated fallback', async () => {
+      const actualPublicationOutcome = jest.requireActual<typeof recordPublicationOutcomeModule>(
+        '@/lib/code-reviews/summary/record-publication-outcome'
+      );
+      const actualPublicationStatus = jest.requireActual<typeof publicationStatusModule>(
+        '@/lib/code-reviews/summary/publication-status'
+      );
+      mockRecordCodeReviewPublicationOutcome.mockImplementation(
+        actualPublicationOutcome.recordCodeReviewPublicationOutcome
+      );
+      mockClassifyCodeReviewPublication.mockImplementation(
+        actualPublicationStatus.classifyCodeReviewPublication
+      );
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ previous_summary_body: null, previous_summary_observed: true })
+      );
+      mockFindKiloReviewComment.mockResolvedValue({ commentId: 99, body: markedSummary });
+      mockReadKiloReviewCommentIfFresh.mockResolvedValue({ commentId: 99, body: markedSummary });
+      mockAppendReviewSummaryFooter.mockReturnValueOnce('body with footer');
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledTimes(1);
+      expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        1,
+        99,
+        'standard',
+        'int-1',
+        'workflow'
+      );
+      expect(mockUpdateKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(1);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockGitHubAdapterScopes.updateCheckRun).toEqual([mockGitHubClientScope]);
+      expect(mockGitHubAdapterScopes.addReactionToPR).toEqual([mockGitHubClientScope]);
+      expect(mockGitHubAdapterScopes.findKiloReviewComment).toEqual([mockGitHubClientScope]);
+      expect(mockGitHubAdapterScopes.readKiloReviewCommentIfFresh).toEqual([mockGitHubClientScope]);
+      expect(mockGitHubAdapterScopes.updateKiloReviewComment).toEqual([mockGitHubClientScope]);
+    });
+
+    it('skips the summary PATCH when the comment changed between observation and refresh', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ model: 'openai/gpt-5', total_tokens_in: 100, total_tokens_out: 20 })
+      );
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'recorded',
+        observation: { kind: 'found', commentId: 99, body: 'observed summary' },
+      });
+      mockReadKiloReviewCommentIfFresh.mockResolvedValue({
+        commentId: 99,
+        body: 'edited summary',
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledTimes(1);
+      expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
+      expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
+    });
+
+    it('falls back to findKiloReviewComment using shared scope when publication observed missing', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ model: 'openai/gpt-5', total_tokens_in: 100, total_tokens_out: 20 })
+      );
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'recorded',
+        observation: { kind: 'missing' },
+      });
+      mockFindKiloReviewComment.mockResolvedValue({
+        commentId: 777,
+        body: '<!-- kilo-review -->\nLate visible summary',
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockReadKiloReviewCommentIfFresh).not.toHaveBeenCalled();
+      expect(mockFindKiloReviewComment).toHaveBeenCalledTimes(1);
+      expect(mockGitHubAdapterScopes.findKiloReviewComment).toEqual([mockGitHubClientScope]);
+      expect(mockUpdateKiloReviewComment).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses analytics completion committedUsage without a second review read', async () => {
+      const review = makeReview({
+        model: null,
+        total_tokens_in: null,
+        total_tokens_out: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({
+          id: 'attempt-analytics',
+          session_id: 'agent-session',
+          analytics_enabled_at_dispatch: true,
+        })
+      );
+      mockFinalizeCompletedCodeReviewWithAnalytics.mockResolvedValue({
+        outcome: 'applied',
+        committedUsage: {
+          cli_session_id: 'ses_analytics_committed',
+          completed_at: '2025-01-01T00:07:00Z',
+          model: 'openai/gpt-5',
+          total_tokens_in: 900,
+          total_tokens_out: 250,
+        },
+      });
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'openai/gpt-5',
+        totalTokensIn: 900,
+        totalTokensOut: 250,
+        tokensIn: 750,
+        tokensOut: 250,
+        cachedTokens: 150,
+        totalCostMusd: 40,
+      });
+      const marker =
+        '<!-- kilo-review-analytics:v1 {"schemaVersion":1,"taxonomyVersion":1,"change":{"type":"feature","impact":"medium","complexity":"high","confidence":"high"},"findings":[]} -->';
+
+      const response = await POST(
+        makeRequest({
+          status: 'completed',
+          sessionId: 'agent-session',
+          cliSessionId: 'ses_analytics_committed',
+          lastAssistantMessageText: `Review complete.\n${marker}`,
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+        'ses_analytics_committed',
+        '2025-01-01T00:00:00Z',
+        '2025-01-01T00:07:00Z'
+      );
+      expect(mockAppendReviewSummaryFooter).toHaveBeenCalledWith('existing body', {
+        usage: {
+          model: 'openai/gpt-5',
+          tokensIn: 750,
+          tokensOut: 250,
+          cachedTokens: 150,
+        },
+        reviewGuidance: { used: false, ref: null, truncated: false },
+      });
+    });
+
+    it('uses the committed usage fields without a second review read', async () => {
+      const review = makeReview({
+        model: null,
+        total_tokens_in: null,
+        total_tokens_out: null,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockUpdateCodeReviewStatusIfNonTerminal.mockResolvedValue({
+        updated: true,
+        committedUsage: {
+          cli_session_id: 'ses_callback_committed',
+          completed_at: '2025-01-01T00:05:00Z',
+          model: 'openai/gpt-5',
+          total_tokens_in: 1200,
+          total_tokens_out: 340,
+        },
+      });
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'openai/gpt-5',
+        totalTokensIn: 1200,
+        totalTokensOut: 340,
+        tokensIn: 1000,
+        tokensOut: 340,
+        cachedTokens: 200,
+        totalCostMusd: 50,
+      });
+
+      const response = await POST(
+        makeRequest({ status: 'completed', cliSessionId: 'ses_callback_committed' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockGetCodeReviewById).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.objectContaining({ cliSessionId: 'ses_callback_committed' })
+      );
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledWith(
+        'ses_callback_committed',
+        '2025-01-01T00:00:00Z',
+        '2025-01-01T00:05:00Z'
+      );
+      expect(mockAppendReviewSummaryFooter).toHaveBeenCalledWith('existing body', {
+        usage: {
+          model: 'openai/gpt-5',
+          tokensIn: 1000,
+          tokensOut: 340,
+          cachedTokens: 200,
+        },
+        reviewGuidance: { used: false, ref: null, truncated: false },
+      });
+    });
+  });
+
   describe('failure summary comment', () => {
     // `cloudAgentSessionId` is what gates structured failure parsing on the
     // route, so a payload without it never resolves a terminal reason.
@@ -4925,7 +7486,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         99,
         'notice with history',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -4942,7 +7505,9 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'repo',
         1,
         'notice only',
-        'standard'
+        'standard',
+        'int-1',
+        'workflow'
       );
     });
 
@@ -5120,6 +7685,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
   describe('publication recording', () => {
     const attemptId = '00000000-0000-0000-0000-000000000101';
+    const flushBackgroundTasks = () => new Promise(resolve => setImmediate(resolve));
 
     const makeKiloReview = (overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCodeReview =>
       makeReview({
@@ -5132,6 +7698,45 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             model_slug: 'base/model',
           },
         },
+        ...overrides,
+      });
+
+    const bitbucketOrganizationId = '00000000-0000-4000-8000-000000000077';
+
+    const makeBitbucketReview = (
+      overrides: Partial<CloudAgentCodeReview> = {}
+    ): CloudAgentCodeReview =>
+      makeReview({
+        platform: 'bitbucket',
+        owned_by_organization_id: bitbucketOrganizationId,
+        owned_by_user_id: null,
+        repo_full_name: 'acme/widgets',
+        pr_number: 42,
+        check_run_id: null,
+        provider_repository_id: '00000000-0000-4000-8000-000000000099',
+        ...overrides,
+      });
+
+    const makeBitbucketIntegration = (
+      overrides: Partial<PlatformIntegration> = {}
+    ): PlatformIntegration =>
+      makeIntegration({
+        platform: 'bitbucket',
+        integration_type: 'workspace_access_token',
+        owned_by_organization_id: bitbucketOrganizationId,
+        owned_by_user_id: null,
+        integration_status: 'active',
+        platform_installation_id: null,
+        platform_account_id: '{00000000-0000-4000-8000-000000000088}',
+        platform_account_login: 'acme',
+        repositories: [
+          {
+            id: '00000000-0000-4000-8000-000000000099',
+            name: 'widgets',
+            full_name: 'acme/widgets',
+            private: true,
+          },
+        ],
         ...overrides,
       });
 
@@ -5154,12 +7759,17 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reviewId: REVIEW_ID,
         platform: 'github',
         platformIntegrationId: review.platform_integration_id,
+        review,
+        integration: expect.objectContaining({ id: 'int-1' }),
+        clientScope: mockGitHubClientScope,
         repoFullName: review.repo_full_name,
         prNumber: review.pr_number,
         previousSummaryBody: review.previous_summary_body,
         previousSummaryObserved: true,
         shouldPublish: true,
       });
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      expect(mockCreateGitHubInstallationClientScope).toHaveBeenCalledTimes(1);
       expect(mockRecordCodeReviewPublicationOutcome.mock.invocationCallOrder[0]).toBeLessThan(
         mockUpdateKiloReviewComment.mock.invocationCallOrder[0]
       );
@@ -5203,6 +7813,148 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('logs one published event for a verified GitLab note', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        previous_summary_body: '<!-- kilo-review -->\n## Code Review Summary\n\nOld findings',
+        previous_summary_observed: true,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_publication_published',
+        expect.objectContaining({
+          event: 'code_review_gitlab_publication_published',
+          provider: 'gitlab',
+          outcome: 'published',
+          publicationStatus: 'published',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('records the verified GitLab publication before a rejected reaction', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        previous_summary_body: '<!-- kilo-review -->\n## Code Review Summary\n\nOld findings',
+        previous_summary_observed: true,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockAddReactionToMR.mockRejectedValueOnce(new Error('reaction failed'));
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus.mock.invocationCallOrder[0]).toBeLessThan(
+        mockAddReactionToMR.mock.invocationCallOrder[0]
+      );
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_publication_published',
+        expect.objectContaining({
+          outcome: 'published',
+          publicationStatus: 'published',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+      expect(
+        logExceptInTest.mock.calls.filter(([message]) =>
+          String(message).includes('code_review_gitlab_publication_unknown')
+        )
+      ).toHaveLength(0);
+    });
+
+    it('does not log a publication event when the status was already recorded', async () => {
+      const review = makeReview({
+        platform: 'gitlab',
+        platform_project_id: 42,
+        check_run_id: null,
+        previous_summary_body: '<!-- kilo-review -->\n## Code Review Summary\n\nOld findings',
+        previous_summary_observed: true,
+      });
+      mockGetCodeReviewById.mockResolvedValue(review);
+      mockGitLabReviewIntegration();
+      mockRecordCodeReviewAttemptPublicationStatus.mockResolvedValue('already_recorded');
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(
+        logExceptInTest.mock.calls.filter(([message]) =>
+          String(message).includes('code_review_gitlab_publication_')
+        )
+      ).toHaveLength(0);
+    });
+
+    it('logs a skipped event when provider publication is disabled', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          platform: 'gitlab',
+          platform_project_id: 42,
+          check_run_id: null,
+          manual_config: {
+            instructions: null,
+            outputMode: 'kilo',
+            agentConfig: {
+              review_style: 'balanced',
+              focus_areas: [],
+              model_slug: 'base/model',
+            },
+          },
+        })
+      );
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_publication_skipped',
+        expect.objectContaining({
+          outcome: 'skipped',
+          reason: 'provider_publication_disabled',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
     it('leaves the GitHub publication outcome to the helper when the summary lookup rejects', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
       mockFindKiloReviewComment.mockRejectedValue(new Error('summary lookup failed'));
@@ -5215,19 +7967,150 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateKiloReviewComment).not.toHaveBeenCalled();
     });
 
-    it('returns a retryable 500 when the GitLab summary observation fails', async () => {
+    describe('GitHub summary re-read', () => {
+      const actualPublicationOutcome = jest.requireActual<typeof recordPublicationOutcomeModule>(
+        '@/lib/code-reviews/summary/record-publication-outcome'
+      );
+      const actualPublicationStatus = jest.requireActual<typeof publicationStatusModule>(
+        '@/lib/code-reviews/summary/publication-status'
+      );
+      const markedSummary =
+        '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
+
+      function useRealPublicationOutcome() {
+        mockRecordCodeReviewPublicationOutcome.mockImplementation(
+          actualPublicationOutcome.recordCodeReviewPublicationOutcome
+        );
+        mockClassifyCodeReviewPublication.mockImplementation(
+          actualPublicationStatus.classifyCodeReviewPublication
+        );
+      }
+
+      async function postWithRecheck(options: {
+        first: () => Promise<{ commentId: number; body: string } | null>;
+        second: () => Promise<{ commentId: number; body: string } | null>;
+      }) {
+        const firstLookup = Promise.withResolvers<void>();
+        mockFindKiloReviewComment
+          .mockImplementationOnce(async () => {
+            firstLookup.resolve();
+            return options.first();
+          })
+          .mockImplementation(() => options.second());
+
+        const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+        // Wait for the first lookup, then await the response. The helper's real
+        // two-second re-read delay is part of that response time.
+        await firstLookup.promise;
+
+        return {
+          response: await responsePromise,
+          publicationEvents: (
+            jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+              logExceptInTest: jest.Mock;
+            }
+          ).logExceptInTest.mock.calls.filter(([message]) =>
+            String(message).includes('code_review_github_')
+          ),
+        };
+      }
+
+      it('records published when the summary appears on the bounded re-read', async () => {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeReview({ previous_summary_body: null, previous_summary_observed: true })
+        );
+        useRealPublicationOutcome();
+
+        const { response, publicationEvents } = await postWithRecheck({
+          first: async () => null,
+          second: async () => ({ commentId: 99, body: markedSummary }),
+        });
+
+        expect(response.status).toBe(200);
+        expect(mockClaimCodeReviewAttemptPublicationOutcome).toHaveBeenCalledTimes(1);
+        expect(mockClaimCodeReviewAttemptPublicationOutcome).toHaveBeenCalledWith({
+          attemptId,
+          reviewId: REVIEW_ID,
+          status: 'published',
+          sentence: null,
+        });
+        expect(publicationEvents).toHaveLength(1);
+        expect(publicationEvents[0]?.[0]).toBe(
+          '[code-review-status] code_review_github_publication_published'
+        );
+        expect(publicationEvents[0]?.[1]).toEqual(
+          expect.objectContaining({
+            recheck: true,
+            recheckResult: 'found',
+            publicationStatus: 'published',
+          })
+        );
+        expect(mockFindKiloReviewComment.mock.invocationCallOrder[1]).toBeLessThan(
+          mockClaimCodeReviewAttemptPublicationOutcome.mock.invocationCallOrder[0]
+        );
+      }, 20_000);
+
+      it('records missing with the existing sentence when both lookups find nothing', async () => {
+        mockGetCodeReviewById.mockResolvedValue(
+          makeReview({ previous_summary_body: null, previous_summary_observed: true })
+        );
+        useRealPublicationOutcome();
+
+        const { response, publicationEvents } = await postWithRecheck({
+          first: async () => null,
+          second: async () => null,
+        });
+
+        expect(response.status).toBe(200);
+        expect(mockClaimCodeReviewAttemptPublicationOutcome).toHaveBeenCalledWith({
+          attemptId,
+          reviewId: REVIEW_ID,
+          status: 'missing',
+          sentence: actualPublicationOutcome.CODE_REVIEW_PUBLICATION_MISSING_SENTENCE,
+        });
+        // A confirmed miss stays a record-only outcome on GitHub.
+        expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+        expect(publicationEvents).toHaveLength(1);
+        expect(publicationEvents[0]?.[1]).toEqual(
+          expect.objectContaining({
+            event: 'code_review_github_summary_missing',
+            recheck: true,
+            recheckResult: 'empty',
+          })
+        );
+      }, 20_000);
+    });
+
+    it('returns a retryable 500 when the GitLab summary observation fails before the last delivery', async () => {
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
       );
       mockGitLabReviewIntegration();
       mockObserveKiloReviewNotes.mockRejectedValue(new Error('summary lookup failed'));
 
-      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
 
       expect(response.status).toBe(500);
       await expect(response.json()).resolves.toMatchObject({
         reason: 'code_review_gitlab_summary_unverified',
       });
+      // The line names the failed step and the delivery, so a bounded log proves
+      // why verification failed without a token or note body.
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'observation',
+          errorCategory: 'other',
+          errorName: 'Error',
+          deliveryAttempt: 1,
+          deliveryAttemptLimit: 5,
+          finalDelivery: false,
+        })
+      );
       // An unverifiable lookup must not claim completion, record a write-once
       // outcome, run success effects, or patch the note.
       expect(mockObserveKiloReviewNotes).toHaveBeenCalledTimes(1);
@@ -5237,6 +8120,200 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
       expect(mockAddReactionToMR).not.toHaveBeenCalled();
       expect(mockSetCommitStatus).not.toHaveBeenCalled();
+    });
+
+    it('reports a per-request deadline as a timeout, not as an unknown category', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(
+        new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'observation',
+          errorCategory: 'timeout',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports a plain TypeError by name instead of guessing a network failure', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new TypeError('invalid note payload'));
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'observation',
+          errorCategory: 'other',
+          errorName: 'TypeError',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports a transient instance resolution failure as a network category', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(
+        new GitLabInstanceUrlError('GitLab instance URL host could not be resolved.', {
+          transient: true,
+        })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'instance',
+          errorCategory: 'network',
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('reports the notes request status when the notes list is refused', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new GitLabNotesObservationError('notes', 500));
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'notes',
+          gitlabStatus: 500,
+          finalDelivery: false,
+        })
+      );
+    });
+
+    it('completes with publication unknown on the last delivery when the GitLab note read fails', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockObserveKiloReviewNotes.mockRejectedValue(new GitLabNotesObservationError('user', 403));
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      // The last attempt names the refused GitLab call and its status.
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'lookup_error',
+          gitlabCall: 'user',
+          gitlabStatus: 403,
+          deliveryAttempt: 5,
+          deliveryAttemptLimit: 5,
+          finalDelivery: true,
+        })
+      );
+      // No redelivery follows, so the completion is claimed and the outcome is
+      // recorded as unknown instead of leaving the review running.
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'completed' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      // A failed observation is not a confirmed miss, so no missing-publication
+      // failure and no second note read run.
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+    });
+
+    it('skips the token-dependent GitLab effects when the final delivery cannot resolve a token', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ platform: 'gitlab', platform_project_id: 42, check_run_id: null })
+      );
+      mockGitLabReviewIntegration();
+      mockGetValidGitLabProjectAccessToken.mockRejectedValueOnce(
+        new Error('credential broker unavailable')
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      // The broker is asked once, before the claim. A retry for each provider
+      // effect would add sequential lookups on the last delivery.
+      expect(mockGetValidGitLabProjectAccessToken).toHaveBeenCalledTimes(1);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'completed' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_effects_skipped',
+        expect.objectContaining({
+          reviewId: REVIEW_ID,
+          attemptId,
+          reason: 'token_unavailable',
+        })
+      );
+      // No token-dependent provider effect runs: no commit status, reaction,
+      // note lookup or footer write.
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+      expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+      expect(mockUpdateKiloReviewNote).not.toHaveBeenCalled();
     });
 
     it('records not_applicable through the helper for a kilo-mode completion without a provider lookup', async () => {
@@ -5296,6 +8373,169 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       expect(mockFindKiloReviewComment).not.toHaveBeenCalled();
       expect(mockFindKiloReviewNote).not.toHaveBeenCalled();
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_bitbucket_publication_unknown',
+        expect.objectContaining({
+          outcome: 'unknown',
+          reason: 'verification_unavailable',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('records published for a completed Bitbucket review verified through the broker', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'published',
+        commentId: 7,
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockVerifyBitbucketReviewSummaryForCompletion).toHaveBeenCalledWith({
+        review: expect.objectContaining({ id: REVIEW_ID, platform: 'bitbucket' }),
+        integration: expect.objectContaining({ id: 'int-1' }),
+        attemptStartedAt: '2025-01-01T00:00:00Z',
+      });
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledTimes(1);
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_bitbucket_publication_published',
+        expect.objectContaining({
+          event: 'code_review_bitbucket_publication_published',
+          provider: 'bitbucket',
+          outcome: 'published',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('records missing without failing the completed Bitbucket review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({ kind: 'missing' });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'missing'
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+      const logExceptInTest = (
+        jest.requireMock('@kilocode/web-shared/lib/utils.server') as {
+          logExceptInTest: jest.Mock;
+        }
+      ).logExceptInTest;
+      expect(logExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_bitbucket_summary_missing',
+        expect.objectContaining({
+          event: 'code_review_bitbucket_summary_missing',
+          provider: 'bitbucket',
+          outcome: 'failed',
+          reason: 'summary_missing',
+          reviewId: REVIEW_ID,
+          attemptId,
+        })
+      );
+    });
+
+    it('keeps a completed Bitbucket review completed when the summary read is unreadable', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'unknown',
+        reason: 'summary_read_failed',
+      });
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      expect(response.status).toBe(200);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
+    });
+
+    it('does not re-verify or emit a second outcome on a duplicate Bitbucket completion', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockVerifyBitbucketReviewSummaryForCompletion.mockResolvedValue({
+        kind: 'published',
+        commentId: 7,
+      });
+
+      await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      await flushBackgroundTasks();
+
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview({ status: 'completed' }));
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
+        makeAttempt({ status: 'completed' })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'completed' }));
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockVerifyBitbucketReviewSummaryForCompletion).toHaveBeenCalledTimes(1);
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it('acknowledges and dispatches while a stalled Bitbucket summary read is pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeBitbucketReview());
+      mockGetIntegrationById.mockResolvedValue(makeBitbucketIntegration());
+      mockGetBotUserId.mockResolvedValue('bitbucket-review-bot');
+      let resolveVerification!: (value: unknown) => void;
+      mockVerifyBitbucketReviewSummaryForCompletion.mockReturnValue(
+        new Promise(resolve => {
+          resolveVerification = resolve;
+        })
+      );
+
+      const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+
+      expect(response.status).toBe(200);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+
+      resolveVerification({ kind: 'published', commentId: 7 });
+      await flushBackgroundTasks();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'published'
+      );
     });
 
     it('still runs provider effects then returns 500 when the publication write fails', async () => {
@@ -5307,7 +8547,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         })
       );
       mockFindKiloReviewComment.mockResolvedValue({ commentId: 99, body: 'lookup body' });
-      mockRecordCodeReviewPublicationOutcome.mockResolvedValue('write_failed');
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'write_failed',
+        observation: { kind: 'not_read' },
+      });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -5324,7 +8567,10 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         makeAttempt({ status: 'completed' })
       );
       mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'completed' }));
-      mockRecordCodeReviewPublicationOutcome.mockResolvedValue('write_failed');
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'write_failed',
+        observation: { kind: 'not_read' },
+      });
 
       const response = await POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
 
@@ -5438,6 +8684,41 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
       expect(mockAddReactionToPR).not.toHaveBeenCalled();
     });
+
+    it('hands only a winning completion to fixed-thread resolution', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      await POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).toHaveBeenCalledTimes(1);
+      expect(mockResolveConfirmedReviewThreads).toHaveBeenCalledWith(
+        expect.objectContaining({ review: expect.objectContaining({ id: REVIEW_ID }) })
+      );
+    });
+
+    it('does not replay fixed-thread resolution for a terminal duplicate', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview({ status: 'completed' }));
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(makeAttempt({ status: 'completed' }));
+
+      await POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).not.toHaveBeenCalled();
+    });
+
+    it('does not resolve fixed threads for a failed completion', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      await POST(
+        makeRequest({ status: 'failed', errorMessage: 'Review failed' }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockResolveConfirmedReviewThreads).not.toHaveBeenCalled();
+    });
   });
 
   describe('GitLab publication gate', () => {
@@ -5463,6 +8744,108 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         otherAuthorMarker: false,
       });
     }
+
+    it('keeps an inactive GitLab integration retryable before the last delivery', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          platform: 'gitlab',
+          platform_installation_id: null,
+          integration_status: 'inactive',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 1, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toMatchObject({
+        reason: 'code_review_gitlab_summary_unverified',
+      });
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'integration_unhealthy',
+          deliveryAttempt: 1,
+          deliveryAttemptLimit: 5,
+          finalDelivery: false,
+        })
+      );
+      expect(mockUpdateCodeReviewAttemptForCallback).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+      expect(mockGetValidGitLabProjectAccessToken).not.toHaveBeenCalled();
+    });
+
+    it('completes with publication unknown on the last delivery for an inactive GitLab integration', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          platform: 'gitlab',
+          platform_installation_id: null,
+          integration_status: 'inactive',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'integration_unhealthy',
+          deliveryAttempt: 5,
+          deliveryAttemptLimit: 5,
+          finalDelivery: true,
+        })
+      );
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({ codeReviewId: REVIEW_ID, status: 'completed' })
+      );
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'completed',
+        expect.anything()
+      );
+      expect(mockRecordCodeReviewAttemptPublicationStatus).toHaveBeenCalledWith(
+        attemptId,
+        'unknown'
+      );
+      expect(mockObserveKiloReviewNotes).not.toHaveBeenCalled();
+      expect(mockGetValidGitLabProjectAccessToken).not.toHaveBeenCalled();
+      expect(mockSetCommitStatus).not.toHaveBeenCalled();
+      expect(mockAddReactionToMR).not.toHaveBeenCalled();
+    });
+
+    it('keeps a missing GitLab integration retryable even on the last delivery', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
+      mockGetIntegrationById.mockResolvedValue(null as unknown as PlatformIntegration);
+
+      const response = await POST(
+        makeRequest({ status: 'completed' }, { callbackDelivery: { attempt: 5, limit: 5 } }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(500);
+      expect(mockLogExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] code_review_gitlab_summary_unverified',
+        expect.objectContaining({
+          reason: 'integration_unavailable',
+          deliveryAttempt: 5,
+          deliveryAttemptLimit: 5,
+          finalDelivery: true,
+        })
+      );
+      expect(mockUpdateCodeReviewAttemptForCallback).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+      expect(mockRecordCodeReviewAttemptPublicationStatus).not.toHaveBeenCalled();
+    });
 
     describe.each([false, true])('with analytics enabled: %s', analytics => {
       beforeEach(() => {
@@ -5587,9 +8970,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         ([message]) => message === '[code-review-status] code_review_gitlab_summary_missing'
       );
       expect(missingEventCall?.[1]).toEqual({
+        event: 'code_review_gitlab_summary_missing',
+        provider: 'gitlab',
+        outcome: 'failed',
+        publicationStatus: 'missing',
+        reason: 'summary_missing',
         reviewId: REVIEW_ID,
         attemptId,
-        terminalReason: 'review_summary_not_published',
       });
       expect(JSON.stringify(missingEventCall?.[1])).not.toMatch(/mock-token|ses_[A-Za-z0-9]/);
       // The transaction owns both claims, so neither completion path runs, no
@@ -5657,9 +9044,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
 
     it('records publication and sends success signals for a real-shaped verified note', async () => {
       mockGetCodeReviewById.mockResolvedValue(
-        makeGitLabReview({ previous_summary_observed: true })
+        makeGitLabReview({
+          previous_summary_observed: true,
+          head_ref: 'refs/merge-requests/1/head',
+        })
       );
       mockGitLabReviewIntegration();
+      mockResolveGitLabCommitStatusRef.mockResolvedValueOnce('feature/branch');
       const body = '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
       mockObserveKiloReviewNotes.mockResolvedValue({
         complete: true,
@@ -5681,12 +9072,17 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         'tada',
         'https://gitlab.com'
       );
+      // A manual review checks out the merge request ref, but the project runs
+      // only branch pipelines, so the status names the source branch.
+      expect(mockResolveGitLabCommitStatusRef).toHaveBeenCalledWith(
+        expect.objectContaining({ projectId: 42, mergeRequestIid: 1, sha: 'abc123' })
+      );
       expect(mockSetCommitStatus).toHaveBeenCalledWith(
         'mock-token',
         42,
         'abc123',
         'success',
-        expect.anything(),
+        expect.objectContaining({ ref: 'feature/branch' }),
         'https://gitlab.com'
       );
       expect(mockFailCodeReviewAttemptAndParentForMissingPublication).not.toHaveBeenCalled();
@@ -5796,8 +9192,14 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     it('rejects a stale attempt id before verification', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeGitLabReview());
       mockGitLabReviewIntegration();
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, 'other-attempt'],
+      });
+
       const response = await POST(
-        makeRequest({ status: 'completed' }, { attemptId: 'other-attempt' }),
+        makeRequest({ status: 'completed' }, { callbackToken, attemptId: 'other-attempt' }),
         makeParams(REVIEW_ID)
       );
 
@@ -5918,10 +9320,16 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         makeAttempt({ id: acceptedAttemptId, session_id: null })
       );
       mockGitLabReviewIntegration();
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, acceptedAttemptId],
+      });
+
       const response = await POST(
         makeRequest(
           { status: 'completed', cloudAgentSessionId: 'agent-new' },
-          { attemptId: acceptedAttemptId }
+          { callbackToken, attemptId: acceptedAttemptId }
         ),
         makeParams(REVIEW_ID)
       );
@@ -5944,8 +9352,17 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
       mockGitLabReviewIntegration();
       mockMissingObservation();
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, attemptId],
+      });
+
       const response = await POST(
-        makeRequest({ status: 'completed', cloudAgentSessionId: 'agent-new' }, { attemptId }),
+        makeRequest(
+          { status: 'completed', cloudAgentSessionId: 'agent-new' },
+          { callbackToken, attemptId }
+        ),
         makeParams(REVIEW_ID)
       );
 
@@ -5982,6 +9399,275 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         expect.stringContaining(missingMarker),
         'https://gitlab.com'
       );
+    });
+  });
+
+  describe('request fan-out concurrency', () => {
+    const flushImmediates = () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setImmediate(resolve);
+      return promise;
+    };
+
+    it('starts the latest attempt read before the review read resolves', async () => {
+      const reviewLookup = Promise.withResolvers<CloudAgentCodeReview | null>();
+      const latestAttemptLookup = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
+      const reviewLookupStarted = Promise.withResolvers<void>();
+      mockGetCodeReviewById.mockImplementation(() => {
+        reviewLookupStarted.resolve();
+        return reviewLookup.promise;
+      });
+      mockGetLatestCodeReviewAttempt.mockImplementation(() => latestAttemptLookup.promise);
+
+      const responsePromise = POST(makeRequest({ status: 'running' }), makeParams(REVIEW_ID));
+      try {
+        await reviewLookupStarted.promise;
+        // getCodeReviewById is still pending; the attempt read depends only on
+        // the review id and must already have started instead of queueing behind it.
+        expect(mockGetLatestCodeReviewAttempt).toHaveBeenCalledTimes(1);
+      } finally {
+        reviewLookup.resolve(makeReview());
+        latestAttemptLookup.resolve(makeAttempt());
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+    });
+
+    it('starts independent post-publication work while the gate check is pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          cli_session_id: 'ses_overlap',
+          model: 'openai/gpt-5',
+          total_tokens_in: 10,
+          total_tokens_out: 5,
+        })
+      );
+      mockRecordCodeReviewPublicationOutcome.mockResolvedValue({
+        result: 'recorded',
+        observation: { kind: 'found', commentId: 99, body: 'observed summary' },
+      });
+      const gateCheckStarted = Promise.withResolvers<void>();
+      const gateCheckRelease = Promise.withResolvers<void>();
+      mockUpdateCheckRun.mockImplementation(async () => {
+        gateCheckStarted.resolve();
+        await gateCheckRelease.promise;
+      });
+      mockReadKiloReviewCommentIfFresh.mockResolvedValue({
+        commentId: 99,
+        body: 'observed summary',
+      });
+
+      const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      try {
+        await gateCheckStarted.promise;
+        // While updateCheckRun (the gate check) is still pending, the reaction,
+        // usage aggregate and observed-comment read must already have started.
+        expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+        expect(mockGetSessionUsageFromBilling).toHaveBeenCalledTimes(1);
+        expect(mockReadKiloReviewCommentIfFresh).toHaveBeenCalledTimes(1);
+      } finally {
+        gateCheckRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+    });
+
+    it('waits for ledger settlement before returning 500 when the integration lookup rejects', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const settleStarted = Promise.withResolvers<void>();
+      const settleRelease = Promise.withResolvers<void>();
+      mockSettleCodeReviewLedgerRow.mockImplementation(async () => {
+        settleStarted.resolve();
+        await settleRelease.promise;
+      });
+      mockGetIntegrationById.mockRejectedValue(new Error('integration lookup failed'));
+
+      let responseSettled = false;
+      const responsePromise = POST(
+        makeRequest({ status: 'running', sessionId: 'agent-current' }),
+        makeParams(REVIEW_ID)
+      ).then(response => {
+        responseSettled = true;
+        return response;
+      });
+      try {
+        await settleStarted.promise;
+        await flushImmediates();
+        expect(responseSettled).toBe(false);
+      } finally {
+        settleRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(500);
+      expect(mockSettleCodeReviewLedgerRow).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts the integration lookup before the analytics ledger settlement resolves', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ analytics_enabled_at_dispatch: true })
+      );
+      const settleStarted = Promise.withResolvers<void>();
+      const settleRelease = Promise.withResolvers<void>();
+      mockSettleCodeReviewLedgerRow.mockImplementation(async () => {
+        settleStarted.resolve();
+        await settleRelease.promise;
+      });
+
+      const responsePromise = POST(
+        makeRequest({ status: 'completed', lastAssistantMessageText: 'Review complete.' }),
+        makeParams(REVIEW_ID)
+      );
+      try {
+        await settleStarted.promise;
+        await flushImmediates();
+        expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+      } finally {
+        settleRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockGetIntegrationById).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits for sibling effects before returning when the reaction rejects', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          cli_session_id: 'ses_pending_usage',
+          model: 'openai/gpt-5',
+          total_tokens_in: 10,
+          total_tokens_out: 5,
+        })
+      );
+      mockAddReactionToPR.mockRejectedValue(new Error('reaction failed'));
+      const usageStarted = Promise.withResolvers<void>();
+      const usageRelease = Promise.withResolvers<void>();
+      mockGetSessionUsageFromBilling.mockImplementation(async () => {
+        usageStarted.resolve();
+        await usageRelease.promise;
+        return null;
+      });
+
+      let responseSettled = false;
+      const responsePromise = POST(
+        makeRequest({ status: 'completed' }),
+        makeParams(REVIEW_ID)
+      ).then(response => {
+        responseSettled = true;
+        return response;
+      });
+      try {
+        await usageStarted.promise;
+        await flushImmediates();
+        expect(responseSettled).toBe(false);
+      } finally {
+        usageRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+      expect(mockGetSessionUsageFromBilling).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts terminal dispatch while post-completion effects are still pending', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const reactionStarted = Promise.withResolvers<void>();
+      const reactionRelease = Promise.withResolvers<void>();
+      mockAddReactionToPR.mockImplementation(async () => {
+        reactionStarted.resolve();
+        await reactionRelease.promise;
+      });
+
+      const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      try {
+        await reactionStarted.promise;
+        await flushImmediates();
+        // Dispatch starts once the gate check settles, without waiting for the
+        // remaining provider completion effects.
+        expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+      } finally {
+        reactionRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+    });
+
+    it('waits for the gate check before running failed GitHub completion effects', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+      const gateCheckStarted = Promise.withResolvers<void>();
+      const gateCheckRelease = Promise.withResolvers<void>();
+      mockUpdateCheckRun.mockImplementation(async () => {
+        gateCheckStarted.resolve();
+        await gateCheckRelease.promise;
+      });
+
+      const responsePromise = POST(
+        makeRequest({
+          status: 'failed',
+          terminalReason: 'billing',
+          errorMessage: 'Insufficient credits',
+        }),
+        makeParams(REVIEW_ID)
+      );
+      try {
+        await gateCheckStarted.promise;
+        await flushImmediates();
+        // The failed GitHub scope is cold: completion effects run only after
+        // the gate check settles and can evict a failed token mint.
+        expect(mockAddReactionToPR).not.toHaveBeenCalled();
+        expect(mockHasPRCommentWithMarker).not.toHaveBeenCalled();
+      } finally {
+        gateCheckRelease.resolve();
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockAddReactionToPR).toHaveBeenCalledTimes(1);
+      expect(mockHasPRCommentWithMarker).toHaveBeenCalledTimes(1);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    });
+
+    it('shares one terminal owner lookup between thread resolution and dispatch', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          owned_by_organization_id: 'org-1',
+          owned_by_user_id: null,
+        })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({ analytics_enabled_at_dispatch: true })
+      );
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({ owned_by_organization_id: 'org-1', owned_by_user_id: null })
+      );
+      const botUserStarted = Promise.withResolvers<void>();
+      const botUserRelease = Promise.withResolvers<string | null>();
+      mockGetBotUserId.mockImplementation(async () => {
+        botUserStarted.resolve();
+        return botUserRelease.promise;
+      });
+
+      const responsePromise = POST(makeRequest({ status: 'completed' }), makeParams(REVIEW_ID));
+      try {
+        await botUserStarted.promise;
+        await flushImmediates();
+        // Thread resolution and terminal dispatch both resolve the owner while
+        // the first getBotUserId lookup is still pending; they share one call.
+        expect(mockGetBotUserId).toHaveBeenCalledTimes(1);
+      } finally {
+        botUserRelease.resolve('bot-user-1');
+      }
+
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      expect(mockGetBotUserId).toHaveBeenCalledTimes(1);
+      expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
     });
   });
 });

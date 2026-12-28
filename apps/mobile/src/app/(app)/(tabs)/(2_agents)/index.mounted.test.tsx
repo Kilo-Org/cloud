@@ -12,10 +12,12 @@ import {
   getGitHubInstallReturnOutcome,
   setGitHubInstallReturnOutcome,
 } from '@/lib/github-install-return';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
   _resetGlanceablePersistForTests,
   _setLastGlanceableSnapshotForTests,
 } from '@/lib/glanceable/persist';
+import { _setScopeStoreForTests } from '@/lib/glanceable/scope';
 import {
   type GlanceableSink,
   registerGlanceableSink,
@@ -93,18 +95,39 @@ vi.mock('expo-router', async () => {
 // runs first, and its own failure keeps the surfaces on rather than skipping
 // recovery, so a first-call rejection would not exercise the identity path.
 const storage = vi.hoisted(() => ({ failIdentityReadOnce: false }));
-vi.mock('expo-secure-store', () => ({
-  getItemAsync: vi.fn((key: string) => {
+const scopeStore = {
+  getItemAsync(key: string): Promise<string | null> {
+    if (key === WIDGET_STORE_CLASS_MARKER.key) {
+      return Promise.resolve(WIDGET_STORE_CLASS_MARKER.value);
+    }
     if (key !== ACTIVE_USER_ID_KEY) {
-      return null;
+      return Promise.resolve(null);
     }
     if (storage.failIdentityReadOnce) {
       storage.failIdentityReadOnce = false;
-      throw new Error('storage unavailable');
+      return Promise.reject(new Error('storage unavailable'));
     }
-    return 'u1';
-  }),
-}));
+    return Promise.resolve('u1');
+  },
+};
+vi.mock('expo-secure-store', async () => {
+  const { WIDGET_STORE_CLASS_MARKER: marker } = await import('@/lib/auth/secure-store-gated');
+  return {
+    getItemAsync: vi.fn((key: string) => {
+      if (key === marker.key) {
+        return marker.value;
+      }
+      if (key !== ACTIVE_USER_ID_KEY) {
+        return null;
+      }
+      if (storage.failIdentityReadOnce) {
+        storage.failIdentityReadOnce = false;
+        throw new Error('storage unavailable');
+      }
+      return 'u1';
+    }),
+  };
+});
 
 vi.mock('@/glanceable-ios/ios-sink', () => ({
   getActivityKitDenied: () => activityKit.denied,
@@ -219,12 +242,26 @@ describe('buildGitHubInstallOutcomeAlert (C13 outcome states)', () => {
       'install_state_user_mismatch',
       'not_installation_admin',
       'installation_already_claimed',
+      'shared_installation_disabled',
+      'incompatible_workflow',
       'installation_unavailable',
       'multiple_installations_disabled',
+      'installation_start_refused',
     ] as const) {
       const alert = buildGitHubInstallOutcomeAlert({ kind: 'error', code }, () => undefined);
       expect(alert?.buttons).toEqual([{ text: 'Back' }]);
       expect(alert?.buttons[0]?.onPress).toBeUndefined();
+    }
+    for (const code of [
+      'shared_installation_disabled',
+      'incompatible_workflow',
+      'installation_start_refused',
+    ] as const) {
+      expect(buildGitHubInstallOutcomeAlert({ kind: 'error', code }, () => undefined)).toEqual({
+        title: 'Cannot complete installation',
+        message: 'The GitHub App installation was not completed. Try again from the app.',
+        buttons: [{ text: 'Back' }],
+      });
     }
     expect(
       buildGitHubInstallOutcomeAlert(
@@ -413,6 +450,26 @@ describe('Agents tab return-outcome rendering', () => {
     });
   });
 
+  it('shared refusal state: mounted alert offers Back and never retry', () => {
+    setGitHubInstallReturnOutcome({ kind: 'error', code: 'shared_installation_disabled' });
+    const renderer = mountRoute();
+
+    expect(alertMock).toHaveBeenCalledTimes(1);
+    expect(alertMock).toHaveBeenCalledWith(
+      'Cannot complete installation',
+      'The GitHub App installation was not completed. Try again from the app.',
+      [{ text: 'Back' }],
+      { cancelable: true }
+    );
+    const backButton = lastAlertButtons()?.[0];
+    expect(backButton?.text).toBe('Back');
+    expect(backButton?.onPress).toBeUndefined();
+    expect(getGitHubInstallReturnOutcome()).toBeNull();
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('retryable state on Android: reopening uses the browser launcher', async () => {
     setGitHubInstallReturnOutcome({ kind: 'error', code: 'installation_failed' });
     platformMock.OS = 'android';
@@ -584,9 +641,11 @@ describe('Agents ActivityKit Settings recovery', () => {
     _resetGlanceablePersistForTests();
     _setLastGlanceableSnapshotForTests(snapshot);
     registerGlanceableSink(sink);
+    _setScopeStoreForTests(scopeStore);
   });
 
   afterEach(() => {
+    _setScopeStoreForTests(null);
     unregisterGlanceableSink(sink);
     storage.failIdentityReadOnce = false;
   });
@@ -689,6 +748,22 @@ describe('Agents ActivityKit Settings recovery', () => {
     changeAppState('active');
     await flushMicrotasks();
     expect(widgetActionsMock.runPendingWidgetActions).toHaveBeenCalledTimes(2);
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('skips the iOS widget press sweep on Android focus and foreground', async () => {
+    platformMock.OS = 'android';
+    widgetActionsMock.runPendingWidgetActions.mockClear();
+    const renderer = mountRoute();
+    await flushMicrotasks();
+    expect(widgetActionsMock.runPendingWidgetActions).not.toHaveBeenCalled();
+
+    changeAppState('background');
+    changeAppState('active');
+    await flushMicrotasks();
+    expect(widgetActionsMock.runPendingWidgetActions).not.toHaveBeenCalled();
     act(() => {
       renderer.unmount();
     });

@@ -3,8 +3,14 @@ import type { NormalizedClassifierInput } from '../index';
 import {
   buildClassifierRequest,
   ClassifierRunError,
+  classifyInRegion,
   classifyWithSystemOne,
+  createSystemOneClient,
+  OPENROUTER_APP_TITLE,
+  OPENROUTER_ATTRIBUTION_HEADERS,
+  OPENROUTER_HTTP_REFERER,
   OPENROUTER_SYSTEM_ONE_URL,
+  VERCEL_SYSTEM_ONE_URL,
 } from './system-one-classifier';
 
 const input = {
@@ -45,9 +51,70 @@ function mockFetch(response: Response) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('classifyWithSystemOne', () => {
+  it('sends the preview data-collection policy to System One', async () => {
+    const fetchMock = mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1 }),
+        usage: { cost: 0.000265 },
+      })
+    );
+
+    await classifyWithSystemOne(client, input, 'typesafe/jev-1.13', { data_collection: 'deny' });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(OPENROUTER_SYSTEM_ONE_URL);
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    expect(body?.provider).toEqual({ data_collection: 'deny' });
+  });
+
+  it('rejects an oversized response even when it is otherwise valid', async () => {
+    mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1 }),
+        usage: { cost: 0.000265 },
+        padding: 'x'.repeat(64 * 1024),
+      })
+    );
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: null,
+    });
+  });
+
+  it('rejects an answer with too many probabilities', async () => {
+    const probabilities = Object.fromEntries(
+      Array.from({ length: 257 }, (_, index) => [`implementation/feature_${index}`, 0])
+    );
+    mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1, ...probabilities }),
+        usage: { cost: 0.000265 },
+      })
+    );
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+    });
+  });
+
+  it('keeps the policy on the retry', async () => {
+    const fetchMock = mockFetch(new Response(null, { status: 403 }));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const provider = { data_collection: 'deny' as const, zdr: true, only: ['typesafe'] };
+
+    await expect(
+      classifyWithSystemOne(client, input, 'typesafe/jev-1.13', provider)
+    ).rejects.toThrow('System One returned HTTP 403');
+
+    const providers = fetchMock.mock.calls.map(([, init]) =>
+      typeof init.body === 'string' ? JSON.parse(init.body).provider : null
+    );
+    expect(providers).toEqual([provider, provider]);
+  });
+
   it('sends the classifier questions to OpenRouter System One and decodes the answers', async () => {
     const fetchMock = mockFetch(
       Response.json({
@@ -82,7 +149,9 @@ describe('classifyWithSystemOne', () => {
       Authorization: 'Bearer sk-or-test',
       'X-Title': 'Kilo Code',
     });
-    expect(typeof init.body === 'string' ? JSON.parse(init.body) : null).toEqual(
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    expect(body).not.toHaveProperty('provider');
+    expect(body).toEqual(
       JSON.parse(JSON.stringify(buildClassifierRequest(input, 'typesafe/jev-1.13')))
     );
   });
@@ -108,6 +177,17 @@ describe('classifyWithSystemOne', () => {
       taskType: 'debugging',
       subtaskType: 'bug_fixing',
     });
+  });
+
+  it('refuses redirects without replaying the classifier request', async () => {
+    const fetchMock = mockFetch(Response.redirect('https://other.example/', 307));
+
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'http_307',
+      cost: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1].redirect).toBe('manual');
   });
 
   it('throws an http-stage error without billing or retrying when OpenRouter rejects the request', async () => {
@@ -145,6 +225,41 @@ describe('classifyWithSystemOne', () => {
     expect(result.classification.subtaskType).toBe('repo_exploration');
   });
 
+  it('skips the retry when maxTotalMs leaves less than a viable second attempt', async () => {
+    const fetchMock = mockFetch(new Response('busy', { status: 429 }));
+
+    await expect(
+      classifyWithSystemOne(client, input, 'typesafe/jev-1.13', undefined, { maxTotalMs: 500 })
+    ).rejects.toMatchObject({ failureStage: 'http_429', cost: null });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps the retry timeout to the remaining maxTotalMs budget', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('busy', { status: 429 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          id: 'gen-6',
+          model: 'typesafe/jev-1.13',
+          answers: answers({ 'investigation/repo_exploration': 1 }),
+          usage: { input_tokens: 10, output_tokens: 0, cost: 0.0001 },
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await classifyWithSystemOne(client, input, 'typesafe/jev-1.13', undefined, {
+      maxTotalMs: 1_000,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(timeoutSpy.mock.calls[0][0]).toBe(1_000);
+    const retryTimeoutMs = timeoutSpy.mock.calls[1][0];
+    expect(retryTimeoutMs).toBeGreaterThanOrEqual(500);
+    expect(retryTimeoutMs).toBeLessThan(1_000);
+  });
+
   it('reports the billed cost when a successful response lacks a classifier answer', async () => {
     const { routeKey: _routeKey, ...withoutRouteKey } = answers({ 'debugging/bug_fixing': 1 });
     mockFetch(
@@ -165,6 +280,64 @@ describe('classifyWithSystemOne', () => {
       failureStage: 'invalid_response',
       cost: 0.00042,
       schemaIssueSummary: ['answers.routeKey:invalid_type'],
+    });
+  });
+
+  it('rejects route probabilities whose keys are not exact taxonomy criteria', async () => {
+    mockFetch(
+      Response.json({
+        id: 'gen-7',
+        model: 'typesafe/jev-1.13',
+        answers: answers({ 'debugging/bug_fixing/extra': 1 }),
+        usage: { input_tokens: 10, output_tokens: 0, cost: 0.00017 },
+      })
+    );
+
+    await expect(classifyWithSystemOne(client, input, 'typesafe/jev-1.13')).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: 0.00017,
+    });
+  });
+
+  it('ignores non-taxonomy route keys when summing task probabilities', async () => {
+    mockFetch(
+      Response.json({
+        id: 'gen-8',
+        model: 'typesafe/jev-1.13',
+        answers: answers({
+          'implementation/feature_development': 0.4,
+          'debugging/bug_fixing/extra': 0.6,
+        }),
+        usage: { input_tokens: 10, output_tokens: 0, cost: 0.00011 },
+      })
+    );
+
+    const result = await classifyWithSystemOne(client, input, 'typesafe/jev-1.13');
+
+    expect(result.classification).toMatchObject({
+      taskType: 'implementation',
+      subtaskType: 'feature_development',
+    });
+  });
+
+  it('ignores non-taxonomy route keys when selecting the subtype', async () => {
+    mockFetch(
+      Response.json({
+        id: 'gen-9',
+        model: 'typesafe/jev-1.13',
+        answers: answers({
+          'debugging/bug_fixing': 0.4,
+          'debugging/root_cause_analysis/extra': 0.6,
+        }),
+        usage: { input_tokens: 10, output_tokens: 0, cost: 0.00013 },
+      })
+    );
+
+    const result = await classifyWithSystemOne(client, input, 'typesafe/jev-1.13');
+
+    expect(result.classification).toMatchObject({
+      taskType: 'debugging',
+      subtaskType: 'bug_fixing',
     });
   });
 
@@ -199,6 +372,137 @@ describe('classifyWithSystemOne', () => {
       failureStage: 'transport',
       cost: null,
       message: 'fetch failed',
+    });
+  });
+});
+
+describe('classifyInRegion', () => {
+  const target = { model: 'lab/decider', only: ['vertex'], region: 'eu' as const };
+  const pinned = { only: ['vertex'], inferenceRegion: { scope: 'zone', geoRegion: 'eu' } };
+  const answered = answers({ 'debugging/bug_fixing': 1 });
+
+  function sentRequests(fetchMock: ReturnType<typeof mockFetch>) {
+    return fetchMock.mock.calls.map(([url, init]) => ({
+      url,
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
+    }));
+  }
+
+  function vercelResponse(gateway: object) {
+    return Response.json({
+      model: 'lab/decider',
+      answers: answered,
+      usage: { input_tokens: 10, output_tokens: 0 },
+      provider_metadata: { gateway },
+    });
+  }
+
+  it.each([
+    [undefined, {}],
+    [{ data_collection: 'allow' as const, zdr: false }, {}],
+    [
+      { data_collection: 'deny' as const, zdr: true },
+      { disallowPromptTraining: true, zeroDataRetention: true },
+    ],
+  ])('pins the Vercel request to the region under %j', async (policy, dataHandling) => {
+    const fetchMock = mockFetch(
+      vercelResponse({
+        cost: '0.0000132',
+        marketCost: '0.0000132',
+        routing: { finalProvider: 'vertex' },
+      })
+    );
+
+    await expect(classifyInRegion('vck-test', input, target, policy)).resolves.toMatchObject({
+      cost: 0.0000132,
+      inferenceProvider: 'vertex',
+      classification: { taskType: 'debugging', subtaskType: 'bug_fixing' },
+    });
+
+    const [{ url, body }] = sentRequests(fetchMock);
+    expect(url).toBe(VERCEL_SYSTEM_ONE_URL);
+    expect(fetchMock.mock.calls[0][1].headers).toMatchObject({ Authorization: 'Bearer vck-test' });
+    expect(body).toEqual({
+      ...JSON.parse(JSON.stringify(buildClassifierRequest(input, 'lab/decider'))),
+      providerOptions: { gateway: { ...pinned, ...dataHandling } },
+    });
+  });
+
+  it.each([
+    ['an unserved region', async () => new Response(null, { status: 400 }), 1, 'http_400'],
+    ['a rejected key', async () => new Response(null, { status: 401 }), 1, 'http_401'],
+    ['an outage', async () => new Response(null, { status: 503 }), 2, 'http_503'],
+    ['a timeout', () => Promise.reject(new Error('timed out')), 2, 'transport'],
+  ])('never leaves the pinned route after %s', async (_name, respond, attempts, failureStage) => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => respond());
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
+      failureStage,
+      cost: null,
+    });
+
+    const sent = sentRequests(fetchMock);
+    expect(sent).toHaveLength(attempts);
+    for (const { url, body } of sent) {
+      expect(url).toBe(VERCEL_SYSTEM_ONE_URL);
+      expect(body.providerOptions.gateway).toEqual(pinned);
+    }
+  });
+
+  it('bills the market cost when a provider key of the Vercel team served the request', async () => {
+    mockFetch(vercelResponse({ cost: '0', marketCost: '0.00000891' }));
+    await expect(classifyInRegion('vck-test', input, target)).resolves.toMatchObject({
+      cost: 0.00000891,
+    });
+  });
+
+  it.each([{ finalProvider: null }, null, 'vertex'])(
+    'keeps the cost when the routing metadata is %j',
+    async routing => {
+      mockFetch(vercelResponse({ marketCost: '0.00001', routing }));
+      await expect(classifyInRegion('vck-test', input, target)).resolves.toMatchObject({
+        cost: 0.00001,
+        inferenceProvider: undefined,
+      });
+    }
+  );
+
+  it('uses the market cost when the other cost is malformed', async () => {
+    mockFetch(vercelResponse({ cost: 'n/a', marketCost: '0.00001' }));
+    await expect(classifyInRegion('vck-test', input, target)).resolves.toMatchObject({
+      cost: 0.00001,
+    });
+  });
+
+  it.each([
+    {},
+    { marketCost: '1e999' },
+    { cost: '0' },
+    { cost: '' },
+    { marketCost: 'NaN' },
+    { cost: 0.1 },
+  ])('reports an unknown cost instead of zero for %j', async gateway => {
+    mockFetch(vercelResponse(gateway));
+    await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: null,
+    });
+  });
+
+  it('keeps the billed cost of an answer it cannot use', async () => {
+    mockFetch(
+      Response.json({
+        answers: {},
+        provider_metadata: {
+          gateway: { marketCost: '0.00002', routing: { finalProvider: 'vertex' } },
+        },
+      })
+    );
+    await expect(classifyInRegion('vck-test', input, target)).rejects.toMatchObject({
+      failureStage: 'invalid_response',
+      cost: 0.00002,
+      inferenceProvider: 'vertex',
     });
   });
 });
@@ -242,5 +546,28 @@ describe('buildClassifierRequest', () => {
       buildClassifierRequest({ ...input, latestUserPromptPrefix: input.userPromptPrefix }, 'm')
         .state.latestUserPromptPrefix
     ).toBeNull();
+  });
+});
+
+describe('OpenRouter attribution', () => {
+  it('uses the canonical Kilo Code attribution headers', () => {
+    expect(OPENROUTER_HTTP_REFERER).toBe('https://kilocode.ai');
+    expect(OPENROUTER_APP_TITLE).toBe('Kilo Code');
+    expect(OPENROUTER_ATTRIBUTION_HEADERS).toEqual({
+      'HTTP-Referer': 'https://kilocode.ai',
+      'X-Title': 'Kilo Code',
+    });
+  });
+
+  it('returns a fresh mutable attribution header copy per client', () => {
+    const first = createSystemOneClient('example-client-one');
+    const second = createSystemOneClient('example-client-two');
+    first.attributionHeaders['X-Title'] = 'mutated';
+    expect(second.attributionHeaders).toEqual(OPENROUTER_ATTRIBUTION_HEADERS);
+    expect(OPENROUTER_ATTRIBUTION_HEADERS['X-Title']).toBe('Kilo Code');
+  });
+
+  it('rejects an empty API key', () => {
+    expect(() => createSystemOneClient('')).toThrow('OPENROUTER_API_KEY is not configured');
   });
 });

@@ -28,8 +28,38 @@ import { hasVisibleText } from '@kilocode/app-shared/text';
  * gets instead of a blank name in the app.
  */
 
-/** A WorkOS identifier. Opaque to us; only non-emptiness is ours to check. */
-const workOSId = z.string().min(1).max(255);
+/**
+ * Rejects PostgreSQL-invalid NUL (0x00), C0 control bytes (0x01-0x1F),
+ * DEL (0x7F), and C1 control bytes (U+0080-U+009F, e.g. 8-bit CSI U+009B) at
+ * the contract boundary so an IdP payload cannot fail inserts with a database
+ * 500 or smuggle terminal/log control characters.
+ */
+// eslint-disable-next-line no-control-regex -- explicitly rejecting NUL, C0, DEL, and C1 control bytes
+const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001F\u007F-\u009F]/;
+
+function hasNoControlCharacters(value: string): boolean {
+  return !CONTROL_CHARACTER_PATTERN.test(value);
+}
+
+/** A WorkOS identifier. Opaque to us; only non-emptiness and control-byte safety are ours to check. */
+export const WorkOSIdSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(hasNoControlCharacters, 'Identifier must not contain control characters');
+
+const directoryNameSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine(hasNoControlCharacters, 'Organization name must not contain control characters')
+  .refine(hasVisibleText, 'Organization name is required');
+
+const personNameSchema = z
+  .string()
+  .max(255)
+  .refine(hasNoControlCharacters, 'Name must not contain control characters')
+  .nullish();
 
 /**
  * Request schemas are strict: an unknown field is a mismatch between the Worker
@@ -41,14 +71,14 @@ const workOSId = z.string().min(1).max(255);
 
 export const DirectoryOrganizationUpsertSchema = z.strictObject({
   /** `data.organization_id` — matched against `organizations.external_org_id`. */
-  workOSOrganizationId: workOSId,
+  workOSOrganizationId: WorkOSIdSchema,
   /** `data.name` — used only when creating. */
-  name: z.string().min(1).max(255).refine(hasVisibleText, 'Organization name is required'),
+  name: directoryNameSchema,
   /**
    * `data.domains[].domain` — the domains the organization has captured in
    * WorkOS, which our administrators gate on intake. The first one that is not
-   * already claimed by another organization becomes the organization's
-   * `sso_domain`, which is what authorizes taking over an existing account on
+   * already claimed by another organization becomes one of the organization's
+   * SSO domains, which is what authorizes taking over an existing account on
    * that domain.
    *
    * Optional, and an empty list is normal: a directory can exist before a
@@ -56,18 +86,27 @@ export const DirectoryOrganizationUpsertSchema = z.strictObject({
    * means "say nothing about domains", never "clear them" — releasing an SSO
    * domain stays a deliberate administrative action.
    */
-  capturedDomains: z.array(z.string().min(1).max(255)).max(50).optional(),
+  capturedDomains: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(255)
+        .refine(hasNoControlCharacters, 'Domain must not contain control characters')
+    )
+    .max(50)
+    .optional(),
 });
 
 export type DirectoryOrganizationUpsert = z.infer<typeof DirectoryOrganizationUpsertSchema>;
 
 export const DirectorySubOrganizationUpsertSchema = z.strictObject({
   /** `data.directory_id` — resolves the parent organization. */
-  directoryId: workOSId,
+  directoryId: WorkOSIdSchema,
   /** `data.idp_id` — survives a disconnect/reconnect that mints a new group id. */
-  directoryIdpId: workOSId,
+  directoryIdpId: WorkOSIdSchema,
   /** `data.name`. Applied on update as well as create: groups get renamed. */
-  name: z.string().min(1).max(255).refine(hasVisibleText, 'Organization name is required'),
+  name: directoryNameSchema,
 });
 
 export type DirectorySubOrganizationUpsert = z.infer<typeof DirectorySubOrganizationUpsertSchema>;
@@ -78,11 +117,11 @@ export const DirectoryUserUpsertSchema = z.strictObject({
    * domain decides whether this address may be bound at all, new account or
    * pre-existing one. Required: without it the domain gate cannot run.
    */
-  directoryId: workOSId,
+  directoryId: WorkOSIdSchema,
   /** `data.email`. Required: a user row cannot exist without one. */
   email: z.string().email().max(320),
-  firstName: z.string().max(255).nullish(),
-  lastName: z.string().max(255).nullish(),
+  firstName: personNameSchema,
+  lastName: personNameSchema,
   // No `idp_id`. The `workos` auth provider row is keyed on the directory user
   // id from the path, because `idp_id` is assigned by the customer's identity
   // provider and is not unique across directories; keying on it let one
@@ -93,9 +132,9 @@ export type DirectoryUserUpsert = z.infer<typeof DirectoryUserUpsertSchema>;
 
 export const DirectoryMembershipSchema = z.strictObject({
   /** Identifies the sub-organization; its parent is resolved from the row. */
-  directoryGroupId: workOSId,
+  directoryGroupId: WorkOSIdSchema,
   /** `kilocode_users.external_id` of an already-provisioned directory user. */
-  externalId: workOSId,
+  externalId: WorkOSIdSchema,
 });
 
 export type DirectoryMembership = z.infer<typeof DirectoryMembershipSchema>;
@@ -112,7 +151,7 @@ export type DirectoryMembership = z.infer<typeof DirectoryMembershipSchema>;
  */
 export const DirectoryUserRevokeAllSchema = z.strictObject({
   /** `data.directoryId` — scopes the revocation to the directory that emitted the event. */
-  directoryId: workOSId,
+  directoryId: WorkOSIdSchema,
 });
 
 export type DirectoryUserRevokeAll = z.infer<typeof DirectoryUserRevokeAllSchema>;
@@ -150,16 +189,58 @@ export type DirectorySyncConflictCode =
    */
   | 'sub_organization_not_found'
   /**
+   * Group upsert or administrative bind: another live organization already
+   * holds the directory group binding. Terminal — the unique index allows one,
+   * so retrying the same event cannot succeed without an operator.
+   */
+  | 'directory_group_already_bound'
+  /**
+   * Directory activation: more than one unbound organization claims a
+   * DNS-verified domain of the WorkOS organization. Terminal — creating a root
+   * would duplicate one of them, and only an operator can decide which belongs
+   * to the directory.
+   */
+  | 'directory_organization_ambiguous'
+  /**
+   * Directory activation: a live organization carries the WorkOS
+   * organization's binding while WorkOS maps that organization to a different
+   * organization. Terminal — adopting either one would attach another tenant's
+   * directory, and only an operator can resolve which binding is real.
+   */
+  | 'directory_organization_binding_conflict'
+  /**
+   * Group upsert or administrative bind: the sub-organization is already bound
+   * to a different directory. Terminal — moving it would put one tenant's
+   * members under another tenant's root, so an operator must unbind first.
+   */
+  | 'sub_organization_bound_to_other_directory'
+  /**
+   * Group upsert: several unbound children of the directory's organization
+   * share the group's normalized name. Terminal — a name is the weakest match
+   * available and picking one would bind the wrong tenant's organization, so
+   * only an operator can decide which child the group means.
+   */
+  | 'sub_organization_name_ambiguous'
+  /**
    * Membership add: no Kilo account is bound to the directory user. Retryable
    * — the user's create event may still be behind the cursor.
    */
   | 'user_not_found'
   /**
-   * User upsert: account provisioning was rejected, by the normalized-email
-   * dedup, the deletion fence, or billing-customer creation. Retryable — a
-   * transient rejection clears, and a persistent one is reported each time.
+   * User upsert: account provisioning was rejected in a state a retry can
+   * clear, such as a concurrent or lagging account copy holding the address.
+   * Retryable — the retry settles the existing account through the takeover
+   * path instead of creating a duplicate. Permanent refusals answer
+   * `user_provisioning_refused`.
    */
   | 'user_provisioning_failed'
+  /**
+   * User upsert: account provisioning was permanently refused, by a blocked
+   * account, the active deletion fence, or another provider refusal. Terminal
+   * — the refusal fails identically on every retry. Transient provisioning
+   * unavailability answers 500 instead.
+   */
+  | 'user_provisioning_refused'
   /**
    * User upsert: an existing account holds the address, and the directory's
    * organization has not captured its domain, or its SSO policy fails closed.
@@ -198,8 +279,14 @@ export const TERMINAL_CONFLICT_CODES: Record<DirectorySyncConflictCode, boolean>
   directory_not_found: false,
   sub_organization_cannot_nest: true,
   sub_organization_not_found: false,
+  directory_group_already_bound: true,
+  directory_organization_ambiguous: true,
+  directory_organization_binding_conflict: true,
+  sub_organization_bound_to_other_directory: true,
+  sub_organization_name_ambiguous: true,
   user_not_found: false,
   user_provisioning_failed: false,
+  user_provisioning_refused: true,
   domain_not_captured: true,
   account_bound_to_other_directory_user: true,
   address_held_by_another_account: true,
@@ -304,8 +391,9 @@ export type DirectoryMembershipRemovalResult = z.infer<
  * organization no directory manages, are left alone — they are not this
  * directory's to revoke.
  *
- * Applied for a hard deletion and for an update reporting the user `inactive`.
- * The account itself is never deleted or anonymized (rule 10): the membership
+ * Applied for a hard deletion and for any user event — creation, update, or
+ * group membership add — reporting a non-active `state`. The account itself is
+ * never deleted or anonymized (rule 10): the membership
  * rows are the directory's to revoke, the account is not.
  *
  * Every membership is revoked in one call: the row deletions share a single
@@ -332,7 +420,11 @@ export type DirectoryMembershipRevokeAllResult = z.infer<
 /** Soft delete: `deleted_at` is stamped, nothing is removed. */
 export const DirectorySyncDeleteResultSchema = z.object({
   id: z.string(),
-  /** False when no live row matched, which is the idempotent repeat case. */
+  /**
+   * False when no live row matched, which is the idempotent repeat case. True
+   * also when a customer-owned organization was matched and only its directory
+   * bindings were released.
+   */
   deleted: z.boolean(),
 });
 

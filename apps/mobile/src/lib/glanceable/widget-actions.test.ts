@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { digestStringAsync } from 'expo-crypto';
 
-import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
   __hydrateSessionAttentionForTests,
   __resetSessionAttentionForTests,
@@ -18,6 +19,7 @@ import {
   seedSessionAttentionKvFake,
 } from '@/test/session-attention-fake';
 
+import { _setScopeStoreForTests } from './scope';
 import {
   type GlanceableSink,
   registerGlanceableSink,
@@ -33,6 +35,8 @@ const mocks = vi.hoisted(() => {
   const trpc: Record<string, unknown> = {};
   return {
     secure: new Map<string, string>(),
+    scopeGetItemAsync: vi.fn<(key: string) => Promise<string | null>>(),
+    appUnlock: vi.fn<() => Promise<'enabled' | 'disabled' | 'unreadable'>>(),
     trpc,
     // The raise's app-owned notification, retired by an approve. Mocked because
     // the real module loads expo-notifications, which this pure suite cannot.
@@ -41,8 +45,15 @@ const mocks = vi.hoisted(() => {
     // and the lost-org latch, driven per case.
     blankEpoch: 0,
     orgLost: false,
+    authEpoch: 0,
+    signOutActive: false,
+    isDeviceLocked: vi.fn(() => false),
   };
 });
+
+vi.mock('@/glanceable-android/live-update', () => ({
+  isDeviceLocked: mocks.isDeviceLocked,
+}));
 
 vi.mock('@/lib/needs-input-notification', () => ({
   dismissNeedsInputNotification: mocks.dismissNeedsInputNotification,
@@ -53,11 +64,24 @@ vi.mock('./cleanup', () => ({
   isGlanceableOrgLost: () => mocks.orgLost,
 }));
 
-vi.mock('@/lib/auth/secure-store-value', () => ({
-  readStoredValue: vi.fn(async (key: string) => {
-    await Promise.resolve();
-    return mocks.secure.get(key) ?? null;
-  }),
+vi.mock('@/lib/auth/auth-epoch', () => ({
+  currentAuthEpoch: () => mocks.authEpoch,
+  bumpAuthEpoch: () => {
+    mocks.authEpoch += 1;
+  },
+  isCurrentAuthEpoch: (epoch: number) => epoch === mocks.authEpoch,
+}));
+
+vi.mock('@/lib/auth/sign-out-state', () => ({
+  isSignOutActive: () => mocks.signOutActive,
+  setSignOutActive: (active: boolean) => {
+    mocks.signOutActive = active;
+  },
+  subscribeSignOutActive: () => () => undefined,
+}));
+
+vi.mock('@/lib/auth/app-unlock-preference', () => ({
+  readAppUnlockPreference: mocks.appUnlock,
 }));
 
 vi.mock('@/lib/trpc', () => ({ trpcClient: mocks.trpc }));
@@ -187,21 +211,34 @@ describe('resolveWaitingSession', () => {
     expect(waiting?.id).toBe('waiting');
   });
 
-  it('ranks by statusUpdatedAt and then createdAt, oldest first', () => {
+  it('ranks by statusUpdatedAt, oldest first', () => {
     const waiting = resolveWaitingSession([
       { id: 'newer', status: 'question', statusUpdatedAt: '2026-01-05T00:00:00.000Z' },
       { id: 'older', status: 'permission', statusUpdatedAt: '2026-01-02T00:00:00.000Z' },
-      { id: 'oldest', status: 'question', createdAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'oldest', status: 'question', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
     ]);
     expect(waiting?.id).toBe('oldest');
   });
 
-  it('ranks a timed wait above one that carries no timestamp', () => {
+  it('does not fall back to createdAt when statusUpdatedAt is missing', () => {
     const waiting = resolveWaitingSession([
-      { id: 'untimed', status: 'question' },
+      { id: 'untimed', status: 'question', createdAt: '2025-01-01T00:00:00.000Z' },
       { id: 'timed', status: 'permission', statusUpdatedAt: '2026-01-06T00:00:00.000Z' },
     ]);
     expect(waiting?.id).toBe('timed');
+  });
+
+  it('prefers a cloud-agent permission over an older waiting row', () => {
+    const waiting = resolveWaitingSession([
+      { id: 'old-question', status: 'question', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+      {
+        id: 'new-cloud',
+        status: 'permission',
+        statusUpdatedAt: '2026-01-05T00:00:00.000Z',
+        connectionId: 'cloud-agent',
+      },
+    ]);
+    expect(waiting?.id).toBe('new-cloud');
   });
 
   it('keeps the earlier row when two waits are equally old', () => {
@@ -217,9 +254,22 @@ describe('runWidgetApprove', () => {
   beforeEach(async () => {
     mocks.secure.clear();
     mocks.secure.set(USER_KEY, 'user-1');
+    mocks.scopeGetItemAsync.mockReset();
+    mocks.scopeGetItemAsync.mockImplementation(async key => {
+      await Promise.resolve();
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      return mocks.secure.get(key) ?? null;
+    });
+    _setScopeStoreForTests({ getItemAsync: mocks.scopeGetItemAsync });
+    mocks.appUnlock.mockResolvedValue('disabled');
     mocks.dismissNeedsInputNotification.mockReset();
     mocks.blankEpoch = 0;
     mocks.orgLost = false;
+    mocks.authEpoch = 0;
+    mocks.signOutActive = false;
+    mocks.isDeviceLocked.mockReset().mockReturnValue(false);
     // An approve records the same session-attention ack the other answer paths
     // do, and the store is module-level: drop it so one case's answer cannot
     // resolve another case's raise. Then settle it, so the republish's bounded
@@ -231,6 +281,7 @@ describe('runWidgetApprove', () => {
   });
 
   afterEach(() => {
+    _setScopeStoreForTests(null);
     setSurfaceExtras({ newestSessionTitle: null, actionFeedback: null });
     // Open any read a case gated, so its hydration cannot resolve into a later
     // case.
@@ -245,13 +296,126 @@ describe('runWidgetApprove', () => {
 
   it('reports failed, not a rejection, when the stored scope cannot be read', async () => {
     wireTrpc({ sessions: [{ id: 'waiting', status: 'permission' }] });
-    vi.mocked(readStoredValue).mockRejectedValueOnce(new Error('keychain locked'));
+    mocks.scopeGetItemAsync.mockImplementation(async key => {
+      await Promise.resolve();
+      if (key === ORGANIZATION_KEY) {
+        throw new Error('keychain locked');
+      }
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return WIDGET_STORE_CLASS_MARKER.value;
+      }
+      return mocks.secure.get(key) ?? null;
+    });
 
-    // A rejected read used to escape the container and leave the widget on its
-    // progress line, because nothing settled the action's own line.
+    // An unreadable scope must settle the widget on its failure line rather
+    // than act on a guessed personal scope.
     await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
       kind: 'failed',
     });
+  });
+
+  it('reports failed when the widget store class marker does not confirm the scope', async () => {
+    wireTrpc({ sessions: [{ id: 'waiting', status: 'permission' }] });
+    mocks.scopeGetItemAsync.mockImplementation(async key => {
+      await Promise.resolve();
+      if (key === WIDGET_STORE_CLASS_MARKER.key) {
+        return null;
+      }
+      return mocks.secure.get(key) ?? null;
+    });
+
+    // A personal scope is only proven once the class marker reads back; a
+    // locked or un-upgraded keychain must not be mistaken for it.
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'failed',
+    });
+  });
+
+  it('returns locked without approving when the device is locked', async () => {
+    mocks.isDeviceLocked.mockReturnValue(true);
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { snapshots, release } = collectSink();
+    mocks.scopeGetItemAsync.mockClear();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'locked',
+    });
+
+    expect(mocks.scopeGetItemAsync).not.toHaveBeenCalled();
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(rpc.organizationAnswerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('returns locked without approving when Biometric App Lock is enabled', async () => {
+    mocks.appUnlock.mockResolvedValue('enabled');
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'locked',
+    });
+
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(rpc.organizationAnswerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('approves in place when Biometric App Lock is disabled', async () => {
+    mocks.appUnlock.mockResolvedValue('disabled');
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'approved',
+    });
+    expect(rpc.answerPermission.mutate).toHaveBeenCalledWith({
+      sessionId: 'workspace_agent_1',
+      permissionId: 'perm-1',
+      response: 'once',
+    });
+    release();
+  });
+
+  it('reports failed without calling tRPC when the App Lock preference cannot be confirmed', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    mocks.appUnlock.mockClear();
+    mocks.appUnlock.mockResolvedValueOnce('unreadable');
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'failed',
+    });
+    expect(mocks.appUnlock).toHaveBeenCalledTimes(1);
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
   });
 
   it('does not republish when a terminal blank lands while the action runs', async () => {
@@ -277,8 +441,8 @@ describe('runWidgetApprove', () => {
     release();
   });
 
-  it('does not republish while a confirmed lost org blocks publication', async () => {
-    wireTrpc({
+  it('reports stale without calling tRPC when the selected organization is confirmed lost', async () => {
+    const rpc = wireTrpc({
       sessions: [{ id: 'waiting', status: 'permission' }],
       cloudAgentSessionId: 'workspace_agent_1',
       permissions: [{ id: 'perm-1' }],
@@ -287,10 +451,191 @@ describe('runWidgetApprove', () => {
     const { snapshots, release } = collectSink();
 
     await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('reports stale without calling tRPC when sign-out is already active', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    mocks.signOutActive = true;
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+    expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('reports stale when sign-out starts before the permission mutation', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    // oxlint-disable-next-line require-await -- the mock resolves immediately
+    rpc.activeSessions.list.query.mockImplementationOnce(async () => {
+      mocks.signOutActive = true;
+      return { sessions: [{ id: 'waiting', status: 'permission' }] };
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+    expect(rpc.cliSessionsV2.get.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('reports stale when the auth epoch bumps before the permission mutation', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    // oxlint-disable-next-line require-await -- the mock resolves immediately
+    rpc.cliSessionsV2.get.query.mockImplementationOnce(async () => {
+      mocks.authEpoch += 1;
+      return { cloud_agent_session_id: 'workspace_agent_1' };
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('reports stale when a terminal blank lands before the permission mutation', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    // oxlint-disable-next-line require-await -- the mock resolves immediately
+    rpc.getPendingInteractions.query.mockImplementationOnce(async () => {
+      mocks.blankEpoch += 1;
+      return { questions: [], permissions: [{ id: 'perm-1' }] };
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it.each([null, '', '   '])(
+    'reports stale without calling tRPC when the active userId is %j',
+    async userId => {
+      const rpc = wireTrpc({
+        sessions: [{ id: 'waiting', status: 'permission' }],
+        cloudAgentSessionId: 'workspace_agent_1',
+        permissions: [{ id: 'perm-1' }],
+      });
+      if (userId === null) {
+        mocks.secure.delete(USER_KEY);
+      } else {
+        mocks.secure.set(USER_KEY, userId);
+      }
+      const { snapshots, release } = collectSink();
+
+      await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+        kind: 'stale',
+      });
+      expect(rpc.activeSessions.list.query).not.toHaveBeenCalled();
+      expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+      expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+      expect(snapshots).toEqual([]);
+      release();
+    }
+  );
+
+  it('skips ack, republish, and dismissal when sign-out starts during answerPermission', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.answerPermission.mutate.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      mocks.signOutActive = true;
+      return { success: true };
+    });
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'approved',
+    });
+    expect(isAttentionAcked('waiting', { raiseId: 'permission' })).toBe(false);
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    // Only the pre-answer tray read ran; the republish read was skipped.
+    expect(rpc.activeSessions.list.query).toHaveBeenCalledTimes(1);
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('skips republish and dismissal when the auth epoch bumps during the republish read', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const { snapshots, release } = collectSink();
+    rpc.activeSessions.list.query
+      .mockResolvedValueOnce({ sessions: [{ id: 'waiting', status: 'permission' }] })
+      // oxlint-disable-next-line require-await -- the mock resolves immediately
+      .mockImplementationOnce(async () => {
+        mocks.authEpoch += 1;
+        return { sessions: [{ id: 'waiting', status: 'permission' }] };
+      });
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
       kind: 'approved',
     });
     expect(snapshots).toEqual([]);
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
     release();
+  });
+
+  it('reports stale instead of failed when a rejection lands after sign-out starts', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    // oxlint-disable-next-line require-await -- the mock rejects immediately
+    rpc.answerPermission.mutate.mockImplementationOnce(async () => {
+      mocks.signOutActive = true;
+      throw new Error('superseded during sign-out');
+    });
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
   });
 
   it("reports the action's own result when the republish fails", async () => {
@@ -378,6 +723,228 @@ describe('runWidgetApprove', () => {
     // The answered raise's app-owned notification goes with it: nothing else
     // retires it on this headless path.
     expect(mocks.dismissNeedsInputNotification).toHaveBeenCalledWith('waiting');
+    release();
+  });
+
+  it('inspects every ranked candidate pending read before waiting for the first', async () => {
+    const rpc = wireTrpc({
+      sessions: [
+        { id: 'c1', status: 'permission', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'c2', status: 'permission', statusUpdatedAt: '2026-01-02T00:00:00.000Z' },
+        { id: 'c3', status: 'permission', statusUpdatedAt: '2026-01-03T00:00:00.000Z' },
+      ],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    const started: string[] = [];
+    const releases: (() => void)[] = [];
+    rpc.getPendingInteractions.query.mockImplementation(
+      (input: { cloudAgentSessionId: string }) => {
+        started.push(input.cloudAgentSessionId);
+        return new Promise(resolve => {
+          releases.push(() => {
+            resolve({ questions: [], permissions: [{ id: 'perm-1' }] });
+          });
+        });
+      }
+    );
+
+    const run = runWidgetApprove(keyFor('c1', 'perm-1'));
+    let concurrent = false;
+    try {
+      await vi.waitFor(
+        () => {
+          expect(started).toHaveLength(3);
+        },
+        { timeout: 200 }
+      );
+      concurrent = true;
+    } catch {
+      // Sequential inspection times out here before starting the later reads.
+    }
+    const startedConcurrently = started.length;
+    const drain = setInterval(() => {
+      for (const release of releases.splice(0)) {
+        release();
+      }
+    }, 1);
+    try {
+      for (const release of releases.splice(0)) {
+        release();
+      }
+      await expect(run).resolves.toEqual({ kind: 'approved' });
+    } finally {
+      clearInterval(drain);
+    }
+
+    expect(startedConcurrently).toBe(3);
+    expect(concurrent).toBe(true);
+    expect(rpc.answerPermission.mutate).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'workspace_agent_1',
+      permissionId: 'perm-1',
+      response: 'once',
+    });
+  });
+
+  it('computes every pending permission digest before waiting for the first', async () => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }, { id: 'perm-2' }, { id: 'perm-3' }],
+    });
+    const digest = vi.mocked(digestStringAsync);
+    const defaultImpl = digest.getMockImplementation();
+    let started = 0;
+    const releases: (() => void)[] = [];
+    digest.mockImplementation(async (_algorithm, value) => {
+      started += 1;
+      await new Promise<void>(resolve => {
+        releases.push(() => {
+          resolve();
+        });
+      });
+      const [, permissionId] = JSON.parse(value) as [string, string];
+      return keyFor('waiting', permissionId);
+    });
+    try {
+      const run = runWidgetApprove(keyFor('waiting', 'perm-2'));
+      let concurrent = false;
+      try {
+        await vi.waitFor(
+          () => {
+            expect(started).toBe(3);
+          },
+          { timeout: 200 }
+        );
+        concurrent = true;
+      } catch {
+        // Sequential hashing times out here before starting the later digests.
+      }
+      const startedConcurrently = started;
+      const drain = setInterval(() => {
+        for (const release of releases.splice(0)) {
+          release();
+        }
+      }, 1);
+      try {
+        for (const release of releases.splice(0)) {
+          release();
+        }
+        await expect(run).resolves.toEqual({ kind: 'approved' });
+      } finally {
+        clearInterval(drain);
+      }
+
+      expect(startedConcurrently).toBe(3);
+      expect(concurrent).toBe(true);
+      expect(rpc.answerPermission.mutate).toHaveBeenCalledExactlyOnceWith({
+        sessionId: 'workspace_agent_1',
+        permissionId: 'perm-2',
+        response: 'once',
+      });
+    } finally {
+      if (defaultImpl) {
+        digest.mockImplementation(defaultImpl);
+      }
+    }
+  });
+
+  it('answers the first matching candidate without waiting for a slower later one', async () => {
+    const rpc = wireTrpc({
+      sessions: [
+        { id: 'c1', status: 'permission', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'c2', status: 'permission', statusUpdatedAt: '2026-01-02T00:00:00.000Z' },
+      ],
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.cliSessionsV2.get.query.mockImplementation(({ session_id }: { session_id: string }) =>
+      Promise.resolve({
+        cloud_agent_session_id: session_id === 'c1' ? 'agent_c1' : 'agent_c2',
+      })
+    );
+    const releases: (() => void)[] = [];
+    rpc.getPendingInteractions.query.mockImplementation(
+      ({ cloudAgentSessionId }: { cloudAgentSessionId: string }) => {
+        if (cloudAgentSessionId === 'agent_c2') {
+          return new Promise(resolve => {
+            releases.push(() => {
+              resolve({ questions: [], permissions: [] });
+            });
+          });
+        }
+        return Promise.resolve({ questions: [], permissions: [{ id: 'perm-1' }] });
+      }
+    );
+    const run = runWidgetApprove(keyFor('c1', 'perm-1'));
+    try {
+      await vi.waitFor(() => {
+        expect(rpc.answerPermission.mutate).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'agent_c1',
+          permissionId: 'perm-1',
+          response: 'once',
+        });
+      });
+    } finally {
+      for (const release of releases.splice(0)) {
+        release();
+      }
+    }
+    await expect(run).resolves.toEqual({ kind: 'approved' });
+  });
+
+  it('keeps a candidate match ahead of a later candidate rejection', async () => {
+    const rpc = wireTrpc({
+      sessions: [
+        { id: 'c1', status: 'permission', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'c2', status: 'permission', statusUpdatedAt: '2026-01-02T00:00:00.000Z' },
+      ],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.cliSessionsV2.get.query.mockImplementation(({ session_id }: { session_id: string }) => {
+      if (session_id === 'c2') {
+        throw new Error('later candidate lookup failed');
+      }
+      return Promise.resolve({ cloud_agent_session_id: 'workspace_agent_1' });
+    });
+
+    await expect(runWidgetApprove(keyFor('c1', 'perm-1'))).resolves.toEqual({
+      kind: 'approved',
+    });
+    expect(rpc.answerPermission.mutate).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'workspace_agent_1',
+      permissionId: 'perm-1',
+      response: 'once',
+    });
+  });
+
+  it('mutates and acks nothing when the fence trips during parallel candidate inspection', async () => {
+    const rpc = wireTrpc({
+      sessions: [
+        { id: 'c1', status: 'permission', statusUpdatedAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'c2', status: 'permission', statusUpdatedAt: '2026-01-02T00:00:00.000Z' },
+      ],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-1' }],
+    });
+    rpc.cliSessionsV2.get.query.mockImplementation(
+      async ({ session_id }: { session_id: string }) => {
+        if (session_id === 'c2') {
+          await Promise.resolve();
+          mocks.authEpoch += 1;
+        }
+        return { cloud_agent_session_id: 'workspace_agent_1' };
+      }
+    );
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('c1', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(isAttentionAcked('c1', { raiseId: 'permission' })).toBe(false);
+    expect(mocks.dismissNeedsInputNotification).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
     release();
   });
 
@@ -485,7 +1052,8 @@ describe('runWidgetApprove', () => {
     await expect(runWidgetApprove(keyFor('front', 'perm-1'))).resolves.toEqual({
       kind: 'approved',
     });
-    expect(rpc.cliSessionsV2.get.query).toHaveBeenCalledExactlyOnceWith({ session_id: 'front' });
+    expect(rpc.cliSessionsV2.get.query).toHaveBeenCalledTimes(3);
+    expect(rpc.cliSessionsV2.get.query).toHaveBeenNthCalledWith(1, { session_id: 'front' });
     expect(rpc.answerPermission.mutate).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'workspace_agent_1',
       permissionId: 'perm-1',

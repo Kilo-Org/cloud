@@ -44,7 +44,7 @@ export async function GET(request: NextRequest) {
   if (!actor) {
     return appShellRedirect(APP_SHELL_EXPIRED_PATH);
   }
-  const { user, session } = actor;
+  const { user, session, browserSso } = actor;
 
   const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
   if (organizationIdParam !== null && !z.uuid().safeParse(organizationIdParam).success) {
@@ -59,7 +59,7 @@ export async function GET(request: NextRequest) {
   let appType: GitHubAppType;
   try {
     ({ token, appType } = await beginGitHubAppInstall(
-      { user },
+      { user, browserSso: browserSso ?? {} },
       { organizationId, returnTo, flow: 'shell' }
     ));
   } catch (error) {

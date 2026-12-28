@@ -8,11 +8,14 @@
 //      fetch-to-completion loads the remaining pages.
 
 /* eslint-disable max-lines -- cohesive component-test suite for the navigator fetch rules */
+import { QueryClientProvider } from '@tanstack/react-query';
+import type * as FoldForSearchModule from '@/i18n/fold-for-search';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { foldForSearch } from '@/i18n/fold-for-search';
 import { PrDiffFileNavigator } from '@/components/pr-review/diff/pr-diff-file-navigator';
 import { type PageRunFailure } from '@/lib/pr-review/diff/pr-review-file-list-state';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
@@ -21,6 +24,11 @@ import { type SurfaceFeedback } from '@/lib/surface-feedback';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 
 // ── Hoisted mocks ──────────────────────────────────────────────────────────
+
+vi.mock('@/i18n/fold-for-search', async importOriginal => {
+  const actual = await importOriginal<typeof FoldForSearchModule>();
+  return { foldForSearch: vi.fn(actual.foldForSearch) };
+});
 
 const fetchNextPageMock = vi.hoisted(() => vi.fn());
 const fetchAllRunMock = vi.hoisted(() => vi.fn());
@@ -1037,5 +1045,77 @@ describe('PrDiffFileNavigator body side insets', () => {
 
     expect(paddedViews(renderer)).toHaveLength(0);
     expect(flashListProps.current?.style).toBeUndefined();
+  });
+});
+
+describe('PrDiffFileNavigator pre-folded path search work', () => {
+  const foldMock = vi.mocked(foldForSearch);
+  const initialFiles = [makeFile('src/a.ts'), makeFile('src/b.ts'), makeFile('src/c.ts')];
+
+  beforeEach(() => {
+    fetchNextPageMock.mockReset();
+    fetchAllRunMock.mockReset();
+    rowRenders.length = 0;
+    flashListProps.current = null;
+    listQueryResult = {
+      query: {
+        isLoading: false,
+        isFetching: false,
+        isFetchingNextPage: false,
+        hasNextPage: false,
+        fetchNextPage: fetchNextPageMock,
+        refetch: vi.fn(),
+      },
+      files: initialFiles,
+      firstPageErrorState: null,
+      laterPageError: false,
+    };
+    viewedResult = { isViewed: () => false, toggle: vi.fn(() => undefined), isLoading: false };
+    fetchAllResult = {
+      run: fetchAllRunMock,
+      feedback: { status: 'idle' },
+      loadedFiles: 0,
+      totalFiles: null,
+      failure: null,
+    };
+    foldMock.mockClear();
+  });
+
+  it('folds only the query per keystroke and re-folds paths only when files changes', async () => {
+    const { renderer, queryClient } = await mountNavigator();
+    expect(foldMock.mock.calls.map(([value]) => value)).toEqual([
+      'src/a.ts',
+      'src/b.ts',
+      'src/c.ts',
+      '',
+    ]);
+
+    for (const query of ['src', 'APP', 'café', 'missing']) {
+      foldMock.mockClear();
+      typeSearch(renderer, query);
+      expect(foldMock).toHaveBeenCalledTimes(1);
+      expect(foldMock).toHaveBeenCalledWith(query);
+    }
+
+    const nextFiles = [makeFile('src/new/one.ts'), makeFile('src/new/two.ts')];
+    listQueryResult = { ...listQueryResult, files: nextFiles };
+    foldMock.mockClear();
+    act(() => {
+      renderer.update(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(PrDiffFileNavigator, BASE_PROPS)
+        )
+      );
+    });
+    expect(foldMock.mock.calls.map(([value]) => value).toSorted()).toEqual(
+      ['missing', 'src/new/one.ts', 'src/new/two.ts'].toSorted()
+    );
+
+    foldMock.mockClear();
+    typeSearch(renderer, 'new');
+    expect(foldMock).toHaveBeenCalledTimes(1);
+    expect(foldMock).toHaveBeenCalledWith('new');
   });
 });

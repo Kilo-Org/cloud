@@ -17,6 +17,10 @@ import {
 } from '@/components/security-agent/finding-tone';
 import { CollapsibleSection } from '@/components/security-agent/collapsible-section';
 import { DISMISSAL_REASON_LABEL_KEYS } from '@/components/security-agent/dismissal-reason-keys';
+import {
+  SECURITY_FINDING_STATUS_LABEL_KEYS,
+  SECURITY_SEVERITY_LABEL_KEYS,
+} from '@/components/security-agent/finding-label-keys';
 import { storedText } from '@/components/security-agent/stored-text';
 import { getDeadlineCopy, isOpenDeadline } from '@/lib/security-agent-copy';
 import { FindingStatusBadge } from '@/components/security-agent/finding-status-badge';
@@ -31,7 +35,7 @@ import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { getSecurityAgentPath, type SecurityFinding } from '@/lib/security-agent';
 import { openFindingLink } from '@/lib/security-agent-link';
-import { cn, firstNonEmpty, parseTimestamp, timeAgo } from '@/lib/utils';
+import { cn, firstNonEmpty, lookup, parseTimestamp, timeAgo } from '@/lib/utils';
 
 type FindingDetailsPanelProps = {
   finding: SecurityFinding;
@@ -49,24 +53,13 @@ type FindingDateRow = {
 // Catalog keys for app-shared presentation codes. The mobile app maps a
 // stable code (severity, status, dismissal reason, source) to a key and
 // renders `t(key)` instead of app-shared's English labels.
-const SEVERITY_KEYS = {
-  critical: 'common.critical',
-  high: 'securityAgent.sla.high',
-  medium: 'securityAgent.sla.medium',
-  low: 'securityAgent.sla.low',
-} satisfies Record<string, string>;
-
 const FINDING_STATUS_KEYS = {
+  ...SECURITY_FINDING_STATUS_LABEL_KEYS,
   superseded: 'securityAgent.deadline.superseded',
-  fixed: 'securityAgent.filter.fixed',
-  dismissed: 'common.dismissed',
+  // This panel's own word for an open finding; kept as a literal so the
+  // catalog check still sees the key in source.
   open: 'securityAgent.findingDetails.statusOpen',
 } satisfies Record<string, string>;
-
-/** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
-function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {
-  return (dictionary as Readonly<Record<string, V | undefined>>)[key];
-}
 
 function getDismissalReasonLabel(reason: string | null): string {
   const code = storedText(reason);
@@ -163,13 +156,11 @@ export function FindingDetailsPanel({ finding, scope }: Readonly<FindingDetailsP
   // A code the app does not know yet reads as the raw code, the same way
   // packages/app-shared renders it for web. A word like "Unknown" would hide
   // which value the backend actually sent.
-  const severityKey = lookup(SEVERITY_KEYS, finding.severity);
+  const severityKey = lookup(SECURITY_SEVERITY_LABEL_KEYS, finding.severity);
   const severityLabel = severityKey ? t(severityKey) : finding.severity;
-  const knownStatusKey =
-    finding.status === 'ignored'
-      ? FINDING_STATUS_KEYS.dismissed
-      : lookup(FINDING_STATUS_KEYS, finding.status);
-  const statusKey = supersedingFindingId ? FINDING_STATUS_KEYS.superseded : knownStatusKey;
+  const statusKey = supersedingFindingId
+    ? FINDING_STATUS_KEYS.superseded
+    : lookup(FINDING_STATUS_KEYS, finding.status);
   const statusLabel = statusKey ? t(statusKey) : finding.status;
   const advisoryUrl = finding.dependabot_html_url;
   // An advisory description arrives as provider markdown: wrapped source lines

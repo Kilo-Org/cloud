@@ -7,17 +7,20 @@ import {
 
 export function FirstTopupBonusPromo() {
   return (
-    <div className="mb-3 rounded-lg border border-blue-900 bg-linear-to-r from-blue-950 to-indigo-950 p-3">
+    <div className="bg-surface-inset border-border rounded-lg border p-3">
       <div className="flex items-start gap-2">
         <div className="flex-1">
-          <p className="text-sm font-semibold text-blue-100">
-            🎉 Get ${FIRST_TOPUP_BONUS_AMOUNT} Extra on Your First Top-Up
+          <p className="text-foreground text-sm font-semibold">
+            Get ${FIRST_TOPUP_BONUS_AMOUNT} extra on your first top-up
           </p>
-          <p className="mt-1 text-sm text-blue-200">
+          <p className="text-muted-foreground mt-1 text-sm">
             Top up any amount of credits and we&apos;ll add{' '}
-            <span className="font-bold">${FIRST_TOPUP_BONUS_AMOUNT}</span> on top of it, instantly.
+            <span className="text-foreground font-mono font-bold tabular-nums">
+              ${FIRST_TOPUP_BONUS_AMOUNT}
+            </span>{' '}
+            on top of it, instantly.
           </p>
-          <p className="mt-1 text-xs text-blue-300">
+          <p className="text-muted-foreground mt-1 text-xs">
             Free promotional credits expire in {Math.ceil(PROMO_CREDIT_EXPIRY_HRS / 24)} days.
           </p>
         </div>

@@ -44,6 +44,7 @@ jest.mock('@/lib/session-associated-pr', () => ({
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureOrganizationAccess: jest.fn(),
+  assertSignedOrganizationScope: jest.fn(),
 }));
 jest.mock('@octokit/rest', () => ({ Octokit: jest.fn() }));
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({

@@ -20,11 +20,18 @@
  * via the store's `refuse` transition (never a permanent account detach).
  */
 import { withTimeout } from '@kilocode/worker-utils';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import {
   BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_ADMISSION_HEADERS,
   BENCHMARK_ASSIGNMENT_HEADER,
-  BENCHMARK_CASE_ADMIT_PATH,
-  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
+  BENCHMARK_CASE_HEADER,
+  BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES,
+  BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS,
+  BENCHMARK_CASE_INFERENCE_STS_PATH,
+  BENCHMARK_CASE_INFERENCE_URL_PATH,
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_PLATFORM_PROJECT_ID,
   BENCHMARK_CASE_INFERENCE_PATH,
@@ -34,124 +41,123 @@ import {
   BenchmarkInferenceApiSchema,
   benchmarkGatewayAssignmentParts,
   isVirtualAutoModelId,
+  type BenchmarkAdmissionRefusalReason,
   type BenchmarkCaseInvocation,
+  type BenchmarkCaseStopReason,
   type BenchmarkGatewayAssignment,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE } from '@kilocode/sts-contracts';
-import {
-  resolveWebInternalCredential,
-  webInternalAuthMode,
-} from '@kilocode/worker-utils/web-internal-credential';
+import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { Context, Hono } from 'hono';
 import * as z from 'zod';
-import { authMiddleware } from './auth';
+import { GOVERNED_ROUTE_TABLE, authMiddleware } from './auth';
+import { formatError } from './error-log';
 import type { HonoEnv } from './hono-env';
-import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
-import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
+import { verifyCaseInferenceCapability } from './case-inference-capability';
+import {
+  stsBrokerProof,
+  readOptionalAutoRoutingBenchmarkSecret,
+  requestContext,
+  type StsBrokerEnv,
+} from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
-  readPaidCaseRun,
+  CASE_INFERENCE_MAX_REQUESTS,
+  paidCaseBudgetExhausted,
+  paidCaseBudgetFromRow,
+  paidCaseBudgetStatement,
+  readPaidCaseBudget,
+  readPaidCaseRunWithBudget,
   paidModelRequestAdmission,
-  readPaidModelRequest,
   refusePaidModelRequestStatements,
   selectPaidModelRequestPayerStatements,
+  terminalizeCaseGenerationStatements,
+  type PaidCaseBudget,
   type PaidCaseKey,
   type PaidCaseRunRow,
   type PaidModelRequestRow,
 } from './paid-case-store';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
-import { reconcilePaidPayerReceipts } from './paid-benchmark';
+import { permanentProfileFailureMatchSql } from './profile-failure';
+import { reconcilePaidPayerReceipts, reconcilePaidUsageReceipts } from './paid-benchmark';
+
+export { BENCHMARK_CASE_STOP_HEADER, BENCHMARK_CASE_STOP_REASONS, type BenchmarkCaseStopReason };
 
 /** A disconnected runner's drain stops here; the writer has already seen the real usage. */
 const ADMITTED_DRAIN_MAX_BYTES = 32 * 1024 * 1024;
 
 /** Request bodies are JSON; a larger body is not a benchmark case prompt. */
-export const CASE_INFERENCE_BODY_MAX_BYTES = 8 * 1024 * 1024;
+export const CASE_INFERENCE_BODY_MAX_BYTES = BENCHMARK_CASE_INFERENCE_BODY_MAX_BYTES;
 
-/**
- * Marks a reply this route originated as a terminal stop for the case. The runner's proxy
- * trusts it only when the reply is not an admitted upstream one, so a provider that echoes
- * the header can never pause a case. The reason travels here, never in body text: the runner
- * does not parse provider or error bodies for this.
- */
-export const BENCHMARK_CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
-
-/**
- * The narrow stop union the runner records, mirrored by `cli-runner.ts` (the runner side)
- * and asserted equal in this file's test so the wire cannot drift. `no_payer` is the only
- * money verdict, so a balance refusal is always distinguishable from a pause, a cancel, a
- * dead generation, an infrastructure outage and a permanent model failure.
- */
-export const BENCHMARK_CASE_STOP_REASONS = [
-  'paused',
-  'no_payer',
-  'cancelled',
-  'not_live',
-  // The Worker could not run its own billing/admission infrastructure before any provider
-  // call: nothing was spent, so the case is neither graded nor paused nor counted as a
-  // model attempt. The lane retries through normal backoff under the usual admission fence.
-  'infra_unavailable',
-  // The Gateway refused before admission because its receiver is misconfigured. Do not retry.
-  'server_misconfigured',
-  // The exact model is already terminally failed. Terminal for the pair, without a new
-  // attempt or another permanent-failure vote.
-  'model_permanently_failed',
-] as const;
-export type BenchmarkCaseStopReason = (typeof BENCHMARK_CASE_STOP_REASONS)[number];
+/** Most output (or thinking) tokens one case request may ask a provider to generate. */
+export const CASE_INFERENCE_MAX_OUTPUT_TOKENS = BENCHMARK_CASE_INFERENCE_MAX_OUTPUT_TOKENS;
 
 /**
  * The gateway's single benchmark inference route. `api` travels in the request envelope so
  * one route serves all three native shapes.
  */
-export const CASE_INFERENCE_GATEWAY_PATH = '/api/gateway/v1/internal/benchmark/case-inference';
-const GATEWAY_STS_CASE_INFERENCE_URL = `https://ai-gateway.kilo.ai/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`;
-/** Admission facts the gateway always returns. */
-const ADMISSION_HEADERS = [
-  'x-kilo-benchmark-admission',
-  'x-kilo-benchmark-usage-id',
-  'x-kilo-benchmark-model-request-id',
-] as const;
+export const CASE_INFERENCE_GATEWAY_PATH = BENCHMARK_CASE_INFERENCE_URL_PATH;
+const GATEWAY_STS_CASE_INFERENCE_ORIGIN = resourceOriginOf('production', KILO_GATEWAY_AUDIENCE);
+const GATEWAY_STS_CASE_INFERENCE_URL =
+  GATEWAY_STS_CASE_INFERENCE_ORIGIN === null
+    ? null
+    : `${GATEWAY_STS_CASE_INFERENCE_ORIGIN}${BENCHMARK_CASE_INFERENCE_STS_PATH}`;
+
+/** Legacy in-flight refusal reasons absent from the admission refusal contract. */
+type LegacyAdmissionRefusalReason = 'receipt_unconfirmed' | 'admission_busy' | 'not_live';
+type BenchmarkRefusalReason = BenchmarkAdmissionRefusalReason | LegacyAdmissionRefusalReason;
+
+type RefusalDisposition =
+  | 'rotate'
+  | 'rotate_detach'
+  | 'outstanding_receipt'
+  | 'legacy_receipt'
+  | 'not_live'
+  | 'permanently_failed'
+  | 'assignment_invalid'
+  | 'admission_unavailable'
+  | 'pre_upstream_refused'
+  | 'unclassified';
 
 /**
- * A refusal that provably made no provider call, so another candidate may be tried. Every
- * other refusal (case paused, duplicate, admission unavailable, unknown) either may already
- * have committed work or must not move: those fence the attempt instead of rotating.
+ * Single canonical classification for every refusal reason. Exhaustive over the contract enum
+ * so contract drift fails typecheck; ambiguous contract values stay explicitly unclassified.
  */
-const ROTATABLE_REFUSALS: Record<string, true> = {
-  payment_refused: true,
-  payer_unavailable: true,
-  payer_changed: true,
-  attempt_superseded: true,
+const REFUSAL_DISPOSITIONS = {
+  payment_refused: 'rotate_detach',
+  payer_unavailable: 'rotate_detach',
+  payer_changed: 'rotate',
+  attempt_superseded: 'rotate',
   // Kilo latched coverage while this user selection was in flight: the same model request is
   // reselected as a platform call, so no user provider call ever happens.
-  platform_joined: true,
-};
+  platform_joined: 'rotate',
+  case_paused: 'not_live',
+  generation_closed: 'not_live',
+  not_live: 'not_live',
+  outstanding_receipt: 'outstanding_receipt',
+  receipt_unconfirmed: 'legacy_receipt',
+  admission_busy: 'legacy_receipt',
+  permanently_failed: 'permanently_failed',
+  assignment_invalid: 'assignment_invalid',
+  admission_unavailable: 'admission_unavailable',
+  pre_upstream_refused: 'pre_upstream_refused',
+  already_settled: 'unclassified',
+  no_funded_payer: 'unclassified',
+  duplicate_attempt: 'unclassified',
+} as const satisfies Record<BenchmarkRefusalReason, RefusalDisposition>;
 
-/**
- * Refusals that prove the selected account cannot pay. Only these detach it for the
- * generation; a superseded or platform-joined selection is retired without marking the
- * account bad, so it stays eligible for its other cases.
- */
-const DETACHING_REFUSALS: Record<string, true> = {
-  payment_refused: true,
-  payer_unavailable: true,
-};
-
-/**
- * Refusals that mean "the outcome is not known yet", not "this payer cannot pay". A delayed
- * or missing native receipt, a busy admission path, or a still-open previous attempt must
- * never be read as no funds: the case pauses (retryable) so the receipt can land, and the
- * original model request is never reassigned.
- */
-const RECEIPT_UNCONFIRMED_REFUSALS: Record<string, true> = {
-  receipt_unconfirmed: true,
-  admission_busy: true,
-};
+function refusalDisposition(reason: string | null): RefusalDisposition {
+  return reason !== null && Object.hasOwn(REFUSAL_DISPOSITIONS, reason)
+    ? REFUSAL_DISPOSITIONS[reason as BenchmarkRefusalReason]
+    : 'unclassified';
+}
 
 /** A bounded budget for trying candidate payers before answering "retry admission". */
 const PAYER_ATTEMPT_DEADLINE_MS = 15_000;
@@ -194,7 +200,7 @@ export type CaseInferencePayerRefusal = { refused: string };
 export async function permanentFailureVetoes(
   db: D1Database,
   key: PaidCaseKey,
-  scope: { router: string; repetitions: number }
+  scope: { router: string; repetitions?: number }
 ): Promise<boolean> {
   return (await permanentFailureReason(db, key, scope)) !== null;
 }
@@ -202,20 +208,23 @@ export async function permanentFailureVetoes(
 async function permanentFailureReason(
   db: D1Database,
   key: PaidCaseKey,
-  scope: { router: string; repetitions: number }
+  scope: { router: string; repetitions?: number }
 ): Promise<string | null> {
-  // The veto is scoped to the exact authoritative row for this measurement: another router's
-  // or another engine's verdict says nothing about this one, and a matching row at a
-  // different repetition count is a different measurement. A neighbouring engine's failure
-  // must never block a pair that is still permitted here.
+  // The veto is scoped to the pair (router, model, variant, engine identity): another
+  // router's or another engine's verdict says nothing about this one, and a permanent
+  // verdict applies at every repetition count of this engine.
   const row = await db
     .prepare(
-      `SELECT status, failure_class, failure_reason FROM benchmark_profiles
-      WHERE router = ? AND engine_identity = ? AND model = ? AND variant = ?
-        AND repetitions = ? AND status = 'unavailable'
+      `SELECT status, failure_class, failure_reason FROM benchmark_profiles AS profile
+      WHERE ${permanentProfileFailureMatchSql('profile', {
+        router: '?',
+        model: '?',
+        variant: '?',
+        engineIdentity: '?',
+      })}
       LIMIT 1`
     )
-    .bind(scope.router, key.engineIdentity, key.model, key.variant, scope.repetitions)
+    .bind(scope.router, key.model, key.variant, key.engineIdentity)
     .first<{ status: string; failure_class: string | null; failure_reason: string | null }>();
   return row ? (row.failure_reason ?? 'permanently_failed') : null;
 }
@@ -230,15 +239,29 @@ export type CaseInferencePayerResolver = (input: {
   api: BenchmarkInferenceApi;
   /** Minted once per model request; a rotation reuses it with a new assignment. */
   modelRequestId: string;
+  liveRun?: PaidCaseRunRow;
 }) => Promise<CaseInferencePayer | CaseInferencePayerRefusal | null>;
 
+type PayerSelectionIdentityRow = {
+  benchmark_user_id: string | null;
+  benchmark_org_id: string | null;
+  router: string | null;
+  repetitions: number | null;
+  veto_status: string | null;
+};
+
 export type CaseInferenceDeps = {
-  /** The HMAC secret the case capability is derived from (shared with its issuer). */
-  capabilitySecret: string | undefined;
+  /**
+   * The HMAC secrets a case capability may be signed with. Only the dedicated
+   * `BENCHMARK_CASE_CAPABILITY_SECRET` is configured; the shared `INTERNAL_API_SECRET` is the
+   * legacy gateway arm's assignment signing key, never a capability verifier. Empty means case
+   * inference is not configured, so the route fails closed.
+   */
+  capabilitySecrets: readonly string[];
   /** The web origin: its gateway rewrite turns `/api/gateway/v1/*` into the real gateway. */
   gatewayBaseUrl: string;
   /** Present only on the STS sender lane. A null result must not fall back to legacy. */
-  gatewayToken?: () => Promise<string | null>;
+  gatewayToken?: (signal?: AbortSignal) => Promise<string | null>;
   resolvePayer?: CaseInferencePayerResolver;
   /**
    * Retire an attempt that provably made no provider call so another candidate may be
@@ -262,7 +285,13 @@ export type CaseInferenceDeps = {
    */
   reconcilePayer?: (
     payer: CaseInferencePayer,
-    options?: { signal?: AbortSignal; deadline?: number }
+    options?: {
+      signal?: AbortSignal;
+      deadline?: number;
+      key?: PaidCaseKey;
+      generation?: number;
+      excludeModelRequestId?: string;
+    }
   ) => Promise<void>;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -300,6 +329,42 @@ function stopResponse(
   });
 }
 
+type CaseInferenceCapCode =
+  | 'case_request_limit_exceeded'
+  | 'case_spend_limit_exceeded'
+  | 'case_budget_exceeded';
+
+/**
+ * A per-case request or spend limit refusal ends this generation without grading,
+ * pausing as unfunded, detaching a payer, rotating or retrying. The runner closes the
+ * exact generation on this trusted stop.
+ */
+function capResponse(code: CaseInferenceCapCode, message: string): Response {
+  return stopResponse('case_limit_exceeded', failure(code, message), 403);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function validateTokenLimit(value: unknown, field: string): CaseInferenceFailure | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0)
+    return failure('invalid_token_limit', `${field} must be a positive integer.`);
+  if (value > CASE_INFERENCE_MAX_OUTPUT_TOKENS)
+    return failure('token_limit_exceeded', `${field} exceeds the case output token limit.`);
+  return null;
+}
+
+function validateFanout(value: unknown, field: string): CaseInferenceFailure | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0)
+    return failure('invalid_token_limit', `${field} must be a positive integer.`);
+  if (value !== 1)
+    return failure('token_limit_exceeded', `${field} must be 1 for a benchmark case.`);
+  return null;
+}
+
 function parseApi(value: string | undefined): BenchmarkInferenceApi | null {
   const parsed = BenchmarkInferenceApiSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
@@ -323,8 +388,10 @@ export function caseKeyFromInvocation(invocation: BenchmarkCaseInvocation): Paid
 }
 
 /** Only the exact running generation of this case may call the gateway. */
-async function liveCaseRun(db: D1Database, invocation: BenchmarkCaseInvocation) {
-  const run = await readPaidCaseRun(db, caseKeyFromInvocation(invocation));
+function liveCaseRunRow(
+  run: PaidCaseRunRow | null,
+  invocation: BenchmarkCaseInvocation
+): PaidCaseRunRow | null {
   if (!run) return null;
   if (run.generation !== invocation.generation) return null;
   if (run.executor_run_id !== null && run.executor_run_id !== invocation.runId) return null;
@@ -336,16 +403,23 @@ async function liveCaseRun(db: D1Database, invocation: BenchmarkCaseInvocation) 
  * model, or an `auto` alias that would let the router pick a model nobody paid for, is
  * refused before any upstream call.
  */
-async function readRequestBody(
+export async function readRequestBody(
   request: Request,
   invocation: BenchmarkCaseInvocation
-): Promise<{ ok: true; body: string } | { ok: false; response: CaseInferenceFailure }> {
+): Promise<
+  { ok: true; payload: unknown } | { ok: false; response: CaseInferenceFailure; stop?: true }
+> {
   const declared = request.headers.get('content-length');
   if (declared !== null && Number(declared) > CASE_INFERENCE_BODY_MAX_BYTES)
     return { ok: false, response: failure('body_too_large', 'Case request body is too large.') };
-  const body = await request.text();
-  if (body.length > CASE_INFERENCE_BODY_MAX_BYTES)
+  // The declared length can be absent or wrong, so the bytes are counted as they arrive.
+  const read =
+    request.body === null
+      ? null
+      : await readBoundedStream(request.body, CASE_INFERENCE_BODY_MAX_BYTES);
+  if (read !== null && !read.ok)
     return { ok: false, response: failure('body_too_large', 'Case request body is too large.') };
+  const body = read === null ? '' : new TextDecoder().decode(read.bytes);
   if (body.length === 0)
     return { ok: false, response: failure('invalid_body', 'Case request body is empty.') };
   let parsed: unknown;
@@ -354,7 +428,7 @@ async function readRequestBody(
   } catch {
     return { ok: false, response: failure('invalid_body', 'Case request body is not JSON.') };
   }
-  if (typeof parsed !== 'object' || parsed === null || !('model' in parsed))
+  if (!isRecord(parsed) || !('model' in parsed))
     return { ok: false, response: failure('missing_model', 'Case request body has no model.') };
   const model = parsed.model;
   if (typeof model !== 'string' || model.length === 0)
@@ -369,7 +443,20 @@ async function readRequestBody(
       ok: false,
       response: failure('model_mismatch', 'Case request model does not match the signed case.'),
     };
-  return { ok: true, body };
+  for (const field of ['max_tokens', 'max_completion_tokens', 'max_output_tokens'] as const) {
+    const violation = validateTokenLimit(parsed[field], field);
+    if (violation) return { ok: false, response: violation, stop: true };
+  }
+  const thinking = parsed.thinking;
+  if (isRecord(thinking) && 'budget_tokens' in thinking) {
+    const violation = validateTokenLimit(thinking.budget_tokens, 'thinking.budget_tokens');
+    if (violation) return { ok: false, response: violation, stop: true };
+  }
+  for (const field of ['n', 'best_of'] as const) {
+    const violation = validateFanout(parsed[field], field);
+    if (violation) return { ok: false, response: violation, stop: true };
+  }
+  return { ok: true, payload: parsed };
 }
 
 /** The upstream headers: identity comes only from the signed assignment. */
@@ -482,43 +569,53 @@ export async function forwardCaseInference(
   deps: Pick<CaseInferenceDeps, 'gatewayBaseUrl' | 'gatewayToken' | 'fetchImpl' | 'now'>,
   input: {
     api: BenchmarkInferenceApi;
-    body: string;
     headers: Record<string, string>;
     deadline: number;
     signal: AbortSignal;
-  }
+  } & ({ body: string; envelopeBody?: undefined } | { envelopeBody: string; body?: undefined })
 ): Promise<Response> {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const budget = input.deadline - (deps.now?.() ?? Date.now());
   input.signal.throwIfAborted();
   if (budget <= 0) throw new Error('benchmark dispatch deadline expired');
   const serviceToken = deps.gatewayToken
-    ? await withTimeout(deps.gatewayToken(), budget, 'benchmark gateway token deadline expired')
+    ? await withTimeout(
+        deps.gatewayToken(input.signal),
+        budget,
+        'benchmark gateway token deadline expired'
+      )
     : undefined;
   if (serviceToken === null) throw new Error('benchmark gateway service token is unavailable');
-  const body = JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown });
+  const body =
+    input.envelopeBody !== undefined
+      ? input.envelopeBody
+      : JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown });
   input.signal.throwIfAborted();
   if ((deps.now?.() ?? Date.now()) >= input.deadline) {
     throw new Error('benchmark dispatch deadline expired');
   }
-  const upstream = await fetchImpl(
-    serviceToken === undefined
-      ? `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`
-      : GATEWAY_STS_CASE_INFERENCE_URL,
-    {
-      method: 'POST',
-      headers:
-        serviceToken === undefined
-          ? input.headers
-          : { ...input.headers, authorization: `Bearer ${serviceToken}` },
-      body,
-      redirect: 'manual',
+  let upstreamUrl: string;
+  if (serviceToken === undefined) {
+    upstreamUrl = `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`;
+  } else {
+    if (GATEWAY_STS_CASE_INFERENCE_URL === null) {
+      throw new Error('production gateway origin is unavailable');
     }
-  );
+    upstreamUrl = GATEWAY_STS_CASE_INFERENCE_URL;
+  }
+  const upstream = await fetchImpl(upstreamUrl, {
+    method: 'POST',
+    headers:
+      serviceToken === undefined
+        ? input.headers
+        : { ...input.headers, authorization: `Bearer ${serviceToken}` },
+    body,
+    redirect: 'manual',
+  });
   const headers: Record<string, string> = {
     'content-type': upstream.headers.get('content-type') ?? 'application/json',
   };
-  for (const name of ADMISSION_HEADERS) {
+  for (const name of BENCHMARK_ADMISSION_HEADERS) {
     const value = upstream.headers.get(name);
     if (value !== null) headers[name] = value;
   }
@@ -537,14 +634,14 @@ export async function handleCaseInference(
   // None of the route's own pre-admission refusals is model output, so each carries a stop:
   // an unmarked reply is graded as a zero, which would blame a model for a case that never
   // ran. Only an `admitted` reply is a measurement.
-  if (!deps.capabilitySecret)
+  if (deps.capabilitySecrets.length === 0)
     return stopResponse(
       'infra_unavailable',
       failure('not_configured', 'Case inference is not configured.'),
       503
     );
   const invocation = await verifyCaseInferenceCapability(
-    deps.capabilitySecret,
+    deps.capabilitySecrets,
     input.request.headers,
     deps.now?.() ?? Date.now()
   );
@@ -555,7 +652,14 @@ export async function handleCaseInference(
       401
     );
 
-  const live = await liveCaseRun(input.db, invocation);
+  const caseKey = caseKeyFromInvocation(invocation);
+  const requestedModelRequestId = input.request.headers.get(BENCHMARK_MODEL_REQUEST_ID_HEADER);
+  const { run: caseRunRow, budget: initialBudget } = await readPaidCaseRunWithBudget(input.db, {
+    key: caseKey,
+    generation: invocation.generation,
+    excludeModelRequestId: requestedModelRequestId ?? '',
+  });
+  const live = liveCaseRunRow(caseRunRow, invocation);
   if (!live)
     return stopResponse(
       'not_live',
@@ -563,10 +667,43 @@ export async function handleCaseInference(
       409
     );
 
+  // End this exact running generation when a per-case cap is reached. The runner also
+  // closes it on the trusted limit stop, so a lost answer cannot leave a running generation
+  // behind; the exact run/token/generation fence makes both writes idempotent.
+  const terminalizeLiveGeneration = async (reason: string): Promise<void> => {
+    if (live.executor_token === null) return;
+    try {
+      await input.db.batch(
+        terminalizeCaseGenerationStatements(input.db, {
+          key: caseKey,
+          generation: {
+            runId: live.executor_run_id ?? invocation.runId,
+            token: live.executor_token,
+            generation: live.generation,
+          },
+          reason,
+          transitionId: `case-limit:${invocation.runId}:${invocation.caseId}:${invocation.generation}`,
+        })
+      );
+    } catch (error) {
+      console.warn(
+        JSON.stringify({
+          event: 'benchmark_case_limit_terminalize_failed',
+          caseId: invocation.caseId,
+          error: formatError(error).error,
+        })
+      );
+    }
+  };
+  const limitResponse = async (code: CaseInferenceCapCode, message: string): Promise<Response> => {
+    await terminalizeLiveGeneration(message);
+    return capResponse(code, message);
+  };
+
   // The runner mints one id per logical model call and reuses it on every retry of the same
   // HTTP request, so a duplicated delivery cannot admit twice. Without it there is no
   // one-time admit, so the request is refused rather than given a fresh identity.
-  const modelRequestId = input.request.headers.get(BENCHMARK_MODEL_REQUEST_ID_HEADER);
+  const modelRequestId = requestedModelRequestId;
   if (!modelRequestId || !z.uuid().safeParse(modelRequestId).success)
     return jsonResponse(
       failure('missing_model_request_id', 'Case request is missing its model request id.'),
@@ -588,9 +725,33 @@ export async function handleCaseInference(
   } catch {
     return cancelled();
   }
-  if (!body.ok) return jsonResponse(body.response, 400);
+  if (!body.ok) {
+    if (body.stop === true) {
+      await terminalizeLiveGeneration(body.response.error.message);
+      return stopResponse('case_limit_exceeded', body.response, 400);
+    }
+    return jsonResponse(body.response, 400);
+  }
 
   if (input.request.signal.aborted) return cancelled();
+
+  const budgetCap = (
+    budget: PaidCaseBudget
+  ): { code: CaseInferenceCapCode; message: string } | null => {
+    if (budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS)
+      return {
+        code: 'case_request_limit_exceeded',
+        message: 'This case generation exhausted its model request budget.',
+      };
+    if (paidCaseBudgetExhausted(budget))
+      return {
+        code: 'case_spend_limit_exceeded',
+        message: 'This case generation exhausted its spend budget.',
+      };
+    return null;
+  };
+  const preSelectionCap = budgetCap(initialBudget);
+  if (preSelectionCap) return limitResponse(preSelectionCap.code, preSelectionCap.message);
 
   if (!deps.resolvePayer)
     // No payer boundary means an unauthenticated inference call would bill nobody. Nothing
@@ -606,6 +767,8 @@ export async function handleCaseInference(
   // because an upstream call may already have happened.
   const startTime = deps.now?.() ?? Date.now();
   const triedAssignments = new Set<string>();
+  let envelopeBody: string | undefined;
+  let initialLiveRun: PaidCaseRunRow | undefined = live;
   // Labelled so the refusal branches below can distinguish "next payer" from "retry this
   // same signed attempt after booking its prior receipt".
   payerLoop: for (;;) {
@@ -617,7 +780,13 @@ export async function handleCaseInference(
         503
       );
     }
-    const selection = await deps.resolvePayer({ invocation, api: input.api, modelRequestId });
+    const selection = await deps.resolvePayer({
+      invocation,
+      api: input.api,
+      modelRequestId,
+      ...(initialLiveRun ? { liveRun: initialLiveRun } : {}),
+    });
+    initialLiveRun = undefined;
     const noPayer = (message: string) =>
       stopResponse('no_payer', failure('no_payer', message), 402);
     if (!selection) {
@@ -627,6 +796,16 @@ export async function handleCaseInference(
       return noPayer('No payer is available for this case.');
     }
     if ('refused' in selection) {
+      if (
+        selection.refused === 'case_request_limit_exceeded' ||
+        selection.refused === 'case_spend_limit_exceeded'
+      )
+        return limitResponse(
+          selection.refused,
+          selection.refused === 'case_request_limit_exceeded'
+            ? 'This case generation exhausted its model request budget.'
+            : 'This case generation exhausted its spend budget.'
+        );
       if (selection.refused === 'permanently_failed')
         // Terminal registry state for this exact pair: no payer is detached or charged and
         // other lanes keep running. Retrying cannot help until an operator re-admits the
@@ -663,7 +842,8 @@ export async function handleCaseInference(
       modelRequestId,
       payer,
       startTime + PAYER_ATTEMPT_DEADLINE_MS,
-      input.request.signal
+      input.request.signal,
+      { key: caseKey, generation: invocation.generation }
     );
     // Re-checked here too: the wait can consume the whole budget or the caller can disconnect
     // while it runs, and neither may end in a forward.
@@ -674,7 +854,13 @@ export async function handleCaseInference(
         failure('admission_unavailable', 'Payer selection did not finish in time; retry.'),
         503
       );
-    if (priorReceipt === 'pending')
+    // Prior receipts booked by the wait above may have pushed this generation to its spend
+    // ceiling; the same batch that checked the outstanding permit read it.
+    if (priorReceipt.budget) {
+      const postReceiptCap = budgetCap(priorReceipt.budget);
+      if (postReceiptCap) return limitResponse(postReceiptCap.code, postReceiptCap.message);
+    }
+    if (priorReceipt.status === 'pending')
       // Still outstanding at the deadline. Keep the money state pending: not a funding verdict,
       // nothing detached, nothing graded, and no provider call opened for this attempt.
       return stopResponse(
@@ -689,9 +875,12 @@ export async function handleCaseInference(
     {
       let response: Response;
       try {
+        if (envelopeBody === undefined) {
+          envelopeBody = JSON.stringify({ api: input.api, request: body.payload });
+        }
         response = await forwardCaseInference(deps, {
           api: input.api,
-          body: body.body,
+          envelopeBody,
           headers: caseUpstreamHeaders(input.request.headers, payer),
           deadline: startTime + PAYER_ATTEMPT_DEADLINE_MS,
           signal: input.request.signal,
@@ -701,7 +890,7 @@ export async function handleCaseInference(
           JSON.stringify({
             event: 'benchmark_case_inference_failed',
             caseId: invocation.caseId,
-            error: error instanceof Error ? error.message : 'unknown',
+            error: formatError(error).error,
           })
         );
         // The gateway call itself did not complete, so admission is unknown: no provider call is
@@ -757,107 +946,94 @@ export async function handleCaseInference(
         );
       }
       const refusal = refusalReason(refusalBody);
-      if (refusal === 'outstanding_receipt') {
-        // The gateway still sees this payer's earlier permit as unbooked, even though we waited
-        // for it before forwarding. Do not replay: a second forward would open a provider call
-        // that nobody has re-checked against a fresh credit read. Keep the money state pending —
-        // no detach, no grade, no funding pause — and let the caller retry later.
-        return stopResponse(
-          'infra_unavailable',
-          failure(
-            'receipt_unconfirmed',
-            'An earlier admitted call for this case is still awaiting its native receipt.'
-          ),
-          409
-        );
-      }
-      if (refusal !== null && RECEIPT_UNCONFIRMED_REFUSALS[refusal] === true) {
-        // A previous attempt's receipt has not landed, so this reply is not model output and
-        // must never be graded. Keep the payer and the original model request: the money state
-        // is unproven, and a pending receipt must never be read as "free to call again".
-        //
-        // The stop is infrastructure, not a money verdict, so the runner neither pauses the plan
-        // nor charges this attempt. Whether this generation may be requeued is decided by the
-        // exact D1 admit/attempt guard downstream: if it was already admitted the guard refuses
-        // and the case is quarantined rather than replayed, which is why this branch carries no
-        // retryable status of its own.
-        return stopResponse(
-          'infra_unavailable',
-          failure(
-            'receipt_unconfirmed',
-            'Native usage for an earlier attempt is not confirmed yet.'
-          ),
-          409
-        );
-      }
-      if (refusal !== null && ROTATABLE_REFUSALS[refusal] === true) {
-        if (DETACHING_REFUSALS[refusal] === true) {
-          // Only a real payment/identity failure retires the account for this generation.
-          const refused = await deps.refusePayer?.({ payer, invocation, reason: refusal });
-          // The store could not prove another candidate may be tried, so this is the decisive
-          // answer: our own canonical money verdict, never the gateway's body replayed to the
-          // runner. It is correct even after an earlier call of this case already billed — that
-          // charge stays, and the runner pauses instead of grading this refusal.
-          if (!refused)
+      const disposition = refusalDisposition(refusal);
+      switch (disposition) {
+        case 'outstanding_receipt':
+          // The gateway still sees this payer's earlier permit as unbooked. Keep the money
+          // state pending — no detach, no grade, no funding pause — and let the caller retry.
+          return stopResponse(
+            'infra_unavailable',
+            failure(
+              'receipt_unconfirmed',
+              'An earlier admitted call for this case is still awaiting its native receipt.'
+            ),
+            409
+          );
+        case 'legacy_receipt':
+          // An earlier attempt's receipt has not landed: infrastructure, not a money verdict.
+          // Never grade or replay; the D1 admit/attempt guard decides whether requeue is safe.
+          return stopResponse(
+            'infra_unavailable',
+            failure(
+              'receipt_unconfirmed',
+              'Native usage for an earlier attempt is not confirmed yet.'
+            ),
+            409
+          );
+        case 'rotate':
+        case 'rotate_detach': {
+          // Only a real payment/identity failure retires the account and may yield no_payer;
+          // superseded or platform-joined selections rotate without marking the account bad.
+          if (
+            disposition === 'rotate_detach' &&
+            refusal !== null &&
+            !(await deps.refusePayer?.({ payer, invocation, reason: refusal }))
+          )
             return stopResponse(
               'no_payer',
               failure('no_payer', 'No other payer can fund this case.'),
               402
             );
+          continue payerLoop;
         }
-        // `platform_joined` / `payer_changed` / `attempt_superseded` are not the account's
-        // fault: the old selection is simply superseded. Loop again so the store resolves the
-        // same model request under the new authority (Kilo coverage or a fresh candidate); the
-        // repeated assignment guard stops the loop if the store has nothing new to offer.
-        continue payerLoop;
+        case 'permanently_failed':
+          return stopResponse(
+            'model_permanently_failed',
+            failure(
+              'permanently_failed',
+              'This model is permanently failed and cannot be benchmarked.'
+            ),
+            409
+          );
+        case 'not_live':
+          return stopResponse(
+            'not_live',
+            failure('case_not_live', 'This case is no longer running its admitted generation.'),
+            409
+          );
+        case 'assignment_invalid':
+          return stopResponse(
+            'infra_unavailable',
+            failure(
+              'assignment_invalid',
+              'This Worker signed an assignment the gateway rejected; check the signing secret and envelope.'
+            ),
+            503
+          );
+        case 'admission_unavailable':
+          return stopResponse(
+            'infra_unavailable',
+            failure('admission_unavailable', 'The gateway could not confirm admission; retry.'),
+            503
+          );
+        case 'pre_upstream_refused': {
+          // Only a confirmed exhausted case budget is terminal; otherwise preserve ambiguity.
+          const budget = await readPaidCaseBudget(input.db, {
+            key: caseKey,
+            generation: invocation.generation,
+            excludeModelRequestId: modelRequestId,
+          });
+          if (paidCaseBudgetExhausted(budget))
+            return limitResponse(
+              'case_budget_exceeded',
+              'This case generation exhausted its model request or spend budget.'
+            );
+          return unclassifiedRefusal(response.status);
+        }
+        case 'unclassified':
+          // Never forward or replay an unclassified gateway refusal body.
+          return unclassifiedRefusal(response.status);
       }
-      // Pre-provider refusals whose meaning this route owns: answer them as our own typed
-      // verdict so the runner never has to interpret a gateway body to classify the case.
-      // `permanently_failed` is a distinct stop, never a payment refusal.
-      if (refusal === 'permanently_failed')
-        return stopResponse(
-          'model_permanently_failed',
-          failure(
-            'permanently_failed',
-            'This model is permanently failed and cannot be benchmarked.'
-          ),
-          409
-        );
-      // The case is no longer live for this generation. Nothing reached a provider, so this is
-      // its own terminal class: not a pause, not a model outcome, not an outage.
-      if (refusal === 'case_paused' || refusal === 'generation_closed' || refusal === 'not_live')
-        return stopResponse(
-          'not_live',
-          failure('case_not_live', 'This case is no longer running its admitted generation.'),
-          409
-        );
-      // The signed envelope itself was rejected: missing, unsigned, malformed or expired. That
-      // proves nothing about the payer — the gateway never resolved it — so this must never
-      // rotate to another account, detach one, or charge anything. Nothing was dispatched, so
-      // the model request is not fenced as ambiguous either. It is a bug in the credential this
-      // Worker minted, so it surfaces as infrastructure rather than a funding or model verdict.
-      if (refusal === 'assignment_invalid')
-        return stopResponse(
-          'infra_unavailable',
-          failure(
-            'assignment_invalid',
-            'This Worker signed an assignment the gateway rejected; check the signing secret and envelope.'
-          ),
-          503
-        );
-      // The admit callback itself was unreachable or answered 5xx: a proven pre-provider
-      // infrastructure stop. Nothing was dispatched, so the lane retries through normal
-      // admission under the usual fence rather than grading or pausing the case.
-      if (refusal === 'admission_unavailable')
-        return stopResponse(
-          'infra_unavailable',
-          failure('admission_unavailable', 'The gateway could not confirm admission; retry.'),
-          503
-        );
-      // A refusal this route cannot classify: it may already have committed work, so it must
-      // not be graded and must not be replayed automatically. Answer our own trusted ambiguous
-      // stop instead of forwarding a body the runner would have to interpret.
-      return unclassifiedRefusal(response.status);
     }
   }
 }
@@ -889,90 +1065,28 @@ async function assignmentHeaders(
 export type CaseInferenceBindings = {
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
-  BENCHMARK_CASE_GATEWAY_AUTH?: string;
   STS?: NonNullable<Env['STS']>;
-};
+  STS_ENVIRONMENT?: string;
+} & WebInternalAuthEnv &
+  StsBrokerEnv;
 
-function selectedModelRequest(
-  results: D1Result<unknown>[] | undefined
-): PaidModelRequestRow | null {
-  if (!results) return null;
-  const last = results[results.length - 1];
-  const row = last?.results?.[0];
-  return row ? (row as unknown as PaidModelRequestRow) : null;
+function batchRow<T>(results: D1Result<unknown>[] | undefined, index: number): T | null {
+  const row = results?.[index]?.results?.[0];
+  return row ? (row as unknown as T) : null;
 }
 
-/**
- * Production payer resolution: one store selection per model request, signed as the
- * gateway's assignment envelope. Nothing here invents an identity — when the store cannot
- * select a funded candidate for this exact running generation the request is refused.
- */
-
-/** The saved-pool project frozen in the plan of exactly the request that pays this case. */
-async function readPoolProjectFor(db: D1Database, poolRequestId: string): Promise<string | null> {
-  const row = await db
-    .prepare(
-      `SELECT quote.plan FROM paid_benchmark_requests AS request
-      JOIN paid_benchmark_quotes AS quote ON quote.id = request.quote_id
-      WHERE request.id = ? LIMIT 1`
-    )
-    .bind(poolRequestId)
-    .first<{ plan: string }>();
-  if (!row) return null;
+function poolProjectFromPlan(plan: string | null | undefined): string | null {
+  if (typeof plan !== 'string') return null;
   try {
-    const parsed = PaidBenchmarkPlanSchema.safeParse(JSON.parse(row.plan));
+    const parsed = PaidBenchmarkPlanSchema.safeParse(JSON.parse(plan));
     return parsed.success ? parsed.data.projectId : null;
   } catch {
     return null;
   }
 }
 
-/**
- * The run snapshot's benchmark identity: the actor every case runs as and, for platform
- * coverage, the organization a platform call bills. Read from the exact run the case belongs
- * to, never from whichever config row happens to exist.
- */
-async function readRunBenchmarkIdentity(
-  db: D1Database,
-  runId: string
-): Promise<{
-  benchmarkUserId: string | null;
-  benchmarkOrgId: string | null;
-  router: string;
-  repetitions: number;
-} | null> {
-  const row = await db
-    .prepare(
-      `SELECT benchmark_user_id, benchmark_org_id, router, repetitions
-      FROM benchmark_runs WHERE id = ?`
-    )
-    .bind(runId)
-    .first<{
-      benchmark_user_id: string | null;
-      benchmark_org_id: string | null;
-      router: string;
-      repetitions: number;
-    }>();
-  return row
-    ? {
-        benchmarkUserId: row.benchmark_user_id,
-        benchmarkOrgId: row.benchmark_org_id,
-        router: row.router,
-        repetitions: row.repetitions,
-      }
-    : null;
-}
-
-/** The selected pool request's own actor: the member whose allowance funds a pool call. */
-async function readPoolRequestActorUserId(
-  db: D1Database,
-  poolRequestId: string
-): Promise<string | null> {
-  const row = await db
-    .prepare(`SELECT actor_user_id FROM paid_benchmark_requests WHERE id = ?`)
-    .bind(poolRequestId)
-    .first<{ actor_user_id: string | null }>();
-  const actor = row?.actor_user_id?.trim() ?? '';
+function poolActorUserId(actorUserId: string | null | undefined): string | null {
+  const actor = actorUserId?.trim() ?? '';
   return actor.length > 0 ? actor : null;
 }
 
@@ -981,56 +1095,162 @@ export async function createCaseInferenceDeps(
   fetchImpl?: typeof fetch,
   ctx?: SecretsExecutionContext
 ): Promise<CaseInferenceDeps> {
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
-  const gatewayMode = webInternalAuthMode(env.BENCHMARK_CASE_GATEWAY_AUTH);
-  const legacySecret = gatewayMode === 'legacy' ? secret : undefined;
-  const selectPayer: CaseInferencePayerResolver = async ({ invocation, api, modelRequestId }) => {
+  // Neither secret is required to build the route: a genuinely unconfigured capability must
+  // answer the runner's marked `503 not_configured`, not an unmarked 500. The dedicated split
+  // secret is the one capability verifier; the shared secret survives only as the non-production
+  // legacy gateway arm's assignment signing key, which reads nothing in production's `sts` mode.
+  const localGateway = env.STS_ENVIRONMENT !== 'production';
+  const internalApiSecret = localGateway
+    ? await readOptionalAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx)
+    : undefined;
+  const splitCapabilitySecret = await readOptionalAutoRoutingBenchmarkSecret(
+    env,
+    'BENCHMARK_CASE_CAPABILITY_SECRET',
+    ctx
+  );
+  // The legacy gateway arm signs its assignment with the shared secret. A blank or missing one
+  // cannot sign, so payer selection stays off and the route answers its marked 503 before any
+  // store selection; it must never reach `assignmentHeaders` with an unusable key. A Worker with
+  // no capability key at all still reaches the route, which answers its marked `not_configured`.
+  const legacySecret =
+    internalApiSecret !== undefined && internalApiSecret.trim().length > 0
+      ? internalApiSecret
+      : undefined;
+  // A blank value is an unconfigured key, never a signing key; the original bytes stay intact.
+  const capabilitySecrets: readonly string[] =
+    splitCapabilitySecret !== undefined && splitCapabilitySecret.trim().length > 0
+      ? [splitCapabilitySecret]
+      : [];
+  const selectPayer: CaseInferencePayerResolver = async ({
+    invocation,
+    api,
+    modelRequestId,
+    liveRun,
+  }) => {
     const key = caseKeyFromInvocation(invocation);
-    const run = await readPaidCaseRun(env.BENCH_DB, key);
-    if (!run || run.status !== 'running' || run.generation !== invocation.generation) return null;
+    if (liveRun) {
+      if (
+        liveRun.engine_identity !== key.engineIdentity ||
+        liveRun.model !== key.model ||
+        liveRun.variant !== key.variant ||
+        liveRun.rep !== key.rep ||
+        liveRun.case_id !== key.caseId ||
+        liveRun.status !== 'running' ||
+        liveRun.generation !== invocation.generation ||
+        !liveRun.executor_run_id
+      )
+        return null;
+    }
+    const identity = liveRun?.executor_run_id
+      ? await env.BENCH_DB.prepare(
+          `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
+              profile.status AS veto_status
+           FROM benchmark_runs AS run
+           LEFT JOIN benchmark_profiles AS profile
+             ON ${permanentProfileFailureMatchSql('profile', {
+               router: 'run.router',
+               model: '?',
+               variant: '?',
+               engineIdentity: '?',
+             })}
+           WHERE run.id = ?
+           LIMIT 1`
+        )
+          .bind(key.model, key.variant, key.engineIdentity, liveRun.executor_run_id)
+          .first<PayerSelectionIdentityRow>()
+      : await env.BENCH_DB.prepare(
+          `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
+              profile.status AS veto_status
+           FROM benchmark_case_runs AS case_run
+           LEFT JOIN benchmark_runs AS run ON run.id = case_run.executor_run_id
+           LEFT JOIN benchmark_profiles AS profile
+             ON ${permanentProfileFailureMatchSql('profile', {
+               router: 'run.router',
+               model: '?',
+               variant: '?',
+               engineIdentity: '?',
+             })}
+           WHERE case_run.engine_identity = ? AND case_run.model = ? AND case_run.variant = ?
+             AND case_run.rep = ? AND case_run.case_id = ?
+             AND case_run.status = 'running' AND case_run.generation = ?
+             AND case_run.executor_run_id IS NOT NULL
+           LIMIT 1`
+        )
+          .bind(
+            key.model,
+            key.variant,
+            key.engineIdentity,
+            key.engineIdentity,
+            key.model,
+            key.variant,
+            key.rep,
+            key.caseId,
+            invocation.generation
+          )
+          .first<PayerSelectionIdentityRow>();
+    if (
+      !identity ||
+      !identity.benchmark_user_id ||
+      identity.router === null ||
+      identity.repetitions === null
+    )
+      return null;
     // A pair the registry already diagnosed as terminally failed can never be admitted: no
     // selection, no detach of a solvent payer, no billing-failure count. Only this pair is
     // affected; other lanes of the same case continue.
-    if (!run.executor_run_id) return null;
+    if (identity.veto_status !== null) return refused('permanently_failed');
+    const benchmarkUserId = identity.benchmark_user_id;
+    const benchmarkOrgId = identity.benchmark_org_id;
 
     // Select first: only a `selecting` row may be signed, and selection is what copies the
     // winning pool request (or the platform latch) onto the row. Nothing is admitted here —
     // `/internal/case-admit` is the only consumer of an assignment.
-    const identity = await readRunBenchmarkIdentity(env.BENCH_DB, run.executor_run_id);
-    if (!identity || !identity.benchmarkUserId) return null;
-    // The veto is evaluated against this run's own router and repetition count, so a verdict
-    // from another measurement never blocks this one.
-    const veto = await permanentFailureReason(env.BENCH_DB, key, {
-      router: identity.router,
-      repetitions: identity.repetitions,
-    });
-    if (veto) return refused('permanently_failed');
     const assignmentId = crypto.randomUUID();
     const usageId = createUsageId();
-    const selected = await env.BENCH_DB.batch(
-      selectPaidModelRequestPayerStatements(env.BENCH_DB, {
-        key,
-        generation: invocation.generation,
-        modelRequestId,
-        assignmentId,
-        api,
-        executorUserId: identity.benchmarkUserId,
-        usageId,
-        platformOrganizationId: identity.benchmarkOrgId,
-      })
-    );
-    const row = selectedModelRequest(selected);
-    if (!row || row.state !== 'selecting') return null;
+    const selectionStatements = selectPaidModelRequestPayerStatements(env.BENCH_DB, {
+      key,
+      generation: invocation.generation,
+      modelRequestId,
+      assignmentId,
+      api,
+      executorUserId: benchmarkUserId,
+      usageId,
+      platformOrganizationId: benchmarkOrgId,
+    });
+    const selected = await env.BENCH_DB.batch([
+      ...selectionStatements,
+      env.BENCH_DB.prepare(
+        `SELECT pool.actor_user_id, quote.plan
+         FROM paid_model_requests AS model
+         LEFT JOIN paid_benchmark_requests AS pool ON pool.id = model.pool_request_id
+         LEFT JOIN paid_benchmark_quotes AS quote ON quote.id = pool.quote_id
+         WHERE model.id = ? LIMIT 1`
+      ).bind(modelRequestId),
+    ]);
+    const row = batchRow<PaidModelRequestRow>(selected, selectionStatements.length - 1);
+    if (!row) return null;
+    if (row.state === 'refused') {
+      if (
+        row.reason === 'case_request_limit_exceeded' ||
+        row.reason === 'case_spend_limit_exceeded'
+      )
+        return refused(row.reason);
+      return null;
+    }
+    if (row.state !== 'selecting') return null;
     if (row.assignment_id !== assignmentId || row.usage_id !== usageId) return null;
     if (row.api !== api) return null;
     // The executor is the run's benchmark identity and the actor is the paying member; they
     // are different accounts for an owner pool, so never compare one to the other.
-    if (row.executor_user_id !== null && row.executor_user_id !== identity.benchmarkUserId)
-      return null;
+    if (row.executor_user_id !== null && row.executor_user_id !== benchmarkUserId) return null;
 
     if (row.platform_covered === 1) {
-      const platformOrgId = row.platform_organization_id ?? identity.benchmarkOrgId;
+      const platformOrgId = row.platform_organization_id ?? benchmarkOrgId;
       if (!platformOrgId || row.pool_request_id !== null) return null;
+      // The guarded platform UPDATE is what stamps the project on a live selection.
+      // Requiring it proves the case was still running when this batch committed; a row
+      // carrying only the stale pre-body snapshot's latch must never be signed.
+      if (row.project_id !== BENCHMARK_PLATFORM_PROJECT_ID) return null;
       const platformAssignment: BenchmarkGatewayAssignment = {
         ...invocation,
         api,
@@ -1039,8 +1259,8 @@ export async function createCaseInferenceDeps(
         requestId: null,
         usageId,
         payer: null,
-        actorUserId: identity.benchmarkUserId,
-        executorUserId: identity.benchmarkUserId,
+        actorUserId: benchmarkUserId,
+        executorUserId: benchmarkUserId,
         platformOrganizationId: platformOrgId,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
       };
@@ -1054,7 +1274,7 @@ export async function createCaseInferenceDeps(
         assignmentId,
         usageId,
         requestId: null,
-        executorUserId: identity.benchmarkUserId,
+        executorUserId: benchmarkUserId,
         projectId: BENCHMARK_PLATFORM_PROJECT_ID,
         platformOrganizationId: platformOrgId,
         headers: await assignmentHeaders(platformAssignment, legacySecret),
@@ -1063,9 +1283,13 @@ export async function createCaseInferenceDeps(
 
     if (!row.pool_request_id || !row.owner_type || !row.owner_id) return null;
     if (row.platform_organization_id !== null) return null;
+    const pool = batchRow<{ actor_user_id: string | null; plan: string | null }>(
+      selected,
+      selectionStatements.length
+    );
     // The project must be the one frozen for exactly the request that pays this call, and
     // the store must have stamped that same value on the row the receipt will match.
-    const poolProject = await readPoolProjectFor(env.BENCH_DB, row.pool_request_id);
+    const poolProject = poolProjectFromPlan(pool?.plan);
     if (poolProject === null) return null;
     // The row must already carry exactly this project: the receipt gate compares the stored
     // column, so signing a project the row does not hold would book nothing and could report
@@ -1075,7 +1299,7 @@ export async function createCaseInferenceDeps(
     // The store stamped this row with the selected request's own project and executor; the
     // actor is that request's `actor_user_id` — the member whose allowance funds the call,
     // which for an organization payer is the funding member, never the benchmark executor.
-    const actorUserId = await readPoolRequestActorUserId(env.BENCH_DB, row.pool_request_id);
+    const actorUserId = poolActorUserId(pool?.actor_user_id);
     if (actorUserId === null) return null;
     // A personal payer must be its own actor; the store/contracts enforce the same rule.
     if (row.owner_type === 'user' && actorUserId !== row.owner_id)
@@ -1089,7 +1313,7 @@ export async function createCaseInferenceDeps(
       usageId,
       payer: { type: row.owner_type, id: row.owner_id },
       actorUserId,
-      executorUserId: identity.benchmarkUserId,
+      executorUserId: benchmarkUserId,
       platformOrganizationId: null,
       projectId: poolProject,
     };
@@ -1100,7 +1324,7 @@ export async function createCaseInferenceDeps(
       assignmentId,
       usageId,
       requestId: row.pool_request_id,
-      executorUserId: identity.benchmarkUserId,
+      executorUserId: benchmarkUserId,
       projectId: poolProject,
       platformOrganizationId: null,
       headers: await assignmentHeaders(assignment, legacySecret),
@@ -1134,7 +1358,50 @@ export async function createCaseInferenceDeps(
     payer,
     options = {}
   ) => {
-    if (payer.platformOrganizationId !== null) return;
+    if (payer.platformOrganizationId !== null) {
+      // A platform-covered row has no pool owner; reconcile its generation's own unbooked
+      // admitted requests so the spend cap sees the receipts that already committed.
+      const caseKey = options.key;
+      const generation = options.generation;
+      if (caseKey === undefined || generation === undefined) return;
+      try {
+        const rows = await env.BENCH_DB.prepare(
+          `SELECT id FROM paid_model_requests
+          WHERE engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?
+            AND generation = ? AND state = 'admitted'
+            AND assignment_id IS NOT NULL AND usage_id IS NOT NULL
+            AND id <> ?
+          ORDER BY updated_at, id LIMIT 5`
+        )
+          .bind(
+            caseKey.engineIdentity,
+            caseKey.model,
+            caseKey.variant,
+            caseKey.rep,
+            caseKey.caseId,
+            generation,
+            options.excludeModelRequestId ?? ''
+          )
+          .all<{ id: string }>();
+        if (rows.results.length === 0) return;
+        await reconcilePaidUsageReceipts(env, {
+          limit: rows.results.length,
+          fetchImpl,
+          modelRequestIds: rows.results.map(row => row.id),
+          signal: options.signal,
+          deadline: options.deadline,
+          ctx,
+        });
+      } catch (error) {
+        console.warn(
+          JSON.stringify({
+            event: 'benchmark_case_payer_reconcile_failed',
+            error: formatError(error).error,
+          })
+        );
+      }
+      return;
+    }
     if (payer.ownerId.length === 0) return;
     // The platform path bills the run's organization, not a pool owner, and has its own
     // coverage latch; a pool call reconciles the exact owner it will be charged against.
@@ -1151,29 +1418,27 @@ export async function createCaseInferenceDeps(
       console.warn(
         JSON.stringify({
           event: 'benchmark_case_payer_reconcile_failed',
-          error: error instanceof Error ? error.message : 'unknown',
+          error: formatError(error).error,
         })
       );
     });
   };
 
   return {
-    capabilitySecret: secret,
+    capabilitySecrets,
     gatewayBaseUrl: env.KILO_WEB_API_BASE_URL,
-    ...(gatewayMode === 'legacy'
+    ...(localGateway
       ? {}
       : {
-          gatewayToken: async () => {
-            if (gatewayMode !== 'sts') return null;
-            const credential = await resolveWebInternalCredential(
-              { WEB_INTERNAL_AUTH: 'sts', STS: env.STS },
-              STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
-              async () => undefined
-            );
-            return credential.kind === 'sts' ? credential.token : null;
+          gatewayToken: async signal => {
+            const read = await readStsToken(env.STS, STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE, ctx, {
+              signal,
+              brokerProof: stsBrokerProof(env),
+            });
+            return read.kind === 'token' ? read.token : null;
           },
         }),
-    resolvePayer: selectPayer,
+    ...(localGateway && legacySecret === undefined ? {} : { resolvePayer: selectPayer }),
     refusePayer,
     reconcilePayer,
     fetchImpl,
@@ -1181,14 +1446,16 @@ export async function createCaseInferenceDeps(
 }
 
 /**
- * Whether this pool account already holds an *outstanding* permit, anywhere.
+ * Whether this pool account already holds an *outstanding* permit, anywhere, plus the case
+ * generation's consumed budget, in one D1 round trip.
  *
- * This mirrors `noOutstanding` in `paid-case-store.ts` exactly — the authoritative guard that
- * decides the admission — rather than approximating it. That guard is the pool account's own
- * row set, not a per-case one: `state = 'admitted'`, `platform_covered = 0`, same
- * `(owner_type, owner_id)`, a different model request. It is deliberately NOT scoped to a case
- * or generation, because a second admitted permit for the same account would let the gateway
- * fund two provider calls against one balance wherever the first one was spent.
+ * The outstanding check mirrors `noOutstanding` in `paid-case-store.ts` exactly — the
+ * authoritative guard that decides the admission — rather than approximating it. That guard is
+ * the pool account's own row set, not a per-case one: `state = 'admitted'`,
+ * `platform_covered = 0`, same `(owner_type, owner_id)`, a different model request. It is
+ * deliberately NOT scoped to a case or generation, because a second admitted permit for the
+ * same account would let the gateway fund two provider calls against one balance wherever the
+ * first one was spent.
  *
  * Two consequences fall out of mirroring it rather than inventing a predicate:
  * - a platform-covered prior permit never blocks (the guard skips it), so Kilo-paid multi-call
@@ -1200,29 +1467,39 @@ export async function createCaseInferenceDeps(
  * The leading `state = 'admitted'` is what `IX_paid_model_requests_state` serves, so this reuses
  * the same indexed access as the guard instead of introducing a second scan.
  */
-async function hasOutstandingPoolPermit(
+async function poolPermitAndCaseBudget(
   db: D1Database,
-  ownerType: string | null,
-  ownerId: string | null,
-  modelRequestId: string
-): Promise<boolean> {
-  if (ownerType === null || ownerId === null || ownerType === '' || ownerId === '') return false;
-  const row = await db
-    .prepare(
-      `SELECT 1 AS blocked FROM paid_model_requests AS outstanding
-      WHERE outstanding.state = 'admitted' AND outstanding.platform_covered = 0
-        AND outstanding.owner_type = ? AND outstanding.owner_id = ?
-        AND outstanding.id <> ?
-      LIMIT 1`
-    )
-    .bind(ownerType, ownerId, modelRequestId)
-    .first<{ blocked: number }>();
-  return row !== null;
+  payer: CaseInferencePayer,
+  modelRequestId: string,
+  budgetInput: { key: PaidCaseKey; generation: number; excludeModelRequestId: string }
+): Promise<{ blocked: boolean; budget: PaidCaseBudget }> {
+  const results = await db.batch([
+    db
+      .prepare(
+        `SELECT 1 AS blocked FROM paid_model_requests AS outstanding
+        WHERE outstanding.state = 'admitted' AND outstanding.platform_covered = 0
+          AND outstanding.owner_type = ? AND outstanding.owner_id = ?
+          AND outstanding.id <> ?
+        LIMIT 1`
+      )
+      .bind(payer.ownerType, payer.ownerId, modelRequestId),
+    paidCaseBudgetStatement(db, budgetInput),
+  ]);
+  const budget = paidCaseBudgetFromRow(results[1]?.results?.[0]);
+  return {
+    blocked: (results[0]?.results?.length ?? 0) > 0 || budget.reservedMicrodollars > 0,
+    budget,
+  };
 }
 
+type PriorReceiptBooking = {
+  status: 'clear' | 'pending';
+  budget: PaidCaseBudget | null;
+};
+
 /**
- * Wait, inside this request's own bounded budget, for this pool account's outstanding permit to
- * book.
+ * Wait, inside this request's own bounded budget, for this pool account's outstanding permit
+ * (and any admitted-but-unbooked request of this generation) to book.
  *
  * Back-to-back paid calls are ordinary, so hitting the store's pool-account rule is not a payer
  * failure — but it is also not permission to forward on a read we know is stale. This books the
@@ -1232,11 +1509,13 @@ async function hasOutstandingPoolPermit(
  *
  * The abort and budget checks run **first on every iteration**, including the one right after a
  * reconcile that may itself have taken longer than the budget: a receipt that lands during a
- * wait after the caller left is still not permission to forward. A platform-covered payer is not
- * subject to the pool-account guard at all, so it never waits.
+ * wait after the caller left is still not permission to forward. A platform-covered payer
+ * still waits for its own generation's unbooked receipts, because that spend counts against the
+ * same per-case cap.
  *
  * `clear` means the caller may forward. `pending` means it must not: the money state stays
- * pending.
+ * pending. The returned budget is the same-round-trip read taken with the outstanding check,
+ * so the caller can enforce the spend cap after receipts book without a second serial query.
  */
 async function awaitPriorReceiptBooking(
   deps: CaseInferenceDeps,
@@ -1244,23 +1523,55 @@ async function awaitPriorReceiptBooking(
   modelRequestId: string,
   payer: CaseInferencePayer,
   requestDeadline: number,
-  signal: AbortSignal | undefined
-): Promise<'clear' | 'pending'> {
-  // A platform-covered call bills the run's organization through the coverage latch, which the
-  // pool-account guard skips entirely: Kilo-paid multi-call work must not wait on a pool receipt.
-  if (payer.platformOrganizationId !== null) return 'clear';
+  signal: AbortSignal | undefined,
+  budgetInput: { key: PaidCaseKey; generation: number }
+): Promise<PriorReceiptBooking> {
   const now = () => deps.now?.() ?? Date.now();
-  const outstanding = () =>
-    hasOutstandingPoolPermit(db, payer.ownerType, payer.ownerId, modelRequestId);
+  const check = () =>
+    poolPermitAndCaseBudget(db, payer, modelRequestId, {
+      ...budgetInput,
+      excludeModelRequestId: modelRequestId,
+    });
+  // A platform-covered call bills the run's organization through the coverage latch, which the
+  // pool-account guard skips entirely. It still checks the generation's own budget in one round
+  // trip so an unbooked platform receipt is accounted for before forwarding.
+  if (payer.platformOrganizationId !== null) {
+    const initial = await check();
+    if (!initial.blocked) return { status: 'clear', budget: initial.budget };
+    const platformBudgetMs = Math.min(PRIOR_RECEIPT_WAIT_MS, requestDeadline - now());
+    if (platformBudgetMs <= 0) return { status: 'pending', budget: initial.budget };
+    await deps.reconcilePayer?.(payer, {
+      signal,
+      deadline: now() + platformBudgetMs,
+      key: budgetInput.key,
+      generation: budgetInput.generation,
+      excludeModelRequestId: modelRequestId,
+    });
+    if (signal?.aborted === true || now() >= requestDeadline)
+      return { status: 'pending', budget: null };
+    const outcome = await check();
+    return { status: outcome.blocked ? 'pending' : 'clear', budget: outcome.budget };
+  }
   const budgetMs = Math.min(PRIOR_RECEIPT_WAIT_MS, requestDeadline - now());
-  if (budgetMs <= 0) return (await outstanding()) ? 'pending' : 'clear';
+  if (budgetMs <= 0) {
+    const outcome = await check();
+    return { status: outcome.blocked ? 'pending' : 'clear', budget: outcome.budget };
+  }
   // Exactly one reconcile per request: the helper polls internally, so calling it in a loop
   // here would poll twice. Its awaits are bounded by the same deadline and abort.
-  await deps.reconcilePayer?.(payer, { signal, deadline: now() + budgetMs });
+  await deps.reconcilePayer?.(payer, {
+    signal,
+    deadline: now() + budgetMs,
+    key: budgetInput.key,
+    generation: budgetInput.generation,
+    excludeModelRequestId: modelRequestId,
+  });
   // Re-checked before accepting the answer, so a receipt that lands after the caller left or
   // after the budget ran out cannot authorize a forward.
-  if (signal?.aborted === true || now() >= requestDeadline) return 'pending';
-  return (await outstanding()) ? 'pending' : 'clear';
+  if (signal?.aborted === true || now() >= requestDeadline)
+    return { status: 'pending', budget: null };
+  const outcome = await check();
+  return { status: outcome.blocked ? 'pending' : 'clear', budget: outcome.budget };
 }
 
 /**
@@ -1306,64 +1617,6 @@ function storedCaseKey(
   };
 }
 
-/** A superseded assignment may only name the payer in its own attempt trail. */
-async function previousPoolRequest(
-  db: D1Database,
-  assignment: BenchmarkGatewayAssignment
-): Promise<{ pool_request_id: string } | null> {
-  return db
-    .prepare(
-      `SELECT pool_request_id FROM paid_model_request_attempts
-       WHERE model_request_id = ? AND assignment_id = ?`
-    )
-    .bind(assignment.modelRequestId, assignment.assignmentId)
-    .first<{ pool_request_id: string }>();
-}
-
-/**
- * The authoritative actor/executor/project for an assignment, or null.
- *
- * - executor: the run's benchmark identity from the run snapshot (`benchmark_user_id`).
- * - actor: for a platform-covered call the platform benchmark identity; for a pool call the
- *   selected request's own `actor_user_id`, i.e. the human member whose allowance funds it
- *   (for an organization payer that is a member, never the benchmark bot).
- * - project: the frozen pool project of that request, or the platform project.
- *
- * Binding all three means an assignment cannot be replayed with a different actor while
- * keeping the payer and executor it was signed with.
- */
-async function authoritativeCaseIdentity(
-  db: D1Database,
-  runId: string,
-  poolRequestId: string | null
-): Promise<{
-  actorUserId: string;
-  executorUserId: string;
-  projectId: string;
-  platformOrgId: string | null;
-} | null> {
-  const runIdentity = await readRunBenchmarkIdentity(db, runId);
-  if (!runIdentity || !runIdentity.benchmarkUserId) return null;
-  if (poolRequestId === null) {
-    if (!runIdentity.benchmarkOrgId) return null;
-    return {
-      actorUserId: runIdentity.benchmarkUserId,
-      executorUserId: runIdentity.benchmarkUserId,
-      projectId: BENCHMARK_PLATFORM_PROJECT_ID,
-      platformOrgId: runIdentity.benchmarkOrgId,
-    };
-  }
-  const poolActor = await readPoolRequestActorUserId(db, poolRequestId);
-  const poolProject = await readPoolProjectFor(db, poolRequestId);
-  if (poolActor === null || poolProject === null) return null;
-  return {
-    actorUserId: poolActor,
-    executorUserId: runIdentity.benchmarkUserId,
-    projectId: poolProject,
-    platformOrgId: null,
-  };
-}
-
 /** Consumes the authenticated gateway's exact assignment before a provider call may start. */
 async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promise<Response> {
   const parsed = BenchmarkCaseAdmitRequestSchema.safeParse(body);
@@ -1372,11 +1625,44 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   const assignment = parsed.data.assignment;
   const attemptSuperseded = () =>
     jsonResponse({ decision: 'refuse', reason: 'attempt_superseded', retryable: false }, 409);
-  const stored = await readPaidModelRequest(env.BENCH_DB, assignment.modelRequestId);
+  const caseKeyPredicate = `engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?`;
+  const caseKeyBindings = [
+    assignment.engineIdentity,
+    assignment.model,
+    assignment.variant,
+    assignment.repetition,
+    assignment.caseId,
+  ] as const;
+  const initialStatements: D1PreparedStatement[] = [
+    env.BENCH_DB.prepare(`SELECT * FROM paid_model_requests WHERE id = ?`).bind(
+      assignment.modelRequestId
+    ),
+    env.BENCH_DB.prepare(`SELECT * FROM benchmark_case_runs WHERE ${caseKeyPredicate}`).bind(
+      ...caseKeyBindings
+    ),
+    env.BENCH_DB.prepare(
+      `SELECT benchmark_user_id, benchmark_org_id FROM benchmark_runs WHERE id = ?`
+    ).bind(assignment.runId),
+    env.BENCH_DB.prepare(
+      `SELECT pool_request_id FROM paid_model_request_attempts
+       WHERE model_request_id = ? AND assignment_id = ?`
+    ).bind(assignment.modelRequestId, assignment.assignmentId),
+  ];
+  if (assignment.requestId !== null)
+    initialStatements.push(
+      env.BENCH_DB.prepare(
+        `SELECT pool.actor_user_id, quote.plan
+         FROM paid_benchmark_requests AS pool
+         LEFT JOIN paid_benchmark_quotes AS quote ON quote.id = pool.quote_id
+         WHERE pool.id = ? LIMIT 1`
+      ).bind(assignment.requestId)
+    );
+  const initial = await env.BENCH_DB.batch(initialStatements);
+  const stored = batchRow<PaidModelRequestRow>(initial, 0);
   if (!stored) return attemptSuperseded();
   const key = storedCaseKey(stored, assignment);
   if (!key) return attemptSuperseded();
-  const run = await readPaidCaseRun(env.BENCH_DB, key);
+  const run = batchRow<PaidCaseRunRow>(initial, 1);
   if (
     !run ||
     run.status !== 'running' ||
@@ -1390,18 +1676,43 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   // would let an attempt be re-signed with a different actor.
   let poolRequestId = stored.pool_request_id;
   if (stored.assignment_id !== assignment.assignmentId) {
-    const prior = await previousPoolRequest(env.BENCH_DB, assignment);
+    const prior = batchRow<{ pool_request_id: string }>(initial, 3);
     if (!prior) return attemptSuperseded();
     poolRequestId = prior.pool_request_id || null;
   }
   if (poolRequestId !== assignment.requestId) return attemptSuperseded();
-  const authoritative = await authoritativeCaseIdentity(
-    env.BENCH_DB,
-    run.executor_run_id,
-    poolRequestId
-  );
+  const runIdentity = batchRow<{
+    benchmark_user_id: string | null;
+    benchmark_org_id: string | null;
+  }>(initial, 2);
+  if (!runIdentity || !runIdentity.benchmark_user_id) return attemptSuperseded();
+  let authoritative: {
+    actorUserId: string;
+    executorUserId: string;
+    projectId: string;
+    platformOrgId: string | null;
+  };
+  if (poolRequestId === null) {
+    if (!runIdentity.benchmark_org_id) return attemptSuperseded();
+    authoritative = {
+      actorUserId: runIdentity.benchmark_user_id,
+      executorUserId: runIdentity.benchmark_user_id,
+      projectId: BENCHMARK_PLATFORM_PROJECT_ID,
+      platformOrgId: runIdentity.benchmark_org_id,
+    };
+  } else {
+    const pool = batchRow<{ actor_user_id: string | null; plan: string | null }>(initial, 4);
+    const poolActor = poolActorUserId(pool?.actor_user_id);
+    const poolProject = poolProjectFromPlan(pool?.plan);
+    if (poolActor === null || poolProject === null) return attemptSuperseded();
+    authoritative = {
+      actorUserId: poolActor,
+      executorUserId: runIdentity.benchmark_user_id,
+      projectId: poolProject,
+      platformOrgId: null,
+    };
+  }
   if (
-    !authoritative ||
     assignment.actorUserId !== authoritative.actorUserId ||
     assignment.executorUserId !== authoritative.executorUserId ||
     assignment.projectId !== authoritative.projectId ||
@@ -1453,9 +1764,29 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   //   signed: the platform pays, so the user attempt must not run and the account must not be
   //   marked failed. The Worker reselects the same model request as a platform call.
   // - the selection was replaced by a newer assignment: the same, through a fresh selection.
-  const racedRow = await readPaidModelRequest(env.BENCH_DB, assignment.modelRequestId);
+  const racedResults = await env.BENCH_DB.batch([
+    env.BENCH_DB.prepare(`SELECT * FROM paid_model_requests WHERE id = ?`).bind(
+      assignment.modelRequestId
+    ),
+    env.BENCH_DB.prepare(`SELECT * FROM benchmark_case_runs WHERE ${caseKeyPredicate}`).bind(
+      ...caseKeyBindings
+    ),
+    env.BENCH_DB.prepare(
+      `SELECT 1 AS blocked FROM paid_model_requests AS outstanding
+       WHERE outstanding.state = 'admitted' AND outstanding.platform_covered = 0
+         AND outstanding.owner_type = ? AND outstanding.owner_id = ?
+         AND outstanding.id <> ?
+       LIMIT 1`
+    ).bind(stored.owner_type, stored.owner_id, assignment.modelRequestId),
+    paidCaseBudgetStatement(env.BENCH_DB, {
+      key,
+      generation: stored.generation,
+      excludeModelRequestId: assignment.modelRequestId,
+    }),
+  ]);
+  const racedRow = batchRow<PaidModelRequestRow>(racedResults, 0);
   if (!racedRow || !storedCaseKey(racedRow, assignment)) return attemptSuperseded();
-  const racedRun = await readPaidCaseRun(env.BENCH_DB, key);
+  const racedRun = batchRow<PaidCaseRunRow>(racedResults, 1);
   if (
     !racedRun ||
     racedRun.status !== 'running' ||
@@ -1469,6 +1800,17 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   if (racedRow.assignment_id !== assignment.assignmentId) return attemptSuperseded();
   if (racedRow.state !== 'selecting')
     return jsonResponse({ decision: 'refuse', reason: 'duplicate_attempt', retryable: false }, 409);
+  const racedBudgetRow = batchRow<{
+    executed_requests?: number | null;
+    spend_microdollars?: number | null;
+    reserved_microdollars?: number | null;
+  }>(racedResults, 3);
+  const racedBudget = racedBudgetRow === null ? null : paidCaseBudgetFromRow(racedBudgetRow);
+  if (racedBudget && paidCaseBudgetExhausted(racedBudget))
+    return jsonResponse(
+      { decision: 'refuse', reason: 'pre_upstream_refused', retryable: false },
+      409
+    );
   // The row is still `selecting` under this exact assignment and nothing superseded it, so a
   // store guard refused. Distinguish the one recoverable cause before answering generically.
   //
@@ -1488,15 +1830,13 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
   //
   // Every other cause (detached pool, inactive request, no eligible candidate) stays the
   // generic retryable pre-provider answer, which carries no money verdict.
-  if (
+  const outstandingBlocked =
     stored.platform_covered === 0 &&
-    (await hasOutstandingPoolPermit(
-      env.BENCH_DB,
-      stored.owner_type,
-      stored.owner_id,
-      assignment.modelRequestId
-    ))
-  )
+    stored.owner_type !== null &&
+    stored.owner_id !== null &&
+    stored.owner_id !== '' &&
+    batchRow<{ blocked: number }>(racedResults, 2) !== null;
+  if (outstandingBlocked)
     return jsonResponse(
       { decision: 'refuse', reason: 'outstanding_receipt', retryable: true },
       409
@@ -1519,7 +1859,7 @@ export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
     // The real request context owns the drain: after the runner disconnects, Hono's
     // `waitUntil` keeps the provider stream finishing so the native usage row still commits.
     // `executionCtx` is absent only in direct unit calls, where the caller supplies its own.
-    let executionCtx: ExecutionContext | undefined;
+    let executionCtx: Pick<ExecutionContext, 'waitUntil'> | undefined;
     try {
       executionCtx = c.executionCtx;
     } catch {
@@ -1535,7 +1875,10 @@ export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
   };
   for (const api of BenchmarkInferenceApiSchema.options)
     app.post(`${BENCHMARK_CASE_INFERENCE_PATH}/${api}`, handleInference);
-  app.post(BENCHMARK_CASE_ADMIT_PATH, authMiddleware, async c =>
-    handleCaseAdmit(c.env, await c.req.json().catch(() => null))
+  app.on(
+    GOVERNED_ROUTE_TABLE.caseAdmitPost.method,
+    GOVERNED_ROUTE_TABLE.caseAdmitPost.path,
+    authMiddleware,
+    async c => handleCaseAdmit(c.env, await c.req.json().catch(() => null))
   );
 }

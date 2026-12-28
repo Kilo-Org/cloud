@@ -1,4 +1,5 @@
-import { afterAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterAll, beforeEach, describe, expect, test } from '@jest/globals';
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -10,7 +11,14 @@ import {
   support_access_grant_events,
   support_access_grants,
 } from '@kilocode/db/schema';
+import { derivedTargetForAdminProcedure } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
+import {
+  supportApprovalTargetId,
+  supportEmergencyIssueTargetId,
+} from '@kilocode/web-shared/lib/admin/support-step-up';
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
@@ -350,6 +358,7 @@ describe('admin.supportAccess emergency issue and review', () => {
     const lifetime = new Date(grant.expiresAt!).getTime() - new Date(grant.issuedAt!).getTime();
     expect(lifetime).toBeLessThanOrEqual(15 * 60 * 1000);
 
+    await grantFreshStepUp(superadmin.id, organization.id);
     await expect(caller.admin.supportAccess.review({ grantId: grant.id })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
@@ -431,19 +440,12 @@ describe('support grant database invariants', () => {
   });
 });
 
-const originalSupportAccess = process.env.SUPPORT_ACCESS_ENABLED;
-const originalAdminStepUp = process.env.ADMIN_STEP_UP_ENABLED;
-
 beforeEach(() => {
-  process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  process.env.ADMIN_STEP_UP_ENABLED = 'true';
+  setAdminStepUpEnabledForTest(true);
 });
 
 afterAll(() => {
-  if (originalSupportAccess === undefined) delete process.env.SUPPORT_ACCESS_ENABLED;
-  else process.env.SUPPORT_ACCESS_ENABLED = originalSupportAccess;
-  if (originalAdminStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-  else process.env.ADMIN_STEP_UP_ENABLED = originalAdminStepUp;
+  setAdminStepUpEnabledForTest(undefined);
 });
 
 const supportStepUpSessionId = 'support-access-step-up-test';
@@ -477,7 +479,8 @@ async function grantOperationStepUp(
   userId: string,
   credentialId: string,
   route: string,
-  targetId: string | null
+  targetId: string | null,
+  targetKind: 'organization' | 'user' | 'service' | 'none' = 'organization'
 ) {
   const now = new Date();
   await db.insert(session_step_up_proofs).values({
@@ -490,7 +493,7 @@ async function grantOperationStepUp(
       surface: 'trpc',
       route,
       method: 'mutation',
-      target: { kind: 'organization', id: targetId },
+      target: { kind: targetKind, id: targetId },
     }),
     verified_at: now.toISOString(),
     expires_at: new Date(now.getTime() + 5 * 60_000).toISOString(),
@@ -500,7 +503,9 @@ async function grantOperationStepUp(
 /**
  * A fresh session proof for the read-grade support actions, plus one
  * single-use operation proof for every support write route the caller may take
- * against this organization.
+ * against this organization. An approval proof names one grant and the window
+ * it issues, so the caller gets one for each write grant pending there now,
+ * for the window the grant requested.
  */
 async function grantFreshStepUp(userId: string, organizationId?: string) {
   const credential = await insertStepUpCredential(userId);
@@ -516,13 +521,115 @@ async function grantFreshStepUp(userId: string, organizationId?: string) {
   });
   if (!organizationId) return;
   for (const route of SUPPORT_WRITE_ROUTES) {
+    if (route === 'admin.supportAccess.approve') {
+      const pending = await db
+        .select({
+          id: support_access_grants.id,
+          requested: support_access_grants.requested_duration_seconds,
+        })
+        .from(support_access_grants)
+        .where(
+          and(
+            eq(support_access_grants.organization_id, organizationId),
+            eq(support_access_grants.status, 'pending')
+          )
+        );
+      for (const grant of pending) {
+        await grantOperationStepUp(
+          userId,
+          credential.id,
+          route,
+          supportApprovalTargetId(organizationId, {
+            grantId: grant.id,
+            durationSeconds: grant.requested,
+          })
+        );
+      }
+      continue;
+    }
+    if (route === 'admin.supportAccess.review') {
+      const reviewable = await db
+        .select({ id: support_access_grants.id })
+        .from(support_access_grants)
+        .where(eq(support_access_grants.organization_id, organizationId));
+      for (const grant of reviewable) {
+        const target = derivedTargetForAdminProcedure(route);
+        await grantOperationStepUp(
+          userId,
+          credential.id,
+          route,
+          target?.id({ grantId: grant.id }) ?? null,
+          target?.kind ?? 'none'
+        );
+      }
+      continue;
+    }
     await grantOperationStepUp(
       userId,
       credential.id,
       route,
-      route === 'admin.supportAccess.review' ? null : organizationId
+      route === 'admin.supportAccess.emergencyIssue'
+        ? // The resolver binds the effective (default-maximum) window.
+          supportEmergencyIssueTargetId(organizationId, SUPPORT_WRITE_MAX_DURATION_SECONDS)
+        : organizationId
     );
   }
+}
+
+async function operationProof(
+  userId: string,
+  route: string,
+  targetId: string | null,
+  targetKind: 'organization' | 'user' | 'service' | 'none' = 'organization'
+) {
+  const [proof] = await db
+    .select()
+    .from(session_step_up_proofs)
+    .where(
+      and(
+        eq(session_step_up_proofs.kilo_user_id, userId),
+        eq(session_step_up_proofs.purpose, 'operation'),
+        eq(
+          session_step_up_proofs.action_binding_hash,
+          hashStepUpBinding('support_write', {
+            surface: 'trpc',
+            route,
+            method: 'mutation',
+            target: { kind: targetKind, id: targetId },
+          })
+        )
+      )
+    );
+  return proof;
+}
+
+/** The approval proof `grantFreshStepUp` minted for a grant requested with the default window. */
+async function approvalProof(userId: string, organizationId: string, grantId: string) {
+  const [proof] = await db
+    .select()
+    .from(session_step_up_proofs)
+    .where(
+      and(
+        eq(session_step_up_proofs.kilo_user_id, userId),
+        eq(session_step_up_proofs.purpose, 'operation'),
+        eq(
+          session_step_up_proofs.action_binding_hash,
+          hashStepUpBinding('support_write', {
+            surface: 'trpc',
+            route: 'admin.supportAccess.approve',
+            method: 'mutation',
+            target: {
+              kind: 'organization',
+              id: supportApprovalTargetId(organizationId, {
+                grantId,
+                durationSeconds: SUPPORT_WRITE_MAX_DURATION_SECONDS,
+              }),
+            },
+          })
+        )
+      )
+    );
+  return proof;
 }
 
 async function stepUpCaller(userId: string, organizationId?: string) {
@@ -530,30 +637,18 @@ async function stepUpCaller(userId: string, organizationId?: string) {
   return createSessionCallerForUser(userId, { webSessionId: supportStepUpSessionId });
 }
 
-function enableSupportAccessForStepUp(enabled: boolean) {
-  if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  else delete process.env.SUPPORT_ACCESS_ENABLED;
-}
-
 function setAdminStepUp(enabled: boolean) {
-  if (enabled) process.env.ADMIN_STEP_UP_ENABLED = 'true';
-  else delete process.env.ADMIN_STEP_UP_ENABLED;
+  setAdminStepUpEnabledForTest(enabled);
 }
 
 describe('support write step-up', () => {
-  const originalSupport = process.env.SUPPORT_ACCESS_ENABLED;
-  const originalAdminStepUp = process.env.ADMIN_STEP_UP_ENABLED;
-
   afterEach(() => {
-    if (originalSupport === undefined) delete process.env.SUPPORT_ACCESS_ENABLED;
-    else process.env.SUPPORT_ACCESS_ENABLED = originalSupport;
-    if (originalAdminStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = originalAdminStepUp;
+    setAdminStepUpEnabledForTest(true);
   });
 
   test('ON with admin step-up off refuses write request, approval, and emergency issue', async () => {
-    enableSupportAccessForStepUp(true);
     setAdminStepUp(false);
+
     const requester = await insertRequester();
     const approver = await insertRequester();
     const superadmin = await insertSuperadmin();
@@ -605,7 +700,6 @@ describe('support write step-up', () => {
   });
 
   test('ON with admin step-up on accepts write request, approval, and emergency issue with fresh proofs', async () => {
-    enableSupportAccessForStepUp(true);
     setAdminStepUp(true);
     const requester = await insertRequester();
     const approver = await insertRequester();
@@ -637,8 +731,87 @@ describe('support write step-up', () => {
     expect(emergency.status).toBe('active');
   });
 
+  test('an email-shaped write request reason leaves its operation proof unspent', async () => {
+    setAdminStepUp(true);
+    const requester = await insertRequester();
+    const { organization } = await orgWithOwner();
+    const caller = await stepUpCaller(requester.id, organization.id);
+
+    await expect(
+      caller.admin.supportAccess.request({
+        organizationId: organization.id,
+        actionClass: 'support_write',
+        reason: 'Contact user@example.com about billing',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('Reason must not contain email addresses'),
+    });
+    const unspentProof = await operationProof(
+      requester.id,
+      'admin.supportAccess.request',
+      organization.id
+    );
+    expect(unspentProof?.consumed_at).toBeNull();
+    const grantsBefore = await db.query.support_access_grants.findMany({
+      where: eq(support_access_grants.actor_kilo_user_id, requester.id),
+    });
+    expect(grantsBefore).toHaveLength(0);
+
+    const pending = await caller.admin.supportAccess.request({
+      organizationId: organization.id,
+      actionClass: 'support_write',
+      reason: 'fixing a broken organization setting',
+    });
+    expect(pending.status).toBe('pending');
+    const spentProof = await operationProof(
+      requester.id,
+      'admin.supportAccess.request',
+      organization.id
+    );
+    expect(spentProof?.consumed_at).not.toBeNull();
+  });
+
+  test('an email-shaped emergency issue reason leaves its operation proof unspent', async () => {
+    setAdminStepUp(true);
+    const superadmin = await insertSuperadmin();
+    const { organization } = await orgWithOwner();
+    const caller = await stepUpCaller(superadmin.id, organization.id);
+
+    await expect(
+      caller.admin.supportAccess.emergencyIssue({
+        organizationId: organization.id,
+        reason: 'Contact user@example.com about billing',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: expect.stringContaining('Reason must not contain email addresses'),
+    });
+    const unspentProof = await operationProof(
+      superadmin.id,
+      'admin.supportAccess.emergencyIssue',
+      supportEmergencyIssueTargetId(organization.id, SUPPORT_WRITE_MAX_DURATION_SECONDS)
+    );
+    expect(unspentProof?.consumed_at).toBeNull();
+    const grantsBefore = await db.query.support_access_grants.findMany({
+      where: eq(support_access_grants.actor_kilo_user_id, superadmin.id),
+    });
+    expect(grantsBefore).toHaveLength(0);
+
+    const emergency = await caller.admin.supportAccess.emergencyIssue({
+      organizationId: organization.id,
+      reason: 'production incident mitigation',
+    });
+    expect(emergency.status).toBe('active');
+    const spentProof = await operationProof(
+      superadmin.id,
+      'admin.supportAccess.emergencyIssue',
+      supportEmergencyIssueTargetId(organization.id, SUPPORT_WRITE_MAX_DURATION_SECONDS)
+    );
+    expect(spentProof?.consumed_at).not.toBeNull();
+  });
+
   test('refuses a proof minted for another support write route', async () => {
-    enableSupportAccessForStepUp(true);
     setAdminStepUp(true);
     const requester = await insertRequester();
     const { organization } = await orgWithOwner();
@@ -667,7 +840,6 @@ describe('support write step-up', () => {
   });
 
   test('refuses a proof minted for another organization', async () => {
-    enableSupportAccessForStepUp(true);
     setAdminStepUp(true);
     const requester = await insertRequester();
     const { organization } = await orgWithOwner();
@@ -687,7 +859,6 @@ describe('support write step-up', () => {
   });
 
   test('an approval needs its own proof even though the middleware skips the route', async () => {
-    enableSupportAccessForStepUp(true);
     setAdminStepUp(true);
     const requester = await insertRequester();
     const approver = await insertRequester();
@@ -719,60 +890,53 @@ describe('support write step-up', () => {
     expect(stored?.status).toBe('pending');
   });
 
-  test('one approval proof authorizes exactly one approval', async () => {
-    enableSupportAccessForStepUp(true);
+  test('an approval proof names one grant and one window, and approves only those', async () => {
     setAdminStepUp(true);
     const approver = await insertRequester();
     const { organization } = await orgWithOwner();
-    const grantIds: string[] = [];
-    for (const requester of [await insertRequester(), await insertRequester()]) {
-      const pending = await (
-        await stepUpCaller(requester.id, organization.id)
-      ).admin.supportAccess.request({
+    const requestWrite = async () => {
+      const requester = await stepUpCaller((await insertRequester()).id, organization.id);
+      return requester.admin.supportAccess.request({
         organizationId: organization.id,
         actionClass: 'support_write',
         reason: 'fixing a broken organization setting',
       });
-      grantIds.push(pending.id);
-    }
+    };
 
+    // The approver confirms the first grant only; the second is requested afterwards in the
+    // same organization.
+    const confirmed = await requestWrite();
     const caller = await stepUpCaller(approver.id, organization.id);
-    const first = await caller.admin.supportAccess.approve({ grantId: grantIds[0]! });
-    expect(first.status).toBe('active');
+    const other = await requestWrite();
 
+    await expect(caller.admin.supportAccess.approve({ grantId: other.id })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+    });
+    // A window other than the confirmed one is a different approval.
     await expect(
-      caller.admin.supportAccess.approve({ grantId: grantIds[1]! })
+      caller.admin.supportAccess.approve({ grantId: confirmed.id, durationSeconds: 60 })
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
     });
+    expect(
+      (await approvalProof(approver.id, organization.id, confirmed.id))?.consumed_at
+    ).toBeNull();
+
+    const approved = await caller.admin.supportAccess.approve({ grantId: confirmed.id });
+    expect(approved.status).toBe('active');
+    expect(
+      (await approvalProof(approver.id, organization.id, confirmed.id))?.consumed_at
+    ).not.toBeNull();
+    const stored = await db.query.support_access_grants.findFirst({
+      where: eq(support_access_grants.id, other.id),
+    });
+    expect(stored?.status).toBe('pending');
   });
 
   test('a refused approval keeps its step-up proof unspent', async () => {
-    enableSupportAccessForStepUp(true);
     setAdminStepUp(true);
-
-    async function approvalProof(userId: string, organizationId: string) {
-      const [proof] = await db
-        .select()
-        .from(session_step_up_proofs)
-        .where(
-          and(
-            eq(session_step_up_proofs.kilo_user_id, userId),
-            eq(session_step_up_proofs.purpose, 'operation'),
-            eq(
-              session_step_up_proofs.action_binding_hash,
-              hashStepUpBinding('support_write', {
-                surface: 'trpc',
-                route: 'admin.supportAccess.approve',
-                method: 'mutation',
-                target: { kind: 'organization', id: organizationId },
-              })
-            )
-          )
-        );
-      return proof;
-    }
 
     // A requester cannot approve its own request. The request call claims its
     // own route's proof; the approval proof is a separate row.
@@ -784,6 +948,7 @@ describe('support write step-up', () => {
       actionClass: 'support_write',
       reason: 'fixing a broken organization setting',
     });
+    await grantFreshStepUp(requester.id, organization.id);
 
     await expect(
       requesterCaller.admin.supportAccess.approve({ grantId: own.id })
@@ -791,7 +956,7 @@ describe('support write step-up', () => {
       code: 'BAD_REQUEST',
       message: 'A request cannot be approved by its requester',
     });
-    expect((await approvalProof(requester.id, organization.id))?.consumed_at).toBeNull();
+    expect((await approvalProof(requester.id, organization.id, own.id))?.consumed_at).toBeNull();
 
     // A blocked requester answers the service's own error before the proof is
     // claimed.
@@ -817,7 +982,7 @@ describe('support write step-up', () => {
       code: 'FORBIDDEN',
       message: 'Platform admin access required',
     });
-    expect((await approvalProof(approver.id, organization.id))?.consumed_at).toBeNull();
+    expect((await approvalProof(approver.id, organization.id, pending.id))?.consumed_at).toBeNull();
 
     const stored = await db.query.support_access_grants.findFirst({
       where: eq(support_access_grants.id, pending.id),
@@ -851,7 +1016,9 @@ describe('support write step-up', () => {
       code: 'CONFLICT',
       message: 'Grant is not pending',
     });
-    expect((await approvalProof(elapsedApprover.id, organization.id))?.consumed_at).toBeNull();
+    expect(
+      (await approvalProof(elapsedApprover.id, organization.id, elapsed.id))?.consumed_at
+    ).toBeNull();
     expect(
       await db.query.support_access_grants.findFirst({
         where: eq(support_access_grants.id, elapsed.id),
@@ -887,7 +1054,8 @@ describe('support write step-up', () => {
       message: 'Organization not found',
     });
     expect(
-      (await approvalProof(deletedApprover.id, deletedOrganization.id))?.consumed_at
+      (await approvalProof(deletedApprover.id, deletedOrganization.id, deletedPending.id))
+        ?.consumed_at
     ).toBeNull();
     expect(
       await db.query.support_access_grants.findFirst({
@@ -897,7 +1065,6 @@ describe('support write step-up', () => {
   });
 
   test('a read grant request needs a live session proof while step-up is on', async () => {
-    enableSupportAccessForStepUp(true);
     setAdminStepUp(true);
     const requester = await insertRequester();
     const { organization } = await orgWithOwner();
@@ -930,44 +1097,6 @@ describe('support write step-up', () => {
 });
 
 describe('support access lifecycle switch and step-up failures', () => {
-  test('OFF refuses every lifecycle mutation and makes no step-up calls', async () => {
-    delete process.env.SUPPORT_ACCESS_ENABLED;
-    delete process.env.ADMIN_STEP_UP_ENABLED;
-    const { supportStepUpPort } = await import('@kilocode/web-shared/lib/admin/support-step-up');
-    const stepUpSpy = jest.spyOn(supportStepUpPort, 'requireFresh');
-    const admin = await insertRequester();
-    const caller = await createSessionCallerForUser(admin.id);
-    const { organization } = await orgWithOwner();
-    const grantId = crypto.randomUUID();
-
-    const calls = [
-      () =>
-        caller.admin.supportAccess.request({
-          organizationId: organization.id,
-          actionClass: 'support_write',
-          reason: 'fixing a broken organization setting',
-        }),
-      () => caller.admin.supportAccess.approve({ grantId }),
-      () => caller.admin.supportAccess.deny({ grantId }),
-      () => caller.admin.supportAccess.cancel({ grantId }),
-      () =>
-        caller.admin.supportAccess.emergencyIssue({
-          organizationId: organization.id,
-          reason: 'production incident mitigation',
-        }),
-      () => caller.admin.supportAccess.review({ grantId }),
-    ];
-
-    for (const call of calls) {
-      await expect(call()).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-        cause: expect.objectContaining({ supportAccessReason: 'support_access_disabled' }),
-      });
-    }
-    expect(stepUpSpy).not.toHaveBeenCalled();
-    stepUpSpy.mockRestore();
-  });
-
   test('ON refuses a bearer write request even with step-up enabled', async () => {
     const admin = await insertRequester();
     const { organization } = await orgWithOwner();
@@ -1091,6 +1220,26 @@ describe('admin.supportAccess viewAccess', () => {
     ).resolves.toEqual({ grantRequired: true, expiresAt: null });
   });
 
+  test('getActiveForOrganization excludes a soft-deleted parent grant for the child', async () => {
+    const admin = await insertRequester();
+    const { parent, child } = await parentOrgWithChild();
+    const caller = await stepUpCaller(admin.id);
+    const grant = await caller.admin.supportAccess.request({
+      organizationId: parent.id,
+      actionClass: 'support_read',
+      reason: 'investigating a customer report',
+    });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, parent.id));
+
+    const active = await caller.admin.supportAccess.getActiveForOrganization({
+      organizationId: child.id,
+    });
+    expect(active.map(item => item.id)).not.toContain(grant.id);
+  });
+
   test('getActiveForOrganization includes a live parent grant for the child', async () => {
     const admin = await insertRequester();
     const { parent, child } = await parentOrgWithChild();
@@ -1181,15 +1330,14 @@ describe('admin.supportAccess viewAccess', () => {
     ).resolves.toEqual({ grantRequired: false, expiresAt: null });
   });
 
-  test('no grant is required while support access is off', async () => {
-    delete process.env.SUPPORT_ACCESS_ENABLED;
+  test('a non-member admin without a grant is required to request one', async () => {
     const admin = await insertRequester();
     const { organization } = await orgWithOwner();
     const caller = await stepUpCaller(admin.id);
 
     await expect(
       caller.admin.supportAccess.viewAccess({ organizationId: organization.id })
-    ).resolves.toEqual({ grantRequired: false, expiresAt: null });
+    ).resolves.toEqual({ grantRequired: true, expiresAt: null });
   });
 });
 

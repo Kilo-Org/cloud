@@ -17,11 +17,18 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import {
   getModelDisplayPricing,
+  getUndiscountedDisplayRates,
   maxEndpointPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
+import { vercelProviderIcon } from '@/lib/providers/vercel-provider-logos';
+import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { modelHasNoTraining } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 
-type ProviderModelData = Array<{ provider: OpenRouterProvider; models: OpenRouterModel[] }>;
+export type ProviderModelData = Array<{
+  provider: OpenRouterProvider;
+  models: OpenRouterModel[];
+}>;
 
 function getUniqueModels(providerModelData: ProviderModelData) {
   const models = new Map<string, OpenRouterModel>();
@@ -63,7 +70,7 @@ type VercelOnlyProviderMetadata = {
   privacyPolicyURL: string;
 };
 
-/** Vercel's API has no provider metadata, so known providers are listed here. */
+/** Vercel's API does not provide terms and privacy links. */
 const vercelOnlyProviderMetadata = new Map<string, VercelOnlyProviderMetadata>(
   Object.entries({
     boundless: {
@@ -81,7 +88,7 @@ const vercelOnlyProviderMetadata = new Map<string, VercelOnlyProviderMetadata>(
   })
 );
 
-function createVercelOnlyProvider(providerId: string): OpenRouterProvider {
+function createVercelOnlyProvider(providerId: string, logoUrl?: string): OpenRouterProvider {
   const metadata = vercelOnlyProviderMetadata.get(providerId);
   const displayName = normalizePublicInferenceProvider(providerId).name;
   return {
@@ -89,75 +96,101 @@ function createVercelOnlyProvider(providerId: string): OpenRouterProvider {
     displayName,
     slug: providerId,
     dataPolicy: {
-      training: false,
-      retainsPrompts: false,
+      // `addToVercelOnlyProvider` withdraws a guarantee that an endpoint lacks.
+      noTraining: true,
+      zdr: true,
       canPublish: false,
       ...(metadata && {
         termsOfServiceURL: metadata.termsOfServiceURL,
         privacyPolicyURL: metadata.privacyPolicyURL,
       }),
     },
-    icon: {
-      url: `https://placehold.co/100?text=${providerId.slice(0, 2).toUpperCase()}&font=roboto`,
-      className: 'rounded-sm',
-    },
+    icon: vercelProviderIcon(providerId, logoUrl),
   };
 }
 
 type ProviderData = ProviderModelData[number];
+
+type ProviderSlugIndex = Map<string, OpenRouterModel[]>;
+
+function addToProviderSlugIndex(index: ProviderSlugIndex, model: OpenRouterModel) {
+  const models = index.get(model.slug);
+  if (models) {
+    models.push(model);
+  } else {
+    index.set(model.slug, [model]);
+  }
+}
+
+function buildProviderSlugIndex(providerData: ProviderData): ProviderSlugIndex {
+  const index: ProviderSlugIndex = new Map();
+  for (const model of providerData.models) {
+    addToProviderSlugIndex(index, model);
+  }
+  return index;
+}
+
+type IndexedProviderData = {
+  providerData: ProviderData;
+  modelIndex: ProviderSlugIndex;
+};
 
 type VercelOffering = {
   model: OpenRouterModel;
   endpoints: readonly Endpoint[];
 } & ({ isVercelOnly: false } | { isVercelOnly: true; isFree: boolean });
 
-type EndpointDataPolicy = { training: boolean; retainsPrompts: boolean };
+type EndpointDataPolicy = { noTraining: boolean; zdr: boolean };
 
-/** Vercel reports per-endpoint guarantees; a missing guarantee means training on and retaining prompts. */
+/** Vercel reports per-endpoint guarantees; a missing one is not a guarantee. */
 function getVercelEndpointDataPolicy(endpoint: Endpoint): EndpointDataPolicy {
   return {
-    training: endpoint.has_no_training !== true,
-    retainsPrompts: endpoint.has_zdr !== true,
+    noTraining: endpoint.has_no_training === true,
+    zdr: endpoint.has_zdr === true,
   };
 }
 
 /** Lists `model` under the provider, or merges in the worst data policy if it is listed there. */
 function addVercelEndpointModel(
   providerData: ProviderData,
+  modelIndex: ProviderSlugIndex,
   offering: VercelOffering,
   endpoint: Endpoint,
   dataPolicy: EndpointDataPolicy
 ) {
-  const existing = providerData.models.find(m => m.slug === offering.model.slug);
+  const existing = modelIndex.get(offering.model.slug)?.[0];
   if (existing) {
     if (existing.endpoint) {
       existing.endpoint.data_policy = {
-        training: existing.endpoint.data_policy?.training === true || dataPolicy.training,
-        retainsPrompts:
-          existing.endpoint.data_policy?.retainsPrompts === true || dataPolicy.retainsPrompts,
+        noTraining: existing.endpoint.data_policy?.noTraining !== false && dataPolicy.noTraining,
+        zdr: existing.endpoint.data_policy?.zdr !== false && dataPolicy.zdr,
       };
     }
     return;
   }
 
-  providerData.models.push(
-    toVercelEndpointModel(
-      offering.model,
-      endpoint,
-      providerData.provider.displayName,
-      dataPolicy,
-      offering.isVercelOnly ? offering.isFree : undefined
-    )
+  const model = toVercelEndpointModel(
+    offering.model,
+    endpoint,
+    providerData.provider.displayName,
+    dataPolicy,
+    offering.isVercelOnly ? offering.isFree : undefined
   );
+  providerData.models.push(model);
+  addToProviderSlugIndex(modelIndex, model);
 }
 
 /**
  * Records the regions Vercel can pin the provider's listing of `slug` to. Vercel may serve a model
  * through several endpoints of one provider (e.g. Vertex), so their regions are combined.
  */
-function addVercelInferenceRegions(providerData: ProviderData, slug: string, endpoint: Endpoint) {
+function addVercelInferenceRegions(
+  modelIndex: ProviderSlugIndex,
+  slug: string,
+  endpoint: Endpoint
+) {
   const regions = new Set(endpoint.inference_regions?.flatMap(region => region.geo_region ?? []));
-  const listed = providerData.models.find(m => m.slug === slug)?.endpoint;
+  const listed = modelIndex.get(slug)?.[0]?.endpoint;
   if (!listed || regions.size === 0) return;
   for (const region of listed.vercel_inference_regions ?? []) regions.add(region);
   listed.vercel_inference_regions = OrganizationDataRegionSchema.options.filter(region =>
@@ -178,40 +211,69 @@ function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
     getModelDisplayPricing(listed.pricing) ?? listed.pricing,
     vercelPricing
   );
-  listed.pricing = { prompt: pricing.prompt, completion: pricing.completion };
+  const displayRates = getUndiscountedDisplayRates(listed.pricing);
+  listed.pricing = {
+    prompt: pricing.prompt,
+    completion: pricing.completion,
+    ...(displayRates && { display_pricing: displayRates }),
+  };
+}
+
+/**
+ * Merges Vercel's endpoint data policy into an existing OpenRouter standard-variant listing so
+ * the snapshot reports the worst guarantee across both gateways. Non-standard variants (such as
+ * `:free`) keep their own policy, since Vercel serves the standard variant. The provider's
+ * OpenRouter default only applies when the listing does not report whether it trains.
+ */
+function mergeVercelEndpointDataPolicy(
+  model: OpenRouterModel,
+  providerNoTraining: boolean,
+  dataPolicy: EndpointDataPolicy
+) {
+  const listed = model.endpoint;
+  if (!listed) return;
+  if (listed.variant && listed.variant !== 'standard') return;
+  listed.data_policy = {
+    ...listed.data_policy,
+    noTraining: modelHasNoTraining(model, providerNoTraining) && dataPolicy.noTraining,
+    zdr: listed.data_policy?.zdr !== false && dataPolicy.zdr,
+  };
 }
 
 /**
  * Lists `model` under a provider OpenRouter knows. When OpenRouter already lists it there, the
- * listing keeps OpenRouter's entry with the higher of both gateways' prices.
- * Snapshot models keep the provider's own data policy. A model only Vercel serves takes the worst
- * of the provider's policy and the Vercel endpoint's guarantees, so that every endpoint of the model
- * under the provider must offer a guarantee before it is reported. A model Kilo serves for free is
- * assumed to train on and retain prompts.
+ * listing keeps OpenRouter's entry with the higher of both gateways' prices and the worst data
+ * policy across both gateways. The policy of Vercel-only offerings comes from the endpoints of that
+ * offering, not the provider's OpenRouter default. A model Kilo serves for free is assumed to train
+ * on and retain prompts.
  */
 function addToOpenRouterProvider(
   providerData: ProviderData,
+  modelIndex: ProviderSlugIndex,
   offering: VercelOffering,
   endpoint: Endpoint
 ) {
+  const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
+  const isFree = offering.isVercelOnly && offering.isFree;
+
   if (!offering.isVercelOnly) {
-    const listed = providerData.models.filter(m => m.slug === offering.model.slug);
-    if (listed.length > 0) {
-      for (const model of listed) raiseToVercelPricing(model, endpoint);
+    const listed = modelIndex.get(offering.model.slug);
+    if (listed && listed.length > 0) {
+      for (const model of listed) {
+        raiseToVercelPricing(model, endpoint);
+        mergeVercelEndpointDataPolicy(
+          model,
+          providerData.provider.dataPolicy.noTraining,
+          endpointPolicy
+        );
+      }
       return;
     }
-    providerData.models.push(
-      toVercelEndpointModel(offering.model, endpoint, providerData.provider.displayName)
-    );
-    return;
   }
 
-  const providerPolicy = providerData.provider.dataPolicy;
-  const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
-  addVercelEndpointModel(providerData, offering, endpoint, {
-    training: offering.isFree || providerPolicy.training || endpointPolicy.training,
-    retainsPrompts:
-      offering.isFree || providerPolicy.retainsPrompts || endpointPolicy.retainsPrompts,
+  addVercelEndpointModel(providerData, modelIndex, offering, endpoint, {
+    noTraining: !isFree && endpointPolicy.noTraining,
+    zdr: !isFree && endpointPolicy.zdr,
   });
 }
 
@@ -222,17 +284,18 @@ function addToOpenRouterProvider(
  */
 function addToVercelOnlyProvider(
   providerData: ProviderData,
+  modelIndex: ProviderSlugIndex,
   offering: VercelOffering,
   endpoint: Endpoint
 ) {
   const endpointPolicy = getVercelEndpointDataPolicy(endpoint);
   const { dataPolicy } = providerData.provider;
-  dataPolicy.training ||= endpointPolicy.training;
-  dataPolicy.retainsPrompts ||= endpointPolicy.retainsPrompts;
+  dataPolicy.noTraining &&= endpointPolicy.noTraining;
+  dataPolicy.zdr &&= endpointPolicy.zdr;
   const isFree = offering.isVercelOnly && offering.isFree;
-  addVercelEndpointModel(providerData, offering, endpoint, {
-    training: isFree || endpointPolicy.training,
-    retainsPrompts: isFree || endpointPolicy.retainsPrompts,
+  addVercelEndpointModel(providerData, modelIndex, offering, endpoint, {
+    noTraining: !isFree && endpointPolicy.noTraining,
+    zdr: !isFree && endpointPolicy.zdr,
   });
 }
 
@@ -243,6 +306,8 @@ function getSnapshotOfferings(
   vercelModelIdOverrides: VercelModelIdOverrides
 ): VercelOffering[] {
   return [...getUniqueModels(providerModelData)].flatMap((model): VercelOffering[] => {
+    // resolveTranscriptionRoute only uses OpenRouter, even for IDs Vercel also lists.
+    if (model.output_modalities.includes('transcription')) return [];
     const vercelModel =
       vercelModels[mapResolvedModelIdToVercel(model.slug, vercelModelIdOverrides)];
     return vercelModel ? [{ model, endpoints: vercelModel.endpoints, isVercelOnly: false }] : [];
@@ -304,6 +369,7 @@ async function getVercelOnlyOfferings(
  */
 export async function injectVercelModels({
   vercelModels,
+  vercelProviderLogos,
   openRouterCatalogModels,
   openRouterModelIds,
   providerModelData,
@@ -311,18 +377,38 @@ export async function injectVercelModels({
   updatedAt,
 }: {
   vercelModels: GatewayModelMap;
+  vercelProviderLogos?: ReadonlyMap<string, string>;
   openRouterCatalogModels: readonly { id: string; name: string }[];
   openRouterModelIds: Iterable<string>;
   providerModelData: ProviderModelData;
   vercelModelIdOverrides: VercelModelIdOverrides;
   updatedAt: string;
 }): Promise<void> {
-  const openRouterProvidersByVercelId = new Map<string, ProviderData[]>();
+  const openRouterProvidersByVercelId = new Map<string, IndexedProviderData[]>();
   for (const providerData of providerModelData) {
+    const indexedProvider: IndexedProviderData = {
+      providerData,
+      modelIndex: buildProviderSlugIndex(providerData),
+    };
     const vercelProviderId = openRouterToVercelInferenceProviderId(providerData.provider.slug);
+    // Match original listings before adding Vercel-only ones. Variants such as :free can have
+    // their own Vercel ID and providers, independent of the standard model's endpoints.
+    for (const model of providerData.models) {
+      if (!model.endpoint) continue;
+      const vercelId = mapResolvedModelIdToVercel(
+        getSnapshotModelVariantId(model),
+        vercelModelIdOverrides
+      );
+      const shared =
+        !model.output_modalities.includes('transcription') &&
+        vercelModels[vercelId]?.endpoints.some(
+          endpoint => getVercelEndpointProviderId(endpoint) === vercelProviderId
+        );
+      if (!shared) model.endpoint.openrouter_required = true;
+    }
     openRouterProvidersByVercelId.set(vercelProviderId, [
       ...(openRouterProvidersByVercelId.get(vercelProviderId) ?? []),
-      providerData,
+      indexedProvider,
     ]);
   }
   const vercelOnlyOfferings = await getVercelOnlyOfferings(
@@ -337,7 +423,7 @@ export async function injectVercelModels({
     ...vercelOnlyOfferings,
   ];
 
-  const vercelOnlyProviders = new Map<string, ProviderData>();
+  const vercelOnlyProviders = new Map<string, IndexedProviderData>();
   for (const offering of offerings) {
     for (const endpoint of offering.endpoints) {
       const providerId = getVercelEndpointProviderId(endpoint);
@@ -345,15 +431,15 @@ export async function injectVercelModels({
 
       const openRouterProviders = openRouterProvidersByVercelId.get(providerId);
       if (openRouterProviders) {
-        for (const providerData of openRouterProviders) {
-          addToOpenRouterProvider(providerData, offering, endpoint);
-          addVercelInferenceRegions(providerData, offering.model.slug, endpoint);
+        for (const { providerData, modelIndex } of openRouterProviders) {
+          addToOpenRouterProvider(providerData, modelIndex, offering, endpoint);
+          addVercelInferenceRegions(modelIndex, offering.model.slug, endpoint);
         }
         continue;
       }
 
-      let providerData = vercelOnlyProviders.get(providerId);
-      if (!providerData) {
+      let indexedProvider = vercelOnlyProviders.get(providerId);
+      if (!indexedProvider) {
         if (providerId !== normalizeInferenceProviderId(providerId)) {
           console.warn(
             '[injectVercelModels] Skipping provider id that does not survive normalization: %s',
@@ -361,15 +447,43 @@ export async function injectVercelModels({
           );
           continue;
         }
-        providerData = { provider: createVercelOnlyProvider(providerId), models: [] };
-        vercelOnlyProviders.set(providerId, providerData);
+        const providerData: ProviderData = {
+          provider: createVercelOnlyProvider(providerId, vercelProviderLogos?.get(providerId)),
+          models: [],
+        };
+        indexedProvider = {
+          providerData,
+          modelIndex: buildProviderSlugIndex(providerData),
+        };
+        vercelOnlyProviders.set(providerId, indexedProvider);
       }
-      addToVercelOnlyProvider(providerData, offering, endpoint);
-      addVercelInferenceRegions(providerData, offering.model.slug, endpoint);
+      addToVercelOnlyProvider(
+        indexedProvider.providerData,
+        indexedProvider.modelIndex,
+        offering,
+        endpoint
+      );
+      addVercelInferenceRegions(indexedProvider.modelIndex, offering.model.slug, endpoint);
     }
   }
 
-  providerModelData.push(...vercelOnlyProviders.values());
+  providerModelData.push(
+    ...[...vercelOnlyProviders.values()].map(({ providerData }) => providerData)
+  );
+  // Prefer Vercel because it accounts for parent-company ownership, making it
+  // less susceptible to “Singapore washing”. Fall back to OpenRouter when absent.
+  const vercelHeadquarters = new Map<string, string>();
+  for (const { endpoints } of Object.values(vercelModels)) {
+    for (const endpoint of endpoints) {
+      const id = getVercelEndpointProviderId(endpoint);
+      if (id && endpoint.headquarters_country)
+        vercelHeadquarters.set(id, endpoint.headquarters_country);
+    }
+  }
+  for (const { provider } of providerModelData) {
+    const id = openRouterToVercelInferenceProviderId(provider.slug);
+    provider.headquarters = vercelHeadquarters.get(id) ?? provider.headquarters;
+  }
   if (vercelOnlyOfferings.length > 0 || vercelOnlyProviders.size > 0) {
     console.warn(
       '[injectVercelModels] Added %d Vercel-only models and %d Vercel-only providers: %s',

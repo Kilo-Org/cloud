@@ -1,198 +1,294 @@
 import React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import type { PrefetchedCloudSidebar as PrefetchedCloudSidebarComponent } from './PrefetchedCloudSidebar';
+import { QueryClient, hydrate } from '@tanstack/react-query';
+import type * as ReactQuery from '@tanstack/react-query';
+import { PrefetchedCloudSidebar } from './PrefetchedCloudSidebar';
 
 Object.assign(globalThis, { React });
+type TrpcQueryOptions = { trpc?: { abortOnUnmount?: boolean } };
+type QueryContext = { signal?: AbortSignal };
 
-const worktreeIds = Array.from(
-  { length: 3 },
-  (_, index) => `worktree_00000000-0000-4000-8000-${String(index).padStart(12, '0')}`
+const mockList = jest.fn<Promise<unknown>, [unknown, AbortSignal | undefined]>();
+const mockWorkspaces = jest.fn<Promise<unknown>, [unknown, AbortSignal | undefined]>();
+const mockFolders = jest.fn<unknown, [unknown, AbortSignal | undefined]>();
+const mockDetails = jest.fn();
+const mockPreferences = jest.fn();
+const mockCreateTRPCContext = jest.fn<Promise<unknown>, [unknown?]>(async () => ({}));
+const mockListOptions = jest.fn((input: unknown, options?: TrpcQueryOptions) => ({
+  queryKey: ['list'],
+  queryFn: (context?: QueryContext) =>
+    mockList(input, options?.trpc?.abortOnUnmount ? context?.signal : undefined),
+}));
+const mockWorkspacesOptions = jest.fn(
+  (input: unknown, options?: TrpcQueryOptions & { getNextPageParam?: unknown }) => ({
+    queryKey: ['workspaces'],
+    initialPageParam: undefined,
+    queryFn: (context?: QueryContext) =>
+      mockWorkspaces(input, options?.trpc?.abortOnUnmount ? context?.signal : undefined),
+  })
 );
-const mockList = jest.fn<() => Promise<{ cliSessions: unknown[] }>>();
-const mockWorkspaces = jest.fn<() => Promise<unknown>>();
-const mockPreferences = jest.fn<() => Promise<unknown>>();
-const mockDetails =
-  jest.fn<(input: { worktreeIds: string[]; organizationId?: string | null }) => Promise<unknown>>();
-
-jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+const mockFoldersOptions = jest.fn((input: unknown, options?: TrpcQueryOptions) => ({
+  queryKey: ['folders'],
+  queryFn: async (context?: QueryContext) => {
+    mockFolders(input, options?.trpc?.abortOnUnmount ? context?.signal : undefined);
+    return { folders: [] };
+  },
+}));
+const mockCaptureException = jest.fn();
+const mockQueryClientOptions: unknown[] = [];
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual<typeof ReactQuery>('@tanstack/react-query');
+  return {
+    ...actual,
+    QueryClient: class extends actual.QueryClient {
+      constructor(options?: ConstructorParameters<typeof actual.QueryClient>[0]) {
+        super(options);
+        mockQueryClientOptions.push(options);
+      }
+    },
+  };
+});
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}));
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
-  createTRPCContext: async () => ({}),
+  createTRPCContext: (opts?: unknown) => mockCreateTRPCContext(opts),
 }));
 jest.mock('@/routers/root-router', () => ({ rootRouter: {} }));
 jest.mock('@trpc/tanstack-react-query', () => ({
   createTRPCOptionsProxy: () => ({
     cliSessionsV2: {
-      list: {
-        queryOptions: () => ({
-          queryKey: ['list'],
-          queryFn: () => mockList(),
-        }),
-      },
-      listWorkspaces: {
-        infiniteQueryOptions: () => ({
-          queryKey: ['workspaces'],
-          queryFn: () => mockWorkspaces(),
-          initialPageParam: undefined,
-        }),
-      },
-      worktreeDetails: {
-        queryOptions: (input: { worktreeIds: string[] }) => ({
-          queryKey: ['details', input],
-          queryFn: () => mockDetails(input),
-        }),
-      },
+      list: { queryOptions: mockListOptions },
+      listWorkspaces: { infiniteQueryOptions: mockWorkspacesOptions },
+      worktreeDetails: { queryOptions: mockDetails },
     },
-    cloudAgentSettings: {
-      getWorkspaceOrder: {
-        queryOptions: () => ({
-          queryKey: ['preferences'],
-          queryFn: () => mockPreferences(),
-        }),
-      },
-    },
-    workspaceFolders: {
-      list: {
-        queryOptions: () => ({
-          queryKey: ['folders'],
-          queryFn: async () => ({ folders: [] }),
-        }),
-      },
-    },
+    cloudAgentSettings: { getWorkspaceOrder: { queryOptions: mockPreferences } },
+    workspaceFolders: { list: { queryOptions: mockFoldersOptions } },
   }),
 }));
 
-let PrefetchedCloudSidebar: typeof PrefetchedCloudSidebarComponent;
-
-beforeAll(async () => {
-  ({ PrefetchedCloudSidebar } = await import('./PrefetchedCloudSidebar'));
-});
-
 const scope = {
-  userId: 'oauth/test',
+  userId: 'synthetic-user',
   organizationId: null,
-  updatedSince: '2026-10-20T00:00:00.000Z',
+  updatedSince: '2026-11-01T00:00:00.000Z',
   preferences: null,
   children: null,
 };
+beforeEach(() => {
+  jest.useFakeTimers();
+  jest.clearAllMocks();
+  mockQueryClientOptions.length = 0;
+  mockCreateTRPCContext.mockImplementation(async () => ({}));
+  mockList.mockResolvedValue({ cliSessions: [] });
+  mockWorkspaces.mockResolvedValue({
+    workspaces: [
+      {
+        worktreeId: 'worktree_synthetic',
+        openChatCount: 0,
+        closedChatCount: 1,
+      },
+    ],
+    workspaceOrder: 'manual',
+    nextCursor: null,
+    truncated: false,
+    destinationTotals: {},
+  });
+});
+afterEach(() => jest.useRealTimers());
 
-function session(index: number) {
-  return {
-    cloud_agent_worktree_id: worktreeIds[index],
-    cloud_agent_session_id: null,
-    associatedPr: null,
-    session_id: `ses_${index}`,
-  };
+async function flushTicks(count = 12) {
+  for (let index = 0; index < count; index += 1) await Promise.resolve();
 }
 
-describe('sidebar server prefetch', () => {
-  beforeEach(() => {
-    jest.useFakeTimers();
-    mockList.mockReset();
-    mockWorkspaces.mockReset();
-    mockPreferences.mockReset();
-    mockDetails.mockReset();
-    jest.clearAllMocks();
-    mockList.mockResolvedValue({ cliSessions: [session(0), session(1), session(2)] });
-    mockWorkspaces.mockResolvedValue({
-      workspaces: [],
-      nextCursor: null,
-      truncated: false,
-    });
-    mockPreferences.mockResolvedValue({ workspaceOrder: 'manual' });
-    mockDetails.mockResolvedValue({ worktrees: {} });
+it('hydrates workspace counts and standalone sessions without details or a separate order request', async () => {
+  const page = await PrefetchedCloudSidebar(scope);
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(mockList.mock.calls[0]?.[0]).toMatchObject({ standaloneOnly: true });
+  expect(client.getQueryData(['workspaces', { userId: scope.userId }])).toMatchObject({
+    pages: [{ workspaces: [{ openChatCount: 0, closedChatCount: 1 }] }],
   });
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
+  expect(mockDetails).not.toHaveBeenCalled();
+  expect(mockPreferences).not.toHaveBeenCalled();
+  expect(jest.getTimerCount()).toBe(0);
+  client.clear();
+});
 
-  afterEach(() => {
-    jest.useRealTimers();
+it('hydrates state without wrapping a child subtree', async () => {
+  const page = await PrefetchedCloudSidebar({
+    userId: scope.userId,
+    organizationId: scope.organizationId,
+    updatedSince: scope.updatedSince,
+    preferences: scope.preferences,
   });
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(page.props.children).toBeUndefined();
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
+  client.clear();
+});
 
-  it('prefetches the workspace rows and preferences alongside the chat list', async () => {
-    const page = PrefetchedCloudSidebar(scope);
-    await jest.advanceTimersByTimeAsync(100);
-    await page;
+it('reuses layout auth by forwarding resolvedAuth to the tRPC context', async () => {
+  const resolvedAuth = {
+    user: { id: scope.userId },
+  } as NonNullable<Parameters<typeof PrefetchedCloudSidebar>[0]['resolvedAuth']>;
+  await PrefetchedCloudSidebar({ ...scope, resolvedAuth });
+  expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth });
+});
 
-    expect(mockList).toHaveBeenCalledTimes(1);
-    expect(mockWorkspaces).toHaveBeenCalledTimes(1);
-    expect(mockPreferences).toHaveBeenCalledTimes(1);
-    expect(mockDetails).toHaveBeenCalledWith({ worktreeIds, organizationId: null });
-    expect(jest.getTimerCount()).toBe(0);
+it('falls back to context auth when no resolved auth is supplied', async () => {
+  await PrefetchedCloudSidebar(scope);
+  expect(mockCreateTRPCContext).toHaveBeenCalledWith(undefined);
+});
+
+it('disables query cache GC timers on the per-request client', async () => {
+  await PrefetchedCloudSidebar(scope);
+  expect(mockQueryClientOptions).toContainEqual({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
+});
 
-  it('returns at the deadline without starting worktree details', async () => {
-    mockList.mockImplementation(async () => {
-      await new Promise(resolve => setTimeout(resolve, 1600));
-      return { cliSessions: [session(0)] };
-    });
-
-    const page = PrefetchedCloudSidebar(scope);
-    await jest.advanceTimersByTimeAsync(1500);
-    await page;
-
-    expect(mockDetails).not.toHaveBeenCalled();
-    await jest.advanceTimersByTimeAsync(200);
-    expect(jest.getTimerCount()).toBe(0);
+it('asks the tRPC adapter to forward query abort signals', async () => {
+  await PrefetchedCloudSidebar(scope);
+  expect(mockFoldersOptions).toHaveBeenCalledWith(
+    { organizationId: null },
+    { trpc: { abortOnUnmount: true } }
+  );
+  expect(mockListOptions).toHaveBeenCalledWith(expect.objectContaining({ standaloneOnly: true }), {
+    trpc: { abortOnUnmount: true },
   });
+  expect(mockWorkspacesOptions).toHaveBeenCalledWith(
+    expect.any(Object),
+    expect.objectContaining({ trpc: { abortOnUnmount: true } })
+  );
+});
 
-  it('keeps sibling prefetch results when the workspace list fails first', async () => {
-    mockWorkspaces.mockRejectedValue(new Error('Workspace list unavailable'));
-    mockList.mockImplementation(async () => {
-      await new Promise(resolve => setTimeout(resolve, 200));
-      return { cliSessions: [session(0)] };
-    });
-    mockPreferences.mockImplementation(async () => {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      return { workspaceOrder: 'manual' };
-    });
+it('keeps sibling prefetch results when workspace summaries fail', async () => {
+  mockWorkspaces.mockRejectedValue(new Error('Workspace list unavailable'));
+  const page = await PrefetchedCloudSidebar(scope);
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
+  expect(mockDetails).not.toHaveBeenCalled();
+  expect(mockCaptureException).not.toHaveBeenCalled();
+  client.clear();
+});
 
-    const page = PrefetchedCloudSidebar(scope);
-    await jest.advanceTimersByTimeAsync(300);
-    const result = await page;
-    const { QueryClient, hydrate } = await import('@tanstack/react-query');
-    const client = new QueryClient();
-    hydrate(client, result.props.state);
-
-    expect(client.getQueryData(['list'])).toEqual({ cliSessions: [session(0)] });
-    expect(client.getQueryData(['preferences'])).toEqual({ workspaceOrder: 'manual' });
-    expect(client.getQueryData(['folders', { userId: scope.userId }])).toEqual({ folders: [] });
-    expect(mockDetails).toHaveBeenCalledWith({
-      worktreeIds: [worktreeIds[0]],
-      organizationId: null,
-    });
-    const { captureException } = await import('@sentry/nextjs');
-    expect(captureException).not.toHaveBeenCalled();
-    client.clear();
+it('cancels pending sibling queries when one fails before the deadline', async () => {
+  const listFailure = Promise.withResolvers<unknown>();
+  const pendingWorkspaces = Promise.withResolvers<unknown>();
+  let workspaceSignal: AbortSignal | undefined;
+  mockList.mockImplementation(() => listFailure.promise);
+  mockWorkspaces.mockImplementation(async (_input, signal) => {
+    workspaceSignal = signal;
+    return pendingWorkspaces.promise;
   });
+  const promise = PrefetchedCloudSidebar(scope);
+  await flushTicks();
+  expect(workspaceSignal).toBeInstanceOf(AbortSignal);
+  const error = new Error('List unavailable');
+  listFailure.reject(error);
+  const page = await promise;
+  expect(workspaceSignal?.aborted).toBe(true);
+  expect(mockCaptureException).toHaveBeenCalledWith(error);
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(client.getQueryData(['folders', { userId: scope.userId }])).toEqual({ folders: [] });
+  expect(client.getQueryData(['workspaces', { userId: scope.userId }])).toBeUndefined();
+  client.clear();
+  pendingWorkspaces.resolve({ workspaces: [] });
+  await flushTicks();
+});
 
-  it('hydrates the same details key as the client, including workspace-only ids', async () => {
-    mockList.mockResolvedValue({ cliSessions: [session(2)] });
-    mockWorkspaces.mockResolvedValue({
-      workspaces: [
-        { worktreeId: worktreeIds[1] },
-        { worktreeId: worktreeIds[0] },
-        { worktreeId: worktreeIds[2] },
-      ],
-      nextCursor: null,
-      truncated: false,
-    });
-    const page = PrefetchedCloudSidebar(scope);
-    await jest.advanceTimersByTimeAsync(100);
-    const result = await page;
-    const { sidebarWorktreeDetailsBatches } = await import('../hooks/sidebar-queries');
-    const [clientBatch] = sidebarWorktreeDetailsBatches(
-      [worktreeIds[2]],
-      [{ worktreeId: worktreeIds[0] }, { worktreeId: worktreeIds[1] }]
-    );
-    const { QueryClient, hydrate } = await import('@tanstack/react-query');
-    const client = new QueryClient();
-    hydrate(client, result.props.state);
-    const fetchDetails = jest.fn(async () => ({ worktrees: {} }));
-    await client.fetchQuery({
-      queryKey: ['details', { worktreeIds: clientBatch, organizationId: null }],
-      queryFn: fetchDetails,
-      staleTime: 5000,
-    });
-    expect(mockDetails).toHaveBeenCalledTimes(1);
-    expect(fetchDetails).not.toHaveBeenCalled();
-    client.clear();
+it('reports a list failure before the deadline', async () => {
+  const error = new Error('List unavailable');
+  mockList.mockRejectedValue(error);
+  await PrefetchedCloudSidebar(scope);
+  expect(mockCaptureException).toHaveBeenCalledWith(error);
+});
+
+it('reports a workspace folder failure before the deadline', async () => {
+  const error = new Error('Folders unavailable');
+  mockFolders.mockImplementationOnce(() => {
+    throw error;
   });
+  await PrefetchedCloudSidebar(scope);
+  expect(mockCaptureException).toHaveBeenCalledWith(error);
+});
+
+it('does not retry a failed server prefetch query before the deadline', async () => {
+  const error = new Error('Session list unavailable');
+  mockList.mockRejectedValue(error);
+  await PrefetchedCloudSidebar(scope);
+  expect(mockList).toHaveBeenCalledTimes(1);
+  expect(mockCaptureException).toHaveBeenCalledWith(error);
+  expect(jest.getTimerCount()).toBe(0);
+  await jest.advanceTimersByTimeAsync(10_000);
+  expect(mockList).toHaveBeenCalledTimes(1);
+});
+
+it('does not start queries when the context resolves after the deadline', async () => {
+  const context = Promise.withResolvers<unknown>();
+  mockCreateTRPCContext.mockReturnValueOnce(context.promise);
+  const promise = PrefetchedCloudSidebar(scope);
+  await flushTicks();
+  await jest.advanceTimersByTimeAsync(1_500);
+  await promise;
+  context.resolve({ user: { id: scope.userId } });
+  await flushTicks();
+  expect(mockList).not.toHaveBeenCalled();
+  expect(mockWorkspaces).not.toHaveBeenCalled();
+  expect(mockFolders).not.toHaveBeenCalled();
+  expect(mockCaptureException).not.toHaveBeenCalled();
+});
+
+it('suppresses a context rejection after the deadline without an unhandled rejection', async () => {
+  const context = Promise.withResolvers<unknown>();
+  mockCreateTRPCContext.mockReturnValueOnce(context.promise);
+  const promise = PrefetchedCloudSidebar(scope);
+  await flushTicks();
+  await jest.advanceTimersByTimeAsync(1_500);
+  await promise;
+  context.reject(new Error('Context unavailable after deadline'));
+  await flushTicks();
+  expect(mockList).not.toHaveBeenCalled();
+  expect(mockCaptureException).not.toHaveBeenCalled();
+});
+
+it('returns at the deadline without adding per-workspace requests', async () => {
+  mockWorkspaces.mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 1_600));
+    return { workspaces: [] };
+  });
+  const promise = PrefetchedCloudSidebar(scope);
+  await jest.advanceTimersByTimeAsync(1_500);
+  await promise;
+  expect(mockDetails).not.toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(100);
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+it('cancels in-flight queries at the deadline while preserving settled sibling queries', async () => {
+  const pending = Promise.withResolvers<unknown>();
+  let workspaceSignal: AbortSignal | undefined;
+  mockWorkspaces.mockImplementation(async (_input, signal) => {
+    workspaceSignal = signal;
+    return pending.promise;
+  });
+  const promise = PrefetchedCloudSidebar(scope);
+  await flushTicks();
+  expect(workspaceSignal).toBeInstanceOf(AbortSignal);
+  expect(workspaceSignal?.aborted).toBe(false);
+  await jest.advanceTimersByTimeAsync(1_500);
+  const page = await promise;
+  expect(workspaceSignal?.aborted).toBe(true);
+  expect(mockCaptureException).not.toHaveBeenCalled();
+  const client = new QueryClient();
+  hydrate(client, page.props.state);
+  expect(client.getQueryData(['list', { userId: scope.userId }])).toEqual({ cliSessions: [] });
+  expect(client.getQueryData(['folders', { userId: scope.userId }])).toEqual({ folders: [] });
+  expect(client.getQueryData(['workspaces', { userId: scope.userId }])).toBeUndefined();
+  client.clear();
+  pending.resolve({ workspaces: [] });
+  await flushTicks();
 });

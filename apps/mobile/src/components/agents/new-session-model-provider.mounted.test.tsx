@@ -60,6 +60,9 @@ const fixture = vi.hoisted(() => {
   return Object.assign(state, { read });
 });
 
+vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+}));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
@@ -86,7 +89,8 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-persisted-agent-model', () => ({
-  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true }),
+  getStoredModelPreference: () => undefined,
+  usePersistedAgentModel: () => ({ stored: {}, hasLoaded: true, saveModel: vi.fn() }),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({

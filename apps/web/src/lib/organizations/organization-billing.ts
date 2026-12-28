@@ -7,7 +7,11 @@ import {
   getOrganizationById,
   getOrganizationMembers,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { createStripeCustomer } from '@kilocode/web-shared/lib/stripe-client';
+import { createStripeCustomer, getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  findOrganizationPayerFamily,
+  type OrganizationPayerFamily,
+} from '@kilocode/worker-utils/account-access';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 import { resolveStripeReceiptUrl, type StripeConfig } from '@kilocode/web-shared/lib/credits';
@@ -28,13 +32,65 @@ import {
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 
+/**
+ * The Stripe metadata that ties an organization customer or checkout to its payer family: the
+ * root organization. Bouncer reads it to see that a sub-organization paying with the family's card
+ * belongs to an established organization.
+ */
+export type OrganizationPaymentTrustMetadata = {
+  rootOrganizationId: string;
+};
+
+export async function getOrganizationPaymentTrustMetadata(
+  organizationId: Organization['id'],
+  payerFamily?: OrganizationPayerFamily | null | undefined
+): Promise<OrganizationPaymentTrustMetadata> {
+  const family =
+    payerFamily !== undefined ? payerFamily : await findOrganizationPayerFamily(db, organizationId);
+  return { rootOrganizationId: family?.payerRootOrganizationId ?? organizationId };
+}
+
+/**
+ * Rewrites an organization customer's `rootOrganizationId` after a hierarchy change moves it to a
+ * different family root. Best-effort: a failure is logged and never fails the change, and the
+ * backfill repairs any customer left stale.
+ */
+export async function syncOrganizationStripeRootMetadata(
+  organizationId: Organization['id']
+): Promise<void> {
+  try {
+    const [org] = await db
+      .select({ stripeCustomerId: organizations.stripe_customer_id })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    if (!org?.stripeCustomerId) return;
+    const family = await findOrganizationPayerFamily(db, organizationId);
+    const client = await getStripeClient();
+    await client.customers.update(org.stripeCustomerId, {
+      metadata: { rootOrganizationId: family?.payerRootOrganizationId ?? organizationId },
+    });
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'organization_stripe_root_metadata' },
+      extra: { organizationId },
+    });
+    logExceptInTest(`Could not update the Stripe root metadata for organization ${organizationId}`);
+  }
+}
+
 export async function getOrCreateStripeCustomerIdForOrganization(
   organizationId: Organization['id'],
   mockCreateStripeCustomer?: (params: {
-    metadata: { organizationId: string };
-  }) => Promise<Stripe.Customer>
+    name: string;
+    metadata: { organizationId: string; rootOrganizationId?: string };
+  }) => Promise<Stripe.Customer>,
+  options?: {
+    organization?: Organization | undefined;
+    payerFamily?: OrganizationPayerFamily | null | undefined;
+  }
 ): Promise<string> {
-  const org = await getOrganizationById(organizationId);
+  const org = options?.organization ?? (await getOrganizationById(organizationId));
   if (!org) {
     throw new Error('Organization not found');
   }
@@ -44,6 +100,11 @@ export async function getOrCreateStripeCustomerIdForOrganization(
     );
     return org.stripe_customer_id;
   }
+
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(
+    organizationId,
+    options?.payerFamily
+  );
 
   // Serialize customer creation per organization using an advisory lock
   // to prevent concurrent requests from creating duplicate Stripe customers.
@@ -62,7 +123,8 @@ export async function getOrCreateStripeCustomerIdForOrganization(
 
     const stripeCustomerFn = mockCreateStripeCustomer || createStripeCustomer;
     const customer = await stripeCustomerFn({
-      metadata: { organizationId },
+      name: org.name,
+      metadata: { organizationId, ...trustMetadata },
     });
 
     try {
@@ -93,6 +155,19 @@ type ProcessTopupForOrganizationOptions = {
   serviceFeeCents?: number;
   grossPaidCents?: number;
   creditsCents?: number;
+  /**
+   * Runs at the start of the transaction that inserts the credit transaction,
+   * before the organization row lock taken by credit expiration reconciliation.
+   * Use it to acquire related row locks in the same order as other transactions
+   * that update the same rows.
+   */
+  beforeCreditTransaction?: (tx: DrizzleTransaction) => Promise<void>;
+  /**
+   * Runs inside the transaction that inserts the credit transaction, and only
+   * when a new row is inserted. Throwing rolls back the credit insert, balance
+   * update, and audit log.
+   */
+  onCreditTransactionInserted?: (tx: DrizzleTransaction) => Promise<void>;
 };
 const ORGANIZATION_CREDITS_TOP_UP_CONFIRMATION_EMAIL_TYPE =
   'organization_credits_top_up_confirmation';
@@ -267,22 +342,6 @@ export async function maybeSendOrganizationTopUpConfirmationEmail(params: {
 
       if (sendResult.sent) {
         sentEmails += 1;
-      } else if (sendResult.reason === 'neverbounce_rejected') {
-        captureMessage('Organization top-up confirmation email recipient rejected', {
-          level: 'warning',
-          tags: {
-            source: 'organization_credits_topup_email',
-            reason: sendResult.reason,
-          },
-          extra: {
-            user_id: userId,
-            organization_id: organization.id,
-            stripeChargeOrInvoiceId,
-            isAutoTopUp,
-            recipient_index: recipientIndex + 1,
-            recipient_total: recipients.length,
-          },
-        });
       } else {
         knownSafeFailures += 1;
         captureMessage('Organization top-up confirmation email send failed', {
@@ -378,7 +437,7 @@ export async function processTopupForOrganization(
   amountInCents: number,
   config: Config,
   options: ProcessTopupForOrganizationOptions = {}
-) {
+): Promise<boolean> {
   const {
     isAutoTopUp = false,
     serviceFeeCents = 0,
@@ -404,6 +463,8 @@ export async function processTopupForOrganization(
   const creditTransactionId = crypto.randomUUID();
 
   const didInsertCreditTransaction = await db.transaction(async (tx: DrizzleTransaction) => {
+    await options.beforeCreditTransaction?.(tx);
+
     const current = await reconcileCreditExpirationsInTransaction(
       { type: 'organization', id: organization.id },
       tx
@@ -465,6 +526,8 @@ export async function processTopupForOrganization(
       tx,
     });
 
+    await options.onCreditTransactionInserted?.(tx);
+
     return true;
   });
 
@@ -476,7 +539,7 @@ export async function processTopupForOrganization(
     });
 
     if (!existingCreditTransaction) {
-      return;
+      return false;
     }
 
     await recoverOrganizationTopUpConfirmationEmailIfMissing({
@@ -490,7 +553,7 @@ export async function processTopupForOrganization(
       isAutoTopUp,
       purchaseDate: new Date(existingCreditTransaction.createdAt),
     });
-    return;
+    return false;
   }
 
   if (process.env.NODE_ENV === 'test') {
@@ -513,6 +576,7 @@ export async function processTopupForOrganization(
     stripeChargeOrInvoiceId: config.stripe_payment_id,
     isAutoTopUp,
   });
+  return true;
 }
 
 async function recoverOrganizationTopUpConfirmationEmailIfMissing(params: {

@@ -3,8 +3,9 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderWithProviders, waitFor } from '@/test/render-with-providers';
+import { type RepoBindingLike } from '@/components/profiles/repo-bindings-model';
 import { useRepoBindings } from '@/lib/hooks/use-repo-bindings';
+import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 // ── Hoisted mocks ──────────────────────────────────────────────────────────
 
@@ -53,18 +54,20 @@ vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 
 type BindingsResult = ReturnType<typeof useRepoBindings>;
 
-function binding(repoFullName: string): BindingsResult['bindings'][number] {
+function binding(repoFullName: string): RepoBindingLike {
   return { repoFullName, platform: 'github', profileId: 'profile-1', profileName: 'Backend' };
 }
 
 function BindingsProbe({
   holder,
   organizationId,
+  profileId,
 }: {
   holder: { current: BindingsResult | null };
   organizationId?: string;
+  profileId?: string;
 }) {
-  holder.current = useRepoBindings(organizationId);
+  holder.current = useRepoBindings(organizationId, profileId);
   return null;
 }
 
@@ -85,8 +88,8 @@ describe('useRepoBindings', () => {
   });
 
   it('starts empty on an organization switch instead of keeping the prior rows', async () => {
-    const first = Promise.withResolvers<BindingsResult['bindings']>();
-    const second = Promise.withResolvers<BindingsResult['bindings']>();
+    const first = Promise.withResolvers<RepoBindingLike[]>();
+    const second = Promise.withResolvers<RepoBindingLike[]>();
     mocks.listRepoBindings.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
 
     const holder: { current: BindingsResult | null } = { current: null };
@@ -115,12 +118,10 @@ describe('useRepoBindings', () => {
     expect(current(holder).isLoading).toBe(true);
 
     second.resolve([binding('org-2/api')]);
-    await waitFor(
-      () =>
-        current(holder)
-          .bindings.map(row => row.repoFullName)
-          .join(',') === 'org-2/api'
-    );
+    await waitFor(() => {
+      const bindings: readonly RepoBindingLike[] = current(holder).bindings;
+      return bindings.map(row => row.repoFullName).join(',') === 'org-2/api';
+    });
     unmount();
   });
 
@@ -130,6 +131,28 @@ describe('useRepoBindings', () => {
 
     await waitFor(() => mocks.listRepoBindings.mock.calls.length > 0);
     expect(mocks.inputs).toEqual({});
+    unmount();
+  });
+
+  it('passes profileId alongside organizationId when filtering by profile', async () => {
+    const holder: { current: BindingsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(BindingsProbe, { holder, organizationId: 'org-1', profileId: 'profile-1' })
+    );
+
+    await waitFor(() => mocks.listRepoBindings.mock.calls.length > 0);
+    expect(mocks.inputs).toEqual({ organizationId: 'org-1', profileId: 'profile-1' });
+    unmount();
+  });
+
+  it('passes profileId for the personal context without an organizationId', async () => {
+    const holder: { current: BindingsResult | null } = { current: null };
+    const { unmount } = await renderWithProviders(
+      createElement(BindingsProbe, { holder, profileId: 'profile-1' })
+    );
+
+    await waitFor(() => mocks.listRepoBindings.mock.calls.length > 0);
+    expect(mocks.inputs).toEqual({ profileId: 'profile-1' });
     unmount();
   });
 });

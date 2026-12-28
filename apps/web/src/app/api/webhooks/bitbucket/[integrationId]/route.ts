@@ -1,11 +1,17 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { and, eq, sql } from 'drizzle-orm';
-import { agent_configs, platform_integrations } from '@kilocode/db/schema';
-import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
-import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { organizations } from '@kilocode/db/schema';
+import {
+  CanonicalBitbucketUuidSchema,
+  normalizeBitbucketUuid,
+} from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import {
+  getBitbucketWorkspaceIdentity,
+  isEligibleBitbucketWorkspaceIntegration,
+} from '@/lib/integrations/platforms/bitbucket/workspace-integration-eligibility';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import {
@@ -18,11 +24,18 @@ import {
   type CancelledReviewRow,
   type ReviewScope,
 } from '@/lib/code-reviews/db/code-reviews';
-import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
-import { settleCodeReviewLedgerRow } from '@/lib/code-reviews/code-review-ledger';
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { fetchBitbucketPullRequestFromTokenService } from '@/lib/integrations/platforms/bitbucket/token-service-client';
+import {
+  bitbucketPullRequestLockKey,
+  interruptCancelledReviews,
+  selectedRepositoryFromConfig,
+  selectedRepositoryFromCurrentLifecycleState,
+  settleCancelledReviews,
+} from '@/lib/integrations/platforms/bitbucket/code-review-lifecycle';
+import { captureException } from '@sentry/nextjs';
+import { runAfterResponse } from '@/lib/after-response';
+import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import {
   parseBitbucketWebhookSigningKeyring,
   verifyBitbucketWebhookSignature,
@@ -55,21 +68,6 @@ const BITBUCKET_TERMINAL_DELIVERY_EVENTS = new Set([
   'pullrequest:rejected',
 ]);
 
-const CanonicalUuidSchema = z
-  .string()
-  .uuid()
-  .refine(value => value === value.toLowerCase());
-const WorkspaceSlugSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(/^[a-z0-9][a-z0-9_.-]*$/);
-const CachedRepositorySchema = z
-  .object({
-    id: CanonicalUuidSchema,
-    full_name: z.string().min(3).max(511),
-  })
-  .passthrough();
 const BitbucketWebhookPayloadSchema = z
   .object({
     repository: z.object({
@@ -88,138 +86,12 @@ type RouteContext = {
   params: Promise<{ integrationId: string }>;
 };
 
-type SelectedRepository = {
-  uuid: string;
-  fullName: string;
-};
-
-type CurrentLifecycleSelection = {
-  selectedRepository: SelectedRepository;
-  config: z.infer<typeof CodeReviewAgentConfigSchema>;
-};
-
 type TransactionResult = {
   cancelledReviews: CancelledReviewRow[];
   reviewId?: string;
   created: boolean;
   branchExclusionScope?: BranchExclusionScope;
 };
-
-function normalizeBitbucketUuid(value: string | null): string | null {
-  if (!value) return null;
-  const withoutBraces = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
-  const parsed = CanonicalUuidSchema.safeParse(withoutBraces.toLowerCase());
-  return parsed.success ? parsed.data : null;
-}
-
-function selectedRepositoryFromParsedConfig(
-  integrationRepositories: unknown,
-  config: z.infer<typeof CodeReviewAgentConfigSchema>,
-  workspaceSlug: string,
-  repositoryUuid: string
-): SelectedRepository | null {
-  if (
-    config.repository_selection_mode !== 'selected' ||
-    !config.selected_repository_ids?.includes(repositoryUuid)
-  ) {
-    return null;
-  }
-
-  const repositories = z
-    .array(CachedRepositorySchema)
-    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
-    .safeParse(integrationRepositories);
-  if (!repositories.success) return null;
-  const repository = repositories.data.find(candidate => candidate.id === repositoryUuid);
-  if (!repository) return null;
-  const [repositoryWorkspace, repositorySlug, extraSegment] = repository.full_name.split('/');
-  if (
-    repositoryWorkspace !== workspaceSlug ||
-    !repositorySlug ||
-    extraSegment !== undefined ||
-    !WorkspaceSlugSchema.safeParse(repositorySlug).success
-  ) {
-    return null;
-  }
-  return { uuid: repository.id, fullName: repository.full_name };
-}
-
-function selectedRepositoryFromConfig(
-  integrationRepositories: unknown,
-  configValue: unknown,
-  workspaceSlug: string,
-  repositoryUuid: string
-): SelectedRepository | null {
-  const config = CodeReviewAgentConfigSchema.safeParse(configValue);
-  if (!config.success) return null;
-  return selectedRepositoryFromParsedConfig(
-    integrationRepositories,
-    config.data,
-    workspaceSlug,
-    repositoryUuid
-  );
-}
-
-async function selectedRepositoryFromCurrentLifecycleState(
-  tx: DrizzleTransaction,
-  input: {
-    organizationId: string;
-    integrationId: string;
-    workspaceUuid: string;
-    workspaceSlug: string;
-    repositoryUuid: string;
-    repositoryFullName: string;
-  }
-): Promise<CurrentLifecycleSelection | null> {
-  const [integration] = await tx
-    .select()
-    .from(platform_integrations)
-    .where(eq(platform_integrations.id, input.integrationId))
-    .limit(1);
-  const currentWorkspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
-  const currentWorkspaceSlug = WorkspaceSlugSchema.safeParse(integration?.platform_account_login);
-  if (
-    !integration ||
-    integration.owned_by_organization_id !== input.organizationId ||
-    integration.owned_by_user_id !== null ||
-    integration.platform !== 'bitbucket' ||
-    integration.integration_type !== 'workspace_access_token' ||
-    integration.integration_status !== 'active' ||
-    integration.suspended_at !== null ||
-    integration.auth_invalid_at !== null ||
-    integration.platform_installation_id !== null ||
-    currentWorkspaceUuid !== input.workspaceUuid ||
-    !currentWorkspaceSlug.success ||
-    currentWorkspaceSlug.data !== input.workspaceSlug
-  ) {
-    return null;
-  }
-
-  const [config] = await tx
-    .select()
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.owned_by_organization_id, input.organizationId),
-        eq(agent_configs.agent_type, 'code_review'),
-        eq(agent_configs.platform, 'bitbucket')
-      )
-    )
-    .limit(1);
-  if (!config?.is_enabled) return null;
-
-  const parsedConfig = CodeReviewAgentConfigSchema.safeParse(config.config);
-  if (!parsedConfig.success) return null;
-
-  const selectedRepository = selectedRepositoryFromParsedConfig(
-    integration.repositories,
-    parsedConfig.data,
-    currentWorkspaceSlug.data,
-    input.repositoryUuid
-  );
-  if (selectedRepository?.fullName !== input.repositoryFullName) return null;
-  return { selectedRepository, config: parsedConfig.data };
-}
 
 async function safelyRecordFailure(
   event: BitbucketWebhookEventKey,
@@ -229,31 +101,6 @@ async function safelyRecordFailure(
     await recordBitbucketWebhookFailure(event, safeCode);
   } catch {
     return;
-  }
-}
-
-async function interruptCancelledReviews(cancelledReviews: CancelledReviewRow[]): Promise<void> {
-  await Promise.allSettled(
-    cancelledReviews
-      .filter(review => review.prevStatus === 'queued' || review.prevStatus === 'running')
-      .map(review =>
-        codeReviewWorkerClient.cancelReview(
-          review.id,
-          'Bitbucket pull request state superseded this review',
-          review.latestActiveAttemptId ?? undefined
-        )
-      )
-  );
-}
-
-async function settleCancelledReviews(cancelledReviews: CancelledReviewRow[]): Promise<void> {
-  for (const review of cancelledReviews) {
-    await settleCodeReviewLedgerRow({
-      reviewId: review.id,
-      status: 'cancelled',
-      terminalReason: 'superseded',
-      triggerSource: review.triggerSource,
-    });
   }
 }
 
@@ -274,37 +121,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
   }
 
   const { integrationId: integrationIdValue } = await context.params;
-  const integrationId = CanonicalUuidSchema.safeParse(integrationIdValue);
+  const integrationId = CanonicalBitbucketUuidSchema.safeParse(integrationIdValue);
   if (!integrationId.success) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-
-  const integration = await getIntegrationById(integrationId.data);
-  const organizationId = integration?.owned_by_organization_id;
-  const workspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
-  const workspaceSlug = WorkspaceSlugSchema.safeParse(integration?.platform_account_login);
-  if (
-    !integration ||
-    !organizationId ||
-    integration.owned_by_user_id !== null ||
-    integration.platform !== 'bitbucket' ||
-    integration.integration_type !== 'workspace_access_token' ||
-    integration.integration_status !== 'active' ||
-    integration.suspended_at !== null ||
-    integration.auth_invalid_at !== null ||
-    integration.platform_installation_id !== null ||
-    !workspaceUuid ||
-    !workspaceSlug.success
-  ) {
-    return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  }
-
-  const agentConfig = await getAgentConfigForOwner(
-    { type: 'org', id: organizationId },
-    'code_review',
-    'bitbucket'
-  );
-  if (!agentConfig?.is_enabled) {
-    return NextResponse.json({ message: 'Code Reviewer disabled' }, { status: 200 });
-  }
 
   const hookUuid = normalizeBitbucketUuid(request.headers.get('x-hook-uuid'));
   const requestUuid = normalizeBitbucketUuid(request.headers.get('x-request-uuid'));
@@ -322,13 +140,48 @@ export async function POST(request: NextRequest, context: RouteContext) {
   } catch {
     return NextResponse.json({ error: 'Webhook unavailable' }, { status: 503 });
   }
+
+  // Until the signature verifies, every answer about the integration is the same refusal: an
+  // unsigned caller learns neither that it exists nor how it is configured.
+  const integration = await getIntegrationById(integrationId.data);
+  const workspaceUuid = normalizeBitbucketUuid(integration?.platform_account_id ?? null);
   if (
+    !integration ||
+    !workspaceUuid ||
     !verifyBitbucketWebhookSignature(rawBody, signature, keyring, {
       integrationId: integration.id,
       workspaceUuid,
     })
   ) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 });
+  }
+
+  const organizationId = integration.owned_by_organization_id;
+  const workspace = getBitbucketWorkspaceIdentity(integration);
+  if (
+    !organizationId ||
+    !workspace ||
+    !isEligibleBitbucketWorkspaceIntegration(integration, organizationId)
+  ) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+
+  const [liveOrganization] = await db
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+  if (!liveOrganization) {
+    return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+
+  const agentConfig = await getAgentConfigForOwner(
+    { type: 'org', id: organizationId },
+    'code_review',
+    'bitbucket'
+  );
+  if (!agentConfig?.is_enabled) {
+    return NextResponse.json({ message: 'Code Reviewer disabled' }, { status: 200 });
   }
 
   if (!BITBUCKET_PULL_REQUEST_EVENTS.has(eventKey)) {
@@ -352,7 +205,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
   const selectedRepository = selectedRepositoryFromConfig(
     integration.repositories,
     agentConfig.config,
-    workspaceSlug.data,
+    workspace.slug,
     repositoryUuid
   );
   if (!selectedRepository) {
@@ -403,7 +256,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       workspace: {
         integrationId: integration.id,
         workspaceUuid,
-        workspaceSlug: workspaceSlug.data,
+        workspaceSlug: workspace.slug,
       },
       repository: {
         repositoryUuid: selectedRepository.uuid,
@@ -465,7 +318,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         organizationId,
         integrationId: integration.id,
         workspaceUuid,
-        workspaceSlug: workspaceSlug.data,
+        workspaceSlug: workspace.slug,
         repositoryUuid: selectedRepository.uuid,
         repositoryFullName: selectedRepository.fullName,
       });
@@ -480,14 +333,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
         headBranch: pullRequest.source.branch,
       });
 
-      const pullRequestLockKey = [
-        'bitbucket-code-review',
-        ownerWithBot.type,
-        ownerWithBot.id,
-        integration.id,
-        selectedRepository.uuid,
-        pullRequest.id,
-      ].join(':');
+      const pullRequestLockKey = bitbucketPullRequestLockKey({
+        ownerType: ownerWithBot.type,
+        ownerId: ownerWithBot.id,
+        integrationId: integration.id,
+        repositoryUuid: selectedRepository.uuid,
+        pullRequestId: pullRequest.id,
+      });
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtextextended(${pullRequestLockKey}, 0))`
       );
@@ -585,11 +437,20 @@ export async function POST(request: NextRequest, context: RouteContext) {
         triggerSource: 'webhook',
       });
     }
-    try {
-      await tryDispatchPendingReviews(ownerWithBot);
-    } catch {
-      // The pending review remains available to the existing dispatcher.
-    }
+    await runAfterResponse(
+      async () => {
+        await tryDispatchPendingReviews(ownerWithBot);
+      },
+      dispatchError => {
+        captureException(dispatchError, {
+          tags: { source: 'bitbucket_pullrequest_webhook_dispatch' },
+          extra: {
+            reviewId: transactionResult.reviewId,
+            owner: ownerWithBot,
+          },
+        });
+      }
+    );
   }
 
   if (transactionResult.created) {

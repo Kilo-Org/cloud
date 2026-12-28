@@ -9,6 +9,12 @@ type ChatState = StateAdapter & {
   getClient?: () => RedisClient | Promise<RedisClient | undefined>;
 };
 
+let chatState: StateAdapter | undefined;
+
+export function getBotState(): StateAdapter {
+  return (chatState ??= createChatState());
+}
+
 // The adapter can log a Redis protocol error before its connect promise settles.
 // Never pass on SDK messages or error fields, which can contain an echoed credential.
 const redisLogger: Logger = {

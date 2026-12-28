@@ -1,9 +1,15 @@
 import 'server-only';
 
+import { isConfirmedVercelProductionSts } from '../sts-deployment';
+
 import {
+  BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
+  BENCHMARK_CASE_CLOCK_SKEW_MS,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
+  BENCHMARK_CASE_MAX_ENCODED_LENGTH,
+  BENCHMARK_CASE_TTL_MS,
   BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
   BenchmarkCaseAdmitResponseSchema,
   BenchmarkGatewayAssignmentSchema,
@@ -17,7 +23,6 @@ import {
 import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 import {
-  AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH,
   AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
   AUTO_ROUTING_BENCHMARK_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
@@ -26,9 +31,7 @@ import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-sec
 import { NextResponse } from 'next/server';
 
 /** The assignment token lives no longer than one case attempt; the Worker mints it. */
-export const BENCHMARK_ASSIGNMENT_TTL_MS = 15 * 60_000;
-const CLOCK_SKEW_MS = 5_000;
-const MAX_ENCODED_ASSIGNMENT_LENGTH = 4096;
+export const BENCHMARK_ASSIGNMENT_TTL_MS = BENCHMARK_CASE_TTL_MS;
 const ADMIT_TIMEOUT_MS = 10_000;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -74,7 +77,7 @@ export function benchmarkRefusalResponse(
       status,
       headers: {
         // Proven: no provider call was made for this reason.
-        'x-kilo-benchmark-admission': 'refused',
+        [BENCHMARK_ADMISSION_HEADER]: 'refused',
       },
     }
   );
@@ -94,7 +97,7 @@ export function readBenchmarkAssignment(
   const encoded = headers.get(BENCHMARK_ASSIGNMENT_HEADER);
   if (
     !encoded ||
-    encoded.length > MAX_ENCODED_ASSIGNMENT_LENGTH ||
+    encoded.length > BENCHMARK_CASE_MAX_ENCODED_LENGTH ||
     !/^[A-Za-z0-9_-]+$/.test(encoded)
   )
     return invalid();
@@ -109,8 +112,8 @@ export function readBenchmarkAssignment(
   if (!parsed.success) return invalid();
   const assignment = parsed.data;
   if (
-    assignment.startedAt > now + CLOCK_SKEW_MS ||
-    now - assignment.startedAt >= BENCHMARK_ASSIGNMENT_TTL_MS
+    assignment.startedAt > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
+    now - assignment.startedAt >= BENCHMARK_CASE_TTL_MS
   )
     return invalid();
   return { ok: true, assignment };
@@ -143,8 +146,7 @@ export async function verifyBenchmarkAssignment(
 async function benchmarkAdmissionStsToken(workerUrl: string): Promise<string | null> {
   if (
     process.env.KILO_STS_WORKLOAD !== 'ai-gateway' ||
-    process.env.VERCEL_ENV !== 'production' ||
-    process.env.VERCEL_TARGET_ENV !== 'production' ||
+    !isConfirmedVercelProductionSts(process.env) ||
     workerUrl !== AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN
   ) {
     console.warn(
@@ -167,10 +169,7 @@ async function benchmarkAdmissionStsToken(workerUrl: string): Promise<string | n
  * An unreachable callback is `admission_unavailable`: nothing was sent upstream, but the
  * Worker's admit may have committed, so the request must be fenced rather than replayed.
  *
- * Not one of the shared auto-routing senders: `/internal/case-admit` is the benchmark Worker's own
- * `caseAdmit` route family and this callback has its own switch,
- * `AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH` (ENVIRONMENT.md): `legacy` or unset sends the
- * internal secret, `sts` the `auto-routing-benchmark:case-inference` token.
+ * In confirmed production the callback sends only the benchmark case-inference STS token.
  */
 export async function requestBenchmarkAdmission(
   assignment: BenchmarkGatewayAssignment,
@@ -179,14 +178,7 @@ export async function requestBenchmarkAdmission(
   const fetchImpl = options.fetchImpl ?? fetch;
   const workerUrl = (options.workerUrl ?? AUTO_ROUTING_BENCHMARK_WORKER_URL).replace(/\/+$/, '');
   const unavailable = { reason: 'admission_unavailable', retryable: true } as const;
-  const auth = AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH;
-  const sts = auth === 'sts';
-  if (!sts && auth && auth !== 'legacy') {
-    console.warn(
-      '[benchmark-case-admission] AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH must be legacy or sts'
-    );
-    return unavailable;
-  }
+  const sts = isConfirmedVercelProductionSts(process.env);
   if (!sts && !parseInternalServiceUrl(workerUrl)) return unavailable;
   let response: Response;
   try {

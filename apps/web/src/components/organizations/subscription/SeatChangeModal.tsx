@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useId, useState, useEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { LockableContainer } from '../LockableContainer';
 import { Input } from '@/components/ui/input';
@@ -21,6 +21,7 @@ import { toast } from 'sonner';
 import type { Stripe } from '@stripe/stripe-js';
 import { loadStripe } from '@stripe/stripe-js';
 import { STRIPE_PUBLISHABLE_KEY } from '@kilocode/web-shared/lib/constants';
+import { MIN_ORGANIZATION_SEATS } from '@kilocode/web-shared/lib/organizations/constants';
 import {
   CreditExpiryNotice,
   usePaidCreditPolicyReady,
@@ -48,7 +49,8 @@ export function SeatChangeModal({
   organizationId: string;
   price: number;
 }) {
-  const policyReady = usePaidCreditPolicyReady();
+  const policyReady = usePaidCreditPolicyReady({ enabled: isOpen });
+  const seatCountInputId = useId();
   const [newSeatCount, setNewSeatCount] = useState(currentSeatCount);
   const [inputValue, setInputValue] = useState(currentSeatCount.toString());
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -60,7 +62,7 @@ export function SeatChangeModal({
   const invalidateAllOrgData = useInvalidateAllOrganizationData();
 
   // Get the current active seat usage (members + invites)
-  const seatUsageQuery = useOrganizationSeatUsage(organizationId);
+  const seatUsageQuery = useOrganizationSeatUsage(organizationId, { enabled: isOpen });
   const activeSeatCount = seatUsageQuery.data?.usedSeats ?? currentSeatCount;
 
   // Reset state when modal opens
@@ -88,8 +90,8 @@ export function SeatChangeModal({
       return { isValid: false, error: 'Seat count must be a whole number', count: null };
     }
 
-    // Backend requires at least 1 seat (UpdateSeatCountInputSchema min(1))
-    const minimumSeats = Math.max(1, activeSeatCount);
+    // Backend requires at least MIN_ORGANIZATION_SEATS (UpdateSeatCountInputSchema)
+    const minimumSeats = Math.max(MIN_ORGANIZATION_SEATS, activeSeatCount);
 
     if (count < minimumSeats) {
       return {
@@ -97,7 +99,7 @@ export function SeatChangeModal({
         error:
           activeSeatCount > 0
             ? `Seat count must be at least ${activeSeatCount} (current active members and invites)`
-            : 'Seat count must be at least 1',
+            : `Seat count must be at least ${MIN_ORGANIZATION_SEATS}`,
         count: null,
       };
     }
@@ -138,7 +140,7 @@ export function SeatChangeModal({
 
   const handleDecrement = () => {
     const currentValue = parseInt(inputValue, 10);
-    if (!isNaN(currentValue) && currentValue > Math.max(1, activeSeatCount)) {
+    if (!isNaN(currentValue) && currentValue > Math.max(MIN_ORGANIZATION_SEATS, activeSeatCount)) {
       const newValue = currentValue - 1;
       const newValueString = newValue.toString();
       setInputValue(newValueString);
@@ -275,20 +277,27 @@ export function SeatChangeModal({
             )}
 
             <div>
-              <label className="text-sm font-medium">New Seat Count</label>
+              <label htmlFor={seatCountInputId} className="text-sm font-medium">
+                New Seat Count
+              </label>
               <div className="mt-1">
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
                     size="sm"
+                    aria-label="Decrease seat count"
                     onClick={handleDecrement}
-                    disabled={isLoading || parseInt(inputValue, 10) <= Math.max(1, activeSeatCount)}
+                    disabled={
+                      isLoading ||
+                      parseInt(inputValue, 10) <= Math.max(MIN_ORGANIZATION_SEATS, activeSeatCount)
+                    }
                     className="h-10 w-10 p-0"
                   >
-                    <Minus className="h-4 w-4" />
+                    <Minus className="h-4 w-4" aria-hidden="true" />
                   </Button>
                   <Input
+                    id={seatCountInputId}
                     type="text"
                     value={inputValue}
                     onChange={e => handleSeatCountChange(e.target.value)}
@@ -302,11 +311,12 @@ export function SeatChangeModal({
                     type="button"
                     variant="outline"
                     size="sm"
+                    aria-label="Increase seat count"
                     onClick={handleIncrement}
                     disabled={isLoading}
                     className="h-10 w-10 p-0"
                   >
-                    <Plus className="h-4 w-4" />
+                    <Plus className="h-4 w-4" aria-hidden="true" />
                   </Button>
                 </div>
                 {validationError && (

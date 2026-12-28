@@ -5,16 +5,6 @@ function compareIds(left: string, right: string): number {
   return left > right ? 1 : 0;
 }
 
-type OrderRow = {
-  id: string;
-  /** Rank key: the row's server time, or its array position when times cannot be read. */
-  key: number;
-  /** A client row without a server time; its turn sorts after every placed turn. */
-  unplaced: boolean;
-  /** Array position of the row that opens this row's turn. */
-  turn: number;
-};
-
 /**
  * The transcript's row order, one turn after another.
  *
@@ -48,86 +38,146 @@ function orderMessageIds(
   ids: readonly string[],
   messages: ReadonlyMap<string, MessageInfo>
 ): readonly string[] {
+  const length = ids.length;
   const positions = new Map<string, number>();
-  for (let index = 0; index < ids.length; index += 1) positions.set(ids[index] ?? '', index);
-
-  const times: Array<{ time: number; unplaced: boolean } | undefined> = [];
+  const infos: Array<MessageInfo | undefined> = new Array(length);
+  const keys = new Float64Array(length);
+  let unplaced: Uint8Array | undefined;
   let timesReadable = true;
-  for (const id of ids) {
-    const placement = readPlacement(messages.get(id));
-    if (placement === undefined) timesReadable = false;
-    times.push(placement);
+
+  for (let index = 0; index < length; index += 1) {
+    const id = ids[index] ?? '';
+    positions.set(id, index);
+    const info = messages.get(id);
+    infos[index] = info;
+    const created: unknown = info?.time?.created;
+    const readableCreated = typeof created === 'number' && Number.isFinite(created) ? created : 0;
+    if (info?.role === 'user' && info.synthetic === true) {
+      const queuedAt: unknown = info.queuedAt;
+      if (typeof queuedAt === 'number' && Number.isFinite(queuedAt)) {
+        keys[index] = queuedAt;
+      } else {
+        keys[index] = readableCreated;
+        unplaced ??= new Uint8Array(length);
+        unplaced[index] = 1;
+      }
+    } else if (typeof created === 'number' && Number.isFinite(created)) {
+      keys[index] = created;
+    } else {
+      timesReadable = false;
+    }
   }
 
-  const rows: OrderRow[] = ids.map((id, index) => {
-    const placement = times[index];
-    return {
-      id,
-      key: timesReadable && placement ? placement.time : index,
-      unplaced: timesReadable && placement?.unplaced === true,
-      turn: turnStart(index, ids, positions, messages),
-    };
-  });
+  if (!timesReadable) {
+    for (let index = 0; index < length; index += 1) keys[index] = index;
+    unplaced = undefined;
+  }
 
-  const compare = (left: OrderRow, right: OrderRow): number => {
-    const leftTurn = rows[left.turn];
-    const rightTurn = rows[right.turn];
-    if (leftTurn === undefined || rightTurn === undefined) return 0;
-    if (leftTurn !== rightTurn) return compareOrderRows(leftTurn, rightTurn);
+  const turns = resolveTurns(ids, infos, positions);
+  const unplacedRows = unplaced;
+
+  const compareOrdered = (left: number, right: number): number => {
+    const leftUnplaced = unplacedRows?.[left] === 1;
+    const rightUnplaced = unplacedRows?.[right] === 1;
+    if (leftUnplaced !== rightUnplaced) return leftUnplaced ? 1 : -1;
+    const leftKey = keys[left] ?? 0;
+    const rightKey = keys[right] ?? 0;
+    if (leftKey !== rightKey) return leftKey < rightKey ? -1 : 1;
+    return compareIds(ids[left] ?? '', ids[right] ?? '');
+  };
+  const compareRows = (left: number, right: number): number => {
+    const leftTurn = turns[left] ?? left;
+    const rightTurn = turns[right] ?? right;
+    if (leftTurn !== rightTurn) return compareOrdered(leftTurn, rightTurn);
     if (left === right) return 0;
     if (left === leftTurn) return -1;
     if (right === rightTurn) return 1;
-    return compareOrderRows(left, right);
+    return compareOrdered(left, right);
   };
-  if (rows.every((row, index) => index === 0 || compare(rows[index - 1] ?? row, row) <= 0)) {
-    return ids;
-  }
-  const ordered = [...rows].sort(compare);
-  return ordered.every((row, index) => row.id === ids[index]) ? ids : ordered.map(row => row.id);
-}
 
-function readPlacement(
-  info: MessageInfo | undefined
-): { time: number; unplaced: boolean } | undefined {
-  const created: unknown = info?.time?.created;
-  const readableCreated = typeof created === 'number' && Number.isFinite(created) ? created : 0;
-  if (info?.role === 'user' && info.synthetic === true) {
-    const queuedAt: unknown = info.queuedAt;
-    return typeof queuedAt === 'number' && Number.isFinite(queuedAt)
-      ? { time: queuedAt, unplaced: false }
-      : { time: readableCreated, unplaced: true };
+  for (let index = 1; index < length; index += 1) {
+    if (compareRows(index - 1, index) > 0) {
+      const order = new Array<number>(length);
+      for (let i = 0; i < length; i += 1) order[i] = i;
+      order.sort(compareRows);
+      let same = true;
+      for (let i = 0; i < length; i += 1) {
+        if (ids[order[i] ?? i] !== ids[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return ids;
+      const ordered = new Array<string>(length);
+      for (let i = 0; i < length; i += 1) ordered[i] = ids[order[i] ?? i] ?? '';
+      return ordered;
+    }
   }
-  if (typeof created !== 'number' || !Number.isFinite(created)) return undefined;
-  return { time: created, unplaced: false };
+  return ids;
 }
 
 /**
- * The array position of the row that opens the turn of the row at `index`. A
- * missing parent, a self reference, a parent in another session, or a parent
- * cycle ends the chain at the row itself, so no row is ever hidden.
+ * The array position of the row that opens each row's turn. A missing parent,
+ * a self reference, a parent in another session, or a parent cycle ends the
+ * chain at the row itself, so no row is ever hidden: cyclic rows and rows whose
+ * chain leads into a cycle each open their own turn.
+ *
+ * Each index is visited at most once across all walks, so the whole pass is
+ * O(N) even on deep assistant chains or parent cycles.
  */
-function turnStart(
-  index: number,
+function resolveTurns(
   ids: readonly string[],
-  positions: ReadonlyMap<string, number>,
-  messages: ReadonlyMap<string, MessageInfo>
-): number {
-  let current = index;
-  for (let steps = 0; steps <= ids.length; steps += 1) {
-    const info = messages.get(ids[current] ?? '');
-    if (info?.role !== 'assistant') return current;
-    const parent = positions.get(info.parentID);
-    if (parent === undefined || parent === current) return current;
-    if (messages.get(ids[parent] ?? '')?.sessionID !== info.sessionID) return current;
-    current = parent;
-  }
-  return index;
-}
+  infos: ReadonlyArray<MessageInfo | undefined>,
+  positions: ReadonlyMap<string, number>
+): Int32Array {
+  const length = ids.length;
+  const turns = new Int32Array(length);
+  const state = new Uint8Array(length);
+  const cyclic = new Uint8Array(length);
+  const path: number[] = [];
 
-function compareOrderRows(left: OrderRow, right: OrderRow): number {
-  if (left.unplaced !== right.unplaced) return left.unplaced ? 1 : -1;
-  if (left.key !== right.key) return left.key < right.key ? -1 : 1;
-  return compareIds(left.id, right.id);
+  const next = (current: number): number => {
+    const info = infos[current];
+    if (info?.role !== 'assistant') return -1;
+    const parent = positions.get(info.parentID);
+    if (parent === undefined || parent === current) return -1;
+    if (infos[parent]?.sessionID !== info.sessionID) return -1;
+    return parent;
+  };
+
+  for (let start = 0; start < length; start += 1) {
+    if (state[start] === 2) continue;
+    path.length = 0;
+    let current = start;
+    let terminated = false;
+    while (state[current] === 0) {
+      state[current] = 1;
+      path.push(current);
+      const parent = next(current);
+      if (parent === -1) {
+        for (let i = 0; i < path.length; i += 1) {
+          const node = path[i] ?? current;
+          turns[node] = current;
+          cyclic[node] = 0;
+          state[node] = 2;
+        }
+        terminated = true;
+        break;
+      }
+      current = parent;
+    }
+    if (terminated) continue;
+    const resolvesToSelf = state[current] === 1 || cyclic[current] === 1;
+    const root = resolvesToSelf ? -1 : (turns[current] ?? current);
+    for (let i = 0; i < path.length; i += 1) {
+      const node = path[i] ?? current;
+      turns[node] = resolvesToSelf ? node : root;
+      cyclic[node] = resolvesToSelf ? 1 : 0;
+      state[node] = 2;
+    }
+  }
+
+  return turns;
 }
 
 export { orderMessageIds };

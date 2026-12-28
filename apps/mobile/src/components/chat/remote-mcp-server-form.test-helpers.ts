@@ -16,6 +16,7 @@ export type FieldProps = {
   readonly defaultValue?: string;
   readonly error?: string;
   readonly onChangeText?: (value: string) => void;
+  readonly onBlur?: () => void;
   readonly validate?: (value: string) => string | null;
 };
 
@@ -66,6 +67,15 @@ export async function typeInto(index: number, value: string): Promise<void> {
   const field = fields()[index];
   await act(async () => {
     field?.onChangeText?.(value);
+    await Promise.resolve();
+  });
+}
+
+/** Leaves one field, the way the field reports its blur. */
+export async function leaveField(index: number): Promise<void> {
+  const field = fields()[index];
+  await act(async () => {
+    field?.onBlur?.();
     await Promise.resolve();
   });
 }

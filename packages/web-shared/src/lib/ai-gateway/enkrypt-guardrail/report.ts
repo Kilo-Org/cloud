@@ -1,19 +1,15 @@
 import * as z from 'zod';
 import {
   ENKRYPT_DETECTOR_IDS,
-  EnkryptPiiEntitySchema,
+  EnkryptPiiGroupSchema,
   type EnkryptDetectorId,
 } from '@kilocode/db/schema-types';
 import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 
 /**
- * The default bound of a scan, which admins can change in the gateway configuration. The input guardrail starts one deadline for all Enkrypt calls of a request, which
- * run one at a time: those of its blocking detectors first, then those of its log-only detectors.
- * The gateway awaits the blocking scans just before the upstream request, so this is the most
- * latency an enabled organization's request can gain. The log-only scans, which the request does
- * not wait for, get what the blocking scans leave of it. Defined here so the request log UI can
- * show it.
+ * Default scan deadline shown in request logs. Admins can override it. Preparation and
+ * outstanding Redis work can add latency beyond this deadline; see `startEnkryptInputGuardrail`.
  */
 export const ENKRYPT_GUARDRAIL_TIMEOUT_MS = 60_000;
 
@@ -26,7 +22,7 @@ const DetectorIdSchema = z.enum(ENKRYPT_DETECTOR_IDS);
 const DetectorSettingsSchema = z.object({
   detector: DetectorIdSchema,
   action: z.enum(['block', 'log']),
-  pii_entities: z.array(EnkryptPiiEntitySchema).optional(),
+  pii_groups: z.array(EnkryptPiiGroupSchema).optional(),
   banned_keyword_count: z.number().optional(),
   topic_count: z.number().optional(),
   policy_format: z.enum(['rules', 'text']).optional(),
@@ -154,7 +150,7 @@ const scanOutcomeShape = {
   credits_cost: z.number().nullable(),
   /**
    * For an input part, the sum of its calls' latencies, since a request's calls run one at a time.
-   * Reports written before that may include time spent waiting for a free call slot.
+   * Older reports may include overlapping calls or time spent waiting for a free call slot.
    */
   latency_ms: z.number(),
 };
@@ -293,6 +289,9 @@ export type EnkryptOutputScanReport = z.infer<typeof EnkryptOutputScanReportSche
 /**
  * What the output guardrail did for one response. Holds settings, sizes, timings, and outcomes
  * only, never response text or Enkrypt's messages. Output scans never use the verdict cache.
+ *
+ * Output guardrail support was removed, so gateways no longer write this report; it stays so
+ * request logs archived before then still parse, and support may be re-added in the future.
  */
 export const EnkryptOutputGuardrailReportSchema = z.object({
   settings: GuardrailSettingsSchema,
@@ -337,7 +336,7 @@ function detectorSettings(
     const { pii, keyword_detector, topic_detector, policy_violation } = detectors;
     switch (detector) {
       case 'pii':
-        return [{ ...base, pii_entities: pii?.entities ?? [] }];
+        return [{ ...base, pii_groups: pii?.groups }];
       case 'keyword_detector':
         return [{ ...base, banned_keyword_count: keyword_detector?.banned_keywords.length ?? 0 }];
       case 'topic_detector':

@@ -1,13 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { BUNDLE_REVALIDATE_AFTER_SECONDS, type BundleResult } from '@kilocode/sts-contracts';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 import { createSystemOneClient } from './openrouter';
-import { readAutoRoutingBenchmarkSecret, type AutoRoutingBenchmarkSecretName } from './secrets';
+import {
+  readAutoRoutingBenchmarkSecret,
+  readOptionalAutoRoutingBenchmarkSecret,
+  type AutoRoutingBenchmarkSecretName,
+} from './secrets';
 import { stsBinding as makeStsBinding } from './test-support/sts-bundle';
 
 const NAMES: AutoRoutingBenchmarkSecretName[] = [
+  'BENCHMARK_CASE_CAPABILITY_SECRET',
   'INTERNAL_API_SECRET',
-  'BOT_TOKEN_MINT_SECRET',
   'OPENROUTER_API_KEY',
 ];
 const ETAG = '"0123456789abcdef"';
@@ -29,21 +34,30 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
 
 /** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
 function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' })) {
-  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
-  return { binding: { getBundle } satisfies BundleBinding, getBundle };
+  const getBundle = vi.fn<StsBinding['getBundle']>(async () => bundle);
+  const mintTokens = vi.fn<StsBinding['mintTokens']>();
+  return { binding: { getBundle, mintTokens } satisfies StsBinding, getBundle };
 }
 
 describe('readAutoRoutingBenchmarkSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(await readAutoRoutingBenchmarkSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readAutoRoutingBenchmarkSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['OPENROUTER_API_KEY']));
     await expect(
-      readAutoRoutingBenchmarkSecret({ STS: sts.binding }, 'OPENROUTER_API_KEY')
+      readAutoRoutingBenchmarkSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'OPENROUTER_API_KEY'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
@@ -55,7 +69,10 @@ describe('readAutoRoutingBenchmarkSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
 
     expect(await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET')).toBe(
       'bundle-internal'
@@ -67,10 +84,38 @@ describe('readAutoRoutingBenchmarkSecret', () => {
   });
 });
 
+describe('readOptionalAutoRoutingBenchmarkSecret', () => {
+  it('answers the value when the bundle serves the name', async () => {
+    const STS = makeStsBinding({ BENCHMARK_CASE_CAPABILITY_SECRET: 'split-value' });
+    await expect(
+      readOptionalAutoRoutingBenchmarkSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS },
+        'BENCHMARK_CASE_CAPABILITY_SECRET'
+      )
+    ).resolves.toBe('split-value');
+  });
+
+  it('answers undefined when the bundle does not serve it yet', async () => {
+    const STS = makeStsBinding({});
+    await expect(
+      readOptionalAutoRoutingBenchmarkSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS },
+        'BENCHMARK_CASE_CAPABILITY_SECRET'
+      )
+    ).resolves.toBeUndefined();
+  });
+
+  it('still fails closed without the STS binding', async () => {
+    await expect(
+      readOptionalAutoRoutingBenchmarkSecret({}, 'BENCHMARK_CASE_CAPABILITY_SECRET')
+    ).rejects.toThrow(/STS service binding is missing/);
+  });
+});
+
 it('honors a broker denial after a warm classifier key read', async () => {
   const STS = makeStsBinding({ OPENROUTER_API_KEY: 'synthetic-key' });
   const getBundle = vi.spyOn(STS, 'getBundle');
-  const env = { STS };
+  const env = { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS };
   await expect(createSystemOneClient(env)).resolves.toMatchObject({ apiKey: 'synthetic-key' });
 
   const denied = { status: 'denied', reason: 'environment_mismatch' } as const;

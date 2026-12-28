@@ -23,7 +23,7 @@ type DoltHubIntegrationDetailsProps = {
 };
 
 const dolthubConnectionErrorMessages: Record<string, string> = {
-  permission_required: 'Only organization owners, admins, and billing managers can change this',
+  permission_required: 'Only organization owners and admins can change this',
   organization_access_required: 'You do not have access to this organization',
 };
 

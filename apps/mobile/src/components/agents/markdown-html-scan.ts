@@ -1,8 +1,9 @@
 /**
- * Reads the HTML tags of a markdown value into a small element tree, skipping
- * every region markdown treats as code: fenced and indented code blocks, code
- * spans, and HTML comments. `markdown-html-convert` turns the elements it can
- * express in markdown into markdown and copies every other byte verbatim.
+ * Finds the protected regions of a markdown value — fenced and indented code
+ * blocks, code spans, and HTML comments — as `MaskRange`s, and declares the
+ * element tree node types. `markdown-html-tree` builds the element tree and
+ * `markdown-html-convert` turns the elements it can express in markdown into
+ * markdown and copies every other byte verbatim.
  */
 
 /**
@@ -132,32 +133,79 @@ function paragraphBreaks(value: string): number[] {
  */
 const MAX_CODE_SPANS = 4096;
 
+type BacktickRunIndex = {
+  limit: number;
+  /** Backtick run starts in the inline run, keyed by run length. */
+  positions: Map<number, number[]>;
+  /** Per-length cursor into `positions`; both only move forward. */
+  cursors: Map<number, number>;
+  /** Offset the index has scanned up to, or null before the first lookup. */
+  scannedTo: number | null;
+};
+
 /**
  * The code span opening at `start`, a run of backticks: it closes at the next
  * run of the same length in its inline run, the part of the value before
  * `limit`. An unclosed one in the last inline run is still streaming, so it runs
  * to the end; elsewhere it is literal text.
+ *
+ * Runs are indexed by length as the inline run is scanned forward, so later
+ * openers resolve their closing run from the index instead of rescanning it.
  */
-function codeSpanAt(value: string, start: number, limit: number) {
+function codeSpanAt(value: string, start: number, index: BacktickRunIndex) {
+  const { limit } = index;
   let length = 0;
   while (value[start + length] === '`') {
     length += 1;
   }
-  // Runs of any other length are skipped whole, so the walk visits each run of
-  // the inline run at most once.
-  for (let at = value.indexOf('`', start + length); at !== -1 && at < limit;) {
-    let run = 1;
-    while (value[at + run] === '`') {
-      run += 1;
-    }
-    if (run === length) {
-      return { range: { start, end: at + length }, length };
-    }
-    at = value.indexOf('`', at + run);
+  const searchFrom = start + length;
+  let scannedTo = index.scannedTo;
+  if (scannedTo === null) {
+    scannedTo = searchFrom;
+    index.scannedTo = scannedTo;
   }
-  const range: MaskRange | null =
-    limit === value.length ? { start, end: value.length, unclosed: true } : null;
-  return { range, length };
+  let positions = index.positions.get(length);
+  if (!positions) {
+    positions = [];
+    index.positions.set(length, positions);
+  }
+  let cursor = index.cursors.get(length) ?? 0;
+  while (cursor < positions.length && (positions[cursor] ?? 0) < searchFrom) {
+    cursor += 1;
+  }
+  let found = positions[cursor];
+  while (found === undefined && scannedTo < limit) {
+    const at = value.indexOf('`', scannedTo);
+    if (at === -1 || at >= limit) {
+      index.scannedTo = limit;
+      break;
+    }
+    let end = at + 1;
+    while (value[end] === '`') {
+      end += 1;
+    }
+    const run = end - at;
+    let bucket = index.positions.get(run);
+    if (!bucket) {
+      bucket = [];
+      index.positions.set(run, bucket);
+    }
+    bucket.push(at);
+    scannedTo = end;
+    index.scannedTo = end;
+    if (run === length && at >= searchFrom) {
+      cursor = bucket.length - 1;
+      found = at;
+    }
+  }
+  if (found === undefined) {
+    index.cursors.set(length, positions.length);
+    const range: MaskRange | null =
+      limit === value.length ? { start, end: value.length, unclosed: true } : null;
+    return { range, length };
+  }
+  index.cursors.set(length, cursor);
+  return { range: { start, end: found + length }, length };
 }
 
 /**
@@ -173,6 +221,7 @@ export function scanMarkdownCode(value: string): MaskRange[] {
   let breakIndex = 0;
   let spans = 0;
   let index = 0;
+  let backtickIndex: BacktickRunIndex | null = null;
   while (index < value.length) {
     const block = blocks[blockIndex];
     const char = value[index];
@@ -204,7 +253,15 @@ export function scanMarkdownCode(value: string): MaskRange[] {
         breakIndex += 1;
       }
       const limit = Math.min(breaks[breakIndex] ?? value.length, block?.start ?? value.length);
-      const span = codeSpanAt(value, index, limit);
+      if (!backtickIndex || backtickIndex.limit !== limit) {
+        backtickIndex = {
+          limit,
+          positions: new Map(),
+          cursors: new Map(),
+          scannedTo: null,
+        };
+      }
+      const span = codeSpanAt(value, index, backtickIndex);
       if (span.range) {
         ranges.push(span.range);
       }

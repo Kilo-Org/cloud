@@ -15,6 +15,7 @@ import { isTrialExpiredRefusal, knownServerErrorMessage } from '@/lib/server-err
 import { announceTrialRefusal } from '@/lib/refusal-toast';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 import { trpcClient, useTRPC } from '@/lib/trpc';
+import { bitbucketInvalidationKeys } from './use-bitbucket';
 
 /**
  * The scope's connections, from the same read the web integrations hub uses:
@@ -129,22 +130,9 @@ export function useDisconnectIntegration(organizationId: string | undefined) {
         // Bitbucket's own reads name the connection and the repositories it
         // served, and the code reviewer's readiness follows the same change.
         ...(organizationId
-          ? [
-              queryClient.invalidateQueries({
-                queryKey: trpc.organizations.bitbucket.getStatus.queryKey({ organizationId }),
-              }),
-              queryClient.invalidateQueries({
-                queryKey: trpc.organizations.reviewAgent.getBitbucketReadiness.queryKey({
-                  organizationId,
-                }),
-              }),
-              queryClient.invalidateQueries({
-                queryKey: trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryKey({
-                  organizationId,
-                  forceRefresh: false,
-                }),
-              }),
-            ]
+          ? bitbucketInvalidationKeys(trpc, organizationId, { includeSetupStatus: false }).map(
+              queryKey => queryClient.invalidateQueries({ queryKey })
+            )
           : []),
         // Only the Bitbucket branch writes an organization audit row; the
         // other providers' disconnects record nothing the log pages.

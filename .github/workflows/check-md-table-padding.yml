@@ -7,6 +7,8 @@ on:
       - '.github/workflows/check-md-table-padding.yml'
   workflow_dispatch:
 
+permissions: {}
+
 # Cancel in-progress runs when a new commit is pushed to the same PR
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,7 +22,8 @@ jobs:
     # already the base repo, so the guard is a no-op there and only blocks the
     # fork-triggerable path.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # Route same-repo PRs to the dedicated KWF fast lane; fall back to default runner for forks/dispatch.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     permissions:
       contents: read

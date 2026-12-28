@@ -42,6 +42,8 @@ import { SubscriptionStatusBadge } from '@/components/subscriptions/Subscription
 import {
   canSubmitExtensionDays,
   canSubmitReduceCount,
+  formatCurrencyValue,
+  formatIntegerValue,
   getCancelSubscriptionDialogCopy,
   getCodingPlanInsights,
   getCodingPlanProviderDisplayName,
@@ -60,20 +62,29 @@ import {
   getSwapCredentialDialogCopy,
   getTerminateSubscriptionCompleteToast,
   getTerminateSubscriptionDialogCopy,
-  type InsightsRangeDays,
 } from '@/app/admin/coding-plans/coding-plan-operations';
 import {
+  CODING_PLAN_EXTENSION_DAYS_MAX,
+  CODING_PLAN_EXTENSION_DAYS_MIN,
+  CODING_PLAN_INSIGHTS_RANGE_DAYS,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUS_LABELS,
+  type CodingPlanSubscriptionDisplayStatus,
+  type InsightsRangeDays,
+} from '@/lib/coding-plans/admin-contract';
+import {
+  formatCodingPlanBillingDate,
   formatCodingPlanPrice,
   formatDateLabel,
-  formatLocalDateTimeLabel,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
 } from '@/components/subscriptions/helpers';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { CodingPlanId } from '@/lib/coding-plans/pricing';
 import { useTRPC } from '@/lib/trpc/utils';
-
-type SubscriptionDisplayStatus = 'active' | 'pending_cancellation' | 'past_due' | 'canceled';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 
 type OperationsState = {
   providerId: UserByokProviderId;
@@ -144,7 +155,9 @@ function updateOperationsState(state: OperationsState, update: Partial<Operation
 export function CodingPlansOperationsContent() {
   const trpc = useTRPC();
   const [state, updateState] = useReducer(updateOperationsState, INITIAL_OPERATIONS_STATE);
-  const [insightsRangeDays, setInsightsRangeDays] = useState<InsightsRangeDays>(7);
+  const [insightsRangeDays, setInsightsRangeDays] = useState<InsightsRangeDays>(
+    CODING_PLAN_INSIGHTS_RANGE_DAYS[0]
+  );
   const {
     providerId,
     planId,
@@ -163,12 +176,22 @@ export function CodingPlansOperationsContent() {
     reduceSelection,
     reduceCount,
   } = state;
+  // The upload entries are credentials too.
+  useRetireSecretDrafts(() =>
+    updateState({
+      entriesText: '',
+      replacementSelection: null,
+      replacementApiKey: '',
+      inventoryReplacementApiKey: '',
+      inventoryReplacementConfirmOpen: false,
+    })
+  );
   const [subscriptionPage, setSubscriptionPage] = useState(1);
   const [subscriptionSearchDraft, setSubscriptionSearchDraft] = useState('');
   const [subscriptionSearch, setSubscriptionSearch] = useState('');
-  const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionDisplayStatus | 'all'>(
-    'all'
-  );
+  const [subscriptionStatus, setSubscriptionStatus] = useState<
+    CodingPlanSubscriptionDisplayStatus | 'all'
+  >('all');
   const setProviderId = (providerId: UserByokProviderId) => updateState({ providerId });
   const setPlanId = (planId: CodingPlanId) => updateState({ planId });
   const setEntriesText = (entriesText: string) => updateState({ entriesText });
@@ -728,7 +751,7 @@ const INVENTORY_STATUS_ORDER = [
   'revoked',
 ];
 
-const INSIGHTS_RANGE_OPTIONS = [7, 14, 30] satisfies InsightsRangeDays[];
+const INSIGHTS_RANGE_OPTIONS = CODING_PLAN_INSIGHTS_RANGE_DAYS;
 
 type RevocationWorkItem = {
   inventoryKeyId: string;
@@ -1090,32 +1113,19 @@ function getInventoryCountRows(items: InventoryCountItem[]): InventoryCountRow[]
   );
 }
 
-function formatCurrencyValue(value: number): string {
-  return value.toLocaleString('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
-    maximumFractionDigits: 2,
-  });
-}
-
-function formatIntegerValue(value: number): string {
-  return value.toLocaleString('en-US');
-}
-
 function formatInsightsRangeLabel(rangeDays: InsightsRangeDays): string {
   return `last ${rangeDays} days`;
 }
 
 const SUBSCRIPTION_STATUS_FILTERS: Array<{
-  value: SubscriptionDisplayStatus | 'all';
+  value: CodingPlanSubscriptionDisplayStatus | 'all';
   label: string;
 }> = [
   { value: 'all', label: 'All statuses' },
-  { value: 'active', label: 'Active' },
-  { value: 'pending_cancellation', label: 'Cancellation pending' },
-  { value: 'past_due', label: 'Past due' },
-  { value: 'canceled', label: 'Canceled' },
+  ...CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES.map(value => ({
+    value,
+    label: CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUS_LABELS[value],
+  })),
 ];
 
 function SubscriptionsTable({
@@ -1144,10 +1154,10 @@ function SubscriptionsTable({
   isError: boolean;
   searchDraft: string;
   search: string;
-  status: SubscriptionDisplayStatus | 'all';
+  status: CodingPlanSubscriptionDisplayStatus | 'all';
   onSearchDraftChange: (value: string) => void;
   onSearch: (value: string) => void;
-  onStatusChange: (value: SubscriptionDisplayStatus | 'all') => void;
+  onStatusChange: (value: CodingPlanSubscriptionDisplayStatus | 'all') => void;
   onPageChange: (page: number) => void;
   onCancel: (item: AdminCodingPlanSubscriptionItem) => void;
   onTerminate: (item: AdminCodingPlanSubscriptionItem) => void;
@@ -1185,7 +1195,9 @@ function SubscriptionsTable({
             <Label htmlFor="coding-plan-subscription-status">Status</Label>
             <Select
               value={status}
-              onValueChange={value => onStatusChange(value as SubscriptionDisplayStatus | 'all')}
+              onValueChange={value =>
+                onStatusChange(value as CodingPlanSubscriptionDisplayStatus | 'all')
+              }
             >
               <SelectTrigger id="coding-plan-subscription-status">
                 <SelectValue placeholder="All statuses" />
@@ -1260,11 +1272,11 @@ function SubscriptionsTable({
                 items.map(item => {
                   const displayStatus = getCodingPlanDisplayStatus(item);
                   const billingDate = getCodingPlanBillingDate(item);
-                  const formattedBillingDate =
-                    item.status === 'past_due'
-                      ? formatLocalDateTimeLabel(billingDate.date)
-                      : formatDateLabel(billingDate.date);
-                  const canCancel = item.status === 'active' && !item.cancelAtPeriodEnd;
+                  const formattedBillingDate = formatCodingPlanBillingDate({
+                    status: item.status,
+                    date: billingDate.date,
+                  });
+                  const canCancel = displayStatus === 'active';
                   const canTerminate = item.status === 'active' || item.status === 'past_due';
                   const canExtend = item.status === 'active';
                   const inventoryKeyId = item.inventoryKeyId;
@@ -2030,8 +2042,8 @@ function OperationsDialogs({
             <Input
               id="extend-subscription-days"
               type="number"
-              min={1}
-              max={90}
+              min={CODING_PLAN_EXTENSION_DAYS_MIN}
+              max={CODING_PLAN_EXTENSION_DAYS_MAX}
               value={extendDays}
               onChange={event => onExtendDaysChange(event.target.value)}
             />
@@ -2104,8 +2116,11 @@ function OperationsDialogs({
             <Input
               id="reduce-inventory-count"
               type="number"
-              min={1}
-              max={reduceSelection?.availableCount ?? 1}
+              min={CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN}
+              max={Math.min(
+                reduceSelection?.availableCount ?? CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+                CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX
+              )}
               value={reduceCount}
               onChange={event => onReduceCountChange(event.target.value)}
               disabled={reducePending}

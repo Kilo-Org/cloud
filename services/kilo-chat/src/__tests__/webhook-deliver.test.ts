@@ -244,9 +244,8 @@ describe('deliverToBot', () => {
       sandboxId: 'sandbox-1',
     });
 
-    // notifyDeliveryFailed is now called via withDORetry which calls env.CONVERSATION_DO.get
-    // But getConversationContext should NOT have been called since we passed context
-    // The get() call comes from withDORetry for notifyDeliveryFailed, not from getConversationContext
+    // notifyDeliveryFailed reaches the DO through env.CONVERSATION_DO.get, but
+    // getConversationContext must not run because the caller passed context.
     expect(notifyDeliveryFailed).toHaveBeenCalledWith('msg-1');
   });
 

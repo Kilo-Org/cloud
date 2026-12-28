@@ -48,8 +48,8 @@ usage() {
   cat <<USAGE
 Usage: deploy-e2e-worker.sh <command>
 
-Only the reviewed Cloud Agent E2E workflow deploys: Cloudflare writes for the
-test Workers never use a personal login. Locally, use render and dry-run.
+Only an operator deploys: Cloudflare writes for the
+test Workers never use CI. Locally, use render and dry-run.
 
 Commands:
   render    Render .wrangler/wrangler.e2e-test.jsonc from wrangler.runtime-generated.json

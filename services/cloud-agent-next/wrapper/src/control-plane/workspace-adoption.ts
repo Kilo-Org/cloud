@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { workspaceBootstrapError } from '../bootstrap-error.js';
 import type { ControlPlaneRouteSpec } from '../../../src/shared/control-plane-protocol.js';
-import { gitOperationError, type GitRouteClass } from '../git-errors.js';
+import { gitOperationError, isMissingRemoteRef, type GitRouteClass } from '../git-errors.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
 import type { ExecResult } from '../utils.js';
 
@@ -18,26 +18,82 @@ export async function refreshAdoptedRepository(input: {
   redact: Redact;
   branch?: string;
   branchMode?: ControlPlaneRouteSpec['branchMode'];
+  baseBranch?: string;
 }): Promise<string | undefined> {
   const { git, remoteUrl, redact } = input;
-  async function checked(args: string[], options?: { network?: true }): Promise<void> {
-    const result = await git(args, options);
-    if (result.exitCode === 0) return;
+  const originHead = 'refs/remotes/origin/HEAD';
+  const originPrefix = 'refs/remotes/origin/';
+  const invalidRefPattern = /Not a valid ref/i;
+  const operationError = (result: ExecResult, operation: string) => {
     const error = gitOperationError(result, 'clone', redact, input.route);
-    const operation = args[0] === 'remote' ? `remote ${args[1]}` : args[0];
     error.message = `${error.message} (git ${operation})`;
-    throw error;
+    return error;
+  };
+  async function checked(args: string[], options?: { network?: true }): Promise<ExecResult> {
+    const result = await git(args, options);
+    if (result.exitCode === 0) return result;
+    const operation = args[0] === 'remote' ? `remote ${args[1]}` : args[0];
+    throw operationError(result, operation ?? 'git');
   }
+  async function fetchTarget(args: string[]): Promise<ExecResult> {
+    const result = await git(args, { network: true });
+    if (result.exitCode === 0 || isMissingRemoteRef(result)) return result;
+    throw operationError(result, 'fetch');
+  }
+  const resolveDefaultBranch = async (): Promise<string> => {
+    // Resolve the remote default branch through origin/HEAD without transferring
+    // every remote branch and tag. `set-head --auto` cannot resolve a renamed
+    // default branch until its tracking ref exists, so that case falls back to
+    // a full fetch below.
+    const head = await git(['remote', 'set-head', 'origin', '--auto'], { network: true });
+    const unresolvedHead =
+      head.exitCode !== 0 && invalidRefPattern.test(`${head.stderr}\n${head.stdout}`);
+    if (head.exitCode !== 0 && !unresolvedHead) {
+      throw operationError(head, 'remote set-head');
+    }
+    if (head.exitCode === 0) {
+      const resolved = await git(['symbolic-ref', '--quiet', originHead]);
+      if (resolved.exitCode === 0) {
+        const name = resolved.stdout.trim();
+        if (name.startsWith(originPrefix) && name.length > originPrefix.length) {
+          const branch = name.slice(originPrefix.length);
+          await checked(['fetch', '--no-tags', 'origin', `refs/heads/${branch}`], {
+            network: true,
+          });
+          return originHead;
+        }
+      } else if (resolved.exitCode !== 1) {
+        throw operationError(resolved, 'symbolic-ref');
+      }
+    }
+    await checked(['fetch', '--prune', 'origin'], { network: true });
+    await checked(['remote', 'set-head', 'origin', '--auto'], { network: true });
+    return originHead;
+  };
 
   await checked(['remote', 'set-url', 'origin', remoteUrl]);
-  await checked(['fetch', '--prune', 'origin'], { network: true });
+  const stackedWithoutFetch = input.baseBranch !== undefined && input.branchMode !== 'default';
   if (input.branch) {
     if (isSyntheticReviewRef(input.branch) && input.branchMode !== 'working') return undefined;
-    const remoteRef = `refs/remotes/origin/${input.branch}`;
-    const found = await git(['show-ref', '--verify', '--quiet', remoteRef]);
-    if (found.exitCode === 0) return remoteRef;
-    if (found.exitCode !== 1) throw gitOperationError(found, 'checkout', redact, input.route);
-    if (input.branchMode !== 'working') {
+    // A branch the agent switched to may have local-only commits even when it
+    // also exists remotely. The snapshot's local ref is the only one that holds
+    // them, so an observed checkout prefers it; `-B` keeps it instead of
+    // resetting to the remote tip. Every other mode stays remote-first.
+    if (input.branchMode === 'observed') {
+      const localRef = `refs/heads/${input.branch}`;
+      const local = await git(['show-ref', '--verify', '--quiet', localRef]);
+      if (local.exitCode === 0) return localRef;
+      if (local.exitCode !== 1) throw gitOperationError(local, 'checkout', redact, input.route);
+    }
+    const remoteRef = `${originPrefix}${input.branch}`;
+    const fetched = await fetchTarget([
+      'fetch',
+      '--no-tags',
+      'origin',
+      `refs/heads/${input.branch}`,
+    ]);
+    if (fetched.exitCode === 0) return remoteRef;
+    if (input.branchMode !== 'working' && input.branchMode !== 'observed') {
       throw workspaceBootstrapError(
         'git_branch_missing',
         'Requested repository branch was not found',
@@ -45,9 +101,16 @@ export async function refreshAdoptedRepository(input: {
         false
       );
     }
+    // The snapshot's stale tracking ref could hold a commit the remote no
+    // longer serves, so remove it before falling back to the default branch.
+    const removed = await git(['update-ref', '-d', remoteRef]);
+    if (removed.exitCode !== 0) throw gitOperationError(removed, 'checkout', redact, input.route);
   }
-  await checked(['remote', 'set-head', 'origin', '--auto'], { network: true });
-  return 'refs/remotes/origin/HEAD';
+  if (stackedWithoutFetch) {
+    // The caller fetches the stacked base branch itself.
+    return originHead;
+  }
+  return resolveDefaultBranch();
 }
 
 /**

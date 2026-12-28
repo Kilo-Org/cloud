@@ -1,12 +1,17 @@
 import { z } from 'zod';
 
+import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import {
   gitlabInstanceOrigin,
+  providerPrLegacyKey,
   type ProviderPrPlatform,
   type ProviderPrRef,
 } from '@kilocode/app-shared/provider-review';
 
-import { deleteAccountMetadata, writeAccountMetadata } from '@/lib/auth/account-metadata-write';
+import {
+  deleteAccountMetadataWithRetry,
+  writeAccountMetadata,
+} from '@/lib/auth/account-metadata-write';
 import {
   readStoredValueForUpdate,
   readStoredValueSafe,
@@ -48,11 +53,36 @@ const recentPrSchema = z.object({
   title: z.string(),
   lastOpenedAt: z.number(),
   lastResult: z.enum(['ok', 'failed']).optional(),
-  platform: z.enum(['github', 'gitlab', 'bitbucket']).optional(),
+  platform: z.enum(CODE_REVIEW_PLATFORMS).optional(),
   instanceHint: z.string().optional(),
 });
 
 const RECENT_PR_LIMIT = 10;
+
+const recentPrChangeListeners = new Set<() => void>();
+
+/**
+ * Subscribes to writes of the stored recents list. The index sync uses this to
+ * refresh after a PR is opened, removed, marked failed or cleared, without
+ * watching unrelated query-cache traffic.
+ */
+export function subscribeRecentPrsChanges(listener: () => void): () => void {
+  recentPrChangeListeners.add(listener);
+  return () => {
+    recentPrChangeListeners.delete(listener);
+  };
+}
+
+function notifyRecentPrsChanged(): void {
+  for (const listener of recentPrChangeListeners) {
+    try {
+      listener();
+    } catch {
+      // The write already landed; a stale subscriber must not turn it into a
+      // failure for the caller.
+    }
+  }
+}
 
 /** The identity one recents entry is stored, keyed, removed and marked under. */
 export type RecentPrRef = {
@@ -74,7 +104,7 @@ export type RecentPrRef = {
 export function recentPrKey(item: RecentPrRef): string {
   const platform = item.platform ?? 'github';
   const instance = platform === 'gitlab' ? gitlabInstanceOrigin(item.instanceHint) : '';
-  return `${platform}|${instance}|${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`;
+  return `${platform}|${instance}|${providerPrLegacyKey(item)}`;
 }
 
 /**
@@ -188,7 +218,9 @@ export async function upsertRecentPr(entry: RecentPr): Promise<void> {
     const next = [entry, ...filtered].slice(0, RECENT_PR_LIMIT);
     // Best effort: the caller fires this without awaiting, so a failed write is
     // reported and swallowed rather than surfacing as an unhandled rejection.
-    await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(next));
+    if (await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(next))) {
+      notifyRecentPrsChanged();
+    }
   });
 }
 
@@ -203,7 +235,9 @@ export async function removeRecentPr(ref: RecentPrRef): Promise<void> {
     }
     const targetKey = recentPrKey(ref);
     const next = existing.filter(item => recentPrKey(item) !== targetKey);
-    await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(next));
+    if (await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(next))) {
+      notifyRecentPrsChanged();
+    }
   });
 }
 
@@ -232,10 +266,15 @@ export async function markRecentPrFailed(ref: RecentPrRef): Promise<void> {
     if (!found) {
       return;
     }
-    await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(existing));
+    if (await writeStoredValueSafe(PR_REVIEW_RECENTS_KEY, toJsonString(existing))) {
+      notifyRecentPrsChanged();
+    }
   });
 }
 
 export async function clearRecentPrs(): Promise<void> {
-  await deleteAccountMetadata(PR_REVIEW_RECENTS_KEY);
+  const result = await deleteAccountMetadataWithRetry(PR_REVIEW_RECENTS_KEY);
+  if (result === 'landed') {
+    notifyRecentPrsChanged();
+  }
 }

@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { CODE_REVIEW_PRODUCTION_ORIGIN, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,12 +11,17 @@ import {
   type ReviewRouteName,
 } from '../../src/backend-auth';
 import type { Env } from '../../src/types';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
 const SECRET = 'synthetic-backend-token';
-const ORIGIN = 'https://kilo-code-review-worker.engineering-e11.workers.dev';
+const ORIGIN = CODE_REVIEW_PRODUCTION_ORIGIN;
 const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource`;
 const ROUTE_NAMES: readonly ReviewRouteName[] = ['dispatch', 'statusRead', 'cancel', 'retryFresh'];
 
@@ -50,22 +55,15 @@ function stubFetch() {
   return urls;
 }
 
-/** The test env with `vars`; `reads` counts every read of the shared secret. */
+/** The test env with `vars`. */
 function makeEnv(vars: Record<string, string | undefined>) {
-  let reads = 0;
   const testEnv = {
     ...env,
     STS_ENVIRONMENT: undefined,
     STS_ISSUER: undefined,
-    BACKEND_AUTH_TOKEN: {
-      async get() {
-        reads += 1;
-        return SECRET;
-      },
-    },
     ...vars,
   } as unknown as Env;
-  return { env: testEnv, reads: () => reads };
+  return { env: testEnv };
 }
 
 /** One request per route; each admitted request gets the route's own answer to this input. */
@@ -139,10 +137,27 @@ describe('the review route contract', () => {
     expect(CODE_REVIEW_STS_AUDIENCE).toBe('code-review');
   });
 
+  it('takes each route path from the shared worker route contract', async () => {
+    const canonical = await import('@kilocode/app-shared/code-review');
+    expect(Object.fromEntries(ROUTE_NAMES.map(name => [name, REVIEW_ROUTES[name].path]))).toEqual(
+      canonical.CODE_REVIEW_WORKER_ROUTE_PATHS
+    );
+  });
+
   it('registers each review route in index.ts under its contract method and path', () => {
     const registered = app.routes
       .filter(route => route.method !== 'ALL')
       .map(route => `${route.method} ${route.path}`);
+    expect(
+      Object.fromEntries(
+        ROUTE_NAMES.map(name => [name, `${REVIEW_ROUTES[name].method} ${REVIEW_ROUTES[name].path}`])
+      )
+    ).toEqual({
+      dispatch: 'POST /review',
+      statusRead: 'GET /reviews/:reviewId/status',
+      cancel: 'POST /reviews/:reviewId/cancel',
+      retryFresh: 'POST /reviews/:reviewId/retry-fresh',
+    });
     for (const name of ROUTE_NAMES) {
       expect(registered).toContain(`${REVIEW_ROUTES[name].method} ${REVIEW_ROUTES[name].path}`);
     }
@@ -167,11 +182,11 @@ describe('the review routes', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { env: testEnv } = makeEnv({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: LOCAL_STS,
     });
     const response = await call(app, 'dispatch', testEnv, {
-      Authorization: `Bearer ${await token('dispatch', { iss: LOCAL_STS, env: 'staging' })}`,
+      Authorization: `Bearer ${await token('dispatch', { iss: LOCAL_STS, env: 'development' })}`,
     });
     expect(response.status).toBe(400);
     // Cold it fetches the local key set, warm it reuses it; it never reaches the hosted issuer.
@@ -193,7 +208,7 @@ describe('the review routes', () => {
     async route => {
       const fetches = stubFetch();
       const log = vi.spyOn(console, 'log');
-      const { env: testEnv, reads } = makeEnv(vars);
+      const { env: testEnv } = makeEnv(vars);
       const bearer = await token(route);
       // The unsigned caller header names someone else; the line names the verified workload.
       const response = await call(app, route, testEnv, {
@@ -201,7 +216,6 @@ describe('the review routes', () => {
         'x-kilo-caller': 'ai-gateway',
       });
       expect(response.status).toBe(REQUESTS[route].admitted);
-      expect(reads()).toBe(0);
       expect(fetches.every(url => url === JWKS_URL)).toBe(true);
       const lines = authLines(log);
       expect(lines).toEqual([
@@ -245,14 +259,14 @@ describe('the review routes', () => {
     ],
     [
       'another environment',
-      () => token('dispatch', { env: 'staging' }),
+      () => token('dispatch', { env: 'development' }),
       'dispatch',
       401,
       'invalid_token',
     ],
     [
       'another issuer',
-      () => token('dispatch', { iss: STS_ISSUERS.staging }),
+      () => token('dispatch', { iss: 'https://sts.example.test' }),
       'dispatch',
       401,
       'invalid_token',
@@ -287,19 +301,18 @@ describe('the review routes', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(authLines(log)).toEqual([]);
     const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
-    expect(logged).toContain('code_review_backend_sts_refused');
+    expect(logged).toContain('internal_receiver_sts_refused');
     expect(logged).not.toContain(bearer);
     expect(logged).not.toContain(SECRET);
   });
 
-  it('refuses the shared secret without reading it', async () => {
+  it('refuses the shared secret as an STS token', async () => {
     stubFetch();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { env: testEnv, reads } = makeEnv(vars);
+    const { env: testEnv } = makeEnv(vars);
     const response = await call(app, 'dispatch', testEnv, { Authorization: `Bearer ${SECRET}` });
     expect(response.status).toBe(401);
     expect(await response.json()).toMatchObject({ error: 'invalid_token' });
-    expect(reads()).toBe(0);
   });
 
   it('refuses a request that carries two Authorization values', async () => {
@@ -326,26 +339,27 @@ describe('the review routes', () => {
     }
   });
 
-  it('keeps the shared secret on /health', async () => {
+  it('serves /health without any credential', async () => {
     stubFetch();
     const { env: testEnv } = makeEnv(vars);
-    const legacy = await app.request(
+    const anonymous = await app.request('/health', {}, testEnv);
+    const withSecret = await app.request(
       '/health',
       { headers: { Authorization: `Bearer ${SECRET}` } },
       testEnv
     );
-    const sts = await app.request(
+    const withToken = await app.request(
       '/health',
       { headers: { Authorization: `Bearer ${await token()}` } },
       testEnv
     );
-    expect([legacy.status, sts.status]).toEqual([200, 401]);
+    expect([anonymous.status, withSecret.status, withToken.status]).toEqual([200, 200, 200]);
   });
 
   it('serves the metadata the challenge names, from configuration only', async () => {
     const fetches = stubFetch();
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { env: testEnv, reads } = makeEnv(vars);
+    const { env: testEnv } = makeEnv(vars);
     const metadata = await app.request(
       'https://attacker.example/.well-known/oauth-protected-resource',
       {},
@@ -360,7 +374,6 @@ describe('the review routes', () => {
       scopes_supported: ROUTE_NAMES.map(name => REVIEW_ROUTES[name].scope),
     });
     expect(text).not.toContain(SECRET);
-    expect(reads()).toBe(0);
     expect(fetches).toEqual([]);
     const challenge = await call(app, 'dispatch', testEnv, {});
     expect(challenge.status).toBe(401);
@@ -372,7 +385,7 @@ describe('the review routes', () => {
   it('names the local origin and issuer when the deployment names the local STS', async () => {
     const { env: testEnv } = makeEnv({
       ...vars,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     });
 
@@ -394,10 +407,7 @@ describe('a fresh guard', () => {
   /** The guard alone on the dispatch route, so no key set carries over from other tests. */
   function guarded() {
     const hono = new Hono<{ Bindings: Env }>();
-    hono.use(
-      '*',
-      createBackendAuth<{ Bindings: Env }>(() => SECRET)
-    );
+    hono.use('*', createBackendAuth<{ Bindings: Env }>());
     hono.post(REVIEW_ROUTES.dispatch.path, c => c.body(null, 202));
     return hono;
   }

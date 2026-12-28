@@ -16,16 +16,21 @@ import { IS_IN_AUTOMATED_TEST } from '@kilocode/web-shared/lib/config.server';
  * scope) or a rejection from the scheduled work promise is Sentry-reported
  * here and never propagates to the caller or becomes an unhandled rejection.
  */
-export async function runAfterResponse(work: () => Promise<void>): Promise<void> {
+export async function runAfterResponse(
+  work: () => Promise<void>,
+  onFailure?: (error: unknown) => void
+): Promise<void> {
   if (IS_IN_AUTOMATED_TEST) {
-    await work();
+    if (onFailure) await work().catch(onFailure);
+    else await work();
     return;
   }
+  const reportFailure = onFailure ?? reportAfterResponseError;
   try {
     // Return the rejection-handled promise so the runtime awaits the work.
-    after(() => work().catch(reportAfterResponseError));
+    after(() => work().catch(reportFailure));
   } catch (error) {
-    reportAfterResponseError(error);
+    reportFailure(error);
   }
 }
 

@@ -8,7 +8,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import {
-  type getIntegrationForOwner,
+  getIntegrationForOwner,
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
 import { fetchGitHubRepositories } from '@/lib/integrations/platforms/github/adapter';
@@ -22,8 +22,14 @@ import {
   setSecurityAgentEnabled,
 } from '@/lib/security-agent/db/security-config';
 import {
+  lockWorkGrantIntegration,
+  previewWorkGrantIntegration,
+  workGrantEnrollment,
+} from '@/lib/agent-config/db/unattended-work-grants';
+import {
   listSecurityFindings,
   getSecurityFindingById,
+  getSecurityFindingStatuses,
   getSecurityFindingsSummary,
   getLastSyncTime as getLastSyncTimeDb,
   getOrphanedRepositoriesWithFindingCounts,
@@ -74,6 +80,7 @@ import {
   countEligibleForAutoDismiss,
 } from '@/lib/security-agent/services/auto-dismiss-service';
 import type { SecurityReviewOwner } from '@/lib/security-agent/core/types';
+import type { Owner as CanonicalOwner } from '@/lib/owner';
 import {
   operation_ledgers,
   organizations,
@@ -86,12 +93,22 @@ import {
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
+  OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+  OPERATION_PERSISTENCE_FAILED_MESSAGE,
+  OPERATION_REPLAY_FAILED_MESSAGE,
+  OPERATION_SETTLE_FAILED_MESSAGE,
+  SECURITY_AMBIGUOUS_MESSAGE,
+  SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE,
   SECURITY_OPERATION_IN_PROGRESS_MESSAGE,
   SECURITY_SYNC_PRECONDITION_CODES,
   type SecuritySyncPreconditionCode,
 } from '@kilocode/app-shared/security-agent';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import {
   SaveSecurityConfigInputSchema,
@@ -99,6 +116,7 @@ import {
   TriggerSyncInputSchema,
   DismissFindingInputSchema,
   GetFindingInputSchema,
+  GetFindingStatusesInputSchema,
   SetEnabledInputSchema,
   StartAnalysisInputSchema,
   StartRemediationInputSchema,
@@ -115,6 +133,7 @@ import {
   type TriggerSyncInput,
   type DismissFindingInput,
   type GetFindingInput,
+  type GetFindingStatusesInput,
   type SetEnabledInput,
   type StartAnalysisInput,
   type StartRemediationInput,
@@ -132,6 +151,7 @@ import {
   DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL,
   DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL,
   DEFAULT_SECURITY_AGENT_CONFIG,
+  resolveSecurityAgentModels,
 } from '@/lib/security-agent/core/constants';
 import {
   trackSecurityAgentEnabled,
@@ -154,10 +174,12 @@ import {
   markReconcilePending,
   recordOperationAcceptance,
   settleOperation,
+  isSecurityLedgerIntent,
   type OutboxEventInput,
+  type SecurityLedgerIntent,
 } from '@kilocode/db/operation-ledger';
 
-type Owner = { type: 'user' | 'org'; id: string; userId: string };
+type Owner = CanonicalOwner & { userId: string };
 
 type Integration = Awaited<ReturnType<typeof getIntegrationForOwner>> | null;
 
@@ -170,7 +192,11 @@ type SecurityAgentDeps<TExtra = {}> = {
   resolveOwner: (ctx: TRPCContext, input: TExtra) => Owner;
   resolveSecurityOwner: (ctx: TRPCContext, input: TExtra) => SecurityReviewOwner;
   resolveResourceId: (ctx: TRPCContext, input: TExtra) => string;
-  verifyFindingOwnership: (finding: SecurityFinding, ctx: TRPCContext, input: TExtra) => boolean;
+  verifyFindingOwnership: (
+    finding: Pick<SecurityFinding, 'owned_by_user_id' | 'owned_by_organization_id'>,
+    ctx: TRPCContext,
+    input: TExtra
+  ) => boolean;
   getIntegration: (ctx: TRPCContext, input: TExtra) => Promise<Integration>;
   getStatusIntegration?: (ctx: TRPCContext, input: TExtra) => Promise<Integration>;
   trackingExtras: (ctx: TRPCContext, input: TExtra) => { organizationId?: string };
@@ -198,6 +224,54 @@ type RepositorySnapshot = {
   /** Entries whose id this router cannot match. */
   unreadableCount: number;
 };
+
+async function loadRepositoriesForIntegration(
+  owner: Owner,
+  integration: NonNullable<Integration>
+): Promise<PlatformRepository[]> {
+  const snapshot = readRepositorySnapshot(owner, integration);
+  let repos = snapshot.repositories;
+  // A snapshot this router cannot fully read is rebuilt from the provider, so
+  // the dropped repositories do not stay invisible in every repository
+  // picker. Otherwise the shared snapshot policy decides: a synchronized
+  // snapshot answers the list as-is, including an empty one, and only a
+  // snapshot that was never synchronized is read from the provider.
+  const cachedRepositories = integration.repositories ? snapshot.repositories : null;
+  if (
+    integration.platform_installation_id &&
+    (snapshot.unreadableCount > 0 ||
+      shouldSyncProviderRepositories({
+        forceRefresh: false,
+        cachedRepositories,
+        repositoriesSyncedAt: integration.repositories_synced_at ?? null,
+      }))
+  ) {
+    const readableCount = repos.length;
+    try {
+      const appType = integration.github_app_type || 'standard';
+      const fetchedRepos = await fetchGitHubRepositories(
+        integration.platform_installation_id,
+        appType,
+        integration.id
+      );
+      await updateRepositoriesForIntegration(integration.id, fetchedRepos);
+      repos = fetchedRepos;
+    } catch (error) {
+      // A snapshot nothing could be read from has no answer of its own, so
+      // it keeps the provider error. A partially read one still lists the
+      // entries it could read, and the next read retries the refresh.
+      if (readableCount === 0) {
+        throw error;
+      }
+      console.error('Could not refresh the cached GitHub repositories', {
+        ownerType: owner.type,
+        ownerId: owner.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return repos;
+}
 
 function readRepositorySnapshot(owner: Owner, integration: Integration): RepositorySnapshot {
   const snapshot = integration?.repositories ?? null;
@@ -368,23 +442,6 @@ async function assembleAuditReportResponse<TExtra>(params: {
 // `reconcile_pending` so a same-key retry re-submits instead of re-executing
 // blind.
 
-type SecurityLedgerIntent =
-  | 'manual_sync'
-  | 'dismiss_finding'
-  | 'start_analysis'
-  | 'apply_auto_remediation';
-
-const SECURITY_LEDGER_INTENTS: readonly SecurityLedgerIntent[] = [
-  'manual_sync',
-  'dismiss_finding',
-  'start_analysis',
-  'apply_auto_remediation',
-];
-
-function isSecurityLedgerIntent(value: string): value is SecurityLedgerIntent {
-  return (SECURITY_LEDGER_INTENTS as readonly string[]).includes(value);
-}
-
 /** The Worker's acceptance receipt and correlation ids. */
 type AcceptedCommandIds = {
   accepted: true;
@@ -466,7 +523,7 @@ function submissionKeyDigest(value: string, length: number): string {
 
 type SubmissionScope = {
   owner: SecurityReviewOwner;
-  intent: 'manual_sync' | 'dismiss_finding';
+  intent: Extract<SecurityLedgerIntent, 'manual_sync' | 'dismiss_finding'>;
   resourceKey: string;
 };
 
@@ -609,7 +666,7 @@ function replaySettledSecurityRow(row: OperationLedgerRow): Record<string, unkno
   // non-retryable typed rejection so the client starts a fresh intent.
   throw new TRPCError({
     code: 'BAD_REQUEST',
-    message: 'This action did not complete. Please try again.',
+    message: OPERATION_REPLAY_FAILED_MESSAGE,
   });
 }
 
@@ -661,7 +718,7 @@ async function executeSecurityCommandSubmit(args: {
       // An ambiguous outcome promises same-key reconciliation, so it is
       // surfaced only once `reconcile_pending` is durable.
       await requireLedgerWrite(
-        'We could not record this action. Please try again later.',
+        OPERATION_PERSISTENCE_FAILED_MESSAGE,
         async () =>
           (
             await markReconcilePending(db, {
@@ -672,7 +729,7 @@ async function executeSecurityCommandSubmit(args: {
       );
       throw new TRPCError({
         code: 'CONFLICT',
-        message: "Couldn't confirm — check the security review before retrying.",
+        message: SECURITY_AMBIGUOUS_MESSAGE,
       });
     }
     // Best effort: the caller already receives the typed rejection, so a
@@ -698,7 +755,7 @@ async function executeSecurityCommandSubmit(args: {
   // re-submit. `provider_ref` holds the `commandId`, which is what the terminal
   // command state is later joined back to this row by.
   await requireLedgerWrite(
-    'The action completed, but we could not record the result. Please try again.',
+    OPERATION_SETTLE_FAILED_MESSAGE,
     async () =>
       (await recordOperationAcceptance(db, {
         rowId: args.row.id,
@@ -750,11 +807,11 @@ async function runSecurityLedgerSubmit(args: {
   // A row stored in another organization scope belongs to a different
   // operation, so it is refused before any outcome is honored.
   if (admission.admission === 'organization_mismatch') {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
 
   if (admission.row.intent !== args.intent || admission.row.resource_key !== args.resourceKey) {
-    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+    throw new TRPCError({ code: 'CONFLICT', message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE });
   }
 
   switch (admission.admission) {
@@ -850,11 +907,12 @@ async function settleSecurityLedgerForTerminalCommand(params: {
 // only heavy field no list UI reads. The detail procedure `getFinding` still
 // returns it. The web detail dialog is fed from the list
 // and reads `analysis` and `remediationSummary` (including `latestAttempt`),
-// so both stay fully intact. The decorator needs the full row, so the SQL
-// select stays untouched and the response nulls `raw_data` after decoration.
+// so both stay fully intact. The list SQL projects only `raw_data.updated_at`
+// for remediation freshness checks, and the response nulls `raw_data` after
+// decoration.
 
 function toFindingListItem(
-  finding: SecurityFindingWithRemediation
+  finding: Omit<SecurityFindingWithRemediation, 'raw_data'> & { raw_data: unknown }
 ): SecurityFindingWithRemediation {
   return { ...finding, raw_data: null };
 }
@@ -917,6 +975,68 @@ function securityAgentPreconditionError(
   });
 }
 
+function assertSecurityWorkGrantIntegration(
+  owner: Owner,
+  integration: Awaited<ReturnType<typeof previewWorkGrantIntegration>>,
+  config: Parameters<typeof getRepoFullNamesInScope>[2]
+): string {
+  if (
+    !integration ||
+    !hasSecurityReviewPermissions(integration) ||
+    getRepoFullNamesInScope(owner, integration, config).length === 0
+  ) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Select an accessible repository before enabling automatic analysis.',
+    });
+  }
+  return integration.id;
+}
+
+function securityWorkGrant(ctx: TRPCContext, owner: Owner) {
+  const enroll = workGrantEnrollment(
+    ctx,
+    'security-auto-analysis',
+    owner.type === 'org' ? owner.id : undefined
+  );
+  if (!enroll) return undefined;
+  return {
+    enroll,
+    preflight: async (
+      connection: DrizzleConnection,
+      config: Parameters<typeof getRepoFullNamesInScope>[2]
+    ) => {
+      const selected = await getIntegrationForOwner(owner, 'github', undefined, connection);
+      const integration =
+        selected &&
+        (await previewWorkGrantIntegration(
+          connection,
+          selected.id,
+          owner,
+          'github',
+          'security-auto-analysis'
+        ));
+      assertSecurityWorkGrantIntegration(owner, integration, config);
+    },
+    integration: async (
+      tx: DrizzleTransaction,
+      config: Parameters<typeof getRepoFullNamesInScope>[2]
+    ) => {
+      const selected = await getIntegrationForOwner(owner, 'github', undefined, tx);
+      const integration =
+        selected &&
+        (await lockWorkGrantIntegration(
+          tx,
+          selected.id,
+          owner,
+          'github',
+          'security-auto-analysis'
+        ));
+      return assertSecurityWorkGrantIntegration(owner, integration, config);
+    },
+  };
+}
+
 export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps<TExtra>) {
   // tRPC passes `undefined` for no-input procedures.  For the personal router
   // TExtra = {}, so the fallback `{}` is structurally correct.  For the org
@@ -974,7 +1094,10 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         reauthorizeUrl: hasEffectivePermissions
           ? null
           : integration.platform_installation_id
-            ? getReauthorizeUrl(integration.platform_installation_id)
+            ? getReauthorizeUrl(
+                integration.platform_installation_id,
+                integration.github_app_type || 'standard'
+              )
             : null,
         authInvalidAt: integration.auth_invalid_at,
         authInvalidReason: integration.auth_invalid_reason,
@@ -1024,18 +1147,10 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         };
       }
 
-      const triageModelSlug =
-        result.storedConfig.triage_model_slug ??
-        result.storedConfig.model_slug ??
-        result.config.triage_model_slug ??
-        DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
-      const analysisModelSlug =
-        result.storedConfig.analysis_model_slug ??
-        result.storedConfig.model_slug ??
-        result.config.analysis_model_slug ??
-        DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
-      const remediationModelSlug =
-        result.config.remediation_model_slug ?? DEFAULT_SECURITY_AGENT_REMEDIATION_MODEL;
+      const resolvedModels = resolveSecurityAgentModels(result.storedConfig);
+      const triageModelSlug = resolvedModels.triageModel;
+      const analysisModelSlug = resolvedModels.analysisModel;
+      const remediationModelSlug = resolvedModels.remediationModel;
 
       return {
         hasConfig: true,
@@ -1087,16 +1202,13 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         const resourceId = deps.resolveResourceId(ctx, input);
 
         const existingConfig = await getSecurityAgentConfigWithStatus(owner);
+        const existingModels = existingConfig
+          ? resolveSecurityAgentModels(existingConfig.storedConfig)
+          : undefined;
         const existingTriageModelSlug =
-          existingConfig?.storedConfig.triage_model_slug ??
-          existingConfig?.storedConfig.model_slug ??
-          existingConfig?.config.triage_model_slug ??
-          DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
+          existingModels?.triageModel ?? DEFAULT_SECURITY_AGENT_TRIAGE_MODEL;
         const existingAnalysisModelSlug =
-          existingConfig?.storedConfig.analysis_model_slug ??
-          existingConfig?.storedConfig.model_slug ??
-          existingConfig?.config.analysis_model_slug ??
-          DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
+          existingModels?.analysisModel ?? DEFAULT_SECURITY_AGENT_ANALYSIS_MODEL;
         const beforeState = existingConfig
           ? {
               autoSyncEnabled: existingConfig.config.auto_sync_enabled,
@@ -1232,6 +1344,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           },
           createdBy: ctx.user.id,
           expectedRevision: input.expectedRevision,
+          workGrant: securityWorkGrant(ctx, owner),
           enqueueAnalysis: shouldEnqueueAnalysis
             ? {
                 owner: securityOwner,
@@ -1427,10 +1540,11 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         const enableTransition = input.isEnabled && !existingConfig?.isEnabled;
         const scopeConfigChanged = storedSelectionKey !== requestedSelectionKey;
+        const workGrant = existingConfig?.config.auto_analysis_enabled
+          ? securityWorkGrant(ctx, owner)
+          : undefined;
 
-        // An enable that matches the stored configuration leaves existing state
-        // untouched: no write, no command, no event.
-        if (input.isEnabled && !enableTransition && !scopeConfigChanged) {
+        if (input.isEnabled && !enableTransition && !scopeConfigChanged && !workGrant) {
           return { success: true };
         }
 
@@ -1452,6 +1566,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             isEnabled: true,
             createdBy: ctx.user.id,
             expectedRevision: existingConfig?.configRevision ?? null,
+            workGrant,
           });
 
           if (
@@ -1526,47 +1641,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         return [];
       }
 
-      const snapshot = readRepositorySnapshot(owner, integration);
-      let repos = snapshot.repositories;
-      // A snapshot this router cannot fully read is rebuilt from the provider, so
-      // the dropped repositories do not stay invisible in every repository
-      // picker. Otherwise the shared snapshot policy decides: a synchronized
-      // snapshot answers the list as-is, including an empty one, and only a
-      // snapshot that was never synchronized is read from the provider.
-      const cachedRepositories = integration.repositories ? snapshot.repositories : null;
-      if (
-        integration.platform_installation_id &&
-        (snapshot.unreadableCount > 0 ||
-          shouldSyncProviderRepositories({
-            forceRefresh: false,
-            cachedRepositories,
-            repositoriesSyncedAt: integration.repositories_synced_at ?? null,
-          }))
-      ) {
-        const readableCount = repos.length;
-        try {
-          const appType = integration.github_app_type || 'standard';
-          const fetchedRepos = await fetchGitHubRepositories(
-            integration.platform_installation_id,
-            appType,
-            integration.id
-          );
-          await updateRepositoriesForIntegration(integration.id, fetchedRepos);
-          repos = fetchedRepos;
-        } catch (error) {
-          // A snapshot nothing could be read from has no answer of its own, so
-          // it keeps the provider error. A partially read one still lists the
-          // entries it could read, and the next read retries the refresh.
-          if (readableCount === 0) {
-            throw error;
-          }
-          console.error('Could not refresh the cached GitHub repositories', {
-            ownerType: owner.type,
-            ownerId: owner.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
+      const repos = await loadRepositoriesForIntegration(owner, integration);
 
       const repositoryDetails = repos.map(repo => ({
         id: repo.id,
@@ -1608,6 +1683,19 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       }));
     },
 
+    getRepositoryCount: async ({ ctx, input }: { ctx: TRPCContext; input: unknown }) => {
+      const extra = toExtra(input);
+      const owner = deps.resolveOwner(ctx, extra);
+      const integration = await deps.getIntegration(ctx, extra);
+
+      if (!integration || integration.integration_status !== 'active') {
+        return { count: 0, hasRepositories: false };
+      }
+
+      const repositories = await loadRepositoriesForIntegration(owner, integration);
+      return { count: repositories.length, hasRepositories: repositories.length > 0 };
+    },
+
     listFindings: {
       inputSchema: ListFindingsInputSchema,
       handler: async ({
@@ -1621,17 +1709,26 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         const owner = deps.resolveOwner(ctx, input);
         const securityOwner = deps.resolveSecurityOwner(ctx, input);
 
-        const { findings, totalCount } = await listSecurityFindings({
-          owner: securityOwner,
-          repoFullName: input.repoFullName,
-          status: input.status,
-          severity: input.severity,
-          outcomeFilter: input.outcomeFilter,
-          overdue: input.overdue,
-          sortBy: input.sortBy,
-          limit: input.limit,
-          offset: input.offset,
-        });
+        const [findingsResult, concurrencyCheck, configWithStatus, integration] = await Promise.all(
+          [
+            listSecurityFindings({
+              owner: securityOwner,
+              repoFullName: input.repoFullName,
+              status: input.status,
+              severity: input.severity,
+              outcomeFilter: input.outcomeFilter,
+              overdue: input.overdue,
+              sortBy: input.sortBy,
+              limit: input.limit,
+              offset: input.offset,
+            }),
+            canStartAnalysis(securityOwner),
+            getSecurityAgentConfigWithStatus(owner),
+            deps.getIntegration(ctx, input),
+          ]
+        );
+
+        const { findings, totalCount } = findingsResult;
 
         const foreignFindingIds = findings
           .filter(finding => !deps.verifyFindingOwnership(finding, ctx, input))
@@ -1648,11 +1745,6 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           });
         }
 
-        const concurrencyCheck = await canStartAnalysis(securityOwner);
-        const [configWithStatus, integration] = await Promise.all([
-          getSecurityAgentConfigWithStatus(owner),
-          deps.getIntegration(ctx, input),
-        ]);
         const config = configWithStatus?.config ?? DEFAULT_SECURITY_AGENT_CONFIG;
         const decoratedFindings = await decorateFindingsWithRemediation({
           findings,
@@ -1666,6 +1758,8 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           totalCount,
           runningCount: concurrencyCheck.currentCount,
           concurrencyLimit: concurrencyCheck.limit,
+          canStartAnalysis: concurrencyCheck.allowed,
+          activeAnalysisFindingIds: concurrencyCheck.activeAnalysisFindingIds ?? [],
         };
       },
     },
@@ -1692,8 +1786,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -1707,6 +1802,24 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           config,
           isAgentEnabled: configWithStatus?.isEnabled ?? false,
           repoFullNamesInScope: getRepoFullNamesInScope(owner, integration, config),
+        });
+      },
+    },
+
+    getFindingStatuses: {
+      inputSchema: GetFindingStatusesInputSchema,
+      handler: async ({
+        ctx,
+        input: rawInput,
+      }: {
+        ctx: TRPCContext;
+        input: GetFindingStatusesInput & TExtra;
+      }) => {
+        const input = rawInput;
+        const securityOwner = deps.resolveSecurityOwner(ctx, input);
+        return getSecurityFindingStatuses({
+          owner: securityOwner,
+          findingIds: input.findingIds,
         });
       },
     },
@@ -1786,6 +1899,7 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             throw new TRPCError({
               code: 'FORBIDDEN',
               message: 'Repository not found in your GitHub integration',
+              cause: new UpstreamApiError(SECURITY_GITHUB_REPOSITORY_NOT_FOUND_CODE),
             });
           }
           syncScope = {
@@ -1909,25 +2023,26 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
         const integration = await deps.getIntegration(ctx, input);
         if (!integration || integration.integration_status !== 'active') {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message: 'GitHub integration not found or inactive',
-          });
+          throw securityAgentPreconditionError(
+            SECURITY_SYNC_PRECONDITION_CODES.integrationInactive,
+            'GitHub integration not found or inactive'
+          );
         }
 
         const installationId = integration.platform_installation_id;
         if (!installationId) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message: 'GitHub installation ID not found',
-          });
+          throw securityAgentPreconditionError(
+            SECURITY_SYNC_PRECONDITION_CODES.integrationInactive,
+            'GitHub installation ID not found'
+          );
         }
 
         const resourceKey = securityDismissLedgerResourceKey(
@@ -2007,8 +2122,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -2113,8 +2229,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -2161,8 +2278,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 
@@ -2237,8 +2355,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         if (!deps.verifyFindingOwnership(finding, ctx, input)) {
           throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'You do not have access to this finding',
+            // The same answer as for an absent finding, so an id cannot be probed.
+            code: 'NOT_FOUND',
+            message: 'Security finding not found',
           });
         }
 

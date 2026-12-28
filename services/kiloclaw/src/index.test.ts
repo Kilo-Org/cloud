@@ -37,6 +37,10 @@ vi.mock('./auth', () => ({
     await next();
   },
   internalApiMiddleware: async (_c: unknown, next: () => Promise<void>) => next(),
+  kiloclawServiceReceiver: {
+    metadataPath: '/.well-known/oauth-protected-resource/api/platform',
+    stsProtectedResourceMetadata: () => null,
+  },
 }));
 
 vi.mock('./middleware/analytics', () => ({
@@ -79,17 +83,17 @@ describe('platform route env validation', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
-  it('rejects platform routes when INTERNAL_API_SECRET is missing', async () => {
+  it('does not require INTERNAL_API_SECRET for platform routes in development', async () => {
     const response = await app.fetch(
       new Request('https://example.com/api/platform/provision', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'secret-123',
         },
         body: JSON.stringify({ userId: 'user-1' }),
       }),
       {
+        WORKER_ENV: 'development',
         HYPERDRIVE: { connectionString: 'postgresql://fake' },
         NEXTAUTH_SECRET: 'nextauth-secret',
         GATEWAY_TOKEN_SECRET: 'gateway-secret',
@@ -100,13 +104,8 @@ describe('platform route env validation', () => {
       { waitUntil: vi.fn() } as never
     );
 
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('5');
-    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
-    expect(console.error).toHaveBeenCalledWith(
-      '[CONFIG] Platform route missing bindings:',
-      'INTERNAL_API_SECRET'
-    );
+    expect(response.status).toBe(401);
+    expect(console.error).not.toHaveBeenCalled();
   });
 
   it('rejects platform routes when NEXTAUTH_SECRET is missing', async () => {
@@ -115,12 +114,10 @@ describe('platform route env validation', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'secret-123',
         },
         body: JSON.stringify({ userId: 'user-1' }),
       }),
       {
-        INTERNAL_API_SECRET: 'claw-secret',
         HYPERDRIVE: { connectionString: 'postgresql://fake' },
         GATEWAY_TOKEN_SECRET: 'gateway-secret',
         KILOCLAW_INSTANCE_HOST_SUFFIX: '.kiloclaw.ai',
@@ -183,44 +180,6 @@ describe('controller google env validation', () => {
         GOOGLE_WORKSPACE_OAUTH_CLIENT_ID: 'client-id',
         GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: 'client-secret',
         GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: 'refresh-key',
-      } as never,
-      { waitUntil: vi.fn() } as never
-    );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true });
-  });
-
-  it('uses broker credentials without requiring the legacy Google bindings', async () => {
-    const response = await app.fetch(
-      new Request('https://example.com/api/controller/google/token', { method: 'POST' }),
-      {
-        NEXTAUTH_SECRET: 'nextauth-fixture',
-        GATEWAY_TOKEN_SECRET: 'gateway-fixture',
-        KILOCLAW_INSTANCE_HOST_SUFFIX: '.example.com',
-        KILOCLAW_INSTANCE_URL_SCHEME: 'https',
-        GOOGLE_WORKSPACE_OAUTH_CLIENT_ID: 'client-fixture',
-        PROVIDER_SECRETS_SOURCE: 'sts',
-        STS: {
-          async getBundle() {
-            return {
-              status: 'ok',
-              workload: 'kiloclaw',
-              environment: 'production',
-              etag: '"0123456789abcdef"',
-              stale: false,
-              fetchedAt: '2026-01-01T00:00:00.000Z',
-              secrets: {
-                GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: {
-                  value: 'client-secret-fixture',
-                  version: 1,
-                },
-                GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: { value: 'key-fixture', version: 1 },
-              },
-              missing: [],
-            };
-          },
-        },
       } as never,
       { waitUntil: vi.fn() } as never
     );

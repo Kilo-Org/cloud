@@ -10,6 +10,9 @@ import {
   extractSessionPrLink,
   extractStatusOccurredAtFromItem,
   extractStatusTransitionIdFromItem,
+  PR_LINK_CHANGE_KEYS,
+  hasPrLinkChange,
+  emptyPrLinkIncoming,
 } from './session-ingest-extractors';
 
 function sessionItem(data: Record<string, unknown>): IngestBatch[number] {
@@ -373,5 +376,54 @@ describe('extractSessionPrLink', () => {
     expect(
       extractSessionPrLink(prLinkItem({ platform: 'github', prUrl: 'https://x', prNumber: 0 }))
     ).toBeUndefined();
+  });
+
+  it('drops an invalid set with a prNumber above the PostgreSQL int4 range', () => {
+    expect(
+      extractSessionPrLink(
+        prLinkItem({ platform: 'github', prUrl: 'https://x', prNumber: 2_147_483_648 })
+      )
+    ).toBeUndefined();
+  });
+
+  it('treats over-limit head evidence as absent rather than dropping the link', () => {
+    expect(
+      extractSessionPrLink(
+        prLinkItem({
+          platform: 'github',
+          prUrl: 'https://github.com/acme/widgets/pull/42',
+          prNumber: 42,
+          headRef: 'r'.repeat(257),
+          headSha: 's'.repeat(65),
+        })
+      )
+    ).toEqual({
+      prPlatform: 'github',
+      prUrl: 'https://github.com/acme/widgets/pull/42',
+      prNumber: '42',
+      prHeadRef: null,
+      prHeadSha: null,
+    });
+  });
+});
+
+describe('PR_LINK_CHANGE_KEYS', () => {
+  it('matches the extracted PR-link keys and detects each as a change', () => {
+    const extracted = extractSessionPrLink({
+      type: 'session_pr_link',
+      data: {
+        platform: 'github',
+        prUrl: 'https://github.com/acme/widgets/pull/42',
+        prNumber: 42,
+      },
+    } as IngestBatch[number]);
+
+    expect(extracted).toBeDefined();
+    expect(Object.keys(extracted!).sort()).toEqual([...PR_LINK_CHANGE_KEYS].sort());
+    expect(Object.keys(emptyPrLinkIncoming())).toEqual([...PR_LINK_CHANGE_KEYS]);
+    for (const key of PR_LINK_CHANGE_KEYS) {
+      expect(hasPrLinkChange(new Map([[key, null]]))).toBe(true);
+    }
+    expect(hasPrLinkChange(new Map([['title', 'x']]))).toBe(false);
   });
 });

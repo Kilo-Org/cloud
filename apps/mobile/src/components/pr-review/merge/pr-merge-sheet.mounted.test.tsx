@@ -1,11 +1,14 @@
 import './pr-merge-sheet.test-mocks';
 import { describe, expect, it } from 'vitest';
 import * as Haptics from 'expo-haptics';
+import { type ProviderPrMergeState } from '@kilocode/app-shared/provider-review';
 import { act } from '@/test/renderer';
 import { consumeMergePartialSuccess } from '@/lib/pr-review/merge/merge-result-banner-store';
+import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 import {
   baseProps,
   button,
+  deferred,
   draftKey,
   edit,
   hosts,
@@ -16,9 +19,18 @@ import {
   state,
   storedDraft,
   submit,
+  update,
 } from './pr-merge-sheet.test-support';
 
-const ref = { owner: 'octocat', repo: 'hello', number: 1 };
+const ref = { platform: 'github', owner: 'octocat', repo: 'hello', number: 1 } as const;
+const gitlab: ProviderPrRef = { platform: 'gitlab', projectPath: 'octocat/hello', mrIid: 1 };
+const allowedMergeState: ProviderPrMergeState = {
+  canMerge: true,
+  approvalsRequired: 0,
+  pipelineMustSucceed: false,
+  conflicts: false,
+  blockedReasons: [],
+};
 
 describe('PrMergeSheet submission', () => {
   it('requires confirmation and submits the values edited in real fields', async () => {
@@ -41,7 +53,6 @@ describe('PrMergeSheet submission', () => {
       commitMessage: 'Edited message',
       deleteBranch: true,
     });
-    expect(baseProps.onRefetch).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
     expect(Haptics.notificationAsync).toHaveBeenCalledWith(
       Haptics.NotificationFeedbackType.Success
@@ -100,8 +111,20 @@ describe('PrMergeSheet submission', () => {
     expect(consumeMergePartialSuccess(ref)).toEqual({ reason: 'Reference does not exist' });
     expect(storedDraft()).toBeNull();
     expect(Haptics.notificationAsync).toHaveBeenCalledOnce();
-    expect(baseProps.onRefetch).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('stores a GitLab partial-success banner under the full provider ref', async () => {
+    state.merge.mutateAsync.mockResolvedValue({
+      ...mergeResult,
+      branchDeleted: false,
+      branchDeleteError: 'Reference does not exist',
+    });
+    const renderer = await mount({ prRef: gitlab, mergeState: allowedMergeState });
+    await submit(renderer);
+
+    expect(consumeMergePartialSuccess(gitlab)).toEqual({ reason: 'Reference does not exist' });
+    expect(consumeMergePartialSuccess(ref)).toBeNull();
   });
 
   it('confirms the real auto-merge CTA, submits edited values, and clears its draft', async () => {
@@ -118,10 +141,25 @@ describe('PrMergeSheet submission', () => {
       method: 'SQUASH',
       commitTitle: 'Auto title',
       commitMessage: 'Auto message',
+      expectedHeadOid: 'a'.repeat(40),
     });
     expect(storedDraft()).toBeNull();
-    expect(baseProps.onRefetch).toHaveBeenCalledOnce();
     expect(baseProps.onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('dismisses and clears the draft as soon as the merge mutation settles', async () => {
+    const pending = deferred<typeof mergeResult>();
+    state.merge.mutateAsync.mockReturnValue(pending.promise);
+    seedDraft('u1', draftKey, { title: 'Saved title', message: 'Saved message' });
+    const renderer = await mount();
+    await press(renderer, 'Merge');
+    await act(async () => {
+      (button(renderer, 'Confirm Merge').props.onPress as () => void)();
+      pending.resolve(mergeResult);
+      await Promise.resolve();
+      expect(baseProps.onDismiss).toHaveBeenCalledOnce();
+    });
+    expect(storedDraft()).toBeNull();
   });
 
   it('does not offer confirmation when every merge method is disabled', async () => {
@@ -136,6 +174,87 @@ describe('PrMergeSheet submission', () => {
     expect(button(renderer, 'Merge').props.disabled).toBe(true);
     expect(hosts(renderer, 'ConfirmDialog')).toHaveLength(0);
     expect(state.merge.mutateAsync).not.toHaveBeenCalled();
+  });
+});
+
+describe('PrMergeSheet half-detent layout', () => {
+  async function layout(renderer: Awaited<ReturnType<typeof mount>>, height: number) {
+    const scroll = hosts(renderer, 'ScrollView')[0];
+    if (!scroll) {
+      throw new Error('Sheet ScrollView missing');
+    }
+    await act(() => {
+      (scroll.props.onLayout as (event: { nativeEvent: { layout: { height: number } } }) => void)({
+        nativeEvent: { layout: { height } },
+      });
+    });
+  }
+  const renderCount = () => state.useWindowDimensions.mock.calls.length;
+
+  it('keeps the initial full layout until a measured height is half-detent', async () => {
+    const renderer = await mount();
+    expect(hosts(renderer, 'Switch')).toHaveLength(1);
+  });
+
+  it('does not re-render for layout frames on the same side of the threshold', async () => {
+    const renderer = await mount();
+    const initialRenders = renderCount();
+    // 800 * 0.65 = 520; at or above the boundary stays full.
+    for (const height of [800, 700, 600, 521, 520]) {
+      // eslint-disable-next-line no-await-in-loop -- each frame must commit before the next assertion
+      await layout(renderer, height);
+      expect(renderCount()).toBe(initialRenders);
+      expect(hosts(renderer, 'Switch')).toHaveLength(1);
+    }
+
+    await layout(renderer, 519.99);
+    expect(renderCount()).toBe(initialRenders + 1);
+    expect(hosts(renderer, 'Switch')).toHaveLength(0);
+
+    const halfDetentRenders = renderCount();
+    for (const height of [500, 400, 200, 1]) {
+      // eslint-disable-next-line no-await-in-loop -- each frame must commit before the next assertion
+      await layout(renderer, height);
+      expect(renderCount()).toBe(halfDetentRenders);
+      expect(hosts(renderer, 'Switch')).toHaveLength(0);
+    }
+
+    // Collapsing to a non-positive height returns to the full layout once.
+    await layout(renderer, 0);
+    expect(renderCount()).toBe(halfDetentRenders + 1);
+    expect(hosts(renderer, 'Switch')).toHaveLength(1);
+
+    const fullRenders = renderCount();
+    await layout(renderer, -1);
+    expect(renderCount()).toBe(fullRenders);
+    expect(hosts(renderer, 'Switch')).toHaveLength(1);
+  });
+
+  it('reconciles the last measured height when the window height changes', async () => {
+    const renderer = await mount();
+    await layout(renderer, 400);
+    expect(hosts(renderer, 'Switch')).toHaveLength(0);
+
+    const beforeFullWindow = renderCount();
+    // 400 < 700 * 0.65 = 455, still half-detent.
+    state.windowHeight = 700;
+    await update(renderer);
+    expect(renderCount()).toBe(beforeFullWindow + 1);
+    expect(hosts(renderer, 'Switch')).toHaveLength(0);
+
+    const beforeHalfWindow = renderCount();
+    // 400 >= 600 * 0.65 = 390, classification flips.
+    state.windowHeight = 600;
+    await update(renderer);
+    expect(renderCount()).toBe(beforeHalfWindow + 2);
+    expect(hosts(renderer, 'Switch')).toHaveLength(1);
+
+    const beforeStableWindow = renderCount();
+    // 400 >= 500 * 0.65 = 325, stays full.
+    state.windowHeight = 500;
+    await update(renderer);
+    expect(renderCount()).toBe(beforeStableWindow + 1);
+    expect(hosts(renderer, 'Switch')).toHaveLength(1);
   });
 });
 

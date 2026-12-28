@@ -42,7 +42,7 @@ describe('orderOpenCodeVariants', () => {
     ]);
   });
 
-  it('orders instant and effort variants consistently with fallback variants', () => {
+  it('orders instant before effort variants', () => {
     expect(
       Object.keys(
         orderOpenCodeVariants({ high: variant, medium: variant, instant: variant, low: variant })

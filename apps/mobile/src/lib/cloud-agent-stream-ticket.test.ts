@@ -5,10 +5,10 @@ import { fetchCloudAgentStreamTicket, StreamTicketHttpError } from './cloud-agen
 const getAuthTokenForRequestMock = vi.hoisted(() => vi.fn());
 const fetchMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: getAuthTokenForRequestMock,
-}));
+// The ticket read mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: getAuthTokenForRequestMock }));
 vi.mock('@/lib/config', () => ({
+  WEB_BASE_URL: 'https://api.example.com',
   API_BASE_URL: 'https://api.test',
 }));
 

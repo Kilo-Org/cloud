@@ -15,7 +15,6 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   createControlTokenForRequest,
-  createDelegatedResourceToken,
   getResourceDelegationAuthority,
 } from './resource-delegation';
 import { GET as getIdentity } from '@/app/api/user/route';
@@ -32,7 +31,7 @@ const mockMembership = jest.fn();
 const mockDirectMembership = jest.fn();
 const mockGetServerSession = jest.fn();
 const mockResolver = jest.fn();
-let resourceMigrationEnabled = true;
+const mockSsoPolicy = jest.fn();
 
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
 jest.mock('next-auth', () => ({
@@ -40,7 +39,6 @@ jest.mock('next-auth', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
-  isResourceTokenIssuanceEnabled: () => resourceMigrationEnabled,
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: (...args: unknown[]) => mockFindUser(...args),
@@ -55,6 +53,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
     }),
   },
   readDb: {},
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
 }));
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
   ...jest.requireActual<object>('@kilocode/worker-utils/organization-membership'),
@@ -178,11 +180,11 @@ function context(authority: CloudAgentAuthority | undefined = scope): TRPCContex
 beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, NEXTAUTH_SECRET: secret });
   jest.clearAllMocks();
-  resourceMigrationEnabled = true;
   mockHeaders.mockResolvedValue(bearer());
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockDirectMembership.mockResolvedValue([{ id: 'fixture-membership' }]);
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   mockGetServerSession.mockResolvedValue({ kiloUserId: user.id });
   mockResolver.mockResolvedValue('launched');
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -265,6 +267,19 @@ describe('verified scoped web authentication', () => {
     });
     expect((await getIdentity()).status).toBe(401);
   });
+  it('rechecks scope expiry after awaiting authorization in the verified-bearer-policy path', async () => {
+    mockFindUser.mockImplementation(async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(scope.expiresAt * 1000);
+      return user;
+    });
+    const auth = await getUserFromAuth({
+      adminOnly: false,
+      requestPathname: '/api/user',
+      verifyBearerForPolicy: true,
+    });
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(401);
+  });
   it('checks current scoped org membership and preserves signed org metadata', async () => {
     const orgScope = {
       ...scope,
@@ -287,9 +302,10 @@ describe('verified scoped web authentication', () => {
     );
     expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
     expect(await (await getIdentity()).json()).toEqual(toClientUser(user));
+    // A browser that holds only the retired NextAuth credential is not signed in here.
     mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=test-session' }));
-    expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
-    expect(mockGetServerSession).toHaveBeenCalled();
+    expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
+    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
   it('rejects scoped general credential exchange and missing trusted path in lower-level validation', async () => {
     expect(
@@ -397,8 +413,7 @@ describe('raw tRPC scope enforcement', () => {
 });
 
 describe('scope-preserving control token exchange', () => {
-  it('mints only cloud-agent control with identical scope and parent expiration, even with migration disabled', async () => {
-    resourceMigrationEnabled = false;
+  it('mints only cloud-agent control with identical scope and parent expiration', async () => {
     const result = await createControlTokenForRequest(user, 'cloud-agent-next', {
       headers: bearer(),
       expiresIn: 100_000,
@@ -420,9 +435,6 @@ describe('scope-preserving control token exchange', () => {
     await expect(getResourceDelegationAuthority(user, { headers: bearer() })).rejects.toMatchObject(
       { status: 403 }
     );
-    await expect(
-      createDelegatedResourceToken(user, 'gateway', { headers: bearer() })
-    ).rejects.toMatchObject({ status: 403 });
     await expect(
       createControlTokenForRequest(user, 'cloud-agent-next', { headers: bearer(), organizationId })
     ).rejects.toMatchObject({ status: 403 });
@@ -455,6 +467,21 @@ describe('scope-preserving control token exchange', () => {
       createControlTokenForRequest(user, 'cloud-agent-next', { headers, organizationId })
     ).rejects.toMatchObject({ status: 401 });
   });
+  it('admits a delegated cloudAgentAuthority control token for an SSO-required organization based on live membership', async () => {
+    const orgScope = { ...scope, organizationId };
+    const headers = bearer(scopedClaims({ organizationId, cloudAgentAuthority: orgScope }));
+    mockSsoPolicy.mockResolvedValue({ status: 'required', organizationId });
+    const issued = await createControlTokenForRequest(user, 'cloud-agent-next', {
+      headers,
+      organizationId,
+    });
+    expect(jwt.verify(issued.token, secret)).toMatchObject({
+      organizationId,
+      cloudAgentAuthority: orgScope,
+    });
+    expect(mockSsoPolicy).not.toHaveBeenCalled();
+  });
+
   it('keeps ordinary human control exchange and rejects non-spawn delegated credentials', async () => {
     const claims = scopedClaims();
     delete claims.cloudAgentAuthority;

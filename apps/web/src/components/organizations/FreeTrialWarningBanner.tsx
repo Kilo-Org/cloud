@@ -4,72 +4,49 @@ import { usePathname } from 'next/navigation';
 import { Button } from '@/components/Button';
 import type { ButtonVariant } from '@/components/Button';
 import { AlertCircle, AlertTriangle, Clock } from 'lucide-react';
-import {
-  getOrgTrialStatusFromDays,
-  type OrganizationTrialDisplayStatus,
-} from '@kilocode/web-shared/lib/organizations/trial-utils';
-import type {
-  OrganizationRole,
-  OrganizationWithMembersResponse,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { capitalize, cn } from '@/lib/utils';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
 
 type FreeTrialWarningBannerProps = {
-  organization: OrganizationWithMembersResponse;
+  plan: OrganizationPlan;
+  trialStatus: OrganizationTrialDisplayStatus;
+  trialEndsAt: string;
   daysRemaining: number;
-  userRole: OrganizationRole;
-  onUpgradeClick: () => void;
+  onUpgradeClick?: () => void;
+  contactBilling: string;
 };
 
 function getStylesForState(state: OrganizationTrialDisplayStatus, planName: string) {
   switch (state) {
     case 'trial_active':
       return {
-        bg: 'bg-blue-500/10',
-        border: 'border-blue-500/50',
-        text: 'text-blue-100',
         icon: 'text-blue-400',
         title: `Free Kilo ${planName} Trial Active`,
       };
     case 'trial_ending_soon':
       return {
-        bg: 'bg-orange-500/10',
-        border: 'border-orange-500/50',
-        text: 'text-orange-100',
         icon: 'text-orange-400',
         title: `Free Kilo ${planName} Trial Ending Soon`,
       };
     case 'trial_ending_very_soon':
       return {
-        bg: 'bg-red-500/10',
-        border: 'border-red-500/50',
-        text: 'text-red-100',
         icon: 'text-red-400',
         title: `Free Kilo ${planName} Trial Ending Very Soon`,
       };
     case 'trial_expires_today':
       return {
-        bg: 'bg-red-600/20',
-        border: 'border-red-600',
-        text: 'text-red-100',
         icon: 'text-red-400',
         title: `Free Kilo ${planName} Trial Ends Today`,
       };
     case 'trial_expired_soft':
     case 'trial_expired_hard':
       return {
-        bg: 'bg-red-600/20',
-        border: 'border-red-600',
-        text: 'text-red-100',
         icon: 'text-red-400',
         title: `Free Kilo ${planName} Trial Has Ended`,
       };
     case 'subscribed':
       return {
-        bg: 'bg-gray-500/10',
-        border: 'border-gray-500/50',
-        text: 'text-gray-100',
         icon: 'text-gray-400',
         title: 'Trial Status',
       };
@@ -98,78 +75,78 @@ function getButtonVariantForState(state: OrganizationTrialDisplayStatus): Button
   }
 }
 
-function getTrialMessage(daysRemaining: number, isOwner: boolean): string {
-  const ownerPrefix = isOwner ? 'Your' : "Your organization's";
-  const contactOwner = isOwner ? '' : ' Contact an owner to create a subscription.';
-
-  if (daysRemaining === 0) {
-    return `${ownerPrefix} trial ends today.${contactOwner}`;
-  }
+function getTrialMessage(daysRemaining: number, trialEndsAt: string): string {
+  if (daysRemaining === 0) return 'Your trial ends today.';
 
   if (daysRemaining < 0) {
     const daysAgo = Math.abs(daysRemaining);
     const daysText = daysAgo === 1 ? 'day' : 'days';
-    return `${ownerPrefix} trial ended ${daysAgo} ${daysText} ago.${contactOwner}`;
+    return `Your trial ended ${daysAgo} ${daysText} ago.`;
   }
 
-  const expiryDate = new Date(Date.now() + daysRemaining * 24 * 60 * 60 * 1000).toLocaleDateString(
-    'en-US',
-    { month: 'long', day: 'numeric', year: 'numeric' }
-  );
-  return `${ownerPrefix} trial expires on ${expiryDate}.${contactOwner}`;
+  // Fixed UTC so server-rendered and hydrated markup always agree.
+  const expiryDate = new Date(trialEndsAt).toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+  return `Your trial expires on ${expiryDate}.`;
 }
 
 export function FreeTrialWarningBanner({
-  organization,
+  plan,
+  trialStatus,
+  trialEndsAt,
   daysRemaining,
-  userRole,
   onUpgradeClick,
+  contactBilling,
 }: FreeTrialWarningBannerProps) {
-  const state = getOrgTrialStatusFromDays(daysRemaining);
-  const planName = capitalize(organization.plan);
-  const styles = getStylesForState(state, planName);
-  const canManage = canManageOrganization(userRole);
-  const buttonVariant = getButtonVariantForState(state);
-  const message = getTrialMessage(daysRemaining, canManage);
+  const styles = getStylesForState(trialStatus, capitalize(plan));
+  const buttonVariant = getButtonVariantForState(trialStatus);
+  const message = getTrialMessage(daysRemaining, trialEndsAt);
   const pathname = usePathname();
-  const shouldShowUpgradeButton = canManage && !pathname.endsWith('/subscriptions');
+  const shouldShowUpgradeButton = onUpgradeClick && !pathname.endsWith('/subscriptions');
 
   return (
-    <div
-      className={cn(
-        'flex w-full items-center gap-4 border-b p-4',
-        styles.bg,
-        styles.border,
-        styles.text
-      )}
-    >
-      {/* Icon */}
-      <div className={cn('flex shrink-0 items-center', styles.icon)}>
-        {getIconForState(state, 'h-6 w-6')}
-      </div>
+    <div className="w-full border-b border-border bg-surface-raised">
+      <div className="mx-auto flex w-full max-w-[1140px] flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:gap-4 md:px-6">
+        <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-4">
+          {/* Icon */}
+          <div className={cn('mt-0.5 flex shrink-0 items-center sm:mt-0', styles.icon)}>
+            {getIconForState(trialStatus, 'h-6 w-6')}
+          </div>
 
-      {/* Content */}
-      <div className="flex-1">
-        <div className="mb-1 flex items-center gap-2 text-sm">
-          <span className="font-bold">{styles.title}</span>
-          {daysRemaining > 0 && (
-            <span className="flex gap-1 opacity-70">
-              <span>•</span>
-              <span>
-                {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} left
-              </span>
-            </span>
-          )}
+          {/* Content */}
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+              <span className="font-semibold text-foreground">{styles.title}</span>
+              {daysRemaining > 0 && (
+                <span className="flex items-center gap-1 whitespace-nowrap text-muted-foreground tabular-nums">
+                  <span aria-hidden="true">•</span>
+                  <span>
+                    {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} left
+                  </span>
+                </span>
+              )}
+            </div>
+            <p className="text-sm text-muted-foreground">
+              {message} {!onUpgradeClick && contactBilling}
+            </p>
+          </div>
         </div>
-        <p className="text-sm">{message}</p>
-      </div>
 
-      {/* Upgrade button for owners */}
-      {shouldShowUpgradeButton && (
-        <Button onClick={onUpgradeClick} variant={buttonVariant} className="shrink-0">
-          Upgrade Now
-        </Button>
-      )}
+        {/* Upgrade button for owners */}
+        {shouldShowUpgradeButton && (
+          <Button
+            onClick={onUpgradeClick}
+            variant={buttonVariant}
+            className="min-h-11 w-full shrink-0 sm:w-auto"
+          >
+            Checkout Now
+          </Button>
+        )}
+      </div>
     </div>
   );
 }

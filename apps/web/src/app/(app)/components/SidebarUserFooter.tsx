@@ -10,13 +10,23 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Avatar, AvatarImage, AvatarFallback } from '@radix-ui/react-avatar';
-import { ChevronsUpDown, FileDown, LogOut, Trash2, UserCog } from 'lucide-react';
+import { ChevronsUpDown, FileDown, KeyRound, LogOut, Monitor, Trash2, UserCog } from 'lucide-react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
+import { getInitialsFromName } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
-import { useQuery } from '@tanstack/react-query';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useContext, useEffect, useRef } from 'react';
+import { QueryClientContext, useQuery } from '@tanstack/react-query';
+import { useRawTRPCClient } from '@/lib/trpc/utils';
+import {
+  invalidateSidebarAccessQueries,
+  pruneSidebarAccessCache,
+  SIDEBAR_ACCESS_QUERY_OPTIONS,
+  sidebarAccessQueryKey,
+} from '@/lib/sidebar-access-queries';
+import { SIDEBAR_FOOTER_ROUTE_PATHS } from './sidebar-footer-routes';
 
 type User = {
+  id: string;
   google_user_name: string;
   google_user_email: string;
   google_user_image_url: string;
@@ -27,25 +37,28 @@ type SidebarUserFooterProps = {
   isLoading: boolean;
 };
 
-// Get user initials for avatar fallback
-function getUserInitials(name: string) {
-  const parts = name.split(' ');
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }
-  return name.slice(0, 2).toUpperCase();
-}
-
 export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooterProps) {
-  const trpc = useTRPC();
-  const { data: exportUIAccess, isSuccess } = useQuery(
-    trpc.userExports.uiAccess.queryOptions(undefined, {
-      enabled: !isLoading && !!user,
-      staleTime: 0,
-      gcTime: 0,
-      refetchOnMount: 'always',
-    })
-  );
+  const trpcClient = useRawTRPCClient();
+  const queryClient = useContext(QueryClientContext);
+  const hadUserRef = useRef(Boolean(user));
+
+  useEffect(() => {
+    if (hadUserRef.current && user == null) {
+      invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+    }
+    hadUserRef.current = Boolean(user);
+  }, [user, queryClient]);
+
+  const { data: exportUIAccess, isSuccess } = useQuery({
+    queryKey: sidebarAccessQueryKey('userExports', user),
+    queryFn: async ({ signal }) => {
+      const result = await trpcClient.userExports.uiAccess.query(undefined, { signal });
+      if (queryClient) pruneSidebarAccessCache(queryClient, 'userExports');
+      return result;
+    },
+    enabled: !isLoading && !!user,
+    ...SIDEBAR_ACCESS_QUERY_OPTIONS,
+  });
   const showDataExport =
     isSuccess &&
     exportUIAccess?.enabled === true &&
@@ -62,10 +75,20 @@ export function SidebarUserFooterView({
   dataExportEnabled = false,
 }: SidebarUserFooterProps & { dataExportEnabled?: boolean }) {
   const router = useRouter();
+  const queryClient = useContext(QueryClientContext);
   const signOutBrowser = useBrowserSignOut();
 
   const handleLogout = async () => {
-    await signOutBrowser({ callbackUrl: '/', revokeAllBrowsers: true });
+    const confirmed = await signOutBrowser({
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+      // The rendered account, so another tab's newer sign-in is refused with `session_changed`
+      // instead of being revoked.
+      ...(user ? { expectedUserId: user.id } : {}),
+    });
+    if (confirmed) {
+      invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+    }
   };
 
   return (
@@ -89,7 +112,7 @@ export function SidebarUserFooterView({
                 className="h-full w-full object-cover"
               />
               <AvatarFallback className="bg-surface-overlay flex h-full w-full items-center justify-center text-sm font-medium">
-                {getUserInitials(user.google_user_name)}
+                {getInitialsFromName(user.google_user_name)}
               </AvatarFallback>
             </Avatar>
             <div className="min-w-0 flex-1">
@@ -104,11 +127,21 @@ export function SidebarUserFooterView({
             side="top"
             sideOffset={4}
           >
-            <DropdownMenuItem onClick={() => router.push('/connected-accounts')}>
+            <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.profile)}>
+              <KeyRound className="h-4 w-4" />
+              Profile &amp; API Keys
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.connectedAccounts)}
+            >
               <UserCog className="h-4 w-4" />
               Connected Accounts
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => router.push('/data-exports')}>
+            <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.sessions)}>
+              <Monitor className="h-4 w-4" />
+              My sessions
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => router.push(SIDEBAR_FOOTER_ROUTE_PATHS.dataExports)}>
               {dataExportEnabled === true ? (
                 <>
                   <FileDown className="h-4 w-4" />

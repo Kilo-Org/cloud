@@ -19,16 +19,75 @@ import {
   observe,
   summarize,
   populationMatches,
+  configSchema,
+  checkpointSeconds,
+  workloadDefaults,
 } from './perf-common.mjs';
-import { currentDeployment } from './perf-identity.mjs';
+import { currentDeployment, runIDPattern } from './perf-identity.mjs';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { forecast } from './perf-budget.mjs';
+import { budgetLimits, forecast } from './perf-budget.mjs';
 
 const s = session({ runID: 'qualification' }, 99999);
+test('runID validation uses the canonical pattern across perf helpers', () => {
+  for (const valid of ['abc', 'load-1', 'a'.repeat(32)]) {
+    assert(runIDPattern.test(valid), valid);
+    assert.equal(configSchema.shape.runID.safeParse(valid).success, true);
+    assert.doesNotThrow(() => limiterConfig(valid));
+  }
+  for (const invalid of ['ab', 'a'.repeat(33), '-abc', 'abc-', 'a--b', 'A-B', 'a_b', '../x']) {
+    assert.equal(runIDPattern.test(invalid), false, invalid);
+    assert.equal(configSchema.shape.runID.safeParse(invalid).success, false, invalid);
+    assert.throws(() => limiterConfig(invalid));
+  }
+});
+test('shared checkpoint cadence and workload defaults match the strict config schema', () => {
+  assert.equal(workloadDefaults.checkpointSeconds, checkpointSeconds);
+  assert.equal(configSchema.shape.checkpointSeconds.safeParse(checkpointSeconds).success, true);
+  assert.equal(
+    configSchema.shape.checkpointSeconds.safeParse(checkpointSeconds + 1).success,
+    false
+  );
+  assert.equal(
+    configSchema.shape.checkpointSeconds.safeParse(checkpointSeconds - 1).success,
+    false
+  );
+  assert.equal(
+    configSchema.shape.sourceTrafficMode.safeParse(workloadDefaults.sourceTrafficMode).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.warmSeconds.safeParse(workloadDefaults.warmSeconds).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.measuredSeconds.safeParse(workloadDefaults.measuredSeconds).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.drainSeconds.safeParse(workloadDefaults.drainSeconds).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.requestConcurrency.safeParse(workloadDefaults.requestConcurrency).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.pendingLimit.safeParse(workloadDefaults.pendingLimit).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.pendingTTLms.safeParse(workloadDefaults.pendingTTLms).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.maxBufferedBytes.safeParse(workloadDefaults.maxBufferedBytes).success,
+    true
+  );
+});
 test('event bodies carry unique source markers in exactly 512 bytes', () => {
   const first = event(s, 1, 1793961200000, 1793961200001);
   const last = event(s, 1100, 1793961255000, 1793961255001);
@@ -154,6 +213,58 @@ test('forecast caps retain legacy defaults and bound explicit allocations', () =
   assert.equal(forecast({ ...input, qualificationVMUSD: 6 }).passed, false);
 });
 
+test('forecast and admission share the canonical budget policy limits', () => {
+  assert.deepEqual(budgetLimits, {
+    hardLimitDefaultUSD: 50,
+    hardLimitMinUSD: 50,
+    hardLimitMaxUSD: 100,
+    minimumDelayedBillingReserveUSD: 10,
+    cloudflareHeadroomUSD: 5,
+    vmCapUSD: 5,
+  });
+  const result = forecast({
+    ...plan,
+    hardLimitUSD: 100,
+    stages: [{ ...empty, sqlRowsWritten: 50000000 }],
+  });
+  assert.equal(
+    result.targets.cloudflareUSD,
+    100 - budgetLimits.minimumDelayedBillingReserveUSD - budgetLimits.cloudflareHeadroomUSD
+  );
+  assert.equal(result.targets.vmUSD, budgetLimits.vmCapUSD);
+  const f = targetFixture();
+  try {
+    const budget = {
+      ...allowedBudget,
+      hardLimitUSD: 100,
+      pessimisticCFUSD:
+        100 - budgetLimits.minimumDelayedBillingReserveUSD - budgetLimits.cloudflareHeadroomUSD,
+      vmUSD: budgetLimits.vmCapUSD,
+      reserveUSD: budgetLimits.minimumDelayedBillingReserveUSD,
+      alreadySpentUSD: 0,
+      committedCeilingUSD: 100,
+    };
+    validateCloudAdmission(f.config, f.manifest, budget);
+    assert.throws(() =>
+      validateCloudAdmission(f.config, f.manifest, {
+        ...budget,
+        pessimisticCFUSD: budget.pessimisticCFUSD + 0.01,
+      })
+    );
+    assert.throws(() =>
+      validateCloudAdmission(f.config, f.manifest, { ...budget, vmUSD: budget.vmUSD + 0.01 })
+    );
+    assert.throws(() =>
+      validateCloudAdmission(f.config, f.manifest, {
+        ...budget,
+        reserveUSD: budget.reserveUSD - 0.01,
+      })
+    );
+  } finally {
+    f.dispose();
+  }
+});
+
 test('reserved and spent funds cannot be reused by the Cloudflare target', () => {
   const input = { ...plan, hardLimitUSD: 100, alreadySpentUSD: 7.25, delayedBillingReserveUSD: 20 };
   const initial = forecast(input);
@@ -187,10 +298,6 @@ function targetFixture() {
     logpush: true,
     vars: {
       ENVIRONMENT: 'staging',
-      USER_TENANT_SESSIONS: '10000',
-      USER_TENANT_BYTES: '107374182400',
-      ORGANIZATION_TENANT_SESSIONS: '200000',
-      ORGANIZATION_TENANT_BYTES: '2199023255552',
     },
     ratelimits: limiterConfig(runID),
     hyperdrive: [{ binding: 'HYPERDRIVE', id: 'bb58259a7dd9454487b333b6b10dfafe' }],
@@ -207,15 +314,13 @@ function targetFixture() {
         { name: 'SESSION_NOTIFICATIONS_DO', class_name: 'SessionNotificationsDO' },
       ],
     },
-    secrets_store_secrets: [
-      'NEXTAUTH_SECRET',
-      'SESSION_SYNC_SECRET',
-      'INTERNAL_API_SECRET_PROD',
-    ].map(binding => ({
-      binding,
-      store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
-      secret_name: binding + '_STAGING_LOADTEST',
-    })),
+    secrets_store_secrets: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'CLIENT_GEO_HASH_KEY'].map(
+      binding => ({
+        binding,
+        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
+        secret_name: binding + '_STAGING_LOADTEST',
+      })
+    ),
   };
   const inventory = {
     runID,

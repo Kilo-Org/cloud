@@ -14,6 +14,14 @@ export const environmentSetupStatusLabels = {
   cancelled: 'Cancelled',
 } satisfies Record<SetupRunResponse['status'], string>;
 
+export function canPublishEnvironmentSetupRun(
+  run: Pick<SetupRunResponse, 'status' | 'draftEnvironmentId'>
+): boolean {
+  return (
+    run.draftEnvironmentId !== null && (run.status === 'running' || run.status === 'verifying')
+  );
+}
+
 export function canContinueEnvironmentSetup(
   run: Pick<SetupRunResponse, 'status' | 'agentState' | 'draftEnvironmentId'>
 ): boolean {

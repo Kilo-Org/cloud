@@ -1,3 +1,14 @@
+import {
+  CODING_PLAN_EXTENSION_DAYS_MAX,
+  CODING_PLAN_EXTENSION_DAYS_MIN,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUS_LABELS as DISPLAY_STATUS_LABELS,
+  type InsightsRangeDays,
+} from '@/lib/coding-plans/admin-contract';
+
+export type { InsightsRangeDays } from '@/lib/coding-plans/admin-contract';
+
 // Provider-aware copy helpers for the Coding Plans admin operations page.
 // Provider names resolve from the Coding Plan catalog; historical or unknown
 // rows fall back to the raw provider ID so operations copy never names the
@@ -68,7 +79,11 @@ export function getInventoryReplacementDialogCopy(inventoryKeyId?: string): {
 
 export function canSubmitExtensionDays(value: string): boolean {
   const days = Number(value);
-  return Number.isInteger(days) && days >= 1 && days <= 90;
+  return (
+    Number.isInteger(days) &&
+    days >= CODING_PLAN_EXTENSION_DAYS_MIN &&
+    days <= CODING_PLAN_EXTENSION_DAYS_MAX
+  );
 }
 
 export function getCancelSubscriptionDialogCopy(userName: string): {
@@ -135,7 +150,11 @@ export function getReduceInventoryDialogCopy(planId: string): {
 
 export function canSubmitReduceCount(value: string, availableCount: number): boolean {
   const count = Number(value);
-  return Number.isInteger(count) && count >= 1 && count <= availableCount;
+  return (
+    Number.isInteger(count) &&
+    count >= CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN &&
+    count <= Math.min(availableCount, CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX)
+  );
 }
 
 export function getReduceInventoryCompleteToast(
@@ -152,8 +171,6 @@ export function getReduceInventoryCompleteToast(
   }
   return `Queued ${queuedCount} credential${queuedCount === 1 ? '' : 's'} for removal in Pending Key Rotation. Deprovision using upstream plan IDs: ${idList}`;
 }
-
-export type InsightsRangeDays = 7 | 14 | 30;
 
 export type AdminSubscriptionSummary = {
   total: number;
@@ -226,7 +243,7 @@ export function getSubscriptionSummaryItems(
   return [
     { label: 'Total subscriptions', count: summary.total },
     { label: 'Active subscriptions', count: summary.active },
-    { label: 'Cancellation pending', count: summary.pendingCancellation },
+    { label: DISPLAY_STATUS_LABELS.pending_cancellation, count: summary.pendingCancellation },
     { label: 'Past due subscriptions', count: summary.pastDue },
   ];
 }
@@ -277,7 +294,7 @@ export function getCodingPlanInsights(
       detail: `${totals.createdInPriorRange} created in ${priorRangeDetailLabel}`,
     },
     {
-      label: 'Cancellation pending',
+      label: DISPLAY_STATUS_LABELS.pending_cancellation,
       value: formatPercentValue(
         calculateRate(totals.pendingCancellation, totals.liveSubscriptions)
       ),
@@ -330,7 +347,7 @@ function calculateRate(numerator: number, denominator: number): number | null {
   return denominator === 0 ? null : numerator / denominator;
 }
 
-function formatCurrencyValue(value: number): string {
+export function formatCurrencyValue(value: number): string {
   return value.toLocaleString('en-US', {
     style: 'currency',
     currency: 'USD',
@@ -351,7 +368,7 @@ function formatPercentValue(value: number | null): string {
   });
 }
 
-function formatIntegerValue(value: number): string {
+export function formatIntegerValue(value: number): string {
   return value.toLocaleString('en-US');
 }
 

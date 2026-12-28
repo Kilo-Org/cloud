@@ -1,4 +1,6 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { and, count, desc, eq, ilike, or, sql, type SQL } from 'drizzle-orm';
+import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 
@@ -45,11 +47,23 @@ import {
   getCodingPlanPrice,
   isCodingPlanDisabledForNewSignups,
 } from '@/lib/coding-plans/pricing';
+import {
+  CODING_PLAN_EXTENSION_DAYS_MAX,
+  CODING_PLAN_EXTENSION_DAYS_MIN,
+  CODING_PLAN_INSIGHTS_RANGE_DAYS,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX,
+  CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN,
+  CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES,
+  type InsightsRangeDays,
+} from '@/lib/coding-plans/admin-contract';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { escapeLikePattern } from '@/lib/sql-like';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { UserByokProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { billingHistoryResponseSchema } from '@/lib/subscriptions/subscription-center';
 import {
@@ -73,12 +87,7 @@ const BillingHistoryInputSchema = z.object({
   cursor: z.string().optional(),
 });
 const ADMIN_SUBSCRIPTION_PAGE_SIZE = 20;
-const AdminSubscriptionDisplayStatusSchema = z.enum([
-  'active',
-  'pending_cancellation',
-  'past_due',
-  'canceled',
-]);
+const AdminSubscriptionDisplayStatusSchema = z.enum(CODING_PLAN_SUBSCRIPTION_DISPLAY_STATUSES);
 const AdminListSubscriptionsInputSchema = z.object({
   page: z.number().int().min(1).max(10_000).default(1),
   search: z
@@ -89,9 +98,13 @@ const AdminListSubscriptionsInputSchema = z.object({
     .transform(value => (value && value.length > 0 ? value : undefined)),
   status: AdminSubscriptionDisplayStatusSchema.optional(),
 });
-const AdminInsightsRangeDaysSchema = z.union([z.literal(7), z.literal(14), z.literal(30)]);
+const AdminInsightsRangeDaysSchema = z.union([
+  z.literal(CODING_PLAN_INSIGHTS_RANGE_DAYS[0]),
+  z.literal(CODING_PLAN_INSIGHTS_RANGE_DAYS[1]),
+  z.literal(CODING_PLAN_INSIGHTS_RANGE_DAYS[2]),
+]);
 const AdminInsightsInputSchema = z.object({
-  rangeDays: AdminInsightsRangeDaysSchema.default(7),
+  rangeDays: AdminInsightsRangeDaysSchema.default(CODING_PLAN_INSIGHTS_RANGE_DAYS[0]),
 });
 
 const CodingPlanUsageOutputSchema = z.object({
@@ -164,7 +177,14 @@ async function listOwnedSubscriptions(userId: string) {
     .where(eq(coding_plan_subscriptions.user_id, userId));
 }
 
-async function getOwnedSubscription(userId: string, subscriptionId: string) {
+type OwnedSubscriptionContext = { user: { id: string }; requestCache?: object };
+
+const inFlightOwnedSubscriptions = new WeakMap<
+  object,
+  Map<string, Promise<CodingPlanSubscriptionRow>>
+>();
+
+async function queryOwnedSubscription(userId: string, subscriptionId: string) {
   const [subscription] = await db
     .select(codingPlanSubscriptionColumns)
     .from(coding_plan_subscriptions)
@@ -185,6 +205,34 @@ async function getOwnedSubscription(userId: string, subscriptionId: string) {
   }
 
   return subscription;
+}
+
+/**
+ * Coalesces concurrent ownership lookups within one request so tRPC procedures in the same batch
+ * share a single query. Keys on the request-scoped `requestCache` object, which survives the
+ * per-procedure context copies middleware `next({ ctx })` shallow-merges create. Entries are
+ * removed as soon as the promise settles, so sequential calls always observe fresh database
+ * state.
+ */
+function getOwnedSubscription(
+  ctx: OwnedSubscriptionContext,
+  subscriptionId: string
+): Promise<CodingPlanSubscriptionRow> {
+  const cacheKey = ctx.requestCache ?? ctx;
+  let bySubscriptionId = inFlightOwnedSubscriptions.get(cacheKey);
+  if (!bySubscriptionId) {
+    bySubscriptionId = new Map();
+    inFlightOwnedSubscriptions.set(cacheKey, bySubscriptionId);
+  }
+
+  const existing = bySubscriptionId.get(subscriptionId);
+  if (existing) return existing;
+
+  const promise = queryOwnedSubscription(ctx.user.id, subscriptionId).finally(() => {
+    bySubscriptionId.delete(subscriptionId);
+  });
+  bySubscriptionId.set(subscriptionId, promise);
+  return promise;
 }
 
 function toCodingPlanSubscriptionView(subscription: CodingPlanSubscriptionRow) {
@@ -218,7 +266,7 @@ function toCodingPlanSubscriptionView(subscription: CodingPlanSubscriptionRow) {
 
 function adminSubscriptionSearchFilter(search: string | undefined): SQL | undefined {
   if (!search) return undefined;
-  const pattern = `%${search}%`;
+  const pattern = `%${escapeLikePattern(search)}%`;
   return or(
     ilike(kilocode_users.id, pattern),
     ilike(kilocode_users.google_user_email, pattern),
@@ -238,6 +286,18 @@ function toNumericCredits(value: string | number | null | undefined): number {
   return 0;
 }
 
+function codingPlanDisplayStatusPredicate(
+  status: z.infer<typeof AdminSubscriptionDisplayStatusSchema>,
+  tableAlias?: string
+): SQL {
+  const col = (name: 'status' | 'cancel_at_period_end') =>
+    tableAlias ? sql`${sql.identifier(tableAlias)}.${sql.identifier(name)}` : sql.identifier(name);
+  if (status === 'past_due' || status === 'canceled') {
+    return sql`${col('status')} = ${status}`;
+  }
+  return sql`${col('status')} = 'active' AND ${col('cancel_at_period_end')} = ${status === 'pending_cancellation'}`;
+}
+
 async function getAdminSubscriptionSummary() {
   const { rows } = await db.execute<{
     total: string;
@@ -248,12 +308,14 @@ async function getAdminSubscriptionSummary() {
     SELECT
       COUNT(*)::int AS total,
       COUNT(*) FILTER (
-        WHERE status = 'active' AND cancel_at_period_end = false
+        WHERE ${codingPlanDisplayStatusPredicate('active')}
       )::int AS active,
       COUNT(*) FILTER (
-        WHERE status = 'active' AND cancel_at_period_end = true
+        WHERE ${codingPlanDisplayStatusPredicate('pending_cancellation')}
       )::int AS pending_cancellation,
-      COUNT(*) FILTER (WHERE status = 'past_due')::int AS past_due
+      COUNT(*) FILTER (
+        WHERE ${codingPlanDisplayStatusPredicate('past_due')}
+      )::int AS past_due
     FROM coding_plan_subscriptions
   `);
   const summary = rows[0];
@@ -354,7 +416,7 @@ function sumAdminInsightTotals(plans: readonly AdminInsightPlanRow[]) {
   );
 }
 
-async function getAdminInsights(rangeDays: 7 | 14 | 30) {
+async function getAdminInsights(rangeDays: InsightsRangeDays) {
   const catalogPlanValues = sql.join(
     CODING_PLAN_IDS.map((planId, index) => sql`(${planId}, ${index + 1})`),
     sql`, `
@@ -396,11 +458,10 @@ async function getAdminInsights(rangeDays: 7 | 14 | 30) {
           WHERE subscriptions.status IN ('active', 'past_due')
         )::int AS live_subscriptions,
         COUNT(*) FILTER (
-          WHERE subscriptions.status = 'active'
-            AND subscriptions.cancel_at_period_end = true
+          WHERE ${codingPlanDisplayStatusPredicate('pending_cancellation', 'subscriptions')}
         )::int AS pending_cancellation,
         COUNT(*) FILTER (
-          WHERE subscriptions.status = 'past_due'
+          WHERE ${codingPlanDisplayStatusPredicate('past_due', 'subscriptions')}
         )::int AS past_due,
         COALESCE(
           SUM(
@@ -414,11 +475,8 @@ async function getAdminInsights(rangeDays: 7 | 14 | 30) {
             (subscriptions.cost_microdollars::numeric / 1000000)
             * (30.0 / NULLIF(subscriptions.billing_period_days, 0))
           ) FILTER (
-            WHERE subscriptions.status = 'past_due'
-               OR (
-                 subscriptions.status = 'active'
-                 AND subscriptions.cancel_at_period_end = true
-               )
+            WHERE ${codingPlanDisplayStatusPredicate('past_due', 'subscriptions')}
+               OR ${codingPlanDisplayStatusPredicate('pending_cancellation', 'subscriptions')}
           ),
           0
         ) AS revenue_at_risk_kilo_credits,
@@ -554,23 +612,75 @@ function adminSubscriptionStatusFilter(
   status: z.infer<typeof AdminSubscriptionDisplayStatusSchema> | undefined
 ): SQL | undefined {
   if (!status) return undefined;
-  if (status === 'active') {
-    return and(
-      eq(coding_plan_subscriptions.status, 'active'),
-      eq(coding_plan_subscriptions.cancel_at_period_end, false)
-    );
-  }
-  if (status === 'pending_cancellation') {
-    return and(
-      eq(coding_plan_subscriptions.status, 'active'),
-      eq(coding_plan_subscriptions.cancel_at_period_end, true)
-    );
-  }
-  return eq(coding_plan_subscriptions.status, status);
+  return codingPlanDisplayStatusPredicate(status, 'coding_plan_subscriptions');
+}
+
+/** Reports an unexpected failure and answers without its text, which can name internal services. */
+function unexpectedCodingPlanError(error: unknown, operation: string): TRPCError {
+  captureException(sanitizeErrorForTelemetry(error), {
+    tags: { area: 'coding-plans', operation },
+  });
+  return new TRPCError({
+    code: 'INTERNAL_SERVER_ERROR',
+    message: 'We could not complete this Coding Plan request. Please try again.',
+  });
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+type CodingPlanErrorRule = readonly [TRPCError['code'], string, ...string[]];
+
+const noActiveSubscriptionRules = [['NOT_FOUND', 'No active subscription']] as const;
+const noLiveSubscriptionRules = [['NOT_FOUND', 'No live subscription']] as const;
+
+const codingPlanErrorRules = {
+  subscribe: [
+    ['PRECONDITION_FAILED', 'Insufficient credit balance'],
+    ['PRECONDITION_FAILED', 'No managed credential'],
+    ['PRECONDITION_FAILED', 'Remove your existing', 'BYOK key from /byok'],
+    ['NOT_FOUND', 'not available as a coding plan'],
+    ['FORBIDDEN', 'not currently accepting new signups'],
+    ['CONFLICT', 'already has a live subscription'],
+  ],
+  'request-availability-notification': [
+    ['CONFLICT', 'currently available'],
+    ['FORBIDDEN', 'not currently accepting new signups'],
+  ],
+  cancel: noActiveSubscriptionRules,
+  'admin-terminate': noLiveSubscriptionRules,
+  'admin-cancel': noActiveSubscriptionRules,
+  'admin-extend': noActiveSubscriptionRules,
+  inventory: [
+    ['BAD_REQUEST', '<api key>::<upstream plan id>'],
+    ['BAD_REQUEST', '<api key>::<assigned BytePlus username>'],
+    ['BAD_REQUEST', 'does not match provider'],
+    ['BAD_REQUEST', 'failed validation'],
+    ['BAD_REQUEST', 'already present in inventory'],
+    ['BAD_REQUEST', 'BytePlus seats are already attached'],
+  ],
+} as const;
+
+function codingPlanError(error: unknown, rules: readonly CodingPlanErrorRule[]): TRPCError | null {
+  const message = getErrorMessage(error);
+  const rule = rules.find(([_, ...matches]) => matches.every(m => message.includes(m)));
+  return rule ? new TRPCError({ code: rule[0], message }) : null;
+}
+
+function codingPlanMutationError(
+  error: unknown,
+  operation: Exclude<keyof typeof codingPlanErrorRules, 'inventory'>
+): TRPCError {
+  return (
+    codingPlanError(error, codingPlanErrorRules[operation]) ??
+    unexpectedCodingPlanError(error, operation)
+  );
 }
 
 export const codingPlansRouter = createTRPCRouter({
   catalog: baseProcedure.query(async ({ ctx }) => {
+    assertSignedOrganizationScope(ctx, undefined);
     const [availablePlanIds, notificationIntentPlanIds] = await Promise.all([
       getAvailableCodingPlanIds(),
       getCodingPlanAvailabilityIntentPlanIds(ctx.user.id),
@@ -596,10 +706,13 @@ export const codingPlansRouter = createTRPCRouter({
     }));
   }),
 
-  listSubscriptions: baseProcedure.query(async ({ ctx }) => {
-    const subscriptions = await listOwnedSubscriptions(ctx.user.id);
-    return subscriptions.map(toCodingPlanSubscriptionView);
-  }),
+  listSubscriptions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .query(async ({ ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+      const subscriptions = await listOwnedSubscriptions(ctx.user.id);
+      return subscriptions.map(toCodingPlanSubscriptionView);
+    }),
 
   adminListSubscriptions: adminProcedure
     .input(AdminListSubscriptionsInputSchema)
@@ -665,15 +778,18 @@ export const codingPlansRouter = createTRPCRouter({
   getSubscriptionDetail: baseProcedure
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .query(async ({ input, ctx }) => {
-      const subscription = await getOwnedSubscription(ctx.user.id, input.subscriptionId);
+      assertSignedOrganizationScope(ctx, undefined);
+      const subscription = await getOwnedSubscription(ctx, input.subscriptionId);
       return toCodingPlanSubscriptionView(subscription);
     }),
 
   getUsage: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .output(CodingPlanUsageOutputSchema)
     .query(async ({ input, ctx }) => {
-      const subscription = await getOwnedSubscription(ctx.user.id, input.subscriptionId);
+      assertSignedOrganizationScope(ctx, undefined);
+      const subscription = await getOwnedSubscription(ctx, input.subscriptionId);
       try {
         return await getCodingPlanUsageResponse(ctx.user.id, subscription);
       } catch (error) {
@@ -695,32 +811,40 @@ export const codingPlansRouter = createTRPCRouter({
     .input(BillingHistoryInputSchema)
     .output(billingHistoryResponseSchema)
     .query(async ({ input, ctx }) => {
-      const subscription = toCodingPlanSubscriptionView(
-        await getOwnedSubscription(ctx.user.id, input.subscriptionId)
-      );
+      assertSignedOrganizationScope(ctx, undefined);
       const offset = input.cursor ? Number.parseInt(input.cursor, 10) || 0 : 0;
-      const transactions = await db
-        .select({
-          id: credit_transactions.id,
-          date: credit_transactions.created_at,
-          amountMicrodollars: credit_transactions.amount_microdollars,
-          description: credit_transactions.description,
-        })
-        .from(coding_plan_terms)
-        .innerJoin(
-          credit_transactions,
-          eq(coding_plan_terms.credit_transaction_id, credit_transactions.id)
-        )
-        .where(
-          and(
-            eq(coding_plan_terms.subscription_id, input.subscriptionId),
-            eq(coding_plan_terms.user_id, ctx.user.id),
-            eq(credit_transactions.kilo_user_id, ctx.user.id)
+      const transactionsPromise = Promise.resolve(
+        db
+          .select({
+            id: credit_transactions.id,
+            date: credit_transactions.created_at,
+            amountMicrodollars: credit_transactions.amount_microdollars,
+            description: credit_transactions.description,
+          })
+          .from(coding_plan_terms)
+          .innerJoin(
+            credit_transactions,
+            eq(coding_plan_terms.credit_transaction_id, credit_transactions.id)
           )
-        )
-        .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
-        .limit(26)
-        .offset(offset);
+          .where(
+            and(
+              eq(coding_plan_terms.subscription_id, input.subscriptionId),
+              eq(coding_plan_terms.user_id, ctx.user.id),
+              eq(credit_transactions.kilo_user_id, ctx.user.id)
+            )
+          )
+          .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+          .limit(26)
+          .offset(offset)
+      );
+      // If ownership verification rejects below, this concurrent query is abandoned; observe its
+      // rejection so it is never reported as unhandled.
+      void transactionsPromise.catch(() => {});
+
+      const subscription = toCodingPlanSubscriptionView(
+        await getOwnedSubscription(ctx, input.subscriptionId)
+      );
+      const transactions = await transactionsPromise;
 
       return {
         entries: transactions.slice(0, 25).map(transaction => ({
@@ -745,58 +869,33 @@ export const codingPlansRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         return await subscribeToCodingPlan(ctx.user.id, input.planId, input.idempotencyKey);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (
-          message.includes('Insufficient credit balance') ||
-          message.includes('No managed credential') ||
-          (message.includes('Remove your existing') && message.includes('BYOK key from /byok'))
-        ) {
-          throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
-        }
-        if (message.includes('not available as a coding plan')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        if (message.includes('not currently accepting new signups')) {
-          throw new TRPCError({ code: 'FORBIDDEN', message });
-        }
-        if (message.includes('already has a live subscription')) {
-          throw new TRPCError({ code: 'CONFLICT', message });
-        }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw codingPlanMutationError(error, 'subscribe');
       }
     }),
 
   requestAvailabilityNotification: baseProcedure
     .input(z.object({ planId: CodingPlanIdSchema }))
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         return await requestCodingPlanAvailabilityNotification(ctx.user.id, input.planId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('currently available')) {
-          throw new TRPCError({ code: 'CONFLICT', message });
-        }
-        if (message.includes('not currently accepting new signups')) {
-          throw new TRPCError({ code: 'FORBIDDEN', message });
-        }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw codingPlanMutationError(error, 'request-availability-notification');
       }
     }),
 
   cancel: baseProcedure
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         await cancelCodingPlanSubscription(ctx.user.id, input.subscriptionId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No active subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw codingPlanMutationError(error, 'cancel');
       }
     }),
 
@@ -832,17 +931,8 @@ export const codingPlansRouter = createTRPCRouter({
           ctx.user.id
         );
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (
-          message.includes('<api key>::<upstream plan id>') ||
-          message.includes('<api key>::<assigned BytePlus username>') ||
-          message.includes('does not match provider') ||
-          message.includes('failed validation') ||
-          message.includes('already present in inventory') ||
-          message.includes('BytePlus seats are already attached')
-        ) {
-          throw new TRPCError({ code: 'BAD_REQUEST', message });
-        }
+        const classified = codingPlanError(error, codingPlanErrorRules.inventory);
+        if (classified) throw classified;
         const safeMessage =
           error instanceof CodingPlanInventoryUploadError
             ? error.message
@@ -861,7 +951,11 @@ export const codingPlansRouter = createTRPCRouter({
     .input(
       z.object({
         planId: CodingPlanIdSchema,
-        count: z.number().int().min(1).max(1000),
+        count: z
+          .number()
+          .int()
+          .min(CODING_PLAN_INVENTORY_REDUCTION_COUNT_MIN)
+          .max(CODING_PLAN_INVENTORY_REDUCTION_COUNT_MAX),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -890,11 +984,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await terminateCodingPlanImmediately(input.subscriptionId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No live subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw codingPlanMutationError(error, 'admin-terminate');
       }
     }),
 
@@ -911,11 +1001,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await adminCancelCodingPlanSubscription(input.subscriptionId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No active subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw codingPlanMutationError(error, 'admin-cancel');
       }
     }),
 
@@ -930,7 +1016,11 @@ export const codingPlansRouter = createTRPCRouter({
     .input(
       z.object({
         subscriptionId: SubscriptionIdSchema,
-        days: z.number().int().min(1).max(90),
+        days: z
+          .number()
+          .int()
+          .min(CODING_PLAN_EXTENSION_DAYS_MIN)
+          .max(CODING_PLAN_EXTENSION_DAYS_MAX),
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -942,11 +1032,7 @@ export const codingPlansRouter = createTRPCRouter({
           ctx.user.id
         );
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No active subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message });
+        throw codingPlanMutationError(error, 'admin-extend');
       }
     }),
 
@@ -991,10 +1077,8 @@ export const codingPlansRouter = createTRPCRouter({
         if (error instanceof CodingPlanCredentialReassignmentError) {
           throw new TRPCError({ code: 'PRECONDITION_FAILED', message: error.message });
         }
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes('No live subscription')) {
-          throw new TRPCError({ code: 'NOT_FOUND', message });
-        }
+        const classified = codingPlanError(error, noLiveSubscriptionRules);
+        if (classified) throw classified;
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Unable to reassign the subscription credential.',
@@ -1033,8 +1117,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await markCredentialManuallyRevoked(input.inventoryKeyId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: getErrorMessage(error) });
       }
     }),
 
@@ -1076,8 +1159,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await markCredentialManualRevocationFailed(input.inventoryKeyId, input.reason);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: getErrorMessage(error) });
       }
     }),
 
@@ -1094,8 +1176,7 @@ export const codingPlansRouter = createTRPCRouter({
       try {
         await requeueManualCredentialRevocation(input.inventoryKeyId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new TRPCError({ code: 'PRECONDITION_FAILED', message });
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: getErrorMessage(error) });
       }
     }),
 });

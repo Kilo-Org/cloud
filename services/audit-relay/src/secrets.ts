@@ -1,17 +1,35 @@
 import {
-  createWorkerSecrets,
   SecretUnavailableError,
+  brokerProofFromEnv,
+  workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { z } from 'zod';
+import { resolveAuditEnvironment } from './env';
 
 /**
- * One client per isolate, keyed by the STS binding. The client holds the bundle and its ETag, so
- * every later batch, Durable Object request and scheduled run in the isolate revalidates with
- * `If-None-Match` instead of refetching the bundle.
+ * Canonical names for every audit-relay secret. Runtime reads, fixtures, STS policy grants and
+ * local overrides all derive from these constants so a rename can never drift between them.
  */
-const clients = new WeakMap<BundleBinding, SecretReader>();
+export const AUDIT_RELAY_SECRET_NAMES = {
+  axiomToken: 'AUDIT_RELAY_AXIOM_TOKEN',
+  localSlackWebhookPage: 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
+  productionSlackWebhookPage: 'O11Y_SLACK_WEBHOOK_PAGE',
+} as const;
+
+/** Secrets a local run provides through `AUDIT_RELAY_LOCAL_SECRETS`. */
+export const LOCAL_AUDIT_RELAY_SECRET_KEYS = [
+  AUDIT_RELAY_SECRET_NAMES.axiomToken,
+  AUDIT_RELAY_SECRET_NAMES.localSlackWebhookPage,
+] as const;
+
+/** Secrets STS grants the deployed audit-relay worker in production. */
+export const PRODUCTION_AUDIT_RELAY_SECRET_KEYS = [
+  AUDIT_RELAY_SECRET_NAMES.axiomToken,
+  AUDIT_RELAY_SECRET_NAMES.productionSlackWebhookPage,
+] as const;
 
 /**
  * A local run has no STS to call: `sts-local` would need a manager identity and Infisical access,
@@ -26,21 +44,22 @@ export type SecretReader = {
 };
 
 /** The STS service binding and the local-run override. */
-export type SecretsEnv = {
+export type SecretsEnv = BrokerProofEnv & {
   AUDIT_ENVIRONMENT: string;
   AUDIT_RELAY_LOCAL_SECRETS?: string;
   STS: BundleBinding;
 };
 
 export function secretsFor(env: SecretsEnv): SecretReader {
-  if (env.AUDIT_ENVIRONMENT === 'local' && env.AUDIT_RELAY_LOCAL_SECRETS) {
+  const environment = resolveAuditEnvironment(env.AUDIT_ENVIRONMENT);
+  if (environment === 'development' && env.AUDIT_RELAY_LOCAL_SECRETS) {
     return localSecrets(env.AUDIT_RELAY_LOCAL_SECRETS);
   }
-  const held = clients.get(env.STS);
-  if (held !== undefined) return held;
-  const client = createWorkerSecrets(env.STS);
-  clients.set(env.STS, client);
-  return client;
+  // The shared client holds the bundle and its ETag, so every later batch, Durable Object request
+  // and scheduled run in the isolate revalidates with `If-None-Match` instead of refetching it.
+  return workerSecretsFor(env.STS, {
+    brokerProof: brokerProofFromEnv(env, 'audit-relay', environment),
+  });
 }
 
 const LocalSecretsSchema = z.record(z.string(), z.string());

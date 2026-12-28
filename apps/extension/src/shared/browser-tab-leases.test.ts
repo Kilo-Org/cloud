@@ -199,6 +199,39 @@ describe('tab leases', () => {
     expect(leases.holder(7)?.caller).toStrictEqual(panel('conversation-1'));
   });
 
+  it('drops a stored session tab lease and clears the stored copy before the first acquire', async () => {
+    const persistence = createPersistence([
+      { caller: agent('session-1'), tabId: 7, title: 'Price check' },
+      { caller: panel('conversation-1'), tabId: 8, title: 'Panel' },
+    ]);
+    const leases = createTabLeaseRegistry({ persistence });
+
+    leases.releaseSessionTab('session-1', 7);
+
+    await expect(leases.acquire(9, panel('conversation-2'))).resolves.toStrictEqual({
+      kind: 'granted',
+    });
+    expect(leases.holder(7)).toBeUndefined();
+    expect(leases.holder(8)?.caller).toStrictEqual(panel('conversation-1'));
+    expect(persistence.stored().leases).toStrictEqual([
+      { caller: panel('conversation-1'), tabId: 8, title: 'Panel' },
+      { caller: panel('conversation-2'), tabId: 9 },
+    ]);
+  });
+
+  it('cancels a queued call for a session whose tab is released', async () => {
+    const leases = createTabLeaseRegistry({});
+    const owner = panel('conversation-1');
+
+    await leases.acquire(7, owner);
+    const waiting = leases.acquire(7, agent('session-1'));
+
+    leases.releaseSessionTab('session-1', 7);
+
+    await expect(waiting).resolves.toStrictEqual({ kind: 'busy' });
+    expect(leases.holder(7)?.caller).toStrictEqual(owner);
+  });
+
   it('detaches a queued wait abort listener once the waiter is granted', async () => {
     const leases = createTabLeaseRegistry({});
     const owner = panel('conversation-1');
@@ -404,6 +437,67 @@ describe('tab leases', () => {
     ).resolves.toStrictEqual({ kind: 'needs_take_over', owner: { sessionHandle: 'session-1' } });
   });
 
+  it.each([
+    ['an agent call', agent('session-1')],
+    ['a panel', panel('conversation-1')],
+  ])(
+    'refuses a workflow run a live session’s tab at once while %s holds it',
+    async (_name, holder) => {
+      const leases = createTabLeaseRegistry({});
+      const owner = { sessionHandle: 'session-1' };
+
+      await leases.acquire(7, holder, { owner, takeOver: true });
+
+      await expect(leases.acquire(7, workflow('run-1'), { owner })).resolves.toStrictEqual({
+        kind: 'busy',
+      });
+
+      leases.release(7, holder);
+      expect(leases.holder(7)).toBeUndefined();
+    }
+  );
+
+  it.each([
+    ['a workflow run', workflow('run-1'), { kind: 'busy' }],
+    [
+      'a panel',
+      panel('conversation-1'),
+      { kind: 'needs_take_over', owner: { sessionHandle: 'session-1' } },
+    ],
+  ])('refuses %s a tab a session got while the leases loaded', async (_name, caller, result) => {
+    const read = Promise.withResolvers<undefined>();
+    const leases = createTabLeaseRegistry({
+      persistence: { read: () => read.promise, write: () => Promise.resolve() },
+    });
+    const owners: { readonly sessionHandle: string }[] = [];
+    const acquired = leases.acquire(7, caller, { currentOwner: () => owners[0] });
+
+    owners.push({ sessionHandle: 'session-1' });
+    // eslint-disable-next-line unicorn/no-useless-undefined -- the store held nothing
+    read.resolve(undefined);
+
+    await expect(acquired).resolves.toStrictEqual(result);
+    expect(leases.holder(7)).toBeUndefined();
+  });
+
+  it('passes over a queued workflow run once a session got the tab it waits for', async () => {
+    const leases = createTabLeaseRegistry({});
+    const holder = panel('conversation-1');
+    const next = panel('conversation-2');
+    const owners: { readonly sessionHandle: string }[] = [];
+
+    await leases.acquire(7, holder);
+    const run = leases.acquire(7, workflow('run-1'), { currentOwner: () => owners[0] });
+    const queued = leases.acquire(7, next);
+
+    owners.push({ sessionHandle: 'session-1' });
+    leases.release(7, holder);
+
+    await expect(run).resolves.toStrictEqual({ kind: 'busy' });
+    await expect(queued).resolves.toStrictEqual({ kind: 'granted' });
+    expect(leases.holder(7)?.caller).toStrictEqual(next);
+  });
+
   it('does not let a panel take a tab from another panel or a workflow', async () => {
     vi.useFakeTimers();
     const leases = createTabLeaseRegistry({});
@@ -481,6 +575,93 @@ describe('tab leases', () => {
       kind: 'needs_take_over',
       owner: { sessionHandle: 'session-1', title: 'Price check' },
     });
+  });
+
+  it('writes one final snapshot when a release hands the tab to a queued waiter', async () => {
+    const writes: PersistedTabLeases[] = [];
+    let stored: PersistedTabLeases = { leases: [], owedTaken: [] };
+    const leases = createTabLeaseRegistry({
+      persistence: {
+        read: () => Promise.resolve(stored),
+        write: snapshot => {
+          writes.push(snapshot);
+          stored = snapshot;
+          return Promise.resolve();
+        },
+      },
+    });
+    const owner = panel('conversation-1');
+    const next = panel('conversation-2');
+
+    await leases.acquire(7, owner);
+    const queued = leases.acquire(7, next);
+    await leases.flush();
+    writes.length = 0;
+
+    leases.release(7, owner);
+    await expect(queued).resolves.toStrictEqual({ kind: 'granted' });
+    await leases.flush();
+
+    expect(writes).toStrictEqual([{ leases: [{ caller: next, tabId: 7 }], owedTaken: [] }]);
+  });
+
+  it('writes one combined snapshot when releaseCaller frees several tabs and owed entries', async () => {
+    const writes: PersistedTabLeases[] = [];
+    let stored: PersistedTabLeases = { leases: [], owedTaken: [] };
+    const leases = createTabLeaseRegistry({
+      persistence: {
+        read: () => Promise.resolve(stored),
+        write: snapshot => {
+          writes.push(snapshot);
+          stored = snapshot;
+          return Promise.resolve();
+        },
+      },
+    });
+    const owner = panel('conversation-1');
+    const next = workflow('run-1');
+    const sessionOwner = { sessionHandle: 'session-1' };
+
+    await leases.acquire(9, owner, { owner: sessionOwner, takeOver: true });
+    await leases.acquire(10, owner, { owner: sessionOwner, takeOver: true });
+    leases.releaseCaller(owner);
+
+    const session = agent('session-1');
+    await leases.acquire(7, session);
+    await leases.acquire(8, session);
+    const queued = leases.acquire(7, next);
+    await leases.flush();
+    writes.length = 0;
+
+    expect(leases.releaseCaller(session)).toBe(2);
+    await expect(queued).resolves.toStrictEqual({ kind: 'granted' });
+    await leases.flush();
+
+    expect(writes).toStrictEqual([{ leases: [{ caller: next, tabId: 7 }], owedTaken: [] }]);
+  });
+
+  it('writes nothing when releaseCaller changes no leases or owed entries', async () => {
+    const writes: PersistedTabLeases[] = [];
+    let stored: PersistedTabLeases = { leases: [], owedTaken: [] };
+    const leases = createTabLeaseRegistry({
+      persistence: {
+        read: () => Promise.resolve(stored),
+        write: snapshot => {
+          writes.push(snapshot);
+          stored = snapshot;
+          return Promise.resolve();
+        },
+      },
+    });
+
+    await leases.acquire(7, panel('conversation-1'));
+    await leases.flush();
+    writes.length = 0;
+
+    expect(leases.releaseCaller(agent('session-1'))).toBe(0);
+    await leases.flush();
+
+    expect(writes).toStrictEqual([]);
   });
 
   it('persists holder changes and nothing about waiters', async () => {

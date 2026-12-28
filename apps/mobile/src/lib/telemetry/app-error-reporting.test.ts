@@ -53,6 +53,13 @@ describe('isAlreadyReportedNetworkError', () => {
     expect(isAlreadyReportedNetworkError(error)).toBe(true);
   });
 
+  it('skips a RequestDeadlineError nested in a cause chain', () => {
+    const error = new Error('deadline');
+    error.name = 'RequestDeadlineError';
+    const nested = new Error('inner', { cause: error });
+    expect(isAlreadyReportedNetworkError(new Error('copy', { cause: nested }))).toBe(true);
+  });
+
   it('does not skip a plain Error', () => {
     expect(isAlreadyReportedNetworkError(new Error('plain'))).toBe(false);
   });
@@ -240,11 +247,14 @@ describe('reportAppError', () => {
     expect(events).toEqual([]);
   });
 
-  it('ignores a malformed declared telemetry and keeps the generic fingerprint', () => {
-    reportAppError(
-      Object.assign(new Error('boom'), { [TELEMETRY_DESCRIPTION_KEY]: { fingerprint: [] } }),
-      { source: 'query' }
-    );
+  it.each([
+    { fingerprint: [] },
+    { fingerprint: ['expected-outage'], level: 'info' },
+    { fingerprint: ['expected-outage'], report: 'always' },
+  ])('ignores malformed declared telemetry %j and keeps the generic fingerprint', declared => {
+    reportAppError(Object.assign(new Error('boom'), { [TELEMETRY_DESCRIPTION_KEY]: declared }), {
+      source: 'query',
+    });
 
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({

@@ -1,7 +1,10 @@
-import { describe, expect, it, mock } from 'bun:test';
+import { describe, expect, it, mock, spyOn } from 'bun:test';
 import type { ControlPlaneRouteSpec } from '../../../src/shared/control-plane-protocol.js';
 import type { Harness } from './harness.js';
-import { createWorkspaceHistoryPreloader } from './workspace-history.js';
+import {
+  createWorkspaceHistoryPreloader,
+  WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS,
+} from './workspace-history.js';
 import { createKilo2Harness } from './kilo2-harness.js';
 import { createKilo2Lifecycle } from './kilo2-lifecycle.js';
 
@@ -24,11 +27,14 @@ const spec: ControlPlaneRouteSpec = {
   },
 };
 
-function setup(open = mock(async (_input: Parameters<Harness['open']>[0]) => true)) {
+function setup(
+  open = mock(async (_input: Parameters<Harness['open']>[0]) => true),
+  options: { timeoutMs?: number } = {}
+) {
   const readRecent = mock(async () => sessions);
   const readPage = mock(async (_request: unknown) => ({}));
   const log = mock((_message: string) => {});
-  const preloader = createWorkspaceHistoryPreloader({ readRecent, readPage, log });
+  const preloader = createWorkspaceHistoryPreloader({ readRecent, readPage, log, ...options });
   const client = { open, supportsHistoryPreload: true } as unknown as Harness;
   return { preloader, client, readRecent, readPage, log, open };
 }
@@ -420,7 +426,21 @@ describe('workspace history preload', () => {
     }
   });
 
-  it('bounds a hung preload to ten seconds and cancels its history reads', async () => {
+  it('defaults the preload budget to ten seconds', async () => {
+    const timeout = spyOn(globalThis, 'setTimeout');
+    try {
+      const h = setup();
+      await h.preloader.preload(h.client, spec, {}, new AbortController().signal);
+      expect(WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS).toBe(10_000);
+      expect(timeout.mock.calls.some(([, ms]) => ms === WORKSPACE_HISTORY_PRELOAD_TIMEOUT_MS)).toBe(
+        true
+      );
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('bounds a hung preload to the timeout budget and cancels its history reads', async () => {
     const started = Promise.withResolvers<void>();
     const h = setup(
       mock(async input => {
@@ -431,7 +451,8 @@ describe('workspace history preload', () => {
             once: true,
           });
         });
-      })
+      }),
+      { timeoutMs: 50 }
     );
     const startedAt = Date.now();
     const preload = h.preloader.preload(h.client, spec, {}, new AbortController().signal);
@@ -448,11 +469,11 @@ describe('workspace history preload', () => {
     const error: unknown = await onDemand.catch((failure: unknown) => failure);
     expect(error).toEqual(new Error('requested history unavailable'));
     await preload;
-    expect(Date.now() - startedAt).toBeLessThan(12_000);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(signal.aborted).toBe(false);
     expect(h.open.mock.calls[0][0].signal?.aborted).toBe(true);
     expect(h.log).toHaveBeenCalledWith(
       'workspace history preload incomplete; continuing session preparation'
     );
-  }, 15_000);
+  }, 5_000);
 });

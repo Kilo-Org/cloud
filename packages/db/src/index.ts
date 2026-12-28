@@ -2,6 +2,7 @@ export * from './schema';
 export * from './schema-types';
 export * from './kiloclaw-pricing-catalog';
 export * from './kiloclaw-commit-retirement';
+export * from './usage-rollup';
 export {
   findLatestPreCutoffUserCommitSwitchQualification,
   type CommitSwitchQualificationRepository,
@@ -39,6 +40,7 @@ export {
 } from './kiloclaw-orphan-volume';
 export {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -64,6 +66,8 @@ export {
   type TransitionSecurityAgentCommandInput,
 } from './security-agent-command-repository';
 export {
+  activeCanonicalGitHubInstallation,
+  organizationWorkflowGitHubConnectionEligibility,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from './organization-github-connection';
@@ -90,4 +94,29 @@ export {
   type TerminalRenewalFailureRepository,
   type WaiveTerminalRenewalFailureInput,
 } from './kiloclaw-terminal-renewal-failure-repository';
+export {
+  compactPrObservationsSql,
+  createSessionAssociatedPr,
+  displayablePullRequestCacheRowSql,
+  isOpenOrDraftPullRequestSql,
+  sessionAssociatedPr,
+  sessionAssociatedPrRefresh,
+  selectSessionAssociatedPrColumns,
+  selectSessionAssociatedPrRefreshColumns,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestScopeSql,
+  workspacePullRequestTenantSql,
+  type SessionAssociatedPrQueryOptions,
+} from './session-associated-pr';
+export {
+  pushRegistrationVersionMatchesSql,
+  pushRegistrationVersionSql,
+  registrationVersionMatchesSql,
+  registrationVersionSql,
+} from './push-registration-version';
+export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
+export {
+  activeOrganizationOwnerSql,
+  unblockedOrganizationOwnerRecipientSql,
+} from './organization-owner-recipient';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

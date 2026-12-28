@@ -6,7 +6,6 @@ import { executeChatComposerSubmission } from '@/components/agents/chat-composer
 function makeCleanup() {
   return {
     clearDraft: vi.fn(),
-    resetAttachments: vi.fn(),
     dismiss: vi.fn(),
   };
 }
@@ -95,7 +94,6 @@ describe('executeChatComposerSubmission', () => {
       expect(handlers.onCreateSession).toHaveBeenCalledTimes(1);
       expect(cleanup.clearDraft).toHaveBeenCalledTimes(1);
       expect(cleanup.dismiss).toHaveBeenCalledTimes(1);
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('preserves draft and dismisses nothing when creation is rejected', async () => {
@@ -113,7 +111,6 @@ describe('executeChatComposerSubmission', () => {
 
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('propagates rejection without cleanup when creation throws', async () => {
@@ -131,7 +128,6 @@ describe('executeChatComposerSubmission', () => {
 
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
   });
 
@@ -153,7 +149,6 @@ describe('executeChatComposerSubmission', () => {
       expect(handlers.onSendPrompt).not.toHaveBeenCalled();
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('awaits confirmation and exit before clearing the draft and dismissing', async () => {
@@ -172,7 +167,6 @@ describe('executeChatComposerSubmission', () => {
       });
       const cleanup = {
         clearDraft: vi.fn(() => order.push('clear')),
-        resetAttachments: vi.fn(() => order.push('reset')),
         dismiss: vi.fn(() => order.push('dismiss')),
       };
 
@@ -182,7 +176,6 @@ describe('executeChatComposerSubmission', () => {
       expect(handlers.onExitSession).toHaveBeenCalledTimes(1);
       expect(handlers.onSendCommand).not.toHaveBeenCalled();
       expect(handlers.onSendPrompt).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('preserves the draft and keyboard when confirmed exit fails', async () => {
@@ -201,7 +194,6 @@ describe('executeChatComposerSubmission', () => {
       expect(handlers.onExitSession).toHaveBeenCalledTimes(1);
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('preserves the draft and keyboard until the pending exit is accepted', async () => {
@@ -247,7 +239,6 @@ describe('executeChatComposerSubmission', () => {
       expect(handlers.onRestartSession).toHaveBeenCalledTimes(1);
       expect(cleanup.clearDraft).toHaveBeenCalledTimes(1);
       expect(cleanup.dismiss).toHaveBeenCalledTimes(1);
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('preserves draft and dismisses nothing when restart is rejected', async () => {
@@ -265,7 +256,6 @@ describe('executeChatComposerSubmission', () => {
 
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
 
     it('propagates rejection without cleanup when restart throws', async () => {
@@ -283,7 +273,6 @@ describe('executeChatComposerSubmission', () => {
 
       expect(cleanup.clearDraft).not.toHaveBeenCalled();
       expect(cleanup.dismiss).not.toHaveBeenCalled();
-      expect(cleanup.resetAttachments).not.toHaveBeenCalled();
     });
   });
 });

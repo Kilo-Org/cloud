@@ -18,10 +18,9 @@ import { formatList } from '@/lib/format';
  * permission subjects carried a direct infinitive that "की अनुमति दें?"
  * cannot govern, and the generic failure line said no reply arrived instead
  * of that the response failed. The attachment warning repeated its plural
- * noun in the one-file form, the "Your Profiles" heading named a single
- * profile where the screen lists several, the "Used" row was a
- * finished-event clause rather than a label, and the spoken loading cost
- * dropped the qualifier that marks it as still growing.
+ * noun in the one-file form, the "Used" row was a finished-event clause
+ * rather than a label, and the spoken loading cost dropped the qualifier
+ * that marks it as still growing.
  *
  * The changelog sentence joins the areas a release touched with
  * `Intl.ListFormat`, so the profile area label has to join its own two nouns
@@ -124,9 +123,8 @@ describe('Hindi attachment capacity warning', () => {
   });
 });
 
-describe('Hindi profile and session headings', () => {
-  it('keeps the plural heading and the reached nesting depth', () => {
-    expect(i18n.t('agentChat.newSession.yourProfiles')).toBe('आपकी प्रोफ़ाइलें');
+describe('Hindi session headings', () => {
+  it('keeps the reached nesting depth', () => {
     expect(i18n.t('agentChat.childSession.maxNestingDepth')).toBe(
       'अधिकतम नेस्टिंग गहराई पूरी हो गई है।'
     );

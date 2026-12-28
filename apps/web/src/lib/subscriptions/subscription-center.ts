@@ -1,14 +1,12 @@
 import type Stripe from 'stripe';
 import * as z from 'zod';
 import { capitalize } from '@/lib/utils';
+import { KILO_PASS_TIERS } from '@kilocode/app-shared/commerce';
 import { getKiloPassPriceMetadataFromInvoice } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 
 export const stripeBillingHistoryLineSchema = z.object({
-  // The tier values stay inline rather than the KiloPassTier enum: the mobile
-  // app consumes this wire type without @kilocode/db, whose enum import would
-  // drag server-only types into the client bundle.
   kind: z.enum(['trial', 'initial', 'renewal', 'upgrade', 'unknown']),
-  tier: z.enum(['tier_19', 'tier_49', 'tier_199']).nullable(),
+  tier: z.enum(KILO_PASS_TIERS).nullable(),
 });
 
 export const stripeBillingHistoryEntrySchema = z.object({

@@ -17,8 +17,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: (...args: unknown[]) => mockSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockSetup(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),
 }));
 
@@ -26,9 +28,17 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-personal-delete-owner' } as User;
 const webSessionId = randomUUID();
 const handle = 'A'.repeat(43);
+const browserSession = {
+  handle,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: webSessionId,
+  reservationLive: false,
+  sso: null,
+};
 const ctx = {
   user,
   webSessionId,
+  utsBrowserSession: browserSession,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
   scopedUtsBrowserSession: true as const,
@@ -54,16 +64,26 @@ async function tokenFor(scope: string, overrides: Record<string, unknown> = {}) 
     .sign(new Uint8Array(32));
 }
 
+const currentAuthority = {
+  family: 'uts',
+  user_id: user.id,
+  generation: webSessionId,
+  reservation_hash: null,
+  reservation_action: null,
+  reservation_expires_at: null,
+  reservation_rotated: false,
+};
+
 beforeEach(() => {
   jest.resetAllMocks();
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
-    authority: { family: 'uts', user_id: user.id },
+    authority: currentAuthority,
     credential: `${handle}.none`,
   });
 });
@@ -73,7 +93,7 @@ afterEach(() => jest.restoreAllMocks());
 it('sends one hosted workspace delete with the personal scope and no cookie', async () => {
   const scope = 'cloud-agent-next:hosted-workspace-sessions.delete-personal';
   const token = await tokenFor(scope);
-  mockMint.mockResolvedValue({ kind: 'ok', value: token });
+  mockMint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline: null } });
   const input = {
     workspaceId: 'worktree_84e4feae-4ad1-417d-8174-d733b7452a2f',
     sessionId: 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f',
@@ -97,14 +117,14 @@ it('sends one hosted workspace delete with the personal scope and no cookie', as
   });
 
   await expect(deleteScopedHostedWorkspaceSession(ctx, input)).resolves.toEqual(data);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 it('sends one session delete with the session-delete scope', async () => {
   const scope = 'cloud-agent-next:sessions.delete';
   const token = await tokenFor(scope);
-  mockMint.mockResolvedValue({ kind: 'ok', value: token });
+  mockMint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline: null } });
   const input = { sessionId: 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f', kiloSessionId };
   const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     expect(String(url)).toBe('http://localhost:8794/trpc/deleteSession');
@@ -113,7 +133,7 @@ it('sends one session delete with the session-delete scope', async () => {
   });
 
   await expect(deleteScopedSession(ctx, input)).resolves.toEqual({ success: true });
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -125,7 +145,10 @@ it.each([
   { act: { sub: 'workload' } },
 ])('sends no request for mismatched mint claims %j', async overrides => {
   const scope = 'cloud-agent-next:sessions.delete';
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(scope, overrides) });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenFor(scope, overrides), sessionDeadline: null },
+  });
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
 
   await expect(
@@ -134,6 +157,33 @@ it.each([
     code: 'SERVICE_UNAVAILABLE',
   });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['an ended session', { kind: 'ended' }],
+  [
+    'another generation',
+    {
+      kind: 'current',
+      authority: { ...currentAuthority, generation: randomUUID() },
+      credential: `${handle}.none`,
+    },
+  ],
+])('refuses both deletions for %s before the mint', async (_name, authority) => {
+  mockReadAuthority.mockResolvedValue(authority);
+
+  await expect(
+    deleteScopedSession(ctx, { sessionId: 'workspace_x', kiloSessionId })
+  ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  await expect(
+    deleteScopedHostedWorkspaceSession(ctx, {
+      workspaceId: 'worktree_x',
+      sessionId: 'workspace_x',
+      kiloSessionId,
+      operationKey: '00000000-0000-4000-8000-000000000000',
+    })
+  ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  expect(mockMint).not.toHaveBeenCalled();
 });
 
 it('refuses a non-scoped browser context before minting', async () => {

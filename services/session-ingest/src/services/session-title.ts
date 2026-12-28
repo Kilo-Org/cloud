@@ -4,11 +4,14 @@ import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { sessionTitleSchema } from '@kilocode/session-ingest-contracts';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 
+import type { SessionEventDbRow } from '../session-events';
 import {
   DEFAULT_SESSION_TITLE_PATTERN,
   isDefaultSessionTitle,
 } from '../ingest/default-session-title';
+import { checkLegacyOrganizationSso } from './legacy-organization-sso';
 
 export { sessionTitleSchema };
 
@@ -22,7 +25,9 @@ export type ReportedSessionTitleInput = z.infer<typeof reportSessionTitleSchema>
 export type ReportedSessionTitleResult =
   | { kind: 'not_found' }
   | { kind: 'refused' }
-  | { kind: 'applied'; row: typeof cli_sessions_v2.$inferSelect };
+  | { kind: 'sso_required' }
+  | { kind: 'unavailable' }
+  | { kind: 'applied'; row: SessionEventDbRow };
 
 export async function applyReportedSessionTitle(
   db: Pick<WorkerDb, 'select' | 'update'>,
@@ -31,16 +36,61 @@ export async function applyReportedSessionTitle(
     kiloUserId: string;
     input: ReportedSessionTitleInput;
     scope?: SQL;
+    connectionString?: string;
+    legacyInteractive?: boolean;
+    legacyOrganizationId?: string;
+    legacySsoOrganizationId?: string;
   }
 ): Promise<ReportedSessionTitleResult> {
   const ownership = and(
     eq(cli_sessions_v2.session_id, params.sessionId),
     eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+    activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.kiloUserId),
+    params.legacyOrganizationId !== undefined
+      ? eq(cli_sessions_v2.organization_id, params.legacyOrganizationId)
+      : undefined,
     params.scope
   );
 
-  const [existing] = await db.select().from(cli_sessions_v2).where(ownership).limit(1);
+  const [existing] =
+    params.legacyInteractive === true
+      ? await db
+          .select({
+            title: cli_sessions_v2.title,
+            updated_at: cli_sessions_v2.updated_at,
+            organization_id: cli_sessions_v2.organization_id,
+          })
+          .from(cli_sessions_v2)
+          .where(ownership)
+          .limit(1)
+      : await db
+          .select({
+            title: cli_sessions_v2.title,
+            updated_at: cli_sessions_v2.updated_at,
+          })
+          .from(cli_sessions_v2)
+          .where(ownership)
+          .limit(1);
   if (!existing) return { kind: 'not_found' };
+  if (params.legacyInteractive === true) {
+    const organizationId =
+      'organization_id' in existing && typeof existing.organization_id === 'string'
+        ? existing.organization_id
+        : null;
+    if (organizationId !== null) {
+      if (params.connectionString === undefined) return { kind: 'unavailable' };
+      const outcome = await checkLegacyOrganizationSso({
+        connectionString: params.connectionString,
+        kiloUserId: params.kiloUserId,
+        organizationId,
+        legacyInteractive: true,
+        legacyOrganizationId: params.legacyOrganizationId,
+        legacySsoOrganizationId: params.legacySsoOrganizationId,
+      });
+      if (outcome === 'sso_required') return { kind: 'sso_required' };
+      if (outcome === 'unavailable') return { kind: 'unavailable' };
+    }
+  }
 
   const { title, generated } = params.input;
   const existingIsPlaceholder = isDefaultSessionTitle(existing.title);
@@ -76,7 +126,20 @@ export async function applyReportedSessionTitle(
     .update(cli_sessions_v2)
     .set({ title, updated_at: existing.updated_at })
     .where(writeWhere)
-    .returning();
+    .returning({
+      session_id: cli_sessions_v2.session_id,
+      created_at: cli_sessions_v2.created_at,
+      updated_at: cli_sessions_v2.updated_at,
+      title: cli_sessions_v2.title,
+      created_on_platform: cli_sessions_v2.created_on_platform,
+      organization_id: cli_sessions_v2.organization_id,
+      git_url: cli_sessions_v2.git_url,
+      git_branch: cli_sessions_v2.git_branch,
+      parent_session_id: cli_sessions_v2.parent_session_id,
+      cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+      status: cli_sessions_v2.status,
+      status_updated_at: cli_sessions_v2.status_updated_at,
+    });
 
   if (!updatedRow)
     return generated || isDefaultSessionTitle(title) ? { kind: 'refused' } : { kind: 'not_found' };

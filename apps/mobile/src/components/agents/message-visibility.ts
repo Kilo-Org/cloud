@@ -1,4 +1,4 @@
-import { type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { isSnapshotProgressPart, type Part, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 import { isCompactionSummaryPart } from '@kilocode/cloud-agent-sdk/kilo2-source-messages';
 
 import {
@@ -8,7 +8,6 @@ import {
   isFilePart,
   isPatchPart,
   isReasoningPart,
-  isSnapshotProgressPart,
   isTextPart,
   isToolPart,
   shouldRenderReasoningPart,

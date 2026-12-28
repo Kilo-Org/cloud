@@ -5,17 +5,16 @@
  * instead of a bare progress line.
  */
 
-import { buildRestoreIncompleteReport, type RestoreIncompleteReport } from './restore-outcome.js';
+import {
+  buildRestoreIncompleteReport,
+  type RestoreDiffs,
+  type RestoreIncompleteReport,
+} from './restore-outcome.js';
+
+export type { RestoreDiffs };
 
 export const RESTORE_INCOMPLETE_STEP_ID = 'phase:restore_incomplete';
 export const RESTORE_INCOMPLETE_LABEL = 'Session restore incomplete';
-
-export type RestoreDiffs = {
-  applied: number;
-  skipped: number;
-  total: number;
-  skippedDiffs?: { file: string; reason: string }[];
-};
 
 export type RestoreIncompleteStepEmitter = {
   started: (label: string) => void;

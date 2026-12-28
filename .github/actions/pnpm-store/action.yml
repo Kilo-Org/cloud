@@ -6,22 +6,189 @@ description: >-
   store, so full and filtered installs always rebuild their own graph.
 
   Each job mounts its own clone of the disk, so parallel jobs do not wait on
-  each other. Keep Branch Protection for sticky disks on in the Blacksmith
-  dashboard (Settings): then only default-branch runs commit the disk, and a
-  pull request job cannot change what main reads.
+  each other. Default-branch and merge-queue runs mount a separate sticky-disk
+  key from pull-request and non-default runs, and only canonical default-branch
+  runs request a commit; keep Branch Protection for sticky disks on in the
+  Blacksmith dashboard (Settings) as an additional host-side guard.
 
 runs:
   using: composite
   steps:
     - name: Mount node_modules
+      if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
       uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
       with:
-        key: ${{ github.repository }}-node-modules-${{ runner.os }}-${{ runner.arch }}
+        key: ${{ github.repository }}-node-modules-${{ github.repository == 'Kilo-Org/cloud' && (((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main') || (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main')) && 'main' || 'pr' }}-${{ runner.os }}-${{ runner.arch }}
         path: ./node_modules
+        commit: ${{ github.repository == 'Kilo-Org/cloud' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && 'true' || 'false' }}
+
+    - name: Check host RAM pnpm store
+      id: warm_store
+      if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+      shell: bash
+      run: |
+        WARM_STORE=""
+        if [ -d /home/runner/actions-runner/_work/.kwf-pnpm-store ] && [ -w /home/runner/actions-runner/_work/.kwf-pnpm-store ]; then
+          WARM_STORE="/home/runner/actions-runner/_work/.kwf-pnpm-store"
+        elif [ -d /run/kwf-warm/pnpm-store ] && [ -w /run/kwf-warm/pnpm-store ]; then
+          WARM_STORE="/run/kwf-warm/pnpm-store"
+        fi
+        if [ -n "$WARM_STORE" ]; then
+          echo "path=$WARM_STORE" >> "$GITHUB_OUTPUT"
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          if [ -f "$WARM_STORE/.ready" ]; then
+            used_pct=$(df -P "$WARM_STORE" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+            if [ "${used_pct:-0}" -lt 80 ]; then
+              echo "populated=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+        fi
+
+    # For unchanged consumer code, a job uses the seed only when the seed's key
+    # equals the key of its checkout; the check protects against stale or foreign
+    # seeds, it is not a boundary against the job itself (the probe and key code
+    # run from the pull request checkout). A job can only write to its own
+    # private layer.
+    - name: Probe pnpm seed
+      id: pnpm_seed
+      shell: bash
+      env:
+        RUNNER_NAME: ${{ runner.name }}
+      run: |
+        status=0
+        output=$(node "$GITHUB_WORKSPACE/scripts/ci/pnpm-seed-probe.mjs" \
+          --root "$GITHUB_WORKSPACE" \
+          --manifest /run/kwf-seed/manifest.json \
+          --store /run/kwf-seed/store 2>/dev/null) || status=$?
+        if [ "$status" -ne 0 ] || [ -z "$output" ]; then
+          printf 'source=legacy\nseed_key=\nreason=probe-error\npath=\n' >> "$GITHUB_OUTPUT"
+        else
+          printf '%s\n' "$output" >> "$GITHUB_OUTPUT"
+        fi
+        exit 0
+
+    - name: Cache pnpm store (non-Blacksmith, read-only restore on cold VM)
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.warm_store.outputs.populated != 'true' && steps.pnpm_seed.outputs.source != 'seed' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build') }}
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: ./node_modules/.pnpm-store
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
+
+    - name: Look up main pnpm store archive (exact key)
+      id: main_cache_lookup
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' && steps.pnpm_seed.outputs.source == 'seed' }}
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: ./node_modules/.pnpm-store
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        lookup-only: true
+
+    - name: Cache pnpm store (non-Blacksmith, main cache refresh on lockfile change)
+      id: main_cache
+      if: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' && !(steps.pnpm_seed.outputs.source == 'seed' && steps.main_cache_lookup.outputs.cache-hit == 'true') }}
+      uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: ./node_modules/.pnpm-store
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
 
     - name: Reset pnpm installed graph
       uses: ./.github/actions/pnpm-store/cleanup
 
+    - name: Restore Node toolcache
+      if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
+      uses: ./.github/actions/pnpm-store/node-cache
+
     - name: Configure pnpm store
       shell: bash
-      run: echo "pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store" >> "$GITHUB_ENV"
+      env:
+        IS_WARM_SPOT: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        WARM_STORE: ${{ steps.warm_store.outputs.path }}
+        SEED_SOURCE: ${{ steps.pnpm_seed.outputs.source }}
+        SEED_REASON: ${{ steps.pnpm_seed.outputs.reason }}
+        SEED_PATH: ${{ steps.pnpm_seed.outputs.path }}
+        MAIN_CACHE_REFRESH: ${{ startsWith(runner.name, 'kwf-spot-') && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.job == 'build' && ((steps.pnpm_seed.outputs.source == 'seed' && steps.main_cache_lookup.outputs.cache-hit != 'true') || (steps.pnpm_seed.outputs.source != 'seed' && steps.main_cache.outputs.cache-hit != 'true')) }}
+      run: |
+        SEED_SOURCE="${SEED_SOURCE:-legacy}"
+        SEED_REASON="${SEED_REASON:-absent}"
+        SEED_PATH="${SEED_PATH:-}"
+        USE_SEED=false
+        DECISION_SOURCE="$SEED_SOURCE"
+        DECISION_REASON="$SEED_REASON"
+        if [ "$SEED_SOURCE" = "seed" ]; then
+          if [ "${MAIN_CACHE_REFRESH:-false}" = "true" ]; then
+            DECISION_SOURCE="legacy"
+            DECISION_REASON="main-cache-miss"
+          else
+            USE_SEED=true
+          fi
+        fi
+        echo "pnpm-store: source=$DECISION_SOURCE reason=$DECISION_REASON"
+        if [ "$USE_SEED" = "true" ]; then
+          {
+            echo "pnpm_config_store_dir=$SEED_PATH"
+            # Re-checks store files modified after the seed was built (mtime newer
+            # than checkedAt). Untouched seed content integrity comes from the
+            # publisher's lockfile store, the host's archive SHA-256 check and the
+            # read-only lower layer.
+            echo "pnpm_config_verify_store_integrity=true"
+            echo "pnpm_config_package_import_method=auto"
+            echo "pnpm_config_side_effects_cache=false"
+            echo "pnpm_config_fetch_retries=4"
+            echo "pnpm_config_fetch_timeout=90000"
+            echo "pnpm_config_fetch_retry_mintimeout=5000"
+            echo "pnpm_config_fetch_retry_maxtimeout=20000"
+          } >> "$GITHUB_ENV"
+        else
+          USE_WARM_STORE=false
+          if [ "$IS_WARM_SPOT" = "true" ] && [ "$MAIN_CACHE_REFRESH" != "true" ] && [ -n "$WARM_STORE" ] && [ -d "$WARM_STORE" ] && [ -w "$WARM_STORE" ]; then
+            used_pct=$(df -P "$WARM_STORE" | awk 'NR==2 {gsub(/%/, "", $5); print $5}')
+            if [ "${used_pct:-0}" -lt 80 ]; then
+              if [ ! -f "$WARM_STORE/.ready" ]; then
+                (
+                  flock -x 9
+                  if [ ! -f "$WARM_STORE/.ready" ]; then
+                    find "$WARM_STORE/" -mindepth 1 -maxdepth 1 ! -name '.seed.lock' -exec rm -rf -- {} +
+                    if [ -d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" ]; then
+                      src_dev=$(stat -c %d "$GITHUB_WORKSPACE/node_modules/.pnpm-store" 2>/dev/null || echo "")
+                      dst_dev=$(stat -c %d "$WARM_STORE" 2>/dev/null || echo "")
+                      if [ -n "$src_dev" ] && [ "$src_dev" = "$dst_dev" ]; then
+                        # Same filesystem (e.g. shared tmpfs under _work): hardlink so
+                        # seeding never doubles tmpfs RAM and OOM-kills small Spot runners.
+                        cp -al "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." "$WARM_STORE/"
+                      else
+                        cp -an "$GITHUB_WORKSPACE/node_modules/.pnpm-store/." "$WARM_STORE/"
+                      fi
+                    fi
+                    touch "$WARM_STORE/.ready"
+                  fi
+                ) 9>"$WARM_STORE/.seed.lock"
+              fi
+              # Reclaim the restored workspace store once the warm store is ready.
+              rm -rf "$GITHUB_WORKSPACE/node_modules/.pnpm-store"
+              USE_WARM_STORE=true
+            fi
+          fi
+          if [ "$USE_WARM_STORE" = "true" ]; then
+            {
+              echo "pnpm_config_store_dir=$WARM_STORE"
+              echo "pnpm_config_package_import_method=auto"
+              echo "pnpm_config_side_effects_cache=false"
+              echo "pnpm_config_fetch_retries=4"
+              echo "pnpm_config_fetch_timeout=90000"
+              echo "pnpm_config_fetch_retry_mintimeout=5000"
+              echo "pnpm_config_fetch_retry_maxtimeout=20000"
+            } >> "$GITHUB_ENV"
+          else
+            {
+              echo "pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store"
+              echo "pnpm_config_fetch_retries=4"
+              echo "pnpm_config_fetch_timeout=90000"
+              echo "pnpm_config_fetch_retry_mintimeout=5000"
+              echo "pnpm_config_fetch_retry_maxtimeout=20000"
+            } >> "$GITHUB_ENV"
+          fi
+        fi

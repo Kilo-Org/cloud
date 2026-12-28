@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { createHmac } from 'node:crypto';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { auth_audit_logs, kilocode_users } from '@kilocode/db/schema';
+import {
+  ANONYMIZED_DELETED_USER_ID,
+  createSoftDeletedBlockedReason,
+} from '@kilocode/db/user-soft-delete-reasons';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
+import { anonymizeCloudUserData } from '@/lib/user';
 import {
   auditAuthProcedure,
   auditAuthRoute,
   authAuditEmailHash,
+  authAuditIpHash,
   markAuthAuditLockout,
   recordAuthEvent,
   setAuthActionSinkForTest,
@@ -17,6 +24,10 @@ import {
 const { cleanupDbForTest, db } = drizzle;
 
 const request = { ip: '203.0.113.9', route: '/api/auth/callback/google' };
+
+function expectedIpHash(network: string, secret = 'test-only-non-secret'): string {
+  return createHmac('sha256', secret).update(`auth-audit-ip:v1:${network}`).digest('base64url');
+}
 
 let events: AuthActionEvent[];
 
@@ -52,8 +63,10 @@ describe('authAuditEmailHash', () => {
         jest.doMock('@kilocode/web-shared/lib/drizzle', () => drizzle);
         // Reload to give this test its own once-per-process reporting flag.
         const unkeyed = await import('@/lib/auth/auth-audit');
+        unkeyed.setAuthActionSinkForTest(event => events.push(event));
 
         expect(await unkeyed.authAuditEmailHash('someone@example.com')).toBeNull();
+        expect(await unkeyed.authAuditIpHash('203.0.113.9')).toBeNull();
         await unkeyed.recordAuthEvent(request, {
           action: 'auth.sign_in',
           outcome: 'failure',
@@ -72,7 +85,28 @@ describe('authAuditEmailHash', () => {
     expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
       tags: { operation: 'auth_audit_email_hash_key' },
     });
+    expect(events).toEqual([expect.objectContaining({ ipHash: null, route: request.route })]);
+    expect(JSON.stringify(events)).not.toContain('203.0.113.9');
   });
+});
+
+describe('authAuditIpHash', () => {
+  test('is a keyed, domain-separated hash of the normalized network', async () => {
+    expect(await authAuditIpHash('203.0.113.9')).toBe(expectedIpHash('203.0.113.0/24'));
+    expect(await authAuditIpHash('203.0.113.200')).toBe(expectedIpHash('203.0.113.0/24'));
+    expect(await authAuditIpHash('203.0.114.9')).not.toBe(expectedIpHash('203.0.113.0/24'));
+    expect(await authAuditIpHash('2001:db8:abcd:1234::1')).toBe(
+      expectedIpHash('2001:db8:abcd::/48')
+    );
+    expect(await authAuditIpHash('::ffff:203.0.113.9')).toBe(expectedIpHash('203.0.113.0/24'));
+  });
+
+  test.each([null, '', 'not-an-ip', '203.0.113', '2001:db8:::1'])(
+    'omits the hash for a missing or malformed address (%p)',
+    async ip => {
+      expect(await authAuditIpHash(ip)).toBeNull();
+    }
+  );
 });
 
 describe('recordAuthEvent', () => {
@@ -108,13 +142,31 @@ describe('recordAuthEvent', () => {
         auditLogId: rows[0]?.id,
         stored: true,
         persisted: true,
-        ip: '203.0.113.9',
+        ipHash: expectedIpHash('203.0.113.0/24'),
         route: '/api/auth/callback/google',
       },
     ]);
     const recorded = JSON.stringify({ rows, events }).toLowerCase();
     expect(recorded).not.toContain('someone');
     expect(recorded).not.toContain('example.com');
+  });
+
+  test('never emits a raw client IP canary in serialized events', async () => {
+    const canary = { ip: '198.51.100.77', route: '/api/auth/sign-in/email' };
+    await recordAuthEvent(canary, {
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'email',
+      failureReason: 'invalid_credentials',
+    });
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        ipHash: expectedIpHash('198.51.100.0/24'),
+        route: canary.route,
+      }),
+    ]);
+    expect(JSON.stringify(events)).not.toContain(canary.ip);
   });
 
   test('replaces a failure reason that is not a stable code', async () => {
@@ -150,7 +202,7 @@ describe('recordAuthEvent', () => {
         auditLogId: null,
         stored: false,
         persisted: false,
-        ip: '203.0.113.9',
+        ipHash: expectedIpHash('203.0.113.0/24'),
         route: '/api/auth/callback/google',
       },
     ]);
@@ -201,6 +253,33 @@ describe('recordAuthEvent', () => {
     ]);
   });
 
+  test('persists a successful UTS sign-in that names its user', async () => {
+    await recordAuthEvent(request, {
+      action: 'auth.sign_in',
+      outcome: 'success',
+      method: 'uts',
+      userId: 'user-1',
+    });
+
+    expect(await db.select().from(auth_audit_logs)).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'success',
+        user_id: 'user-1',
+        method: 'uts',
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        method: 'uts',
+        userId: 'user-1',
+        stored: true,
+        persisted: true,
+      }),
+    ]);
+  });
+
   test('still emits the log line, flagged unpersisted, when the insert fails', async () => {
     // The insert runs in its own transaction, which bounds its statement time.
     const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async () => {
@@ -214,14 +293,66 @@ describe('recordAuthEvent', () => {
       transaction.mockRestore();
     }
 
+    // The failed insert never established the account's state, so the log line
+    // names no subject.
     expect(events).toEqual([
       expect.objectContaining({
         action: 'auth.sign_out',
         outcome: 'success',
-        userId: 'user-1',
+        userId: null,
         auditLogId: null,
         stored: true,
         persisted: false,
+      }),
+    ]);
+  });
+
+  test('hashes the email only when the post-response callback runs', async () => {
+    const scheduled: (() => Promise<void>)[] = [];
+    const readNextAuthSecret = jest.fn(async () => 'test-only-non-secret');
+    const deferredRequest = { ip: '203.0.113.9', route: '/api/auth/callback/google' };
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@/lib/after-response', () => ({
+        runAfterResponse: async (work: () => Promise<void>) => {
+          scheduled.push(work);
+        },
+      }));
+      jest.doMock('@kilocode/web-shared/lib/drizzle', () => drizzle);
+      jest.doMock('@kilocode/web-shared/lib/tokens', () => ({ readNextAuthSecret }));
+      const deferred = await import('@/lib/auth/auth-audit');
+      deferred.setAuthActionSinkForTest(event => events.push(event));
+
+      await deferred.recordAuthEvent(deferredRequest, {
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: 'google',
+        failureReason: 'account_blocked',
+        email: 'Someone@Example.com',
+      });
+      // The address is snapshotted before the deferred work runs.
+      deferredRequest.ip = '198.51.100.77';
+    });
+
+    expect(readNextAuthSecret).not.toHaveBeenCalled();
+    expect(await db.select().from(auth_audit_logs)).toEqual([]);
+    expect(events).toEqual([]);
+    expect(scheduled).toHaveLength(1);
+
+    await scheduled[0]!();
+
+    expect(readNextAuthSecret).toHaveBeenCalledTimes(1);
+    expect(await db.select().from(auth_audit_logs)).toEqual([
+      expect.objectContaining({
+        subject_email_hash: createHmac('sha256', 'test-only-non-secret')
+          .update('auth-audit-email:v1:someone@example.com')
+          .digest('base64url'),
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        stored: true,
+        persisted: true,
+        ipHash: expectedIpHash('203.0.113.0/24'),
       }),
     ]);
   });
@@ -367,4 +498,150 @@ describe('auditAuthProcedure', () => {
     ]);
     expect(events.map(event => event.stored)).toEqual([true, false]);
   });
+});
+
+describe('account deletion serialization', () => {
+  test('a deferred insert released after anonymization stores only the anonymized subject', async () => {
+    const user = await insertTestUser();
+    const released = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const realTransaction = db.transaction.bind(db) as typeof db.transaction;
+    const gate = jest.spyOn(db, 'transaction').mockImplementationOnce((async (work: never) => {
+      started.resolve();
+      await released.promise;
+      return realTransaction(work);
+    }) as never);
+
+    try {
+      const recorded = recordAuthEvent(request, {
+        action: 'auth.sign_in',
+        outcome: 'success',
+        method: 'uts',
+        userId: user.id,
+        email: user.google_user_email,
+      });
+      await started.promise;
+      // The account is deleted and its audit rows anonymized before the
+      // deferred insert runs.
+      await realTransaction(tx => anonymizeCloudUserData(tx, user.id));
+      released.resolve();
+      await recorded;
+    } finally {
+      gate.mockRestore();
+    }
+
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, ANONYMIZED_DELETED_USER_ID));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'success',
+        method: 'uts',
+        subject_email_hash: null,
+      }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        userId: ANONYMIZED_DELETED_USER_ID,
+        stored: true,
+        persisted: true,
+      }),
+    ]);
+    expect(JSON.stringify({ rows, events })).not.toContain(user.id);
+  });
+
+  test('an attributed insert waits for the account deletion lock, then stores the anonymized subject', async () => {
+    const user = await insertTestUser();
+    let recorded: Promise<void> | undefined;
+
+    await db.transaction(async tx => {
+      await tx.select().from(kilocode_users).where(eq(kilocode_users.id, user.id)).for('update');
+      const {
+        rows: [{ pid }],
+      } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+
+      recorded = recordAuthEvent(request, {
+        action: 'auth.sign_out',
+        outcome: 'success',
+        userId: user.id,
+      });
+
+      let waiting = false;
+      for (let attempt = 0; attempt < 2_000 && !waiting; attempt++) {
+        const { rows } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))
+        `);
+        waiting = rows.length > 0;
+      }
+      expect(waiting).toBe(true);
+
+      // The deletion marker commits with the row lock.
+      await tx
+        .update(kilocode_users)
+        .set({ blocked_reason: createSoftDeletedBlockedReason() })
+        .where(eq(kilocode_users.id, user.id));
+    });
+
+    await recorded;
+
+    const rows = await db
+      .select()
+      .from(auth_audit_logs)
+      .where(eq(auth_audit_logs.user_id, ANONYMIZED_DELETED_USER_ID));
+    expect(rows).toEqual([
+      expect.objectContaining({ action: 'auth.sign_out', outcome: 'success', method: null }),
+    ]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        userId: ANONYMIZED_DELETED_USER_ID,
+        stored: true,
+        persisted: true,
+      }),
+    ]);
+    expect(JSON.stringify({ rows, events })).not.toContain(user.id);
+  });
+});
+
+test('a deletion lock held past the audit deadline logs no original id', async () => {
+  const user = await insertTestUser();
+  const locked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  // Account deletion holds the subject row for its whole anonymization.
+  const holder = db.transaction(async tx => {
+    await tx.select().from(kilocode_users).where(eq(kilocode_users.id, user.id)).for('update');
+    locked.resolve();
+    await release.promise;
+  });
+  await locked.promise;
+
+  try {
+    // The insert waits on the subject row until its own statement deadline
+    // ends it, so it never reads the account's post-deletion state.
+    await expect(
+      recordAuthEvent(request, {
+        action: 'auth.sign_in',
+        outcome: 'success',
+        method: 'uts',
+        userId: user.id,
+        email: user.google_user_email,
+      })
+    ).resolves.toBeUndefined();
+  } finally {
+    release.resolve();
+    await holder;
+  }
+
+  expect(events).toEqual([
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'success',
+      userId: null,
+      stored: true,
+      persisted: false,
+    }),
+  ]);
+  expect(await db.select().from(auth_audit_logs)).toEqual([]);
+  expect(JSON.stringify(events)).not.toContain(user.id);
 });

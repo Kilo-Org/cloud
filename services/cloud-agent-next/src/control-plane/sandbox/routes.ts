@@ -1,9 +1,11 @@
+import { AwsScmContainmentError } from '../../scm-broker/aws-policy.js';
+import { WorkspaceScmUnavailableError } from './workspace-scm-grant.js';
 import {
   environmentReferenceSchema,
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
@@ -13,13 +15,17 @@ import {
   controlPlaneWorkspaceFailureSubtypeSchema,
   type ControlPlaneCredentialSource,
   type ControlPlaneFailureReason,
+  type ControlPlaneGitFailure,
   type ControlPlanePreparationStep,
+  type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneWorkspaceFailureSubtype,
 } from '../../shared/control-plane-protocol.js';
 import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
+import { sandboxIdlePolicyForOrigins } from '../../shared/control-plane-timers.js';
+import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
 import {
   SessionCredentialUpgradeRequiredError,
   type SessionCredentialGrant,
@@ -37,14 +43,24 @@ import {
 } from '../../sandbox-control/grant-diagnostic.js';
 import { routes as routesTable } from './sqlite-schema.js';
 import type { SyncAcceptedHandleStorage } from './accepted-handles.js';
+import { forgetCommandFailureNoteSync } from './command-failure-note.js';
 import { lastSentHandleKey } from './scope-handle-delivery.js';
-import { readScopeGrant, removeScopeMember, scopeGrantId } from './scope-grants.js';
+import {
+  readScopeGrant,
+  readScopeGrantsByIds,
+  removeScopeMember,
+  scopeGrantId,
+} from './scope-grants.js';
 import { admissionFailureStage } from './scope-handle-adoption.js';
 import {
   OrganizationAccessRevokedError,
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
-import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
+import {
+  isGitHubRepositoryAccessDenialReason,
+  ScmCapabilityIssueError,
+  type GitHubCapabilityDenialReason,
+} from '../../scm-broker/failure.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
@@ -91,6 +107,12 @@ export type RoutePreparationProgress = {
   snapshotCapturedAt?: number;
 };
 
+/** Closed diagnostics a wrapper puts on its own failure frame. */
+export type RouteWrapperFailure = {
+  step?: ControlPlanePreparationStep;
+  gitFailure?: ControlPlaneGitFailure;
+};
+
 /** The grant outcome for a route attempt: a re-projected spec plus the grant. */
 export type RouteGrantIssue = {
   spec: ControlPlaneRouteSpec;
@@ -114,6 +136,8 @@ export type RouteContext = {
   releasePreparation: (sessionId: string) => void;
   /** Short bounded notification to the session's V2 DO; dropped on failure. */
   notify: (sessionId: string, update: ControlPlaneRouteNotification) => Promise<void>;
+  /** Records an interactive origin for the release grace before a route is retired. */
+  markInteractive: () => void;
   /**
    * Mints the route grant and returns the wrapper-safe spec. Only called when a
    * credential source is present; a null source means the route has no grant.
@@ -124,13 +148,12 @@ export type RouteContext = {
     environment: SessionEnvironmentReference | null,
     diagnostic?: GrantDiagnostic
   ) => Promise<RouteGrantIssue>;
-  /**
-   * Applies the provider credential policy for the current grants. Resolves
-   * `true` when applied (or not applicable) and `false` on failure; callers must
-   * not send a credential-bearing frame when it returns `false`.
-   */
-  applyPolicy: (candidate?: RouteGrant) => Promise<boolean>;
   publishGrant: (route: RouteRecord) => void;
+  /**
+   * Starts making a restarted route's new attempt current in its Session DO, replacing
+   * `lostAttemptId`. It returns at once; every handle mint for that attempt waits for it.
+   */
+  announceRestart: (route: RouteRecord, lostAttemptId: string) => void;
 };
 
 type RouteRow = typeof routesTable.$inferSelect;
@@ -154,12 +177,21 @@ function parseFailureSubtype(
   return parsed.success ? parsed.data : undefined;
 }
 
-export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
+export function routeFromRow(
+  db: RouteDatabase,
+  row: RouteRow,
+  grantsById?: ReadonlyMap<string, SessionCredentialGrant>
+): RouteRecord {
   const failureSubtype = parseFailureSubtype(row.failure_subtype);
   return {
     sessionId: row.session_id,
     spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
-    grant: row.grant === null ? null : readScopeGrant(db, row.grant),
+    grant:
+      row.grant === null
+        ? null
+        : grantsById === undefined
+          ? readScopeGrant(db, row.grant)
+          : (grantsById.get(row.grant) ?? null),
     credentialSource:
       row.credential_source === null || row.credential_source === undefined
         ? null
@@ -254,9 +286,28 @@ export async function readRoute(db: RouteDatabase, sessionId: string): Promise<R
   return row === undefined ? null : routeFromRow(db, row);
 }
 
+export function hasRoute(db: RouteDatabase, sessionId: string): boolean {
+  return (
+    db
+      .select({ sessionId: routesTable.session_id })
+      .from(routesTable)
+      .where(eq(routesTable.session_id, sessionId))
+      .get() !== undefined
+  );
+}
+
 export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   const rows = await db.select().from(routesTable);
-  return rows.map(row => routeFromRow(db, row));
+  const grants = readScopeGrantsByIds(
+    db,
+    rows.flatMap(row => (row.grant === null ? [] : [row.grant]))
+  );
+  return rows.map(row => routeFromRow(db, row, grants));
+}
+
+export async function listRouteSessionIds(db: RouteDatabase): Promise<string[]> {
+  const rows = await db.select({ sessionId: routesTable.session_id }).from(routesTable);
+  return rows.map(row => row.sessionId);
 }
 
 export function writeRoute(db: Pick<RouteDatabase, 'insert'>, route: RouteRecord): void {
@@ -277,6 +328,9 @@ export async function deleteRoute(
     // The per-route credentials marker shares this lifecycle; deleting it here
     // keeps every removal path (release, wipe, failed admission) from leaking it.
     acceptedHandles.delete(lastSentHandleKey(sessionId));
+    // The startup failure note belongs to this route too; its key stays owned
+    // by command-failure-note so every removal path drops it with the row.
+    forgetCommandFailureNoteSync(acceptedHandles, sessionId);
     tx.delete(routesTable).where(eq(routesTable.session_id, sessionId)).run();
   });
 }
@@ -303,6 +357,103 @@ export async function earliestRouteDeadlineAt(db: RouteDatabase): Promise<number
     .map(row => row.at)
     .filter((value): value is number => typeof value === 'number');
   return values.length === 0 ? null : Math.min(...values);
+}
+
+export type StoredRouteRow = Pick<RouteRow, 'session_id' | 'state' | 'attempt_id' | 'grant'> & {
+  /** `credential_source IS NOT NULL`, projected without reading the JSON blob. */
+  credential_source: number;
+};
+
+/**
+ * The rows as stored, unparsed and projected to the fields cold-start
+ * inspection, restart cleanup, and session notifications need. The cold start
+ * must see a grant written before scope grants existed, which `routeFromRow`
+ * cannot read.
+ */
+export function readStoredRoutes(db: RouteDatabase): StoredRouteRow[] {
+  return db
+    .select({
+      session_id: routesTable.session_id,
+      state: routesTable.state,
+      attempt_id: routesTable.attempt_id,
+      grant: routesTable.grant,
+      credential_source: sql<number>`(${routesTable.credential_source} is not null)`,
+    })
+    .from(routesTable)
+    .all();
+}
+
+/**
+ * True when a route needs retirement without consulting scope grants: a
+ * per-route grant written before scope grants existed, or a ready
+ * credential-bearing route with no scope grant reference.
+ */
+export function storedRouteRequiresRetirementWithoutGrants(route: StoredRouteRow): boolean {
+  return (
+    route.grant?.trimStart().startsWith('{') === true ||
+    (route.state === 'ready' && Boolean(route.credential_source) && route.grant === null)
+  );
+}
+
+/**
+ * Drops every stored route's grant and fails each one not already failed with `agent_restarted`.
+ * Runs inside the caller's transaction, which retires the scope grants and stops the allocation.
+ */
+export function failStoredRoutesOnRestart(
+  tx: Pick<RouteDatabase, 'update'>,
+  routes: readonly StoredRouteRow[],
+  now: number
+): void {
+  for (const route of routes) {
+    tx.update(routesTable)
+      .set({
+        grant: null,
+        ...(route.state === 'failed' ? {} : { state: 'failed', reason: 'agent_restarted' }),
+        updated_at: now,
+      })
+      .where(eq(routesTable.session_id, route.session_id))
+      .run();
+  }
+}
+
+/**
+ * True when the routes keep the interactive idle window: one is still preparing, one's credential
+ * source is unreadable, or their origins ask for it. Read from the table on every call, so no
+ * route write can leave it stale; SQLite extracts only the origin.
+ */
+export function routesKeepInteractiveIdle(db: RouteDatabase): boolean {
+  const source = routesTable.credential_source;
+  const routes = db
+    .select({
+      state: routesTable.state,
+      readable: sql<number>`coalesce(json_valid(${source}), 1)`,
+      origin: sql<unknown>`case when json_valid(${source}) then json_extract(${source}, '$.createdOnPlatform') end`,
+    })
+    .from(routesTable)
+    .all();
+  return (
+    routes.some(route => route.state === 'preparing' || route.readable === 0) ||
+    sandboxIdlePolicyForOrigins(routes.map(route => route.origin)) === 'interactive'
+  );
+}
+
+/**
+ * The state and the two identifying spec fields of the named routes, unparsed: a scope grant's
+ * members are authorized from these alone.
+ */
+export function readRouteIdentities(db: RouteDatabase, sessionIds: string[]) {
+  return db
+    .select({
+      sessionId: routesTable.session_id,
+      state: routesTable.state,
+      spec: {
+        kiloSessionId: sql<unknown>`json_extract(${routesTable.spec}, '$.kiloSessionId')`,
+        directory: sql<unknown>`json_extract(${routesTable.spec}, '$.directory')`,
+      },
+    })
+    .from(routesTable)
+    .where(inArray(routesTable.session_id, sessionIds))
+    .all();
 }
 
 /**
@@ -360,6 +511,9 @@ export async function failRoute(
     subtype,
     ...(diagnostic === undefined ? {} : pickGrantDiagnosticFields(diagnostic)),
   });
+  if (subtype === 'git_ip_allow_list_blocked') {
+    logGitHubIpAllowListBlocked(spec.sessionId, attemptId, reason, stage);
+  }
   await ctx.notify(spec.sessionId, {
     state: 'failed',
     attemptId,
@@ -402,13 +556,19 @@ export async function failCurrentAttempt(
 }
 
 /**
- * Bounded in-attempt retries for a transient credential-policy failure. Only the
- * Vercel network-policy refresh is retried, and each call is bounded at ~30 s
- * inside the Sandbox DO serial queue, so the budget is one retry (two attempts).
- * Grant issuance is not retried — its validation errors are permanent and a hung
- * issuer must fail fast rather than hold the queue.
+ * The route reason for a GitHub denial. `integration_mismatch` fires when the
+ * session's pinned GitHub connection is no longer valid for the repository (for
+ * example after reinstalling the app or removing the repository from the
+ * installation), so it gets its own reason with guidance for both cases; the
+ * other installation-lookup denials share the repository-access reason, and
+ * capability denials keep their own reasons.
  */
-const ATTEMPT_POLICY_ATTEMPTS = 2;
+function githubDenialFailureReason(
+  reason: GitHubCapabilityDenialReason
+): ControlPlaneFailureReason {
+  if (reason === 'integration_mismatch') return 'github_integration_mismatch';
+  return isGitHubRepositoryAccessDenialReason(reason) ? 'github_repository_access_denied' : reason;
+}
 
 /**
  * The failure reason and diagnostic stage for an error that grant issuance
@@ -421,6 +581,17 @@ export function grantIssueFailure(
   error: unknown,
   fallbackStage: string
 ): { reason: ControlPlaneFailureReason; stage: string } {
+  if (
+    error instanceof ScmCapabilityIssueError &&
+    error.githubCapabilityDenialReason !== undefined
+  ) {
+    // GitHub answered and refused repository access. The attempt fails and
+    // a later attempt may succeed once the account's access policy changes.
+    return {
+      reason: githubDenialFailureReason(error.githubCapabilityDenialReason),
+      stage: fallbackStage,
+    };
+  }
   if (error instanceof NetworkSecretConfigurationError) {
     return {
       reason: 'network_secret_configuration_invalid',
@@ -441,10 +612,30 @@ export function grantIssueFailure(
     return { reason: 'credential_upgrade_required', stage: 'credential_upgrade_required' };
   }
   if (error instanceof EnvironmentMemberCredentialError) {
-    return { reason: 'repository_access_failed', stage: memberCredentialFailureStage(error) };
+    // A member's bounded capability denial or integration mismatch keeps the
+    // member stage and its own reason. Other lookup denials name a repository
+    // of the environment rather than the route's repository, so they keep the
+    // existing repository-access reason.
+    const deniedReason =
+      error.cause instanceof ScmCapabilityIssueError
+        ? error.cause.githubCapabilityDenialReason
+        : undefined;
+    return {
+      reason:
+        deniedReason === 'integration_mismatch'
+          ? 'github_integration_mismatch'
+          : deniedReason === undefined || isGitHubRepositoryAccessDenialReason(deniedReason)
+            ? 'repository_access_failed'
+            : deniedReason,
+      stage: memberCredentialFailureStage(error),
+    };
   }
-  if (error instanceof VercelScmContainmentError) {
+  if (error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };
+  }
+  if (error instanceof WorkspaceScmUnavailableError) {
+    // A chat on a sandbox v1 workspace uses only the workspace grant, and none serves it now.
+    return { reason: 'repository_access_failed', stage: 'workspace_scm_grant_unavailable' };
   }
   return { reason: 'workspace_setup_failed', stage: admissionFailureStage(error, fallbackStage) };
 }
@@ -455,14 +646,15 @@ export function grantIssueFailure(
  * When a credential source is present the DO mints a fresh grant and the stored
  * spec is the wrapper-safe projection of it. Issuance failure fails the route
  * closed at once (permanent validation errors and hung issuers must not be
- * retried); a transient policy failure is retried in-attempt. Either way the
- * failure does not throw, so a sibling route still gets its attempt.
+ * retried). The failure does not throw, so a sibling route still gets its attempt.
  */
 export async function startAttempt(
   ctx: RouteContext,
   spec: ControlPlaneRouteSpec,
   source: ControlPlaneCredentialSource | null,
-  environment: SessionEnvironmentReference | null
+  environment: SessionEnvironmentReference | null,
+  /** The ready attempt a wrapper restart replaces; its Session DO learns the new one first. */
+  restartOf?: string
 ): Promise<RouteRecord> {
   const attemptId = crypto.randomUUID();
   const attemptSpec: ControlPlaneRouteSpec = { ...spec, attemptId };
@@ -503,20 +695,10 @@ export async function startAttempt(
     source,
     environment
   );
-  for (let attempt = 1; attempt <= ATTEMPT_POLICY_ATTEMPTS; attempt += 1) {
-    if (await ctx.applyPolicy(issued.grant)) {
-      ctx.publishGrant(route);
-      ctx.sendPrepare(route);
-      return route;
-    }
-  }
-  return failRoute(
-    ctx,
-    attemptSpec,
-    attemptId,
-    'workspace_setup_failed',
-    'credential_policy_unavailable'
-  );
+  if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
+  ctx.publishGrant(route);
+  ctx.sendPrepare(route);
+  return route;
 }
 
 function sameWorktreeRecovery(
@@ -609,21 +791,20 @@ export async function onWrapperConnected(ctx: RouteContext, restarted: boolean):
         attemptId: route.attemptId,
         reason: 'agent_restarted',
       });
-      await startAttempt(ctx, route.spec, route.credentialSource, route.environment);
+      await startAttempt(
+        ctx,
+        route.spec,
+        route.credentialSource,
+        route.environment,
+        route.attemptId
+      );
       continue;
     }
     if (route.state === 'ready') {
       await ctx.notify(route.sessionId, { state: 'ready', attemptId: route.attemptId });
       continue;
     }
-    if (route.state === 'preparing') {
-      // Policy first: the wrapper must not receive aliases the firewall rejects.
-      if (!(await ctx.applyPolicy())) {
-        await onRouteFailed(ctx, route.sessionId, 'workspace_setup_failed', undefined, true);
-        continue;
-      }
-      ctx.sendPrepare(route);
-    }
+    if (route.state === 'preparing') ctx.sendPrepare(route);
   }
 }
 
@@ -639,13 +820,29 @@ export async function notifyReadyRoutes(ctx: RouteContext): Promise<void> {
   }
 }
 
+/**
+ * Records an interactive origin before any route that carries one is retired.
+ * The stop path deletes routes, so the workspace must keep the classification
+ * for the release grace. Every retirement owner calls this first.
+ */
+export function rememberInteractiveOrigin(
+  routes: readonly Pick<RouteRecord, 'credentialSource'>[],
+  markInteractive: () => void
+): void {
+  if (routes.some(route => isInteractiveSessionOrigin(route.credentialSource?.createdOnPlatform)))
+    markInteractive();
+}
+
 /** Settle routes when an allocation stops. Permanent launch failures also fail pending preparation. */
 export async function stopAllocationRoutes(
   ctx: RouteContext,
   reason: ControlPlaneFailureReason,
   billingFailure?: CustomerBillingFailure
 ): Promise<void> {
-  for (const route of await listRoutes(ctx.db)) {
+  const routes = await listRoutes(ctx.db);
+  // An automatic stop (idle or disconnect) retires ready routes too.
+  rememberInteractiveOrigin(routes, ctx.markInteractive);
+  for (const route of routes) {
     if (
       route.state === 'preparing' &&
       (reason === 'provider_identity_mismatch' ||
@@ -688,6 +885,7 @@ export async function failReadyRoutesForScope(
 /** Fail preparing routes whose preparation attempt deadline has passed. */
 export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
   const now = ctx.now();
+  const expired: RouteRecord[] = [];
   for (const candidate of await listRoutes(ctx.db)) {
     if (candidate.state !== 'preparing' || candidate.attemptDeadlineAt > now) continue;
     const route = await readRoute(ctx.db, candidate.sessionId);
@@ -702,13 +900,26 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
       deadlineAt: route.attemptDeadlineAt,
       now,
     });
-    await ctx.notify(route.sessionId, {
-      state: 'failed',
-      attemptId: route.attemptId,
-      reason: 'preparation_timeout',
-    });
-    await notifyWorkspacePreparationSettled(ctx);
+    expired.push(route);
   }
+  const outcomes = await Promise.allSettled(
+    expired.map(route =>
+      ctx.notify(route.sessionId, {
+        state: 'failed',
+        attemptId: route.attemptId,
+        reason: 'preparation_timeout',
+      })
+    )
+  );
+  if (expired.length > 0) {
+    try {
+      await notifyWorkspacePreparationSettled(ctx);
+      outcomes.push({ status: 'fulfilled', value: undefined });
+    } catch (reason) {
+      outcomes.push({ status: 'rejected', reason });
+    }
+  }
+  throwNotificationFailures(outcomes);
 }
 
 /** Whether any preparing route still has attempt time, so a create may retry. */
@@ -749,16 +960,37 @@ export async function notifyPreparingRoutes(
   }
 }
 
+const GIT_IP_ALLOW_LIST_BLOCKED_EVENT = 'git_ip_allow_list_blocked';
+
+/** One countable event when a clone is refused by the organization's GitHub IP allow list. */
+function logGitHubIpAllowListBlocked(
+  sessionId: string,
+  attemptId: string,
+  reason: ControlPlaneFailureReason,
+  stage: string
+): void {
+  logControlDiagnostic(
+    GIT_IP_ALLOW_LIST_BLOCKED_EVENT,
+    { sessionId, attemptId, reason, stage, subtype: 'git_ip_allow_list_blocked' },
+    'warn'
+  );
+}
+
 export async function onRouteReady(
   ctx: RouteContext,
   sessionId: string,
-  current: boolean
+  current: boolean,
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
   if (route === null || route.state === 'failed') return;
   writeRoute(ctx.db, { ...route, state: 'ready', reason: null });
-  logControlDiagnostic('route_ready', { sessionId, attemptId: route.attemptId });
+  logControlDiagnostic('route_ready', {
+    sessionId,
+    attemptId: route.attemptId,
+    ...(reviewCheckout ?? {}),
+  });
   await ctx.notify(sessionId, { state: 'ready', attemptId: route.attemptId });
   if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
 }
@@ -768,7 +1000,10 @@ export async function onRouteFailed(
   sessionId: string,
   reason: ControlPlaneFailureReason,
   subtype: ControlPlaneWorkspaceFailureSubtype | undefined,
-  current: boolean
+  current: boolean,
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics,
+  remoteBranchRefCount?: number,
+  wrapperFailure?: RouteWrapperFailure
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
@@ -780,7 +1015,27 @@ export async function onRouteFailed(
     reason,
     stage: 'wrapper_reported',
     subtype,
+    ...(wrapperFailure?.step === undefined ? {} : { step: wrapperFailure.step }),
+    ...(wrapperFailure?.gitFailure === undefined
+      ? {}
+      : {
+          gitMatcher: wrapperFailure.gitFailure.matcher,
+          gitOperation: wrapperFailure.gitFailure.operation,
+          gitRoute: wrapperFailure.gitFailure.route,
+          gitTermination: wrapperFailure.gitFailure.termination,
+          ...(wrapperFailure.gitFailure.errorClass === undefined
+            ? {}
+            : { gitErrorClass: wrapperFailure.gitFailure.errorClass }),
+          ...(wrapperFailure.gitFailure.httpStatus === undefined
+            ? {}
+            : { httpStatus: wrapperFailure.gitFailure.httpStatus }),
+        }),
+    ...(reviewCheckout ?? {}),
+    ...(remoteBranchRefCount === undefined ? {} : { remoteBranchRefCount }),
   });
+  if (subtype === 'git_ip_allow_list_blocked') {
+    logGitHubIpAllowListBlocked(sessionId, route.attemptId, reason, 'wrapper_reported');
+  }
   await ctx.notify(sessionId, {
     state: 'failed',
     attemptId: route.attemptId,
@@ -795,7 +1050,18 @@ export async function notifyWorkspacePreparationSettled(
 ): Promise<void> {
   const routes = await listRoutes(ctx.db);
   if (routes.some(route => route.state === 'preparing')) return;
-  for (const route of routes) {
-    await ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' });
+  const outcomes = await Promise.allSettled(
+    routes.map(route => ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' }))
+  );
+  throwNotificationFailures(outcomes);
+}
+
+/** Waits for every notification to settle, then reports any failures. */
+function throwNotificationFailures(outcomes: readonly PromiseSettledResult<unknown>[]): void {
+  const failures: unknown[] = [];
+  for (const outcome of outcomes) {
+    if (outcome.status === 'rejected') failures.push(outcome.reason as unknown);
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, 'Route notifications failed');
 }

@@ -2,11 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import { readSessionSyncSecret, type SessionSyncSecretName } from './secrets';
 
-const NAMES: SessionSyncSecretName[] = [
-  'NEXTAUTH_SECRET',
-  'SESSION_SYNC_SECRET',
-  'INTERNAL_API_SECRET',
-];
+const NAMES: SessionSyncSecretName[] = ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET'];
 const ETAG = '"0123456789abcdef"';
 
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
@@ -35,21 +31,33 @@ function stsBinding(bundle = okBundle(fullBundle)) {
 describe('readSessionSyncSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(await readSessionSyncSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readSessionSyncSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['SESSION_SYNC_SECRET']));
     await expect(
-      readSessionSyncSecret({ STS: sts.binding }, 'SESSION_SYNC_SECRET')
+      readSessionSyncSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'SESSION_SYNC_SECRET'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
   it('fails closed without the STS binding', async () => {
     await expect(
       readSessionSyncSecret(
-        { ENVIRONMENT: 'production', NEXTAUTH_SECRET: 'unused-local-value' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          NEXTAUTH_SECRET: 'unused-local-value',
+        },
         'NEXTAUTH_SECRET'
       )
     ).rejects.toThrow(/STS service binding is missing/);
@@ -59,6 +67,7 @@ describe('readSessionSyncSecret', () => {
     const sts = stsBinding();
     const get = vi.fn(async () => 'local-signing-key');
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'production',
       SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true',
       SESSION_SYNC_SECRET: { get },
@@ -94,29 +103,26 @@ describe('readSessionSyncSecret', () => {
     expect(get).toHaveBeenCalledTimes(2);
   });
 
-  it('reads a rotated staging internal key without waiting for isolate replacement', async () => {
-    const get = vi
-      .fn<() => Promise<string>>()
-      .mockResolvedValueOnce('staging-one')
-      .mockResolvedValueOnce('staging-two');
-    const env = { ENVIRONMENT: 'staging', INTERNAL_API_SECRET_PROD: { get } };
-    expect(await readSessionSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('staging-one');
-    expect(await readSessionSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('staging-two');
-  });
-
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding();
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
 
     expect(await readSessionSyncSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-value');
     expect(await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET')).toBe('bundle-value');
-    expect(await readSessionSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('returns a bundle value that is empty as stored', async () => {
     const sts = stsBinding(okBundle({ ...fullBundle, NEXTAUTH_SECRET: '' }));
 
-    expect(await readSessionSyncSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')).toBe('');
+    expect(
+      await readSessionSyncSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'NEXTAUTH_SECRET'
+      )
+    ).toBe('');
   });
 });

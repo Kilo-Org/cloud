@@ -5,8 +5,20 @@ import type {
   BackgroundActivityInventory,
   BackgroundJob,
 } from '@kilocode/session-ingest-contracts';
+import type * as BackgroundActivityModule from '@kilocode/cloud-agent-sdk/background-activity';
 
 jest.mock('./CloudAgentProvider', () => ({ useManager: jest.fn() }));
+jest.mock('@kilocode/cloud-agent-sdk/background-activity', () => {
+  const actual = jest.requireActual<typeof BackgroundActivityModule>(
+    '@kilocode/cloud-agent-sdk/background-activity'
+  );
+  return {
+    ...actual,
+    selectBackgroundActivity: jest.fn(actual.selectBackgroundActivity),
+    backgroundActivityLabel: jest.fn(actual.backgroundActivityLabel),
+    backgroundActivitySummary: jest.fn(actual.backgroundActivitySummary),
+  };
+});
 jest.mock('@/components/ui/popover', () => {
   const stub =
     (slot: string) =>
@@ -19,6 +31,11 @@ jest.mock('@/components/ui/popover', () => {
   };
 });
 
+import {
+  backgroundActivityLabel,
+  backgroundActivitySummary,
+  selectBackgroundActivity,
+} from '@kilocode/cloud-agent-sdk/background-activity';
 import { BackgroundActivityStrip } from './BackgroundActivityStrip';
 
 const command = 'pnpm inventory --check';
@@ -91,7 +108,9 @@ describe('BackgroundActivityStrip shell rows', () => {
         })
       );
     });
-    act(() => jest.advanceTimersByTime(150));
+    act(() => {
+      jest.advanceTimersByTime(150);
+    });
     const section = container.querySelector('section[aria-label="Shells"]');
     if (!section) throw new Error('Shells section missing');
     return section;
@@ -124,5 +143,67 @@ describe('BackgroundActivityStrip shell rows', () => {
     expect(section.querySelectorAll('li')).toHaveLength(2);
     expect(commandOccurrences(section)).toBe(2);
     expect(section.querySelector('pre')).toBeNull();
+  });
+
+  it('selects background activity once per inventory and reuses it for label and summary', () => {
+    const select = jest.mocked(selectBackgroundActivity);
+    const label = jest.mocked(backgroundActivityLabel);
+    const summary = jest.mocked(backgroundActivitySummary);
+    select.mockClear();
+    label.mockClear();
+    summary.mockClear();
+
+    renderShells([shellJob('shell-1')]);
+
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(label).toHaveBeenCalled();
+    expect(summary).toHaveBeenCalled();
+    expect(label.mock.calls.every(([, items]) => items !== undefined)).toBe(true);
+    expect(summary.mock.calls.every(([, items]) => items !== undefined)).toBe(true);
+  });
+
+  it('memoizes selection by inventory identity and recomputes for a new inventory', () => {
+    const select = jest.mocked(selectBackgroundActivity);
+    select.mockClear();
+    const inventory = shellInventory([shellJob('shell-1')]);
+    const props = {
+      onRetry: jest.fn(),
+      onOpenChildSession: jest.fn(),
+    };
+
+    act(() => {
+      root.render(
+        createElement(BackgroundActivityStrip, {
+          ...props,
+          state: { status: 'current', inventory },
+        })
+      );
+    });
+    act(() => {
+      jest.advanceTimersByTime(150);
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(
+        createElement(BackgroundActivityStrip, {
+          ...props,
+          state: { status: 'current', inventory },
+        })
+      );
+    });
+    expect(select).toHaveBeenCalledTimes(1);
+
+    const nextInventory = shellInventory([shellJob('shell-2'), shellJob('shell-3')]);
+    act(() => {
+      root.render(
+        createElement(BackgroundActivityStrip, {
+          ...props,
+          state: { status: 'current', inventory: nextInventory },
+        })
+      );
+    });
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(container.querySelectorAll('section[aria-label="Shells"] li')).toHaveLength(2);
   });
 });

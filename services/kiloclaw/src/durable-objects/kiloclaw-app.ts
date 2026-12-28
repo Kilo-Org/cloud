@@ -22,6 +22,7 @@ import { readProviderSecret } from '../secrets';
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { z } from 'zod';
 import type { KiloClawEnv } from '../types';
 import * as apps from '../fly/apps';
@@ -56,6 +57,14 @@ const ENV_KEY_SECRET_NAME = 'KILOCLAW_ENV_KEY';
 // -- DO --
 
 export class KiloClawApp extends DurableObject<KiloClawEnv> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads: loadState() only hydrates in-memory fields from storage and
+    // these three return that state unchanged.
+    retryable(this.prototype.getEnvKey, this.prototype.getAppName, this.prototype.getDiagnostics);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private loaded = false;
   private userId: string | null = null;
   private flyAppName: string | null = null;

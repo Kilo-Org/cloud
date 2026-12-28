@@ -4,6 +4,10 @@ import {
   getModelUserByokProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { canRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
+import {
+  createUserByokAvailabilityContext,
+  hasEnabledUserByokForModel,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   getVercelLanguageModelIdsFromDatabase,
@@ -15,13 +19,41 @@ import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gate
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   getVercelModelsMetadataFromDatabase: jest.fn(),
   getVercelLanguageModelIdsFromDatabase: jest.fn(),
+  getVercelLanguageModelIds: jest.fn((models: Record<string, { id: string; type?: string }>) =>
+    Object.values(models)
+      .filter(model => model.type === 'language')
+      .map(model => model.id)
+  ),
+  extractVercelInferenceProviderIdsFromModel: jest.fn(
+    (model: { endpoints: Array<{ provider_name?: string }> }) => [
+      ...new Set(
+        model.endpoints
+          .map(endpoint => endpoint.provider_name)
+          .filter((providerName): providerName is string => providerName !== undefined)
+      ),
+    ]
+  ),
   isValidOpenRouterModelId: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(async (modelId: string) => modelId),
 }));
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
-  canRouteToVercel: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
+  mapModelIdToVercel: jest.fn(async (modelId: string) => modelId),
+  getVercelModelIdOverrides: jest.fn(async () => new Map()),
+  mapResolvedModelIdToVercel: jest.fn((modelId: string) => modelId),
+  mapVercelModelIdToOpenRouter: jest.fn((modelId: string) => modelId),
+  resolveVercelModelId: jest.fn(async (modelId: string) => ({
+    vercelModelId: modelId,
+    overrides: new Map(),
+  })),
 }));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/vercel'
+  );
+  return { __esModule: true, ...actual, canRouteToVercel: jest.fn() };
+});
 
 const ROUTES: ReadonlySet<string> = new Set(['groq']);
 const SONNET = 'anthropic/claude-sonnet-4.5';
@@ -33,6 +65,8 @@ beforeEach(() => {
   jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({
     [SONNET]: {
       id: SONNET,
+      name: SONNET,
+      type: 'language',
       endpoints: [{ provider_name: 'anthropic' }, { provider_name: 'bedrock' }],
     } as GatewayModelWithEndpoints,
   });
@@ -44,8 +78,6 @@ describe('addUserByokAvailability', () => {
   const sonnet = { id: SONNET } as OpenRouterCatalogModel;
 
   test('marks a Vercel AI Gateway key available only when Vercel honors the allowed providers', async () => {
-    jest.mocked(canRouteToVercel).mockResolvedValue(false);
-
     const [restricted] = await addUserByokAvailability(
       [sonnet],
       ['vercel-ai-gateway'],
@@ -55,12 +87,37 @@ describe('addUserByokAvailability', () => {
 
     expect(restricted.hasUserByokAvailable).toBe(false);
     expect(unrestricted.hasUserByokAvailable).toBe(true);
-    expect(canRouteToVercel).toHaveBeenCalledTimes(1);
+    expect(getVercelModelsMetadataFromDatabase).toHaveBeenCalledTimes(2);
+    expect(getVercelLanguageModelIdsFromDatabase).not.toHaveBeenCalled();
+    expect(canRouteToVercel).not.toHaveBeenCalled();
+  });
+
+  test('maps vertexAnthropic endpoints to vertex for restricted allow-lists', async () => {
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({
+      [SONNET]: {
+        id: SONNET,
+        name: SONNET,
+        type: 'language',
+        endpoints: [{ provider_name: 'vertexAnthropic' }],
+      } as GatewayModelWithEndpoints,
+    });
+
+    const [allowed] = await addUserByokAvailability(
+      [sonnet],
+      ['vercel-ai-gateway'],
+      () => new Set(['google-vertex'])
+    );
+    const [blocked] = await addUserByokAvailability(
+      [sonnet],
+      ['vercel-ai-gateway'],
+      () => new Set(['groq'])
+    );
+
+    expect(allowed.hasUserByokAvailable).toBe(true);
+    expect(blocked.hasUserByokAvailable).toBe(false);
   });
 
   test('marks an OpenRouter key available regardless of allowed providers', async () => {
-    jest.mocked(canRouteToVercel).mockResolvedValue(false);
-
     const [model] = await addUserByokAvailability([sonnet], ['openrouter'], () => ROUTES);
 
     expect(model.hasUserByokAvailable).toBe(true);
@@ -88,6 +145,89 @@ describe('addUserByokAvailability', () => {
 
     expect(model.hasUserByokAvailable).toBe(true);
     expect(getVercelModelsMetadataFromDatabase).not.toHaveBeenCalled();
+  });
+});
+
+describe('hasEnabledUserByokForModel', () => {
+  const empty = new Set<string>();
+  const virtualOnly = new Set(['virtual']);
+
+  test.each([{ providerId: 'vercel-ai-gateway' as const }, { providerId: 'openrouter' as const }])(
+    'denies empty and virtual-only allow-lists for $providerId with and without a context',
+    async ({ providerId }) => {
+      const context = await createUserByokAvailabilityContext();
+
+      for (const allowedProviders of [empty, virtualOnly]) {
+        expect(
+          await hasEnabledUserByokForModel({
+            modelId: SONNET,
+            modelProviders: [providerId],
+            enabledProviderIds: new Set([providerId]),
+            allowedProviders,
+          })
+        ).toBe(false);
+        expect(
+          await hasEnabledUserByokForModel({
+            modelId: SONNET,
+            modelProviders: [providerId],
+            enabledProviderIds: new Set([providerId]),
+            allowedProviders,
+            context,
+          })
+        ).toBe(false);
+      }
+      expect(canRouteToVercel).not.toHaveBeenCalled();
+    }
+  );
+
+  test('keeps gateway keys eligible for unrestricted and non-virtual allow-lists', async () => {
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['openrouter'],
+        enabledProviderIds: new Set(['openrouter']),
+        allowedProviders: undefined,
+      })
+    ).toBe(true);
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['openrouter'],
+        enabledProviderIds: new Set(['openrouter']),
+        allowedProviders: new Set(['groq']),
+      })
+    ).toBe(true);
+
+    jest.mocked(canRouteToVercel).mockResolvedValue(true);
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['vercel-ai-gateway'],
+        enabledProviderIds: new Set(['vercel-ai-gateway']),
+        allowedProviders: new Set(['groq', 'virtual']),
+      })
+    ).toBe(true);
+    expect(canRouteToVercel).toHaveBeenCalledWith(SONNET, { only: ['groq'] });
+
+    const context = await createUserByokAvailabilityContext();
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['vercel-ai-gateway'],
+        enabledProviderIds: new Set(['vercel-ai-gateway']),
+        allowedProviders: new Set(['groq', 'virtual']),
+        context,
+      })
+    ).toBe(false);
+    expect(
+      await hasEnabledUserByokForModel({
+        modelId: SONNET,
+        modelProviders: ['vercel-ai-gateway'],
+        enabledProviderIds: new Set(['vercel-ai-gateway']),
+        allowedProviders: new Set(['anthropic', 'virtual']),
+        context,
+      })
+    ).toBe(true);
   });
 });
 

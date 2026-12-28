@@ -1,4 +1,12 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { I18nManager, Platform } from 'react-native';
 import {
   type AccessibilityLabels,
@@ -20,15 +28,18 @@ import {
   subscribeMarkdownImageLoadAllowed,
 } from './markdown-image-confirm';
 import {
-  findMarkdownImages,
+  findMarkdownImagesIncremental,
   gateMarkdownImages,
+  htmlImagesToMarkdown,
   isMarkdownImageDisplayable,
+  type MarkdownImagesSnapshot,
   parseImageLoadUrl,
 } from './markdown-image-gate';
 import { markdownImageFilename, resolveMarkdownImageSrc } from './markdown-image-src';
 import { confirmAndOpenMarkdownLink } from './markdown-link-confirm';
 import { getMarkdownHeadingStyles, type MarkdownPalette } from './markdown-palette';
-import { rtlListItems } from './markdown-rtl-list-items';
+import { type MarkdownRtlSnapshot, rtlListItemsIncremental } from './markdown-rtl-list-items';
+import { useLatestRef } from './use-latest-ref';
 
 type MarkdownEnrichedProps = {
   value: string;
@@ -155,8 +166,8 @@ function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
  * Images the reader has not allowed are rewritten before the native view sees
  * them (`markdown-image-gate`), so it never fetches an untrusted image.
  */
-export function MarkdownEnriched({
-  value,
+export const MarkdownEnriched = memo(function MarkdownEnriched({
+  value: source,
   palette,
   documentDirection,
   selectable,
@@ -195,7 +206,15 @@ export function MarkdownEnriched({
     }),
     [t]
   );
-  const images = useMemo(() => findMarkdownImages(value), [value]);
+  const value = useMemo(() => htmlImagesToMarkdown(source), [source]);
+  const imageSnapshotRef = useRef<MarkdownImagesSnapshot | undefined>(undefined);
+  const images = useMemo(
+    () => findMarkdownImagesIncremental(value, imageSnapshotRef.current),
+    [value]
+  );
+  useEffect(() => {
+    imageSnapshotRef.current = images.snapshot;
+  }, [images]);
   // One flag per image, so trusting a host or confirming a URI re-renders
   // with the real image and a revoke gates it again.
   const displayable = useSyncExternalStore(subscribeMarkdownImageLoadAllowed, () =>
@@ -212,18 +231,72 @@ export function MarkdownEnriched({
   );
   // Android resolves each paragraph from its own first strong character and
   // gives a list no alignment, so a bullet's marker and text stay on the
-  // physical left while the heading and every other block name the interface
-  // start edge. The iOS renderer indents a list from the paragraph's own
+  // physical left. Only list items are marked to the interface start edge, and
+  // only in a right-to-left interface whose document direction is not `ltr`;
+  // headings, paragraphs, and other blocks keep resolving from their own first
+  // strong character. The iOS renderer indents a list from the paragraph's own
   // direction, so only Android needs the mark. A body with its own base
   // direction wants its markers on the physical left, where it already puts
   // them.
-  const renderedMarkdown = useMemo(
-    () =>
-      Platform.OS === 'android' && I18nManager.isRTL && documentDirection !== 'ltr'
-        ? rtlListItems(markdown)
-        : markdown,
-    [markdown, documentDirection]
+  const rtlActive = Platform.OS === 'android' && I18nManager.isRTL && documentDirection !== 'ltr';
+  const rtlSnapshotRef = useRef<MarkdownRtlSnapshot | undefined>(undefined);
+  const rtlResult = useMemo(
+    () => (rtlActive ? rtlListItemsIncremental(markdown, rtlSnapshotRef.current) : null),
+    [markdown, rtlActive]
   );
+  useEffect(() => {
+    rtlSnapshotRef.current = rtlResult?.snapshot;
+  }, [rtlResult]);
+  const renderedMarkdown = rtlResult?.markdown ?? markdown;
+  // Stable native callbacks and handler presence preserve the native view's
+  // props across streaming appends while still dispatching to the latest host
+  // callback.
+  const onPressLinkRef = useLatestRef(onPressLink);
+  const onLongPressLinkRef = useLatestRef(onLongPressLink);
+  const onCopyCodeRef = useLatestRef(onCopyCode);
+  const hasOnLongPressLink = onLongPressLink !== undefined;
+  const hasOnCopyCode = onCopyCode !== undefined;
+  const handleLinkPress = useCallback(
+    ({ url }: { url: string }) => {
+      const imageUri = parseImageLoadUrl(url);
+      if (imageUri !== null) {
+        requestMarkdownImageTrust(imageUri);
+      } else if (onPressLinkRef.current?.(url) !== true) {
+        confirmAndOpenMarkdownLink(url);
+      }
+    },
+    [onPressLinkRef]
+  );
+  const handleLinkLongPress = useMemo(() => {
+    if (!hasOnLongPressLink) {
+      return undefined;
+    }
+    return ({ url }: { url: string }) => {
+      onLongPressLinkRef.current?.(parseImageLoadUrl(url) ?? url);
+    };
+  }, [hasOnLongPressLink, onLongPressLinkRef]);
+  const handleImagePress = useCallback(
+    ({ url, altText }: { url: string; altText: string }) => {
+      if (isMarkdownImageDisplayable(url)) {
+        setViewer({
+          uri: resolveMarkdownImageSrc(url),
+          filename: markdownImageFilename(url, altText, t('common.image')),
+        });
+      }
+    },
+    [t]
+  );
+  const handleCopyPress = useMemo(() => {
+    if (!hasOnCopyCode) {
+      return undefined;
+    }
+    return ({ code }: { code: string }) => {
+      onCopyCodeRef.current?.(code);
+    };
+  }, [hasOnCopyCode, onCopyCodeRef]);
+  const closeViewer = useCallback(() => {
+    setViewer(null);
+  }, []);
   return (
     <>
       <EnrichedMarkdownText
@@ -236,47 +309,14 @@ export function MarkdownEnriched({
         // library's own block menu would open on top of it. Copy stays on the
         // fence header button.
         enableBlockContextMenu={false}
-        onLinkPress={({ url }) => {
-          const imageUri = parseImageLoadUrl(url);
-          if (imageUri !== null) {
-            requestMarkdownImageTrust(imageUri);
-          } else if (onPressLink?.(url) !== true) {
-            confirmAndOpenMarkdownLink(url);
-          }
-        }}
-        onLinkLongPress={
-          onLongPressLink
-            ? ({ url }) => {
-                onLongPressLink(parseImageLoadUrl(url) ?? url);
-              }
-            : undefined
-        }
-        onImagePress={({ url, altText }) => {
-          if (isMarkdownImageDisplayable(url)) {
-            setViewer({
-              uri: resolveMarkdownImageSrc(url),
-              filename: markdownImageFilename(url, altText, t('common.image')),
-            });
-          }
-        }}
-        onCopyPress={
-          onCopyCode
-            ? ({ code }) => {
-                onCopyCode(code);
-              }
-            : undefined
-        }
+        onLinkPress={handleLinkPress}
+        onLinkLongPress={handleLinkLongPress}
+        onImagePress={handleImagePress}
+        onCopyPress={handleCopyPress}
       />
       {viewer ? (
-        <ImageViewer
-          visible
-          uri={viewer.uri}
-          filename={viewer.filename}
-          onClose={() => {
-            setViewer(null);
-          }}
-        />
+        <ImageViewer visible uri={viewer.uri} filename={viewer.filename} onClose={closeViewer} />
       ) : null}
     </>
   );
-}
+});

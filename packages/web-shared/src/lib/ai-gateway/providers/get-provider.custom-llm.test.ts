@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { User } from '@kilocode/db/schema';
-import type { StoredCustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/schema-types';
+import type { CustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { onlyRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
@@ -26,9 +26,10 @@ const definition: CustomLlmDefinition = {
   base_url: 'https://secure-proxy.example.com/api/proxy',
   disable_url_suffix: true,
   organization_ids: [ORG_ID],
+  pricing: [{ start_context_length: 0, input: 2, output: 8 }],
 };
 
-async function insertCustomLlm(credentials: StoredCustomLlmCredentials) {
+async function insertCustomLlm(credentials: CustomLlmCredentials) {
   await insertCustomLlmForTest(
     PUBLIC_ID,
     definition,
@@ -60,13 +61,9 @@ describe('getProvider custom LLM credentials', () => {
     await cleanupDbForTest();
   });
 
-  it.each([
-    ['new record', {}],
-    ['existing record', { proxy_secret: 'retired-proxy-secret' }],
-  ])('routes a secure proxy %s without using the retired credential', async (_label, fields) => {
+  it('routes a secure proxy custom LLM', async () => {
     await insertCustomLlm({
       type: 'secure_proxy',
-      ...fields,
       config: {
         url: 'https://llm.example.com/v1/chat/completions',
         extra_headers: { Authorization: 'Bearer upstream-key' },
@@ -78,6 +75,7 @@ describe('getProvider custom LLM credentials', () => {
     expect(result).toMatchObject({
       bypassAccessCheck: true,
       isFree: false,
+      pricing: definition.pricing,
       provider: {
         type: 'custom',
         apiUrl: 'https://llm.example.com/v1/chat/completions',

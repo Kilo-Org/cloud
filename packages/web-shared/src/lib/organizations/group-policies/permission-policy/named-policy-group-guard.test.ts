@@ -69,14 +69,14 @@ async function seedFixture() {
           organization_id: organizationId,
           kind: 'agent_permissions',
           name: 'Private agent tool policy',
-          schema_version: 1,
+          schema_version: 2,
           document: { tools: { private_tool_rule: 'deny' } },
         },
         {
           organization_id: organizationId,
           kind: 'client_configuration',
           name: 'Private client configuration',
-          schema_version: 1,
+          schema_version: 2,
           document: { disable_auto_approve: true },
         },
       ])

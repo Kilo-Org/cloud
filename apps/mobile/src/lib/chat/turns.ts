@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the transcript builder owns turn conversion, tool matching, and its per-reference caches. */
 import {
   type FilePart,
   type MessageInfo,
@@ -84,11 +85,17 @@ function imagePart(
   };
 }
 
-function asMessage(
-  turn: Turn,
-  results?: ReadonlyMap<string, Extract<TurnPart, { kind: 'toolResult' }>>
-): StoredMessage {
+type ToolResultPart = Extract<TurnPart, { kind: 'toolResult' }>;
+
+type BuiltTurn = {
+  readonly message: StoredMessage;
+  /** The result part each tool call matched when the message was built. */
+  readonly matched: readonly (readonly [string, ToolResultPart | undefined])[];
+};
+
+function buildMessage(turn: Turn, results?: ReadonlyMap<string, ToolResultPart>): BuiltTurn {
   const parts: Part[] = [];
+  const matched: [string, ToolResultPart | undefined][] = [];
   for (const part of turn.parts) {
     const identity = { id: part.id, sessionID: turn.sessionId, messageID: turn.id };
     switch (part.kind) {
@@ -121,6 +128,7 @@ function asMessage(
           raw: part.body,
         });
         const result = results?.get(part.id);
+        matched.push([part.id, result]);
         parts.push(result === undefined ? tool : resolvedTool(tool, result));
         break;
       }
@@ -134,7 +142,128 @@ function asMessage(
       }
     }
   }
-  return { info: infoFor(turn), parts };
+  return { message: { info: infoFor(turn), parts }, matched };
+}
+
+function asMessage(turn: Turn, results?: ReadonlyMap<string, ToolResultPart>): StoredMessage {
+  return buildMessage(turn, results).message;
+}
+
+/**
+ * One built message per turn reference. A streamed answer publishes a new
+ * `answering` array while the stored turns stay the same objects, so reusing
+ * the built message keeps every settled bubble referentially identical and
+ * avoids rebuilding its parts for every chunk.
+ *
+ * A turn with a tool call still depends on whether a later result turn answered
+ * it. The result part it matched is kept beside the message, and the message is
+ * rebuilt when that part changes.
+ */
+const builtTurns = new WeakMap<Turn, BuiltTurn>();
+
+function cachedTurnMessage(turn: Turn, results: ReadonlyMap<string, ToolResultPart>): BuiltTurn {
+  const cached = builtTurns.get(turn);
+  if (cached?.matched.every(([id, part]) => results.get(id) === part)) {
+    return cached;
+  }
+  const built = buildMessage(turn, results);
+  builtTurns.set(turn, built);
+  return built;
+}
+
+type TurnsCache = {
+  readonly messages: readonly (StoredMessage | null)[];
+};
+
+const scanCache = new WeakMap<readonly Turn[], TurnsCache>();
+
+function cachedTurns(turns: readonly Turn[]): TurnsCache {
+  const cached = scanCache.get(turns);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const calls = new Map<string, string>();
+  const results = new Map<string, ToolResultPart>();
+  for (const turn of turns) {
+    for (const part of turn.parts) {
+      if (part.kind === 'toolCall') {
+        calls.set(part.callId, part.id);
+      }
+      if (part.kind === 'toolResult') {
+        const id = calls.get(part.callId);
+        if (id !== undefined) {
+          results.set(id, part);
+          calls.delete(part.callId);
+        }
+      }
+    }
+  }
+  const messages: (StoredMessage | null)[] = [];
+  for (const turn of turns) {
+    const { message } = cachedTurnMessage(turn, results);
+    messages.push(message.parts.some(part => part.type !== 'reasoning') ? message : null);
+  }
+  const built = { messages };
+  scanCache.set(turns, built);
+  return built;
+}
+
+type QuestionCacheEntry = {
+  readonly sessionId: string;
+  readonly id: string;
+  readonly text: string;
+  readonly message: StoredMessage;
+};
+
+type QuestionKey = LocalImage | readonly LocalImage[] | Displaced | Question;
+
+const questionMessages = new WeakMap<QuestionKey, QuestionCacheEntry>();
+
+function cachedQuestionMessage(
+  key: QuestionKey,
+  turn: Pick<Turn, 'id' | 'sessionId'>,
+  question: Question
+): StoredMessage {
+  const cached = questionMessages.get(key);
+  if (
+    cached !== undefined &&
+    cached.sessionId === turn.sessionId &&
+    cached.id === turn.id &&
+    cached.text === question.text
+  ) {
+    return cached.message;
+  }
+  const message = questionMessage(turn, question);
+  questionMessages.set(key, {
+    sessionId: turn.sessionId,
+    id: turn.id,
+    text: question.text,
+    message,
+  });
+  return message;
+}
+
+type PartialAnswerCacheEntry = {
+  readonly sessionId: string;
+  readonly id: string;
+  readonly text: string;
+  readonly message: StoredMessage;
+};
+
+const partialAnswers = new WeakMap<QuestionKey, PartialAnswerCacheEntry>();
+
+function cachedPartialAnswer(
+  key: QuestionKey,
+  turn: Pick<Turn, 'id' | 'sessionId'>,
+  text: string
+): StoredMessage {
+  const cached = partialAnswers.get(key);
+  if (cached?.sessionId === turn.sessionId && cached.id === turn.id && cached.text === text) {
+    return cached.message;
+  }
+  const message = partialAnswerMessage(turn.id, turn.sessionId, text);
+  partialAnswers.set(key, { sessionId: turn.sessionId, id: turn.id, text, message });
+  return message;
 }
 
 /** The identifier of the question that has no answer yet. Its Retry hangs off it. */
@@ -216,25 +345,6 @@ export function asMessages(input: {
   /** Questions typed while an answer was arriving, in the order they go. */
   readonly waiting: readonly Question[];
 }): StoredMessage[] {
-  const calls = new Map<string, string>();
-  const results = new Map<string, Extract<TurnPart, { kind: 'toolResult' }>>();
-  for (const turn of input.turns) {
-    for (const part of turn.parts) {
-      if (part.kind === 'toolCall') {
-        calls.set(part.callId, part.id);
-      }
-      if (part.kind === 'toolResult') {
-        const id = calls.get(part.callId);
-        if (id !== undefined) {
-          results.set(id, part);
-          calls.delete(part.callId);
-        }
-      }
-    }
-  }
-  /* Where each kept question goes: the count of turns before it is an index
-     into the stored ones, and a count the store has since shrunk below — a
-     compacted conversation — puts it after all of them rather than nowhere. */
   const keptAfter = new Map<number, Displaced[]>();
   for (const question of input.displaced ?? []) {
     const at = Math.min(question.afterTurns, input.turns.length);
@@ -251,37 +361,39 @@ export function asMessages(input: {
     for (const question of keptAfter.get(after) ?? []) {
       heldKept.add(question.id);
       const id = displacedMessageId(input.sessionId, question.id);
-      drawn.push(questionMessage({ id, sessionId: input.sessionId }, question));
+      drawn.push(cachedQuestionMessage(question, { id, sessionId: input.sessionId }, question));
       /* The slot asking it again is its latest attempt, so that attempt's words
          stand under it rather than the ones an earlier Stop left. */
       const answer =
         question.id === input.askedFrom ? (input.askedAnswer ?? null) : (question.answer ?? null);
       if (answer !== null) {
-        drawn.push(partialAnswerMessage(id, input.sessionId, answer));
+        drawn.push(cachedPartialAnswer(question, { id, sessionId: input.sessionId }, answer));
       }
     }
   };
-  for (const [index, turn] of input.turns.entries()) {
+  const turns = cachedTurns(input.turns);
+  for (const [index, message] of turns.messages.entries()) {
     drawKept(index);
-    const message = asMessage(turn, results);
-    if (message.parts.some(part => part.type !== 'reasoning')) {
+    if (message !== null) {
       drawn.push(message);
     }
   }
-  drawKept(input.turns.length);
+  drawKept(turns.messages.length);
   /* The slot's question is drawn on its own only when the transcript does not
      already hold it. A retry of a kept question names it, and that bubble — at
      the place it was said — is the attempt on screen. */
   if (input.asked !== null && !(input.askedFrom != null && heldKept.has(input.askedFrom))) {
     const id = askedMessageId(input.sessionId);
-    drawn.push(
-      questionMessage(
-        { id, sessionId: input.sessionId },
-        { text: input.asked, images: input.askedImages }
-      )
-    );
+    const asked = { text: input.asked, images: input.askedImages };
+    drawn.push(cachedQuestionMessage(input.askedImages, { id, sessionId: input.sessionId }, asked));
     if (input.askedAnswer != null) {
-      drawn.push(partialAnswerMessage(id, input.sessionId, input.askedAnswer));
+      drawn.push(
+        cachedPartialAnswer(
+          input.askedImages,
+          { id, sessionId: input.sessionId },
+          input.askedAnswer
+        )
+      );
     }
   }
   if (input.answering.some(part => part.type !== 'reasoning')) {
@@ -300,12 +412,8 @@ export function asMessages(input: {
        second bubble under it would say the same thing twice. */
     const alreadyDrawn = question.from != null && heldKept.has(question.from);
     if (!alreadyDrawn) {
-      drawn.push(
-        questionMessage(
-          { id: `${input.sessionId}:waiting:${index}`, sessionId: input.sessionId },
-          question
-        )
-      );
+      const id = `${input.sessionId}:waiting:${index}`;
+      drawn.push(cachedQuestionMessage(question, { id, sessionId: input.sessionId }, question));
     }
   }
   return drawn;

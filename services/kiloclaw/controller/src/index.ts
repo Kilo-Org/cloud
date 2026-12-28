@@ -359,18 +359,24 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   });
   pairingCache = pc;
 
+  let gogInstallSucceeded = false;
+
   const googleOAuthTokenProvider = new GoogleOAuthTokenProvider({
     getApiKey: () => env.KILOCODE_API_KEY ?? '',
     getGatewayToken: () => config.expectedToken,
     getSandboxId: () => env.KILOCLAW_SANDBOX_ID ?? '',
     getCheckinUrl: () => env.KILOCLAW_CHECKIN_URL ?? '',
-    migrateLegacy: async () =>
-      await migrateLegacyGoogleCredentialsToBroker({
+    migrateLegacy: async () => {
+      if (!gogInstallSucceeded) {
+        return { migrated: false };
+      }
+      return await migrateLegacyGoogleCredentialsToBroker({
         apiKey: env.KILOCODE_API_KEY ?? '',
         gatewayToken: config.expectedToken,
         sandboxId: env.KILOCLAW_SANDBOX_ID ?? '',
         checkinUrl: env.KILOCLAW_CHECKIN_URL ?? '',
-      }),
+      });
+    },
   });
 
   supervisor = createSupervisor({
@@ -539,46 +545,50 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   }
 
   try {
-    await writeGogCredentials(env as Record<string, string | undefined>);
-  } catch (err) {
-    console.error('[gog] Failed to write credentials:', err);
+    writeGogCredentials(env as Record<string, string | undefined>);
+    gogInstallSucceeded = true;
+  } catch {
+    gogInstallSucceeded = false;
+    console.error('[gog] Failed to install config archive');
   }
 
-  try {
-    const migrationResult = await migrateLegacyGoogleCredentialsToBroker({
-      apiKey: env.KILOCODE_API_KEY ?? '',
-      gatewayToken: config.expectedToken,
-      sandboxId: env.KILOCLAW_SANDBOX_ID ?? '',
-      checkinUrl: env.KILOCLAW_CHECKIN_URL ?? '',
-    });
+  if (gogInstallSucceeded) {
+    try {
+      const migrationResult = await migrateLegacyGoogleCredentialsToBroker({
+        apiKey: env.KILOCODE_API_KEY ?? '',
+        gatewayToken: config.expectedToken,
+        sandboxId: env.KILOCLAW_SANDBOX_ID ?? '',
+        checkinUrl: env.KILOCLAW_CHECKIN_URL ?? '',
+      });
 
-    legacyGoogleMigration.attempted = migrationResult.attempted;
-    legacyGoogleMigration.migrated = migrationResult.migrated;
-    legacyGoogleMigration.reason = migrationResult.reason;
+      legacyGoogleMigration.attempted = migrationResult.attempted;
+      legacyGoogleMigration.migrated = migrationResult.migrated;
+      legacyGoogleMigration.reason = migrationResult.reason;
 
-    const enableLegacyFallback =
-      migrationResult.attempted &&
-      !migrationResult.migrated &&
-      migrationResult.reason !== 'no_legacy_account' &&
-      migrationResult.reason !== 'skipped';
+      const enableLegacyFallback =
+        migrationResult.attempted &&
+        !migrationResult.migrated &&
+        migrationResult.reason !== 'no_legacy_account' &&
+        migrationResult.reason !== 'skipped';
 
-    if (enableLegacyFallback) {
+      if (enableLegacyFallback) {
+        process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED = '1';
+        process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = migrationResult.reason;
+        console.warn(
+          `[gog] Legacy Google migration did not complete; enabling gog.real fallback (reason=${migrationResult.reason})`
+        );
+      } else {
+        delete process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED;
+        delete process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON;
+      }
+    } catch (err) {
+      legacyGoogleMigration.attempted = true;
+      legacyGoogleMigration.migrated = false;
+      legacyGoogleMigration.reason = 'migration_exception';
       process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED = '1';
-      process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = migrationResult.reason;
-      console.warn(
-        `[gog] Legacy Google migration did not complete; enabling gog.real fallback (reason=${migrationResult.reason})`
-      );
-    } else {
-      delete process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED;
-      delete process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON;
+      process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = 'migration_exception';
+      console.error('[gog] Legacy Google migration failed:', err);
     }
-  } catch (err) {
-    legacyGoogleMigration.attempted = true;
-    legacyGoogleMigration.migrated = false;
-    legacyGoogleMigration.reason = 'migration_exception';
-    process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED = '1';
-    process.env.KILOCLAW_GOOGLE_LEGACY_MIGRATION_REASON = 'migration_exception';
-    console.error('[gog] Legacy Google migration failed:', err);
   }
 
   try {
@@ -594,7 +604,7 @@ export async function startController(env: NodeJS.ProcessEnv = process.env): Pro
   try {
     await supervisor.start();
     pc.start();
-    if (gmailWatchSupervisor && googleAccountEmail) {
+    if (gogInstallSucceeded && gmailWatchSupervisor && googleAccountEmail) {
       await gmailWatchSupervisor.start();
       startWatchRenewal(googleAccountEmail);
       console.log('[controller] Gmail watch process started');

@@ -15,6 +15,7 @@ import { dirname, resolve } from 'node:path';
 import { kilocode_users } from '@kilocode/db/schema';
 import {
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
   TokenResponseSchema,
 } from '@kilocode/uts-contracts';
 import { eq } from 'drizzle-orm';
@@ -58,7 +59,7 @@ export const LOCAL_UTS_SCOPES = [
   'session-ingest:sessions.write',
   'session-ingest:sessions.share',
   SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE,
-  'session-sync:grants.exchange',
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
 ] as const;
 export type LocalUtsScope = (typeof LOCAL_UTS_SCOPES)[number];
 

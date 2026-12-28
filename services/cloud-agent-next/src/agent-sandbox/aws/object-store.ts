@@ -1,59 +1,68 @@
 import {
   createAwsClient,
+  AwsRequestError,
   type AwsCredentials,
   type AwsFetch,
 } from '@kilocode/worker-utils/aws-client';
+import {
+  AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES,
+  awsS3BucketNameRegex,
+  parseAwsEc2HostObjectKey,
+} from '@kilocode/worker-utils/aws-ec2';
 
-export type AwsObjectStore = {
+export type AwsEc2ObjectStore = {
   putLaunch(key: string, body: string): Promise<void>;
   deleteLaunch(key: string): Promise<void>;
-  downloadUrl(key: string, expiresInSeconds: number): Promise<string>;
-  uploadUrl(key: string, expiresInSeconds: number): Promise<string>;
+  launchExists(key: string): Promise<boolean>;
+  cleanStopExists(key: string): Promise<boolean>;
+  deleteCleanStop(key: string): Promise<void>;
 };
 
-/** Launch documents and prepared archives share transport, but never proxy-private prefixes. */
+/** Only the exact instance launch document and clean stop marker are accessible. */
 export function createAwsObjectStore(input: {
   credentials: AwsCredentials;
   region: string;
   bucket: string;
   fetch?: AwsFetch;
-}): AwsObjectStore {
-  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(input.bucket))
-    throw new Error('Invalid AWS artifact bucket');
+}): AwsEc2ObjectStore {
+  if (!awsS3BucketNameRegex.test(input.bucket)) throw new Error('Invalid AWS artifact bucket');
   const client = createAwsClient({ ...input, service: 's3' });
-  function target(key: string): URL {
-    if (
-      !/^kilo\/(launch|archives)\/[A-Za-z0-9_/-]+\.(json|tar\.gz)$/.test(key) ||
-      key.includes('//')
-    )
-      throw new Error('Invalid AWS artifact key');
+  function instanceTarget(key: string, prefix: 'launch' | 'stopped'): URL {
+    const parsed = parseAwsEc2HostObjectKey(key);
+    if (!parsed || parsed.kind !== prefix || parsed.region !== input.region)
+      throw new Error('Invalid AWS EC2 object key');
     return new URL(`https://${input.bucket}.s3.${input.region}.amazonaws.com/${key}`);
   }
-  function launchTarget(key: string): URL {
-    if (!key.startsWith('kilo/launch/')) throw new Error('Invalid AWS launch key');
-    return target(key);
+  async function exists(key: string, prefix: 'launch' | 'stopped'): Promise<boolean> {
+    const url = instanceTarget(key, prefix);
+    try {
+      const response = await client.request(url, { method: 'HEAD' });
+      await response.body?.cancel();
+      return true;
+    } catch (error) {
+      if (error instanceof AwsRequestError && error.status === 404) return false;
+      throw error;
+    }
+  }
+  async function remove(key: string, prefix: 'launch' | 'stopped'): Promise<void> {
+    const url = instanceTarget(key, prefix);
+    const response = await client.request(url, { method: 'DELETE' });
+    await response.body?.cancel();
   }
   return {
+    launchExists: key => exists(key, 'launch'),
+    cleanStopExists: key => exists(key, 'stopped'),
+    deleteCleanStop: key => remove(key, 'stopped'),
     async putLaunch(key, body) {
-      if (new TextEncoder().encode(body).byteLength > 262_144)
+      if (new TextEncoder().encode(body).byteLength > AWS_EC2_LAUNCH_DOCUMENT_MAX_BYTES)
         throw new Error('AWS launch document exceeds the size limit');
-      const response = await client.request(launchTarget(key), {
+      const response = await client.request(instanceTarget(key, 'launch'), {
         method: 'PUT',
         headers: { 'content-type': 'application/json', 'if-none-match': '*' },
         body,
       });
       await response.body?.cancel();
     },
-    async deleteLaunch(key) {
-      const response = await client.request(launchTarget(key), { method: 'DELETE' });
-      await response.body?.cancel();
-    },
-    async downloadUrl(key, seconds) {
-      return client.signedUrl(target(key), 'GET', seconds);
-    },
-    async uploadUrl(key, seconds) {
-      if (!key.startsWith('kilo/archives/')) throw new Error('Invalid AWS archive key');
-      return client.signedUrl(target(key), 'PUT', seconds);
-    },
+    deleteLaunch: key => remove(key, 'launch'),
   };
 }

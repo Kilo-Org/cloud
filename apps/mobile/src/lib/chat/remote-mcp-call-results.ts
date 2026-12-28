@@ -21,17 +21,39 @@ const kept = new Map<
 >();
 let keptChars = 0;
 
+const OVERSIZED = new Error('oversized');
+
 /**
  * An answer that cannot be measured is still kept and counted as one character,
  * so it is bounded by the answer count rather than evicted as oversized.
  */
+// oxlint-disable anti-slop/no-runtime-typeof -- JSON.stringify hands the replacer arbitrary decoded result values, so sizing them has no static shape to narrow against
 function charsOf(answered: RemoteMcpCallAnswered): number {
+  let lowerBound = 0;
   try {
-    return JSON.stringify(answered).length;
-  } catch {
-    return 1;
+    return JSON.stringify(answered, function replacer(this: unknown, key: string, value: unknown) {
+      if (typeof value === 'string') {
+        lowerBound += value.length + 2;
+      } else if (value !== null && typeof value === 'object') {
+        lowerBound += 1;
+      } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+        lowerBound += 1;
+      }
+      const emitted =
+        value !== undefined && typeof value !== 'function' && typeof value !== 'symbol';
+      if (emitted && key !== '' && !Array.isArray(this)) {
+        lowerBound += key.length + 3;
+      }
+      if (lowerBound > MAX_CHARS) {
+        throw OVERSIZED;
+      }
+      return value;
+    }).length;
+  } catch (error) {
+    return error === OVERSIZED ? Number.POSITIVE_INFINITY : 1;
   }
 }
+// oxlint-enable anti-slop/no-runtime-typeof
 
 function forget(callId: string): void {
   const held = kept.get(callId);

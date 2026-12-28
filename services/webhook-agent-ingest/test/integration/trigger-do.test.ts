@@ -1,4 +1,9 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import {
+  env,
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { eq } from 'drizzle-orm';
 import { describe, it, expect, vi } from 'vitest';
@@ -6,7 +11,11 @@ import { requests, triggerConfig } from '../../src/db/sqlite-schema';
 import type { TriggerDO } from '../../src/dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateWebhookBody } from '@kilocode/worker-utils/webhook-body-validation';
-import { MAX_REQUESTS } from '../../src/util/constants';
+import {
+  ACTIVE_RUN_STALE_AFTER_SECONDS,
+  MAX_INFLIGHT_REQUESTS,
+  MAX_REQUESTS,
+} from '../../src/util/constants';
 import {
   requestHistoryRow,
   seedTerminalRequestHistory,
@@ -20,8 +29,6 @@ async function expectSandboxAllocation(
   expect((await stub.getConfig())?.sandboxAllocation).toBe(sandboxAllocation);
   expect((await stub.getConfigForResponse())?.sandboxAllocation).toBe(sandboxAllocation);
   await runInDurableObject(stub, async (_instance, state) => {
-    const config = await state.storage.get<{ sandboxAllocation?: SandboxAllocation }>('config');
-    expect(config?.sandboxAllocation).toBe(sandboxAllocation);
     const row = drizzle(state.storage)
       .select({ sandboxAllocation: triggerConfig.sandbox_allocation })
       .from(triggerConfig)
@@ -37,8 +44,6 @@ async function expectEnvironmentId(
   expect((await stub.getConfig())?.environmentId).toBe(environmentId);
   expect((await stub.getConfigForResponse())?.environmentId).toBe(environmentId);
   await runInDurableObject(stub, async (_instance, state) => {
-    const config = await state.storage.get<{ environmentId?: string | null }>('config');
-    expect(config?.environmentId).toBe(environmentId);
     const row = drizzle(state.storage)
       .select({ environmentId: triggerConfig.environment_id })
       .from(triggerConfig)
@@ -53,6 +58,195 @@ describe('TriggerDO', () => {
   const testTriggerId = 'test-trigger';
   const testUserNamespace = `user/${testUserId}`;
   const testOrgNamespace = `org/${testOrgId}`;
+
+  it('fences stale reconfiguration and deletion to the registry row that owns the trigger', async () => {
+    const triggerId = 'registry-fence';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`));
+    const baseConfig = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Run now',
+    };
+    const oldRowId = '00000000-0000-4000-8000-000000000011';
+    const newRowId = '00000000-0000-4000-8000-000000000022';
+
+    expect(
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'Old prompt',
+        registryRowId: oldRowId,
+        registryCreatedAtMs: 1_000,
+      })
+    ).toEqual({ success: true });
+    expect(
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'New prompt',
+        registryRowId: newRowId,
+        registryCreatedAtMs: 2_000,
+      })
+    ).toEqual({ success: true });
+    expect(
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'Stale prompt',
+        registryRowId: oldRowId,
+        registryCreatedAtMs: 1_000,
+      })
+    ).toEqual({ success: false });
+    expect((await stub.getConfig())?.promptTemplate).toBe('New prompt');
+
+    await stub.deleteTrigger({ rowId: oldRowId });
+    expect((await stub.getConfig())?.promptTemplate).toBe('New prompt');
+
+    await stub.deleteTrigger({ rowId: newRowId });
+    expect(await stub.getConfig()).toBeNull();
+  });
+
+  it('lets a newer registry row replace immutable fields left by a reused trigger id', async () => {
+    const triggerId = 'registry-replace';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testOrgNamespace}/${triggerId}`));
+    const baseConfig = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+    };
+    const oldRowId = '00000000-0000-4000-8000-000000000033';
+    const newRowId = '00000000-0000-4000-8000-000000000044';
+
+    expect(
+      await stub.configure(testOrgNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'Old prompt',
+        executionUserId: 'oauth/old-creator',
+        webhookAuth: { header: 'x-secret', secret: 'old-secret-0123456789' },
+        registryRowId: oldRowId,
+        registryCreatedAtMs: 1_000,
+      })
+    ).toEqual({ success: true });
+    expect(
+      await stub.configure(testOrgNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'New prompt',
+        executionUserId: 'oauth/new-creator',
+        webhookAuth: { header: 'x-secret', secret: 'new-secret-0123456789' },
+        registryRowId: newRowId,
+        registryCreatedAtMs: 2_000,
+      })
+    ).toEqual({ success: true });
+    expect((await stub.getConfig())?.promptTemplate).toBe('New prompt');
+    expect((await stub.getConfig())?.executionUserId).toBe('oauth/new-creator');
+  });
+
+  it('drops the previous generation request, work grant, and schedule state on registry replacement', async () => {
+    const triggerId = 'registry-replace-state';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`));
+    const oldRowId = '00000000-0000-4000-8000-000000000055';
+    const newRowId = '00000000-0000-4000-8000-000000000066';
+    const oldGrantId = '00000000-0000-4000-8000-000000000077';
+    const oldRequestId = 'old-generation-request';
+    const baseConfig = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+    };
+
+    expect(
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'Old prompt',
+        activationMode: 'scheduled',
+        cronExpression: '* * * * *',
+        utsWorkGrantId: oldGrantId,
+        registryRowId: oldRowId,
+        registryCreatedAtMs: 1_000,
+      })
+    ).toEqual({ success: true });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .insert(requests)
+        .values({
+          ...requestHistoryRow(oldRequestId, 1, 'captured'),
+          enqueue_pending: 1,
+          uts_work_grant_id: oldGrantId,
+        })
+        .run();
+      drizzle(state.storage)
+        .update(triggerConfig)
+        .set({ last_scheduled_at: '2026-01-01T00:00:00.000Z' })
+        .run();
+      await state.storage.put('alarmRetry', true);
+    });
+
+    expect(
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'New prompt',
+        registryRowId: newRowId,
+        registryCreatedAtMs: 2_000,
+      })
+    ).toEqual({ success: true });
+
+    const stored = await runInDurableObject(stub, async (_instance, state) => ({
+      requests: drizzle(state.storage).select().from(requests).all(),
+      config: drizzle(state.storage).select().from(triggerConfig).get(),
+      alarm: await state.storage.getAlarm(),
+      alarmRetry: await state.storage.get('alarmRetry'),
+    }));
+    expect(stored.requests).toEqual([]);
+    expect(stored.config?.uts_work_grant_id).toBeNull();
+    expect(stored.config?.last_scheduled_at).toBeNull();
+    expect(stored.config?.next_scheduled_at).toBeNull();
+    expect(stored.alarm).toBeNull();
+    expect(stored.alarmRetry).toBeUndefined();
+    await expect(stub.listRequests()).resolves.toEqual({ requests: [] });
+    expect(await stub.getConfig()).toMatchObject({
+      promptTemplate: 'New prompt',
+      utsWorkGrantId: null,
+      nextScheduledAt: null,
+    });
+  });
+
+  it('uses the replacement work grant only for deliveries captured after reconfiguration', async () => {
+    const triggerId = 'replace-work-grant';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`));
+    const config = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Run now',
+    };
+    const firstGrantId = '00000000-0000-4000-8000-000000000001';
+    const replacementGrantId = '00000000-0000-4000-8000-000000000002';
+    await stub.configure(testUserNamespace, triggerId, { ...config, utsWorkGrantId: firstGrantId });
+    const first = await stub.captureRequest(webhookRequest);
+    if (!first.success) throw new Error('Expected request capture to succeed');
+
+    await stub.configure(testUserNamespace, triggerId, {
+      ...config,
+      utsWorkGrantId: replacementGrantId,
+    });
+    await stub.configure(testUserNamespace, triggerId, config);
+    const second = await stub.captureRequest(webhookRequest);
+    if (!second.success) throw new Error('Expected request capture to succeed');
+
+    const claim = {
+      capabilityExpiresAt: Date.now() + 60_000,
+      capabilityHash: 'a'.repeat(64),
+      cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000003',
+      startedAt: new Date().toISOString(),
+    };
+    expect(
+      await stub.claimDispatch(first.requestId, { ...claim, workGrantId: firstGrantId })
+    ).toMatchObject({ outcome: 'lost' });
+    expect(
+      await stub.claimDispatch(first.requestId, { ...claim, workGrantId: replacementGrantId })
+    ).toMatchObject({ outcome: 'lost' });
+    expect(
+      await stub.claimDispatch(second.requestId, { ...claim, workGrantId: replacementGrantId })
+    ).toEqual({ outcome: 'claimed' });
+  });
 
   it.each(['webhook', 'scheduled'] as const)(
     'retains active requests and the newest terminal rows during %s capture',
@@ -131,15 +325,12 @@ describe('TriggerDO', () => {
         await stub.updateConfig({ promptTemplate: 'Updated {{body}}' });
         expect((await stub.getConfigForResponse())?.executionUserId).toBe('oauth/creator');
         await runInDurableObject(stub, async (instance, state) => {
-          const cached = await state.storage.get<{ executionUserId?: string }>('config');
-          expect(cached?.executionUserId).toBe('oauth/creator');
           expect(
             drizzle(state.storage)
               .select({ executionUserId: triggerConfig.execution_user_id })
               .from(triggerConfig)
               .get()?.executionUserId
           ).toBe('oauth/creator');
-          await state.storage.delete('config');
           expect((await instance.getConfig())?.executionUserId).toBe('oauth/creator');
           await expect(
             instance.configure(testOrgNamespace, triggerId, {
@@ -186,11 +377,11 @@ describe('TriggerDO', () => {
 
     it('rejects personal, KiloClaw and unauthenticated creator configs without writes', async () => {
       const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('invalid-creator'));
-      await runInDurableObject(stub, async (instance, state) => {
+      await runInDurableObject(stub, async instance => {
         const input = {
           executionUserId: 'creator',
           promptTemplate: 'test',
-          webhookAuth: { header: 'x-secret', secret: 'secret' },
+          webhookAuth: { header: 'x-secret', secret: 'shared-secret-0123' },
         };
         await expect(
           instance.configure(testUserNamespace, 'invalid-creator', input)
@@ -208,7 +399,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Webhook auth is required');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
     });
 
@@ -249,7 +439,7 @@ describe('TriggerDO', () => {
       ['webhook', undefined],
       ['scheduled', '* * * * *'],
     ] as const)(
-      'persists sandbox allocation for %s triggers independently from KV hydration',
+      'persists sandbox allocation for %s triggers',
       async (activationMode, cronExpression) => {
         const triggerId = `sandbox-allocation-${activationMode}`;
         const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
@@ -265,20 +455,7 @@ describe('TriggerDO', () => {
           cronExpression,
         });
 
-        await runInDurableObject(stub, async (_instance, state) => {
-          const config = await state.storage.get<{ sandboxAllocation?: SandboxAllocation }>(
-            'config'
-          );
-          expect(config?.sandboxAllocation).toBe('isolated-standard');
-          const row = drizzle(state.storage)
-            .select({ sandboxAllocation: triggerConfig.sandbox_allocation })
-            .from(triggerConfig)
-            .get();
-          expect(row?.sandboxAllocation).toBe('isolated-standard');
-          await state.storage.delete('config');
-        });
-
-        expect((await stub.getConfig())?.sandboxAllocation).toBe('isolated-standard');
+        await expectSandboxAllocation(stub, 'isolated-standard');
       }
     );
 
@@ -286,7 +463,7 @@ describe('TriggerDO', () => {
       ['webhook', undefined],
       ['scheduled', '* * * * *'],
     ] as const)(
-      'updates, preserves, and clears sandbox allocation in SQLite and KV for %s triggers',
+      'updates, preserves, and clears sandbox allocation in SQLite for %s triggers',
       async (activationMode, cronExpression) => {
         const triggerId = `sandbox-allocation-update-${activationMode}`;
         const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
@@ -349,6 +526,8 @@ describe('TriggerDO', () => {
       const triggerId = 'sandbox-allocation-legacy';
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
       const stub = env.TRIGGER_DO.get(id);
+      // Creates the schema without a trigger row.
+      await stub.listRequests();
 
       await runInDurableObject(stub, async (_instance, state) => {
         drizzle(state.storage)
@@ -405,7 +584,7 @@ describe('TriggerDO', () => {
         promptTemplate: 'Process {{body}}',
       };
 
-      await runInDurableObject(kiloclawStub, async (instance, state) => {
+      await runInDurableObject(kiloclawStub, async instance => {
         await expect(
           instance.configure(testUserNamespace, 'sandbox-allocation-kiloclaw', {
             ...baseConfig,
@@ -414,7 +593,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Sandbox allocation is only supported for cloud agent triggers');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
 
       await kiloclawStub.configure(testUserNamespace, 'sandbox-allocation-kiloclaw', {
@@ -512,6 +690,8 @@ describe('TriggerDO', () => {
       const triggerId = 'environment-legacy';
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
       const stub = env.TRIGGER_DO.get(id);
+      // Creates the schema without a trigger row.
+      await stub.listRequests();
 
       await runInDurableObject(stub, async (_instance, state) => {
         drizzle(state.storage)
@@ -545,7 +725,7 @@ describe('TriggerDO', () => {
         promptTemplate: 'Process {{body}}',
       };
 
-      await runInDurableObject(kiloclawStub, async (instance, state) => {
+      await runInDurableObject(kiloclawStub, async instance => {
         await expect(
           instance.configure(testUserNamespace, 'environment-kiloclaw', {
             ...baseConfig,
@@ -554,7 +734,6 @@ describe('TriggerDO', () => {
           })
         ).rejects.toThrow('Environment selection is only supported for Cloud Agent triggers');
         expect(await instance.getConfig()).toBeNull();
-        expect(await state.storage.get('config')).toBeUndefined();
       });
 
       await kiloclawStub.configure(testUserNamespace, 'environment-kiloclaw', {
@@ -646,6 +825,8 @@ describe('TriggerDO', () => {
     it('preserves existing columns and leaves variant unset for a legacy-shaped row', async () => {
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/variant-legacy`);
       const stub = env.TRIGGER_DO.get(id);
+      // Creates the schema without a trigger row.
+      await stub.listRequests();
 
       await runInDurableObject(stub, async (_instance, state) => {
         drizzle(state.storage)
@@ -1178,15 +1359,6 @@ describe('TriggerDO', () => {
         await runInDurableObject(stub, async (_instance, state) => {
           expect(await state.storage.getAlarm()).toBe(beforeAlarm);
           expect(await state.storage.get<boolean>('alarmRetry')).toBe(beforeRetry);
-          const storedConfig = await state.storage.get<Record<string, unknown>>('config');
-          expect(storedConfig).toBeDefined();
-          if (!storedConfig) throw new Error('Expected stored trigger config');
-          expect(storedConfig).not.toHaveProperty('lastScheduledAt');
-          const { lastScheduledAt: _lastScheduledAt, ...storedConfigWithoutLastScheduledAt } =
-            storedConfig;
-          const { lastScheduledAt: _beforeLastScheduledAt, ...beforeWithoutLastScheduledAt } =
-            before ?? {};
-          expect(storedConfigWithoutLastScheduledAt).toEqual(beforeWithoutLastScheduledAt);
           const schedule = drizzle(state.storage)
             .select({
               lastScheduledAt: triggerConfig.last_scheduled_at,
@@ -1407,6 +1579,159 @@ describe('TriggerDO', () => {
     });
   });
 
+  describe('skipIfRunning', () => {
+    const scheduledConfig = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Run on alarm',
+      activationMode: 'scheduled' as const,
+      cronExpression: '* * * * *',
+    };
+    const webhookRequest = {
+      method: 'POST',
+      path: '/webhook',
+      queryString: null,
+      headers: {},
+      body: '{}',
+      contentType: 'application/json',
+      sourceIp: null,
+    };
+
+    async function ageRequest(stub: DurableObjectStub<TriggerDO>, id: string, seconds: number) {
+      await runInDurableObject(stub, async (_instance, state) => {
+        drizzle(state.storage)
+          .update(requests)
+          .set({ created_at: Math.floor(Date.now() / 1000) - seconds })
+          .where(eq(requests.id, id))
+          .run();
+      });
+    }
+
+    it('defaults to off and round-trips through updates', async () => {
+      const triggerId = 'skip-config';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, scheduledConfig);
+      expect((await stub.getConfig())?.skipIfRunning).toBe(false);
+
+      await stub.updateConfig({ skipIfRunning: true });
+      expect((await stub.getConfig())?.skipIfRunning).toBe(true);
+
+      await stub.updateConfig({ promptTemplate: 'Changed' });
+      expect((await stub.getConfig())?.skipIfRunning).toBe(true);
+
+      await stub.updateConfig({ skipIfRunning: false });
+      expect((await stub.getConfig())?.skipIfRunning).toBe(false);
+    });
+
+    it('skips an alarm while a previous run is in progress and still rearms the schedule', async () => {
+      const triggerId = 'skip-alarm';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        ...scheduledConfig,
+        skipIfRunning: true,
+      });
+
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      const [first] = (await stub.listRequests()).requests;
+      await stub.updateRequest(first.id, { process_status: 'inprogress' });
+      await ageRequest(stub, first.id, 11 * 60 * 60);
+      const before = await stub.getConfig();
+
+      await runInDurableObject(stub, async (instance, state) => {
+        await state.storage.deleteAlarm();
+        await instance.alarm();
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      });
+      expect((await stub.listRequests()).requests).toHaveLength(1);
+      expect((await stub.getConfig())?.lastScheduledAt).toBe(before?.lastScheduledAt);
+      await expect(stub.invokeScheduled()).resolves.toEqual({
+        success: false,
+        error: 'RUN_IN_PROGRESS',
+      });
+
+      await stub.updateRequest(first.id, { process_status: 'success' });
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect((await stub.listRequests()).requests).toHaveLength(2);
+    });
+
+    it('runs concurrently when the option is off', async () => {
+      const triggerId = 'skip-off';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, scheduledConfig);
+
+      const first = await stub.invokeScheduled();
+      const second = await stub.invokeScheduled();
+      expect(first.success).toBe(true);
+      expect(second.success).toBe(true);
+      expect((await stub.listRequests()).requests).toHaveLength(2);
+    });
+
+    it.each(['alarm', 'manual'] as const)(
+      'recovers from a missing completion by %s',
+      async source => {
+        const triggerId = `skip-stale-${source}`;
+        const stub = env.TRIGGER_DO.get(
+          env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+        );
+        await stub.configure(testUserNamespace, triggerId, {
+          ...scheduledConfig,
+          skipIfRunning: true,
+        });
+        const first = await stub.invokeScheduled();
+        if (!first.success) throw new Error('Expected request to be captured');
+        await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+
+        await ageRequest(stub, first.requestId, ACTIVE_RUN_STALE_AFTER_SECONDS + 1);
+
+        if (source === 'alarm') {
+          await runInDurableObject(stub, async instance => instance.alarm());
+        } else {
+          await expect(stub.invokeScheduled()).resolves.toMatchObject({ success: true });
+        }
+        expect((await stub.listRequests()).requests).toHaveLength(2);
+      }
+    );
+
+    it('skips webhook captures while a previous run is in progress', async () => {
+      const triggerId = 'skip-webhook';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'openai/gpt-4.1',
+        promptTemplate: 'Process {{body}}',
+        skipIfRunning: true,
+      });
+
+      const first = await stub.captureRequest(webhookRequest);
+      if (!first.success) throw new Error('Expected request to be captured');
+      await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+      await ageRequest(stub, first.requestId, 11 * 60 * 60);
+      await expect(stub.captureRequest(webhookRequest)).resolves.toEqual({
+        success: false,
+        error: 'RUN_IN_PROGRESS',
+      });
+      expect((await stub.listRequests()).requests).toHaveLength(1);
+
+      await ageRequest(stub, first.requestId, ACTIVE_RUN_STALE_AFTER_SECONDS + 1);
+      await expect(stub.captureRequest(webhookRequest)).resolves.toMatchObject({ success: true });
+      expect((await stub.listRequests()).requests).toHaveLength(2);
+    });
+  });
+
   describe('listRequests', () => {
     it('should return captured requests for a paused trigger', async () => {
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${testTriggerId}`);
@@ -1600,6 +1925,34 @@ describe('TriggerDO', () => {
     });
   });
 
+  it('stores nothing when a request names a trigger that was never configured', async () => {
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/nobody/never-configured'));
+
+    await expect(stub.getAuthConfig()).resolves.toBeNull();
+    await expect(
+      stub.captureRequest({
+        method: 'POST',
+        path: '/webhook',
+        queryString: null,
+        headers: {},
+        body: '{}',
+        contentType: null,
+        sourceIp: null,
+      })
+    ).resolves.toEqual({ success: false, error: 'Trigger not configured or inactive' });
+
+    await expect(
+      runInDurableObject(stub, async (_instance, state) =>
+        state.storage.sql
+          .exec<{ name: string }>(
+            `SELECT name FROM sqlite_schema WHERE type = 'table'
+             AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`
+          )
+          .toArray()
+      )
+    ).resolves.toEqual([]);
+  });
+
   describe('deleteTrigger', () => {
     it('should delete all trigger data', async () => {
       const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${testTriggerId}`);
@@ -1621,15 +1974,122 @@ describe('TriggerDO', () => {
         contentType: null,
         sourceIp: null,
       });
+      await runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.put('sentinel', 'deleteAll must remove this too');
+        await state.storage.setAlarm(Date.now() + 60_000);
+      });
 
       const result = await stub.deleteTrigger();
 
       expect(result.success).toBe(true);
 
-      // Verify trigger is no longer active
-      const isActive = await stub.isActive();
-      expect(isActive).toBe(false);
+      await expect(
+        runInDurableObject(stub, async (_instance, state) => ({
+          keys: [...(await state.storage.list()).keys()],
+          alarm: await state.storage.getAlarm(),
+        }))
+      ).resolves.toEqual({ keys: [], alarm: null });
+
+      // deleteTrigger() itself must not migrate: the wiped database has no application tables
+      // until the first later RPC re-runs ensureSchema().
+      await expect(
+        runInDurableObject(stub, async (_instance, state) =>
+          state.storage.sql
+            .exec<{ name: string }>(
+              `SELECT name FROM sqlite_schema WHERE type = 'table'
+               AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`
+            )
+            .toArray()
+            .map(row => row.name)
+        )
+      ).resolves.toEqual([]);
+
+      // The schema is rebuilt lazily on the warm instance, so requests still answer.
+      await expect(stub.isActive()).resolves.toBe(false);
+      await expect(stub.listRequests()).resolves.toEqual({ requests: [] });
     });
+  });
+});
+
+describe('trigger configuration validation parity', () => {
+  it('uses canonical target validation messages on configure and update', async () => {
+    const triggerId = 'canonical-validation';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`user/user-1/${triggerId}`));
+    const bodySchema = { type: 'string' as const };
+
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.configure('user/user-1', triggerId, {
+          promptTemplate: 'test',
+          activationMode: 'scheduled',
+          cronExpression: '* * * * *',
+          bodySchema,
+        })
+      ).rejects.toThrow('Body validation is only available for Cloud Agent webhooks');
+      expect(await instance.getConfig()).toBeNull();
+    });
+
+    await stub.configure('user/user-1', triggerId, {
+      promptTemplate: 'test',
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.updateConfig({ bodySchema })).rejects.toThrow(
+        'Body validation is only available for Cloud Agent webhooks'
+      );
+    });
+  });
+
+  it('validates scheduled cron fields and cron-only updates against the stored timezone', async () => {
+    const triggerId = 'cron-validation';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`user/user-1/${triggerId}`));
+
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.configure('user/user-1', triggerId, {
+          promptTemplate: 'Run',
+          activationMode: 'scheduled',
+          cronExpression: '* * * * *',
+          cronTimezone: 'Not/AZone',
+        })
+      ).rejects.toThrow('Invalid timezone');
+      await expect(
+        instance.configure('user/user-1', triggerId, {
+          promptTemplate: 'Run',
+          activationMode: 'scheduled',
+          cronExpression: 'not-a-cron',
+        })
+      ).rejects.toThrow();
+      await expect(
+        instance.configure('user/user-1', triggerId, {
+          promptTemplate: 'Run',
+          activationMode: 'scheduled',
+        })
+      ).rejects.toThrow('cronExpression is required for scheduled triggers');
+      expect(await instance.getConfig()).toBeNull();
+    });
+
+    await stub.configure('user/user-1', triggerId, {
+      promptTemplate: 'Run',
+      activationMode: 'scheduled',
+      cronExpression: '*/5 * * * *',
+      cronTimezone: 'America/New_York',
+    });
+
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.updateConfig({ cronTimezone: 'Not/AZone' })).rejects.toThrow(
+        'Invalid timezone'
+      );
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      drizzle(state.storage).update(triggerConfig).set({ cron_timezone: 'Not/AZone' }).run();
+      await expect(instance.updateConfig({ cronExpression: '* * * * *' })).rejects.toThrow(
+        'Invalid timezone'
+      );
+    });
+    expect((await stub.getConfig())?.cronExpression).toBe('*/5 * * * *');
   });
 });
 
@@ -1685,20 +2145,22 @@ describe('webhook body validation', () => {
     await stub.configure('user/schema', 'auth', {
       promptTemplate: '{{body}}',
       bodySchema,
-      webhookAuth: { header: 'x-secret', secret: 'test-secret' },
+      webhookAuth: { header: 'x-secret', secret: 'test-secret-0123456' },
     });
     expect(await stub.captureRequest(captured('{'))).toEqual({
       success: false,
       error: 'Unauthorized',
     });
-    expect(await stub.captureRequest(captured('{', { 'x-secret': 'test-secret' }))).toMatchObject({
+    expect(
+      await stub.captureRequest(captured('{', { 'x-secret': 'test-secret-0123456' }))
+    ).toMatchObject({
       success: false,
       error: 'Body validation failed',
     });
     expect((await stub.listRequests()).requests).toEqual([]);
   });
 
-  it('persists schema/profile updates in SQLite and KV, preserves omission and clears null', async () => {
+  it('persists schema/profile updates in SQLite, preserves omission and clears null', async () => {
     const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/schema/persistence'));
     await stub.configure('user/schema', 'persistence', {
       promptTemplate: '{{body}}',
@@ -1708,11 +2170,6 @@ describe('webhook body validation', () => {
     await stub.updateConfig({ promptTemplate: 'Changed' });
     expect(await stub.getConfig()).toMatchObject({ bodySchema, profileId: 'saved-profile' });
     await runInDurableObject(stub, async (instance, state) => {
-      expect(await state.storage.get('config')).toMatchObject({
-        bodySchema,
-        profileId: 'saved-profile',
-      });
-      await state.storage.delete('config');
       expect(await instance.getConfig()).toMatchObject({ bodySchema, profileId: 'saved-profile' });
       expect(drizzle(state.storage).select().from(triggerConfig).get()).toMatchObject({
         body_schema: bodySchema,
@@ -1722,10 +2179,6 @@ describe('webhook body validation', () => {
     await stub.updateConfig({ bodySchema: null, profileId: null });
     expect(await stub.getConfigForResponse()).toMatchObject({ bodySchema: null, profileId: null });
     await runInDurableObject(stub, async (_instance, state) => {
-      expect(await state.storage.get('config')).toMatchObject({
-        bodySchema: null,
-        profileId: null,
-      });
       expect(drizzle(state.storage).select().from(triggerConfig).get()).toMatchObject({
         body_schema: null,
         profile_id: null,
@@ -1991,5 +2444,1192 @@ describe('standard JSON Schema patterns', () => {
       })
     ).toMatchObject({ success: true });
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it('deduplicates active and succeeded requests by Idempotency-Key and allows retry after terminal failure', async () => {
+    const namespace = 'user/idemp-user';
+    const triggerId = 'idempotency-dedup';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Review {{body}}',
+    });
+
+    const key = 'Kilo-Org/cloud#18936@42ceb571a7aedb8e00170a4b571dc324cc19c2b9';
+    const first = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    if (!first.success) throw new Error('Expected first capture to succeed');
+
+    // Duplicate while captured returns original requestId without inserting a second row.
+    const dupCaptured = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupCaptured).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Duplicate while inprogress also deduplicates.
+    await stub.updateRequest(first.requestId, { process_status: 'inprogress' });
+    const dupInProgress = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupInProgress).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Duplicate after terminal success still deduplicates.
+    await stub.updateRequest(first.requestId, { process_status: 'success' });
+    const dupSuccess = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    expect(dupSuccess).toEqual({
+      success: true,
+      requestId: first.requestId,
+      deduplicated: true,
+    });
+
+    // Once all prior rows for this key are terminal failed, a retry captures a fresh delivery.
+    await stub.updateRequest(first.requestId, {
+      process_status: 'failed',
+      error_message: 'Repository clone timed out',
+    });
+    const retried = await stub.captureRequest({
+      ...webhookRequest,
+      headers: { 'idempotency-key': key },
+    });
+    if (!retried.success) throw new Error('Expected retry after failure to succeed');
+    expect(retried.deduplicated).toBeUndefined();
+    expect(retried.requestId).not.toBe(first.requestId);
+
+    // Invalid idempotency keys (blank, whitespace, spaces, tabs, non-ASCII, overlong) are rejected.
+    for (const invalidKey of ['', '   ', 'bad key', 'bad\tkey', 'héllo', 'k'.repeat(257)]) {
+      const rejected = await stub.captureRequest({
+        ...webhookRequest,
+        headers: { 'idempotency-key': invalidKey },
+      });
+      expect(rejected).toEqual({ success: false, error: 'Invalid Idempotency-Key header' });
+    }
+  });
+
+  it('skips Idempotency-Key extraction when the trigger configures Idempotency-Key as its auth header', async () => {
+    const namespace = 'user/idemp-auth-collision';
+    const triggerId = 'auth-uses-idemp-header';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    const sharedSecret = 'super-secret-webhook-token-12345';
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Process {{body}}',
+      webhookAuth: {
+        header: 'Idempotency-Key',
+        secret: sharedSecret,
+      },
+    });
+
+    const req = {
+      method: 'POST',
+      path: '/webhook',
+      queryString: null,
+      headers: { 'idempotency-key': sharedSecret },
+      body: JSON.stringify({ event: 'delivery' }),
+      contentType: 'application/json',
+      sourceIp: null,
+    };
+    const first = await stub.captureRequest(req);
+    const second = await stub.captureRequest(req);
+    if (!first.success || !second.success) {
+      throw new Error('Expected both authenticated deliveries to succeed');
+    }
+    expect(second.deduplicated).toBeUndefined();
+    expect(second.requestId).not.toBe(first.requestId);
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const rows = drizzle(state.storage).select().from(requests).all();
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.idempotency_key).toBeNull();
+      }
+    });
+  });
+
+  it('awaits pending enqueue on concurrent duplicate and fails instead of returning 200 when enqueue fails', async () => {
+    const namespace = 'user/idemp-pending-enqueue';
+    const triggerId = 'pending-enqueue-race';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Process {{body}}',
+    });
+
+    const req = {
+      method: 'POST',
+      path: '/webhook',
+      queryString: null,
+      headers: { 'idempotency-key': 'race-key-fail-1' },
+      body: JSON.stringify({ event: 'race' }),
+      contentType: 'application/json',
+      sourceIp: null,
+    };
+
+    const [firstResult, secondResult] = await runInDurableObject(stub, async instance => {
+      const gate = Promise.withResolvers<void>();
+      const originalSend = env.WEBHOOK_DELIVERY_QUEUE.send.bind(env.WEBHOOK_DELIVERY_QUEUE);
+      const sendSpy = vi
+        .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+        .mockImplementationOnce(async () => {
+          await gate.promise;
+          throw new Error('queue temporarily unavailable');
+        });
+      try {
+        const firstPromise = instance.captureRequest(req);
+        const secondPromise = instance.captureRequest(req);
+        gate.resolve();
+        return await Promise.all([firstPromise, secondPromise]);
+      } finally {
+        sendSpy.mockImplementation(originalSend);
+        sendSpy.mockRestore();
+      }
+    });
+
+    expect(firstResult).toEqual({
+      success: false,
+      error: 'Failed to queue request for processing',
+    });
+    expect(secondResult).toEqual({
+      success: false,
+      error: 'Failed to queue request for processing',
+    });
+
+    // Once the failed row is recorded, a subsequent retry succeeds cleanly.
+    const retried = await stub.captureRequest(req);
+    expect(retried).toMatchObject({ success: true });
+  });
+});
+
+describe('enqueue pending recovery', () => {
+  async function configuredTrigger(
+    namespace: string,
+    triggerId: string,
+    overrides: NonNullable<Parameters<TriggerDO['configure']>[2]> = {}
+  ) {
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'openai/gpt-4.1',
+      promptTemplate: 'Process {{body}}',
+      ...overrides,
+    });
+    return stub;
+  }
+
+  async function seedRequest(
+    stub: DurableObjectStub<TriggerDO>,
+    row: {
+      id: string;
+      processStatus?: (typeof requests.$inferInsert)['process_status'];
+      enqueuePending?: number | null;
+      idempotencyKey?: string | null;
+      triggerSource?: 'webhook' | 'scheduled';
+      createdAt?: number;
+      timestamp?: string;
+    }
+  ): Promise<void> {
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .insert(requests)
+        .values({
+          id: row.id,
+          timestamp: row.timestamp ?? '2026-01-01T00:00:00.000Z',
+          created_at: row.createdAt ?? Math.floor(Date.now() / 1000),
+          method: 'POST',
+          path: '/webhook',
+          headers: '{}',
+          body: '{}',
+          process_status: row.processStatus ?? 'captured',
+          enqueue_pending: row.enqueuePending ?? null,
+          idempotency_key: row.idempotencyKey ?? null,
+          trigger_source: row.triggerSource ?? 'webhook',
+        })
+        .run();
+    });
+  }
+
+  async function readRow(stub: DurableObjectStub<TriggerDO>, id: string) {
+    return runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).where(eq(requests.id, id)).get()
+    );
+  }
+
+  it('re-enqueues an orphaned pending request on an idempotent duplicate', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'duplicate-retry';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, {
+      id: 'orphan-duplicate',
+      enqueuePending: 1,
+      idempotencyKey: 'orphan-duplicate-key',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      const result = await stub.captureRequest({
+        ...webhookRequest,
+        headers: { 'idempotency-key': 'orphan-duplicate-key' },
+      });
+      expect(result).toEqual({
+        success: true,
+        requestId: 'orphan-duplicate',
+        deduplicated: true,
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).toHaveBeenCalledWith(
+        { namespace, triggerId, requestId: 'orphan-duplicate' },
+        { contentType: 'json' }
+      );
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-duplicate')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+  });
+
+  it('fails an orphaned pending duplicate when enqueue fails and releases its in-flight slot', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'duplicate-failure';
+    const stub = await configuredTrigger(namespace, triggerId);
+    const now = Math.floor(Date.now() / 1000);
+    for (let index = 0; index < MAX_INFLIGHT_REQUESTS - 1; index++) {
+      await seedRequest(stub, {
+        id: `inflight-${index}`,
+        processStatus: 'inprogress',
+        createdAt: now,
+      });
+    }
+    await seedRequest(stub, {
+      id: 'orphan-failing',
+      enqueuePending: 1,
+      idempotencyKey: 'orphan-failing-key',
+      createdAt: now,
+    });
+
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockRejectedValueOnce(new Error('queue unavailable'));
+    try {
+      const duplicate = await stub.captureRequest({
+        ...webhookRequest,
+        headers: { 'idempotency-key': 'orphan-failing-key' },
+      });
+      expect(duplicate).toEqual({
+        success: false,
+        error: 'Failed to queue request for processing',
+      });
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-failing')).toMatchObject({
+      process_status: 'failed',
+      enqueue_pending: 0,
+      error_message: 'Queue enqueue failed: queue unavailable',
+    });
+    await expect(stub.captureRequest(webhookRequest)).resolves.toMatchObject({ success: true });
+  });
+
+  it('recovers orphaned pending requests before checking the in-flight limit', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'inflight-recovery';
+    const stub = await configuredTrigger(namespace, triggerId);
+    const now = Math.floor(Date.now() / 1000);
+    for (let index = 0; index < MAX_INFLIGHT_REQUESTS - 1; index++) {
+      await seedRequest(stub, {
+        id: `inflight-${index}`,
+        processStatus: 'inprogress',
+        createdAt: now,
+      });
+    }
+    await seedRequest(stub, { id: 'orphan-no-key', enqueuePending: 1, createdAt: now });
+
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockRejectedValueOnce(new Error('queue unavailable'));
+    try {
+      const captured = await stub.captureRequest(webhookRequest);
+      expect(captured).toMatchObject({ success: true });
+      if (!captured.success) throw new Error('Expected capture to succeed');
+      expect(captured.requestId).not.toBe('orphan-no-key');
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-no-key')).toMatchObject({
+      process_status: 'failed',
+      enqueue_pending: 0,
+    });
+  });
+
+  it('recovers orphaned pending requests before skipIfRunning can block a new webhook', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'skip-running-recovery';
+    const stub = await configuredTrigger(namespace, triggerId, { skipIfRunning: true });
+    await seedRequest(stub, { id: 'orphan-skip', enqueuePending: 1 });
+
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockRejectedValueOnce(new Error('queue unavailable'));
+    try {
+      await expect(stub.captureRequest(webhookRequest)).resolves.toMatchObject({ success: true });
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-skip')).toMatchObject({
+      process_status: 'failed',
+      enqueue_pending: 0,
+    });
+  });
+
+  it('recovers orphaned pending requests before a scheduled in-flight check', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-recovery';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    const now = Math.floor(Date.now() / 1000);
+    for (let index = 0; index < MAX_INFLIGHT_REQUESTS - 1; index++) {
+      await seedRequest(stub, {
+        id: `scheduled-inflight-${index}`,
+        processStatus: 'inprogress',
+        createdAt: now,
+      });
+    }
+    await seedRequest(stub, {
+      id: 'orphan-scheduled',
+      enqueuePending: 1,
+      triggerSource: 'scheduled',
+      createdAt: now,
+    });
+
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockRejectedValueOnce(new Error('queue unavailable'));
+    let requestId: string | undefined;
+    try {
+      const result = await stub.invokeScheduled();
+      expect(result).toMatchObject({ success: true });
+      if (!result.success) throw new Error('Expected scheduled capture to succeed');
+      requestId = result.requestId;
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-scheduled')).toMatchObject({
+      process_status: 'failed',
+      enqueue_pending: 0,
+      error_message: 'Queue enqueue failed',
+    });
+    expect(await readRow(stub, requestId ?? '')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+  });
+
+  it('keeps legacy rows with null enqueue_pending deduplicated without re-enqueueing', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'legacy-null';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, {
+      id: 'legacy-null',
+      enqueuePending: null,
+      idempotencyKey: 'legacy-null-key',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      const result = await stub.captureRequest({
+        ...webhookRequest,
+        headers: { 'idempotency-key': 'legacy-null-key' },
+      });
+      expect(result).toEqual({ success: true, requestId: 'legacy-null', deduplicated: true });
+      expect(sendSpy).not.toHaveBeenCalled();
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'legacy-null')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: null,
+    });
+  });
+
+  it('recovers orphaned pending webhooks via alarm without touching scheduling state', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'webhook-alarm-recovery';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+    await seedRequest(stub, { id: 'orphan-alarm', enqueuePending: 1 });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).toHaveBeenCalledWith(
+        { namespace, triggerId, requestId: 'orphan-alarm' },
+        { contentType: 'json' }
+      );
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-alarm')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+    const config = await stub.getConfig();
+    expect(config?.lastScheduledAt).toBeNull();
+    expect(config?.nextScheduledAt).toBeNull();
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+      expect(await state.storage.get('alarmRetry')).toBeUndefined();
+    });
+  });
+
+  it('arms a recovery alarm when a restarted webhook trigger has orphaned pending enqueues', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'webhook-restart-alarm';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, { id: 'orphan-restart', enqueuePending: 1 });
+
+    await evictDurableObject(stub);
+    // Waking the evicted object runs the constructor, which must arm recovery from durable state.
+    await stub.getConfig();
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).toHaveBeenCalledWith(
+        { namespace, triggerId, requestId: 'orphan-restart' },
+        { contentType: 'json' }
+      );
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-restart')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+  });
+
+  it('re-checks idempotency after recovering orphaned enqueues', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'idempotency-after-recovery';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, { id: 'orphan-race', enqueuePending: 1 });
+
+    const { first, second } = await runInDurableObject(stub, async instance => {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      let calls = 0;
+      const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {
+        if (calls++ === 0) {
+          started.resolve();
+          await gate.promise;
+        }
+      });
+      try {
+        const firstPromise = instance.captureRequest({
+          ...webhookRequest,
+          headers: { 'idempotency-key': 'recovery-race-key' },
+        });
+        await started.promise;
+        const secondPromise = instance.captureRequest({
+          ...webhookRequest,
+          headers: { 'idempotency-key': 'recovery-race-key' },
+        });
+        // Let the concurrent request finish inserting before recovery resumes.
+        const secondResult = await secondPromise;
+        gate.resolve();
+        const firstResult = await firstPromise;
+        return { first: firstResult, second: secondResult };
+      } finally {
+        sendSpy.mockRestore();
+      }
+    });
+
+    expect(first).toMatchObject({ success: true, deduplicated: true });
+    expect(second).toMatchObject({ success: true });
+    if (!first.success || !second.success) throw new Error('Expected both captures to succeed');
+    expect(first.requestId).toBe(second.requestId);
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage)
+        .select()
+        .from(requests)
+        .where(eq(requests.idempotency_key, 'recovery-race-key'))
+        .all()
+    );
+    expect(rows).toHaveLength(1);
+  });
+
+  it('rejects a capture when the trigger is deactivated while orphan recovery awaits', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'deactivated-during-recovery';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, { id: 'orphan-deactivate', enqueuePending: 1 });
+
+    const result = await runInDurableObject(stub, async instance => {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const sendSpy = vi
+        .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await gate.promise;
+        });
+      try {
+        const capturePromise = instance.captureRequest(webhookRequest);
+        await started.promise;
+        await instance.updateConfig({ isActive: false });
+        gate.resolve();
+        return await capturePromise;
+      } finally {
+        sendSpy.mockRestore();
+      }
+    });
+
+    expect(result).toEqual({ success: false, error: 'Trigger not configured or inactive' });
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).all()
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.id).toBe('orphan-deactivate');
+  });
+
+  it('does not overwrite a request claimed while an orphaned enqueue was in flight', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'orphan-claimed-race';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, {
+      id: 'orphan-claimed',
+      enqueuePending: 1,
+      idempotencyKey: 'orphan-claimed-key',
+    });
+
+    const result = await runInDurableObject(stub, async instance => {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const sendSpy = vi
+        .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await gate.promise;
+          throw new Error('queue unavailable');
+        });
+      try {
+        const duplicatePromise = instance.captureRequest({
+          ...webhookRequest,
+          headers: { 'idempotency-key': 'orphan-claimed-key' },
+        });
+        await started.promise;
+        await instance.updateRequest('orphan-claimed', { process_status: 'inprogress' });
+        gate.resolve();
+        return await duplicatePromise;
+      } finally {
+        sendSpy.mockRestore();
+      }
+    });
+
+    expect(result).toEqual({ success: true, requestId: 'orphan-claimed', deduplicated: true });
+    expect(await readRow(stub, 'orphan-claimed')).toMatchObject({
+      process_status: 'inprogress',
+      enqueue_pending: 0,
+      error_message: null,
+      completed_at: null,
+    });
+  });
+
+  it('does not create a duplicate scheduled request when an alarm recovers its pending enqueue', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-alarm-recovery-no-duplicate';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    await seedRequest(stub, {
+      id: 'orphan-scheduled-current',
+      enqueuePending: 1,
+      triggerSource: 'scheduled',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).toHaveBeenCalledWith(
+        { namespace, triggerId, requestId: 'orphan-scheduled-current' },
+        { contentType: 'json' }
+      );
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).all()
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: 'orphan-scheduled-current',
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+    const config = await stub.getConfig();
+    expect(config?.lastScheduledAt).toEqual(expect.any(String));
+    expect(config?.nextScheduledAt).toEqual(expect.any(String));
+  });
+
+  it('does not mutate scheduling state when scheduled capture reports NOT_FOUND during an alarm', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'alarm-capture-not-found';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    const before = await stub.getConfig();
+    const beforeAlarm = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+
+    await runInDurableObject(stub, async instance => {
+      const spy = vi
+        .spyOn(
+          instance as unknown as {
+            captureScheduledRequest: () => Promise<{ success: false; error: 'NOT_FOUND' }>;
+          },
+          'captureScheduledRequest'
+        )
+        .mockResolvedValue({ success: false, error: 'NOT_FOUND' });
+      try {
+        await instance.alarm();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    expect((await stub.listRequests()).requests).toHaveLength(0);
+    const after = await stub.getConfig();
+    expect(after?.lastScheduledAt).toBe(before?.lastScheduledAt);
+    expect(after?.nextScheduledAt).toBe(before?.nextScheduledAt);
+    const afterAlarm = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+    expect(afterAlarm).toBe(beforeAlarm);
+  });
+
+  it('keeps a request enqueued when confirming its enqueue_pending flag fails', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'confirm-write-failure';
+    const stub = await configuredTrigger(namespace, triggerId);
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    let captured: Awaited<ReturnType<TriggerDO['captureRequest']>> | undefined;
+    try {
+      captured = await runInDurableObject(stub, async instance => {
+        const db = (instance as unknown as { db: { update: (...args: unknown[]) => unknown } }).db;
+        const updateSpy = vi.spyOn(db, 'update').mockImplementation(() => {
+          throw new Error('sqlite busy');
+        });
+        try {
+          return await instance.captureRequest(webhookRequest);
+        } finally {
+          updateSpy.mockRestore();
+        }
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(captured).toMatchObject({ success: true });
+    if (!captured?.success) throw new Error('Expected capture to succeed');
+    expect(await readRow(stub, captured.requestId)).toMatchObject({
+      process_status: 'captured',
+      error_message: null,
+    });
+  });
+
+  it('returns a queue failure when the request fails while its duplicate enqueue is in flight', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'orphan-failed-race';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, {
+      id: 'orphan-becomes-failed',
+      enqueuePending: 1,
+      idempotencyKey: 'orphan-failed-key',
+    });
+
+    const result = await runInDurableObject(stub, async instance => {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      const sendSpy = vi
+        .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await gate.promise;
+          throw new Error('queue unavailable');
+        });
+      try {
+        const duplicatePromise = instance.captureRequest({
+          ...webhookRequest,
+          headers: { 'idempotency-key': 'orphan-failed-key' },
+        });
+        await started.promise;
+        await instance.updateRequest('orphan-becomes-failed', { process_status: 'failed' });
+        gate.resolve();
+        return await duplicatePromise;
+      } finally {
+        sendSpy.mockRestore();
+      }
+    });
+
+    expect(result).toEqual({ success: false, error: 'Failed to queue request for processing' });
+    expect(await readRow(stub, 'orphan-becomes-failed')).toMatchObject({
+      process_status: 'failed',
+      enqueue_pending: 0,
+    });
+  });
+
+  it('arms orphan recovery when a webhook trigger is reactivated', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'webhook-reactivate-orphan';
+    const stub = await configuredTrigger(namespace, triggerId);
+    await seedRequest(stub, { id: 'orphan-reactivated', enqueuePending: 1 });
+    await stub.updateConfig({ isActive: false });
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      await stub.updateConfig({ isActive: true });
+      await runInDurableObject(stub, async (_instance, state) => {
+        expect(await state.storage.getAlarm()).not.toBeNull();
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+      expect(sendSpy).toHaveBeenCalledWith(
+        { namespace, triggerId, requestId: 'orphan-reactivated' },
+        { contentType: 'json' }
+      );
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-reactivated')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+  });
+
+  it('captures the next scheduled occurrence when an older completed row is still pending enqueue', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-stale-orphan';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    const completedTimestamp = '2026-01-01T00:00:00.000Z';
+    await seedRequest(stub, {
+      id: 'orphan-scheduled-completed',
+      enqueuePending: 1,
+      triggerSource: 'scheduled',
+      timestamp: completedTimestamp,
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .update(triggerConfig)
+        .set({ last_scheduled_at: completedTimestamp })
+        .where(eq(triggerConfig.trigger_id, triggerId))
+        .run();
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    expect(await readRow(stub, 'orphan-scheduled-completed')).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+    });
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).all()
+    );
+    const scheduledRows = rows.filter(row => row.trigger_source === 'scheduled');
+    expect(scheduledRows).toHaveLength(2);
+    const next = scheduledRows.find(row => row.id !== 'orphan-scheduled-completed');
+    expect(next).toBeDefined();
+    expect(next?.method).toBe('SCHEDULED');
+    expect(next).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+      trigger_source: 'scheduled',
+    });
+    expect((await stub.getConfig())?.lastScheduledAt).toBe(next?.timestamp);
+    expect((await stub.getConfig())?.lastScheduledAt).not.toBe(completedTimestamp);
+  });
+
+  it('recovers a pending manual scheduled invocation without skipping the next alarm occurrence', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-manual-pending';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    let manualRequestId = '';
+    try {
+      const captured = await runInDurableObject(stub, async instance => {
+        const db = (instance as unknown as { db: { update: (...args: unknown[]) => unknown } }).db;
+        const updateSpy = vi.spyOn(db, 'update').mockImplementation(() => {
+          throw new Error('sqlite busy');
+        });
+        try {
+          return await instance.invokeScheduled();
+        } finally {
+          updateSpy.mockRestore();
+        }
+      });
+      expect(captured).toMatchObject({ success: true });
+      if (!captured.success) throw new Error('Expected manual invocation to succeed');
+      manualRequestId = captured.requestId;
+      expect(await readRow(stub, manualRequestId)).toMatchObject({
+        process_status: 'captured',
+        enqueue_pending: 1,
+        manual_invocation: 1,
+        trigger_source: 'scheduled',
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(1);
+
+      await runInDurableObject(stub, async instance => {
+        await instance.alarm();
+      });
+      expect(sendSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    const rows = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage).select().from(requests).all()
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.find(row => row.id === manualRequestId)).toMatchObject({
+      process_status: 'captured',
+      enqueue_pending: 0,
+      manual_invocation: 1,
+    });
+    const alarmRow = rows.find(row => row.id !== manualRequestId);
+    expect(alarmRow).toMatchObject({
+      method: 'SCHEDULED',
+      trigger_source: 'scheduled',
+      process_status: 'captured',
+      enqueue_pending: 0,
+      manual_invocation: null,
+    });
+    expect((await stub.getConfig())?.lastScheduledAt).toBe(alarmRow?.timestamp);
+  });
+
+  it('does not leave manual invocation markers in Durable Object storage after a manual request is claimed', async () => {
+    const namespace = 'user/enqueue-orphan';
+    const triggerId = 'scheduled-manual-claim';
+    const stub = await configuredTrigger(namespace, triggerId, {
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+
+    const sendSpy = vi.spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send').mockImplementation(async () => {});
+    try {
+      const captured = await runInDurableObject(stub, async instance => {
+        const db = (instance as unknown as { db: { update: (...args: unknown[]) => unknown } }).db;
+        const updateSpy = vi.spyOn(db, 'update').mockImplementation(() => {
+          throw new Error('sqlite busy');
+        });
+        try {
+          return await instance.invokeScheduled();
+        } finally {
+          updateSpy.mockRestore();
+        }
+      });
+      expect(captured).toMatchObject({ success: true });
+      if (!captured.success) throw new Error('Expected manual invocation to succeed');
+      expect(await readRow(stub, captured.requestId)).toMatchObject({
+        process_status: 'captured',
+        enqueue_pending: 1,
+        manual_invocation: 1,
+      });
+
+      await runInDurableObject(stub, async instance => {
+        const claim = await instance.claimDispatch(captured.requestId, {
+          cloudAgentSessionId: 'manual-session',
+          capabilityHash: 'manual-capability-hash',
+          capabilityExpiresAt: Date.now() + 60_000,
+          startedAt: new Date().toISOString(),
+        });
+        expect(claim).toEqual({ outcome: 'claimed' });
+      });
+      expect(await readRow(stub, captured.requestId)).toMatchObject({
+        process_status: 'inprogress',
+        enqueue_pending: 0,
+        manual_invocation: 1,
+      });
+    } finally {
+      sendSpy.mockRestore();
+    }
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const staleMarkers = await state.storage.list({ prefix: 'manualScheduledRequest:' });
+      expect(staleMarkers.size).toBe(0);
+    });
+  });
+});
+
+describe('scheduled trigger alarm state', () => {
+  async function configuredScheduledTrigger(triggerId: string) {
+    const namespace = 'user/scheduled-alarm';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${namespace}/${triggerId}`));
+    await stub.configure(namespace, triggerId, {
+      promptTemplate: 'Process {{body}}',
+      activationMode: 'scheduled',
+      cronExpression: '* * * * *',
+    });
+    return stub;
+  }
+
+  async function seedStoredSchedule(
+    stub: DurableObjectStub<TriggerDO>,
+    values: { cronExpression?: string; nextScheduledAt?: string | null }
+  ) {
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .update(triggerConfig)
+        .set({
+          ...(values.cronExpression !== undefined
+            ? { cron_expression: values.cronExpression }
+            : {}),
+          ...(values.nextScheduledAt !== undefined
+            ? { next_scheduled_at: values.nextScheduledAt }
+            : {}),
+        })
+        .run();
+    });
+  }
+
+  async function readStoredSchedule(stub: DurableObjectStub<TriggerDO>) {
+    return runInDurableObject(stub, async (_instance, state) => ({
+      nextScheduledAt: drizzle(state.storage)
+        .select({ nextScheduledAt: triggerConfig.next_scheduled_at })
+        .from(triggerConfig)
+        .get()?.nextScheduledAt,
+      alarm: await state.storage.getAlarm(),
+      alarmRetry: await state.storage.get('alarmRetry'),
+    }));
+  }
+
+  it('clears next_scheduled_at, the alarm, and alarmRetry when deactivating a scheduled trigger', async () => {
+    const stub = await configuredScheduledTrigger('deactivate-clears-schedule');
+    const initial = await readStoredSchedule(stub);
+    expect(initial.nextScheduledAt).toEqual(expect.any(String));
+    expect(initial.alarm).toEqual(expect.any(Number));
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('alarmRetry', true);
+    });
+
+    await expect(stub.updateConfig({ isActive: false })).resolves.toEqual({ success: true });
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeNull();
+    expect(after.alarmRetry).toBeUndefined();
+    expect((await stub.getConfig())?.nextScheduledAt).toBeNull();
+  });
+
+  it('clears a stale next_scheduled_at when rescheduling enters the retry path', async () => {
+    const stub = await configuredScheduledTrigger('reschedule-retry');
+    await seedStoredSchedule(stub, {
+      cronExpression: 'invalid-cron',
+      nextScheduledAt: '2099-01-01T00:00:00.000Z',
+    });
+
+    await expect(stub.updateConfig({ cronTimezone: 'America/New_York' })).resolves.toEqual({
+      success: true,
+    });
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeGreaterThan(Date.now());
+    expect(after.alarmRetry).toBe(true);
+    expect((await stub.getConfig())?.nextScheduledAt).toBeNull();
+  });
+
+  it('clears persisted next_scheduled_at before alarm teardown during reschedule', async () => {
+    const stub = await configuredScheduledTrigger('reschedule-teardown');
+    await seedStoredSchedule(stub, { nextScheduledAt: '2099-01-01T00:00:00.000Z' });
+
+    const observedAtTeardown = await runInDurableObject(stub, async (instance, state) => {
+      const ctx = (instance as unknown as { ctx: DurableObjectState }).ctx;
+      const storage = ctx.storage;
+      const deleteAlarmTarget = Object.prototype.hasOwnProperty.call(storage, 'deleteAlarm')
+        ? storage
+        : Object.getPrototypeOf(storage);
+      const originalDeleteAlarm = deleteAlarmTarget.deleteAlarm;
+      let observed: string | null | undefined;
+      const deleteAlarmSpy = vi
+        .spyOn(deleteAlarmTarget, 'deleteAlarm')
+        .mockImplementation(function (this: DurableObjectStorage) {
+          observed = drizzle(state.storage)
+            .select({ nextScheduledAt: triggerConfig.next_scheduled_at })
+            .from(triggerConfig)
+            .get()?.nextScheduledAt;
+          return originalDeleteAlarm.call(this);
+        });
+      try {
+        await instance.updateConfig({ cronTimezone: 'America/New_York' });
+      } finally {
+        deleteAlarmSpy.mockRestore();
+      }
+      return observed;
+    });
+
+    expect(observedAtTeardown).toBeNull();
+    const after = await readStoredSchedule(stub);
+    expect(after.alarm).toBeGreaterThan(Date.now());
+    expect(after.alarmRetry).toBeUndefined();
+    expect((await stub.getConfig())?.nextScheduledAt).toEqual(expect.any(String));
+  });
+
+  it('clears a stale next_scheduled_at when a retry alarm cannot compute a cron occurrence', async () => {
+    const stub = await configuredScheduledTrigger('retry-alarm-clears-schedule');
+    await seedStoredSchedule(stub, {
+      cronExpression: 'invalid-cron',
+      nextScheduledAt: '2099-01-01T00:00:00.000Z',
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put('alarmRetry', true);
+      await instance.alarm();
+    });
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeGreaterThan(Date.now());
+    expect(after.alarmRetry).toBe(true);
+    expect((await stub.getConfig())?.nextScheduledAt).toBeNull();
+  });
+
+  it('does not restore a cleared schedule when an in-flight alarm resumes after deactivation', async () => {
+    const stub = await configuredScheduledTrigger('deactivate-during-alarm');
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+      });
+    try {
+      await runInDurableObject(stub, async instance => {
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        await instance.updateConfig({ isActive: false });
+        gate.resolve();
+        await alarmPromise;
+      });
+    } finally {
+      gate.resolve();
+      sendSpy.mockRestore();
+    }
+
+    const after = await readStoredSchedule(stub);
+    expect(after.nextScheduledAt).toBeNull();
+    expect(after.alarm).toBeNull();
+    expect(after.alarmRetry).toBeUndefined();
+    const config = await stub.getConfig();
+    expect(config?.isActive).toBe(false);
+    expect(config?.lastScheduledAt).toBeNull();
+  });
+
+  it('keeps a newer reschedule when an in-flight alarm resumes with the old cron', async () => {
+    const stub = await configuredScheduledTrigger('reschedule-during-alarm');
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const sendSpy = vi
+      .spyOn(env.WEBHOOK_DELIVERY_QUEUE, 'send')
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+      });
+    try {
+      const rescheduled = await runInDurableObject(stub, async (instance, state) => {
+        const alarmPromise = instance.alarm();
+        await started.promise;
+        await instance.updateConfig({ cronExpression: '0 4 * * *' });
+        const schedule = {
+          nextScheduledAt: drizzle(state.storage)
+            .select({ nextScheduledAt: triggerConfig.next_scheduled_at })
+            .from(triggerConfig)
+            .get()?.nextScheduledAt,
+          alarm: await state.storage.getAlarm(),
+        };
+        gate.resolve();
+        await alarmPromise;
+        return schedule;
+      });
+
+      if (!rescheduled.nextScheduledAt) throw new Error('Expected a rescheduled occurrence');
+      const rescheduledTime = new Date(rescheduled.nextScheduledAt);
+      expect(rescheduledTime.getUTCHours()).toBe(4);
+      expect(rescheduledTime.getUTCMinutes()).toBe(0);
+      const after = await readStoredSchedule(stub);
+      expect(after).toEqual(rescheduled);
+      expect((await stub.getConfig())?.lastScheduledAt).toBeNull();
+    } finally {
+      gate.resolve();
+      sendSpy.mockRestore();
+    }
   });
 });

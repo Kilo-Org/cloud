@@ -7,7 +7,6 @@ node_modules/
 /out/
 /build
 **/dist/
-services/pages/wrangler.export.generated.jsonc
 *.tsbuildinfo
 next-env.d.ts
 
@@ -29,6 +28,8 @@ next-env.d.ts
 # testing
 /coverage
 .tmp/
+__pycache__/
+*.pyc
 test-results/
 playwright-report/
 /.e2e-evidence/
@@ -61,6 +62,8 @@ docs/superpowers/
 
 # generated assets
 /apps/web/public/api-docs/
+/apps/web/public/cloud-agent/ghostty/
+/apps/web/public/monaco-editor/
 /apps/storybook/stories/generated/
 /apps/storybook/public/screenshots/
 

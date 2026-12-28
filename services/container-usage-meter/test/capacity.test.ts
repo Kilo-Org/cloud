@@ -215,12 +215,49 @@ describe('container capacity admission against PostgreSQL', () => {
     await expect(start(startInput())).resolves.toEqual(limitRejection(3));
   });
 
-  it('keeps the billing account cap for a bot without counting it as a user', async () => {
-    const actor = { type: 'bot', id: 'code-review-bot' } as const;
-    await intervals(19, { actor_type: 'bot', actor_id: actor.id });
+  it('applies the balance-aware user cap to personal bots and counts them with human starts', async () => {
+    await setPersonalBalance(0);
+    await intervals(3, {
+      subject_type: 'org',
+      subject_id: organizationIds[0],
+      actor_type: 'user',
+      actor_id: userId,
+    });
+    const actor = { type: 'bot', id: 'personal-bot' } as const;
     const onBehalfOf = { type: 'user', id: userId } as const;
+    await expect(start(startInput({ actor, onBehalfOf }))).resolves.toEqual(limitRejection(3));
+
+    await client.db
+      .delete(container_usage_interval)
+      .where(eq(container_usage_interval.cloud_billing_sku_id, skuId));
+    await intervals(2);
     await expect(start(startInput({ actor, onBehalfOf }))).resolves.toEqual(admitted);
-    await expect(start(startInput({ actor, onBehalfOf }))).resolves.toEqual(limitRejection(20));
+    await expect(start(startInput({ actor, onBehalfOf }))).resolves.toEqual(limitRejection(3));
+  });
+
+  it('keeps organization bots on the organization cap without a personal cap', async () => {
+    await setPersonalBalance(0);
+    await intervals(3, {
+      actor_type: 'bot',
+      actor_id: userId,
+      subject_type: 'org',
+      subject_id: organizationIds[0],
+    });
+    // Organization bot intervals do not count against the user's personal cap,
+    // even when their actor ID matches the user ID.
+    await expect(start(startInput())).resolves.toEqual(admitted);
+
+    const actor = { type: 'bot', id: userId } as const;
+    const onBehalfOf = { type: 'org', id: organizationIds[0] } as const;
+    await intervals(19, {
+      actor_type: 'bot',
+      actor_id: userId,
+      subject_type: 'org',
+      subject_id: organizationIds[0],
+    });
+    await expect(
+      start(startInput({ actor, onBehalfOf, subject: { type: 'org', id: organizationIds[0] } }))
+    ).resolves.toEqual(admitted);
   });
 
   it('admits exempt code-review starts and unmarked starts at the limit', async () => {

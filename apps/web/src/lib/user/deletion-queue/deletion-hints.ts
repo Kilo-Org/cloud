@@ -1,3 +1,4 @@
+import { UserDeletionStepKey } from '@kilocode/db/schema-types';
 import { humanizeToken } from '@/lib/admin/queue-format';
 
 export type DeletionAttentionHint = {
@@ -203,6 +204,11 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     action:
       'Open PostHog, delete or merge the matching people, then Retry or Mark done with evidence.',
   },
+  posthog_shared_identity: {
+    title: 'PostHog person is shared with another Kilo user',
+    action:
+      'Do not delete this PostHog person from this request. Split the shared person, then Retry or Mark done with evidence.',
+  },
   posthog_manual_required: {
     title: 'PostHog deletion needs a manual search',
     action:
@@ -280,11 +286,6 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
   completion_email_unavailable: {
     title: 'Completion email provider is not configured',
     action: 'Repair the Mailgun configuration, then use Retry to send the completion email.',
-  },
-  completion_email_rejected: {
-    title: 'Completion email recipient was rejected',
-    action:
-      'Investigate the recipient address and NeverBounce result, then Mark done with evidence when appropriate.',
   },
   completion_email_ambiguous: {
     title: 'Completion email delivery is ambiguous',
@@ -420,7 +421,7 @@ export function deletionManualSearchHref(params: {
   userId?: string | null;
 }): { href: string; label: string } | null {
   const email = params.email?.trim().toLowerCase();
-  if (params.stepKey === 'posthog') {
+  if (params.stepKey === UserDeletionStepKey.Posthog) {
     const target = params.userId ?? email;
     const search = target ? `?search=${encodeURIComponent(target)}` : '';
     return {
@@ -428,7 +429,7 @@ export function deletionManualSearchHref(params: {
       label: 'Open PostHog persons',
     };
   }
-  if (params.stepKey === 'substack') {
+  if (params.stepKey === UserDeletionStepKey.Substack) {
     const search = email ? `?s=${encodeURIComponent(email)}` : '';
     return {
       href: `https://kilocode.substack.com/publish/subscribers${search}`,

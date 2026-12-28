@@ -1,7 +1,15 @@
 import { describe, it, expect, jest } from '@jest/globals';
+import {
+  AUTO_ROUTING_PRODUCTION_ORIGIN,
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,
+} from '@kilocode/auto-routing-contracts';
 import { GATEWAY_PRODUCTION_SECRET_NAMES } from './ai-gateway/production-secret-names';
+import { resourceOriginOf, USER_DATA_EXPORT_AUDIENCE } from '@kilocode/uts-contracts';
+import { BOUNCER_STS_ORIGIN } from './bouncer/sts-auth-contract';
 import type * as ConfigServer from './config.server';
 import {
+  isAdminStepUpEnabled,
+  setAdminStepUpEnabledForTest,
   resolveInstanceUrlTemplate,
   resolveLegacyWorkerUrl,
   resolveProductionDefaultedUrl,
@@ -226,7 +234,7 @@ describe('Gateway credentials at configuration import', () => {
 
   it('does not read any enrolled env secret in Gateway production STS mode', () => {
     const secretNames = new Set<string>(GATEWAY_PRODUCTION_SECRET_NAMES);
-    expect(secretNames.size).toBe(25);
+    expect(secretNames.size).toBe(21);
     const secretReads: string[] = [];
     const env = new Proxy(configEnv({ ...production, ...gatewaySts }), {
       get(target, key, receiver) {
@@ -250,6 +258,252 @@ describe('Gateway credentials at configuration import', () => {
   it.each(legacyEnvironments)('keeps the env fallback in %s', (_name, overrides) => {
     withConfig(configEnv(overrides), config => {
       for (const name of legacyExports) expect(config[name]).toBe(`test-${name}`);
+    });
+  });
+});
+
+describe('USER_DATA_EXPORT_WORKER_URL', () => {
+  function withConfigEnv(
+    overrides: Partial<NodeJS.ProcessEnv>,
+    use: (config: typeof ConfigServer) => void
+  ): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DATA_EXPORT_WORKER_URL: undefined,
+      NODE_ENV: 'test',
+      ...overrides,
+    });
+    try {
+      jest.isolateModules(() => use(jest.requireActual('./config.server')));
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('defaults to the canonical development origin in development', () => {
+    withConfigEnv({ NODE_ENV: 'development' }, config => {
+      const expected = resourceOriginOf('development', USER_DATA_EXPORT_AUDIENCE);
+      expect(expected).not.toBeNull();
+      expect(config.USER_DATA_EXPORT_WORKER_URL).toBe(expected);
+    });
+  });
+
+  it('keeps an explicit value and has no default outside development', () => {
+    withConfigEnv(
+      { NODE_ENV: 'development', USER_DATA_EXPORT_WORKER_URL: 'https://explicit.example.test' },
+      config => {
+        expect(config.USER_DATA_EXPORT_WORKER_URL).toBe('https://explicit.example.test');
+      }
+    );
+    withConfigEnv({ NODE_ENV: 'production' }, config => {
+      expect(config.USER_DATA_EXPORT_WORKER_URL).toBe('');
+    });
+  });
+});
+
+describe('BOUNCER_URL', () => {
+  const contractSpecifier = '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
+
+  function withConfigEnv(
+    overrides: Partial<NodeJS.ProcessEnv>,
+    use: (config: typeof ConfigServer) => void
+  ): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      BOUNCER_URL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      NODE_ENV: 'test',
+      ...overrides,
+    });
+    try {
+      jest.isolateModules(() => use(jest.requireActual('./config.server')));
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('keeps an explicit BOUNCER_URL in every environment', () => {
+    const explicit = 'https://bouncer-staging.example.test';
+    for (const env of [production, { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, {}]) {
+      withConfigEnv({ ...env, BOUNCER_URL: explicit, NODE_ENV: 'production' }, config => {
+        expect(config.BOUNCER_URL).toBe(explicit);
+      });
+    }
+  });
+
+  it('defaults to the canonical production origin in production', () => {
+    withConfigEnv({ ...production }, config => {
+      expect(config.BOUNCER_URL).toBe(BOUNCER_STS_ORIGIN);
+    });
+    withConfigEnv({ VERCEL_ENV: 'production' }, config => {
+      expect(config.BOUNCER_URL).toBe(BOUNCER_STS_ORIGIN);
+    });
+    withConfigEnv({ NODE_ENV: 'production' }, config => {
+      expect(config.BOUNCER_URL).toBe(BOUNCER_STS_ORIGIN);
+    });
+  });
+
+  it('has no default on a preview deployment or outside production', () => {
+    withConfigEnv(
+      { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production', NODE_ENV: 'production' },
+      config => {
+        expect(config.BOUNCER_URL).toBeNull();
+      }
+    );
+    withConfigEnv({ NODE_ENV: 'development' }, config => {
+      expect(config.BOUNCER_URL).toBeNull();
+    });
+  });
+
+  it('derives the URL default and the STS origin guard from one canonical origin', async () => {
+    const drifted = 'https://bouncer-drift.example.test';
+    jest.resetModules();
+    jest.doMock(contractSpecifier, () => ({
+      ...jest.requireActual<object>(contractSpecifier),
+      BOUNCER_STS_ORIGIN: drifted,
+    }));
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      BOUNCER_URL: undefined,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      NODE_ENV: 'production',
+    });
+    try {
+      const config = await import('./config.server');
+      const stsAuth = await import('./bouncer/sts-auth');
+      expect(stsAuth.BOUNCER_STS_ORIGIN).toBe(drifted);
+      expect(config.BOUNCER_URL).toBe(stsAuth.BOUNCER_STS_ORIGIN);
+    } finally {
+      replacement.restore();
+      jest.dontMock(contractSpecifier);
+      jest.resetModules();
+    }
+  });
+});
+
+describe('AUTO_ROUTING_WORKER_URL', () => {
+  function withConfigEnv(
+    overrides: Partial<NodeJS.ProcessEnv>,
+    use: (config: typeof ConfigServer) => void
+  ): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      AUTO_ROUTING_WORKER_URL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      ...overrides,
+    });
+    try {
+      jest.isolateModules(() => use(jest.requireActual('./config.server')));
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('re-exports the canonical production origin', () => {
+    withConfigEnv({}, config => {
+      expect(config.AUTO_ROUTING_PRODUCTION_ORIGIN).toBe(AUTO_ROUTING_PRODUCTION_ORIGIN);
+      expect(config.AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN).toBe(
+        AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN
+      );
+    });
+  });
+
+  it('defaults to the canonical production origin in confirmed production', () => {
+    for (const value of [undefined, '']) {
+      withConfigEnv({ ...production, AUTO_ROUTING_WORKER_URL: value }, config => {
+        expect(config.AUTO_ROUTING_WORKER_URL).toBe(AUTO_ROUTING_PRODUCTION_ORIGIN);
+      });
+    }
+  });
+
+  it('keeps an explicit non-production URL in production', () => {
+    const explicit = 'https://auto-routing-staging.example.test';
+    withConfigEnv({ ...production, AUTO_ROUTING_WORKER_URL: explicit }, config => {
+      expect(config.AUTO_ROUTING_WORKER_URL).toBe(explicit);
+    });
+  });
+
+  describe.each(outsideProduction)('%s', (_name, env) => {
+    it('is unconfigured when unset or empty', () => {
+      for (const value of [undefined, '']) {
+        withConfigEnv({ ...env, AUTO_ROUTING_WORKER_URL: value }, config => {
+          expect(config.AUTO_ROUTING_WORKER_URL).toBe('');
+        });
+      }
+    });
+
+    it('refuses the production origin', () => {
+      for (const value of [
+        AUTO_ROUTING_PRODUCTION_ORIGIN,
+        `${AUTO_ROUTING_PRODUCTION_ORIGIN}/`,
+        'https://AUTO-ROUTING.kiloapps.io/path',
+        'https://auto-routing.kiloapps.io.',
+      ]) {
+        withConfigEnv({ ...env, AUTO_ROUTING_WORKER_URL: value }, config => {
+          expect(config.AUTO_ROUTING_WORKER_URL).toBe('');
+        });
+      }
+    });
+
+    it('keeps an explicit non-production URL exactly', () => {
+      const explicit = 'https://auto-routing-staging.example.test';
+      withConfigEnv({ ...env, AUTO_ROUTING_WORKER_URL: explicit }, config => {
+        expect(config.AUTO_ROUTING_WORKER_URL).toBe(explicit);
+      });
+    });
+  });
+});
+
+describe('isAdminStepUpEnabled', () => {
+  function withEnv(overrides: Partial<NodeJS.ProcessEnv>, use: () => void): void {
+    const replacement = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      ...overrides,
+    });
+    try {
+      use();
+    } finally {
+      replacement.restore();
+    }
+  }
+
+  it('always enforces step-up in the confirmed production deployment', () => {
+    withEnv(production, () => {
+      expect(isAdminStepUpEnabled()).toBe(true);
+    });
+  });
+
+  it('ignores the test override in the confirmed production deployment', () => {
+    withEnv(production, () => {
+      setAdminStepUpEnabledForTest(false);
+      try {
+        expect(isAdminStepUpEnabled()).toBe(true);
+      } finally {
+        setAdminStepUpEnabledForTest(undefined);
+      }
+    });
+  });
+
+  it('enforces step-up when USE_PRODUCTION_DB is true', () => {
+    withEnv({ USE_PRODUCTION_DB: 'true' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(true);
+    });
+  });
+
+  it('leaves step-up off outside the confirmed production deployment', () => {
+    withEnv({}, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+    withEnv({ VERCEL_ENV: 'preview' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
+    });
+    withEnv({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' }, () => {
+      expect(isAdminStepUpEnabled()).toBe(false);
     });
   });
 });

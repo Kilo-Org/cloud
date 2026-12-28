@@ -31,6 +31,16 @@ import {
 } from '@/components/ui/table';
 import { formatMicrodollars } from '@/lib/admin-utils';
 import { formatLargeNumber } from '@/lib/utils';
+import {
+  parseSubOrganizationPeopleSearchParams,
+  SUB_ORGANIZATION_PEOPLE_ASSIGNMENT_OPTIONS,
+  SUB_ORGANIZATION_PEOPLE_FILTER_KEYS,
+  SUB_ORGANIZATION_PEOPLE_ROLE_OPTIONS,
+  SUB_ORGANIZATION_PEOPLE_SORT_OPTIONS,
+  SUB_ORGANIZATION_PEOPLE_STATUS_OPTIONS,
+  subOrganizationPeopleFilterLabel,
+  type SubOrganizationPeopleFilterKey,
+} from '@/lib/organizations/sub-organizations/people-filters';
 import { seatCountReadout } from '@kilocode/app-shared/organizations';
 import type { RootRouter } from '@/routers/root-router';
 import type { Granularity, PeriodOption } from '@/components/usage-analytics/types';
@@ -41,11 +51,7 @@ type People = Outputs['organizations']['subOrganizations']['people'];
 type Credits = Outputs['organizations']['subOrganizations']['credits'];
 type ModelPolicy = Outputs['organizations']['subOrganizations']['modelPolicy'];
 type Permissions = Outputs['organizations']['subOrganizations']['permissions'];
-
-export type UsageByOrganization = Map<
-  string,
-  { costMicrodollars: number; requests: number; tokens: number }
->;
+type Usage = Outputs['organizations']['subOrganizations']['usage'];
 
 export type UsageDataStatus = 'loading' | 'available' | 'unavailable';
 
@@ -201,8 +207,15 @@ export function PeopleSection({ data }: { data: People }) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const filterKeys = ['search', 'subOrganization', 'role', 'status', 'assignment'] as const;
-  const hasFilters = filterKeys.some(key => searchParams.has(key));
+  const filters = parseSubOrganizationPeopleSearchParams(searchParams);
+  const activeFilters: Record<SubOrganizationPeopleFilterKey, string | undefined> = {
+    search: filters.search,
+    subOrganization: filters.subOrganizationId,
+    role: filters.role,
+    status: filters.status,
+    assignment: filters.assignment,
+  };
+  const hasFilters = SUB_ORGANIZATION_PEOPLE_FILTER_KEYS.some(key => Boolean(activeFilters[key]));
 
   function updateQuery(updates: Record<string, string | null>, preservePage = false) {
     const next = new URLSearchParams(searchParams);
@@ -221,7 +234,7 @@ export function PeopleSection({ data }: { data: People }) {
     updateQuery({ search: String(formData.get('search') ?? '').trim() || null });
   }
 
-  const sortValue = `${searchParams.get('sort') ?? 'identity'}:${searchParams.get('direction') ?? 'asc'}`;
+  const sortValue = `${filters.sortBy}:${filters.sortDirection}`;
   return (
     <div className="flex flex-col gap-6">
       <Card>
@@ -283,11 +296,11 @@ export function PeopleSection({ data }: { data: People }) {
               <div className="min-w-0 flex-1 space-y-1.5">
                 <Label htmlFor="people-search">Name or email</Label>
                 <Input
-                  key={searchParams.get('search') ?? ''}
+                  key={filters.search ?? ''}
                   id="people-search"
                   name="search"
                   type="search"
-                  defaultValue={searchParams.get('search') ?? ''}
+                  defaultValue={filters.search ?? ''}
                   placeholder="Search people"
                 />
               </div>
@@ -299,7 +312,7 @@ export function PeopleSection({ data }: { data: People }) {
               <div className="space-y-1.5">
                 <Label htmlFor="people-organization">Sub-organization</Label>
                 <Select
-                  value={searchParams.get('subOrganization') ?? 'all'}
+                  value={filters.subOrganizationId ?? 'all'}
                   onValueChange={value =>
                     updateQuery({ subOrganization: value === 'all' ? null : value })
                   }
@@ -320,7 +333,7 @@ export function PeopleSection({ data }: { data: People }) {
               <div className="space-y-1.5">
                 <Label htmlFor="people-role">Role</Label>
                 <Select
-                  value={searchParams.get('role') ?? 'all'}
+                  value={filters.role ?? 'all'}
                   onValueChange={value => updateQuery({ role: value === 'all' ? null : value })}
                 >
                   <SelectTrigger id="people-role" className="w-full">
@@ -328,17 +341,18 @@ export function PeopleSection({ data }: { data: People }) {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All roles</SelectItem>
-                    <SelectItem value="owner">Owner</SelectItem>
-                    <SelectItem value="admin">Admin</SelectItem>
-                    <SelectItem value="billing_manager">Billing manager</SelectItem>
-                    <SelectItem value="member">Member</SelectItem>
+                    {SUB_ORGANIZATION_PEOPLE_ROLE_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="people-status">Status</Label>
                 <Select
-                  value={searchParams.get('status') ?? 'all'}
+                  value={filters.status ?? 'all'}
                   onValueChange={value => updateQuery({ status: value === 'all' ? null : value })}
                 >
                   <SelectTrigger id="people-status" className="w-full">
@@ -346,15 +360,18 @@ export function PeopleSection({ data }: { data: People }) {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All statuses</SelectItem>
-                    <SelectItem value="accepted">Accepted</SelectItem>
-                    <SelectItem value="pending">Pending invitation</SelectItem>
+                    {SUB_ORGANIZATION_PEOPLE_STATUS_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="people-assignment">Assignment</Label>
                 <Select
-                  value={searchParams.get('assignment') ?? 'all'}
+                  value={filters.assignment ?? 'all'}
                   onValueChange={value =>
                     updateQuery({ assignment: value === 'all' ? null : value })
                   }
@@ -364,8 +381,11 @@ export function PeopleSection({ data }: { data: People }) {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All people</SelectItem>
-                    <SelectItem value="assigned">Has sub-organization</SelectItem>
-                    <SelectItem value="unassigned">No sub-organization</SelectItem>
+                    {SUB_ORGANIZATION_PEOPLE_ASSIGNMENT_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -382,19 +402,19 @@ export function PeopleSection({ data }: { data: People }) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="identity:asc">Identity, A-Z</SelectItem>
-                    <SelectItem value="identity:desc">Identity, Z-A</SelectItem>
-                    <SelectItem value="parentRole:asc">Parent role</SelectItem>
-                    <SelectItem value="membershipCount:desc">Most memberships</SelectItem>
-                    <SelectItem value="membershipCount:asc">Fewest memberships</SelectItem>
+                    {SUB_ORGANIZATION_PEOPLE_SORT_OPTIONS.map(option => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
             </div>
             {hasFilters && (
               <div className="flex flex-wrap items-center gap-2" aria-label="Active filters">
-                {filterKeys.flatMap(key => {
-                  const value = searchParams.get(key);
+                {SUB_ORGANIZATION_PEOPLE_FILTER_KEYS.flatMap(key => {
+                  const value = activeFilters[key];
                   return value
                     ? [
                         <Button
@@ -405,7 +425,7 @@ export function PeopleSection({ data }: { data: People }) {
                         >
                           {key === 'subOrganization'
                             ? (data.children.find(child => child.id === value)?.name ?? value)
-                            : value.replaceAll('_', ' ')}
+                            : subOrganizationPeopleFilterLabel(key, value)}
                           <X />
                         </Button>,
                       ]
@@ -415,7 +435,11 @@ export function PeopleSection({ data }: { data: People }) {
                   variant="ghost"
                   size="sm"
                   onClick={() =>
-                    updateQuery(Object.fromEntries(filterKeys.map(key => [key, null])))
+                    updateQuery(
+                      Object.fromEntries(
+                        SUB_ORGANIZATION_PEOPLE_FILTER_KEYS.map(key => [key, null])
+                      )
+                    )
                   }
                 >
                   Clear filters
@@ -530,14 +554,12 @@ function usageDetailsHref(
 
 export function UsageSection({
   organizationId,
-  children,
-  usage,
+  data,
   period,
   granularity,
 }: {
   organizationId: string;
-  children: Overview['children'];
-  usage: UsageByOrganization;
+  data: Usage;
   period: PeriodOption;
   granularity: Granularity;
 }) {
@@ -561,19 +583,18 @@ export function UsageSection({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {children.map(child => {
-              const row = usage.get(child.id) ?? { costMicrodollars: 0, requests: 0, tokens: 0 };
+            {data.children.map(child => {
               return (
                 <TableRow key={child.id}>
                   <TableCell className="font-medium">{child.name}</TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatMicrodollars(row.costMicrodollars)}
+                    {formatMicrodollars(child.costMicrodollars)}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatLargeNumber(row.requests)}
+                    {formatLargeNumber(child.requests)}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatLargeNumber(row.tokens)}
+                    {formatLargeNumber(child.tokens)}
                   </TableCell>
                   <TableCell className="text-right">
                     <Button asChild variant="ghost" size="sm">
@@ -734,6 +755,75 @@ function restrictionList(values: string[] | null, unrestrictedLabel: string) {
   return values.join(', ');
 }
 
+function modelCoverageLabel(count: number | undefined, catalog: ModelPolicy['catalog']) {
+  if (catalog.status === 'unavailable' || count === undefined) return 'Catalog unavailable';
+  const total = catalog.kiloRouteModelCount;
+  if (total === 0) return 'No catalog models';
+  return count === total
+    ? `All ${total} catalog ${total === 1 ? 'model' : 'models'}`
+    : `${count} of ${total} ${total === 1 ? 'model' : 'models'}`;
+}
+
+function AllowedModels({
+  child,
+  catalog,
+}: {
+  child: ModelPolicy['children'][number];
+  catalog: ModelPolicy['catalog'];
+}) {
+  const { configured, effective, enforcement, pendingAutoEnableCount } =
+    child.organizationRestrictions;
+  const inactive = enforcement === 'inactive_plan';
+  const stored = configured.modelAllowList;
+  const current = effective.modelAllowList;
+  const outsideCatalog = stored && current ? stored.count - current.count : 0;
+  const models = stored ?? current;
+  const remaining = models ? models.count - models.preview.length : 0;
+  const source = stored
+    ? stored.count === 0
+      ? 'Empty allow list'
+      : `${stored.count} configured`
+    : inactive
+      ? 'No allow list'
+      : 'No allow list. Legacy deny list applies.';
+
+  return (
+    <div className="space-y-1 tabular-nums">
+      <p>{inactive ? 'Not enforced' : modelCoverageLabel(current?.count, catalog)}</p>
+      <div className="text-muted-foreground text-xs">
+        {pendingAutoEnableCount ? <p>{pendingAutoEnableCount} pending auto-enable</p> : null}
+        {models && models.count > 0 ? (
+          <details>
+            <summary className="cursor-pointer">
+              {source}
+              {outsideCatalog > 0 && ` · ${outsideCatalog} outside the catalog`}
+            </summary>
+            <div className="mt-2 space-y-1">
+              <p>{stored ? 'Configured model IDs' : 'Allowed catalog models'}</p>
+              <ul className="font-mono break-all">
+                {models.preview.map(id => (
+                  <li key={id}>{id}</li>
+                ))}
+              </ul>
+              {remaining > 0 && <p>{remaining} more</p>}
+              {remaining > 0 && !inactive && (
+                <Link
+                  className="text-foreground underline underline-offset-4"
+                  href={`/organizations/${encodeURIComponent(child.id)}/providers-and-models`}
+                >
+                  View providers and models
+                </Link>
+              )}
+            </div>
+          </details>
+        ) : (
+          source
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function ModelsSection({ data }: { data: ModelPolicy }) {
   return (
     <div className="flex flex-col gap-4">
@@ -748,8 +838,8 @@ export function ModelsSection({ data }: { data: ModelPolicy }) {
           <CardTitle>Model policy</CardTitle>
           <CardDescription>
             {data.catalog.status === 'available'
-              ? `Divergence uses the current catalog (${data.catalog.distinctModelCount} models).`
-              : 'Catalog divergence is unavailable; configured policy is still shown.'}
+              ? `Model counts cover Kilo routes before provider and group restrictions. Divergence uses the full catalog (${data.catalog.distinctModelCount} models).`
+              : 'Catalog coverage and divergence are unavailable. You can still review configured policies.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="overflow-x-auto">
@@ -759,7 +849,7 @@ export function ModelsSection({ data }: { data: ModelPolicy }) {
                 <TableHead>Sub-organization</TableHead>
                 <TableHead>Default model</TableHead>
                 <TableHead>Providers</TableHead>
-                <TableHead>Denied models</TableHead>
+                <TableHead>Allowed models</TableHead>
                 <TableHead>Default access</TableHead>
                 <TableHead>Org Auto</TableHead>
                 <TableHead>Groups</TableHead>
@@ -788,8 +878,8 @@ export function ModelsSection({ data }: { data: ModelPolicy }) {
                         'All providers'
                       )}
                     </TableCell>
-                    <TableCell className="max-w-64 truncate">
-                      {child.organizationRestrictions.configured.modelDenyList.join(', ') || 'None'}
+                    <TableCell className="min-w-48 max-w-64">
+                      <AllowedModels child={child} catalog={data.catalog} />
                     </TableCell>
                     <TableCell className="whitespace-nowrap">
                       Configured: {child.defaultPolicy.configured?.mode ?? 'not configured'} /
@@ -854,7 +944,7 @@ function ssoSummary(policy: Permissions['children'][number]['effectiveSsoPolicy'
   if (policy.status === 'not_required') return 'Not required';
   if (policy.status === 'misconfigured')
     return `Misconfigured: ${policy.reason.replaceAll('_', ' ')}`;
-  return `${policy.domain} (${policy.source.replace('_', ' ')})`;
+  return `${policy.domains.join(', ')} (${policy.source.replace('_', ' ')})`;
 }
 
 export function PermissionsSection({ data }: { data: Permissions }) {
@@ -864,8 +954,8 @@ export function PermissionsSection({ data }: { data: Permissions }) {
         <CardHeader>
           <CardTitle>Inherited parent access</CardTitle>
           <CardDescription>
-            These parent owners and billing managers can read every direct child without becoming
-            child members.
+            These parent owners, admins, and billing managers inherit their parent role on every
+            direct child without becoming child members.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
@@ -913,7 +1003,9 @@ export function PermissionsSection({ data }: { data: Permissions }) {
                     {child.roleBreakdown.owner} owners / {child.roleBreakdown.billing_manager}{' '}
                     billing / {child.roleBreakdown.member} members
                   </TableCell>
-                  <TableCell>{child.ssoDomain ?? 'Not set'}</TableCell>
+                  <TableCell>
+                    {child.ssoDomains.length > 0 ? child.ssoDomains.join(', ') : 'Not set'}
+                  </TableCell>
                   <TableCell className="max-w-72">{ssoSummary(child.effectiveSsoPolicy)}</TableCell>
                   <TableCell>{child.companyDomain ?? 'Not set'}</TableCell>
                   <TableCell className="max-w-72">

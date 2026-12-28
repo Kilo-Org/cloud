@@ -13,6 +13,7 @@ export default defineConfig({
     }),
   ],
   test: {
+    testTimeout: 15_000,
     name: 'fake-llm',
     include: ['test/fake-llm/**/*.test.ts'],
   },

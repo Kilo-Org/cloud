@@ -35,14 +35,6 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-vi.mock('./byoc/vercel-runtime-identity.js', () => ({
-  getVercelRuntimeIdentity: vi.fn().mockResolvedValue({
-    wrapperVersion: 'test-wrapper',
-    releasedAt: '2026-10-24',
-    digest: 'test-runtime-digest',
-  }),
-}));
-
 vi.mock('./router.js', () => ({
   appRouter: {},
 }));
@@ -68,11 +60,6 @@ vi.mock(import('./middleware/auth.js'), async importOriginal => ({
 
 vi.mock('./middleware/balance.js', () => ({
   balanceMiddleware: vi.fn(),
-}));
-
-vi.mock('./internal-caller-auth.js', () => ({
-  internalCallerMiddleware: vi.fn(),
-  observeCodeReviewBinding: vi.fn(),
 }));
 
 vi.mock('./session-access.js', () => ({
@@ -112,6 +99,7 @@ type Stored = {
   resource: string;
   sub: string;
   org?: string;
+  sourceExpiresAt?: number;
   live: boolean;
   consumed: boolean;
 };
@@ -123,7 +111,13 @@ type Stored = {
 function fakeRedeemer() {
   const tickets = new Map<string, Stored>();
   const redeem = vi.fn(
-    async (ticket: string, audience: string, purpose: string, resource: string | null) => {
+    async (
+      ticket: string,
+      audience: string,
+      purpose: string,
+      resource: string | null,
+      includeSourceExpiry?: boolean
+    ) => {
       const stored = tickets.get(ticket);
       if (
         !stored ||
@@ -146,6 +140,9 @@ function fakeRedeemer() {
           audience: stored.audience,
           resource: stored.resource,
           ...(stored.org ? { org: stored.org } : {}),
+          ...(includeSourceExpiry && stored.sourceExpiresAt !== undefined
+            ? { sourceExpiresAt: stored.sourceExpiresAt }
+            : {}),
         },
       };
     }
@@ -160,7 +157,7 @@ function fakeRedeemer() {
   return { binding: { redeem }, redeem, mint, tickets };
 }
 
-function createEnv(accept: string | null = 'true') {
+function createEnv() {
   const redeemer = fakeRedeemer();
   const doFetch = vi.fn().mockResolvedValue(new Response('ok'));
   const env = {
@@ -174,7 +171,6 @@ function createEnv(accept: string | null = 'true') {
       idFromName: vi.fn().mockReturnValue('registered-session'),
       get: vi.fn().mockReturnValue({ fetch: doFetch }),
     },
-    ...(accept === null ? {} : { UTS_ENTRY_TICKET_ACCEPT: accept }),
     UTS_TICKET_REDEEMER: redeemer.binding,
   };
   return { env, redeemer, doFetch };
@@ -219,14 +215,20 @@ beforeEach(() => {
 describe('UTS stream and terminal entry tickets', () => {
   it('opens the stream once for the redeemed account and organization', async () => {
     const { env, redeemer, doFetch } = createEnv();
-    const ticket = redeemer.mint({ ...streamTarget, org: ORG });
+    const sourceExpiresAt = Math.floor(Date.now() / 1000) + 90;
+    const ticket = redeemer.mint({ ...streamTarget, org: ORG, sourceExpiresAt });
     expect((await fetchWorker(streamRequest(ticket), env)).status).toBe(200);
     expect(redeemer.redeem).toHaveBeenCalledWith(
       ticket,
       'cloud-agent-stream',
       'stream',
-      `stream:${SESSION}`
+      `stream:${SESSION}`,
+      true
     );
+    expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-expires-at')).toBe(
+      String(sourceExpiresAt)
+    );
+    expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-org')).toBe(ORG);
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
       expect.objectContaining({
         kiloUserId: 'user-1',
@@ -240,10 +242,15 @@ describe('UTS stream and terminal entry tickets', () => {
 
   it('opens exactly the PTY the terminal ticket names, once', async () => {
     const { env, redeemer, doFetch } = createEnv();
-    const ticket = redeemer.mint(terminalTarget);
+    const sourceExpiresAt = Math.floor(Date.now() / 1000) + 90;
+    const ticket = redeemer.mint({ ...terminalTarget, org: ORG, sourceExpiresAt });
     expect((await fetchWorker(terminalRequest(ticket, 'pty_2'), env)).status).toBe(401);
     expect((await fetchWorker(terminalRequest(ticket), env)).status).toBe(200);
     expect(new URL(doFetch.mock.calls[0][0].url).pathname).toBe('/terminal/browser');
+    expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-expires-at')).toBe(
+      String(sourceExpiresAt)
+    );
+    expect(doFetch.mock.calls[0][0].headers.get('x-kilo-uts-org')).toBe(ORG);
     expect((await fetchWorker(terminalRequest(ticket), env)).status).toBe(401);
     expect(doFetch).toHaveBeenCalledTimes(1);
   });
@@ -281,6 +288,22 @@ describe('UTS stream and terminal entry tickets', () => {
     expect(doFetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { status: 'failed', retryAfter: null },
+    { status: 'refused', retryAfter: null },
+    { status: 'unavailable', retryAfter: '2' },
+  ])('answers 503 for $status with Retry-After $retryAfter', async ({ status, retryAfter }) => {
+    const { env, redeemer, doFetch } = createEnv();
+    redeemer.redeem.mockResolvedValueOnce({ status });
+
+    const response = await fetchWorker(streamRequest(redeemer.mint(streamTarget)), env);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe(retryAfter);
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    expect(doFetch).not.toHaveBeenCalled();
+  });
+
   it('answers 503 when the redeemer fails or is not bound', async () => {
     const { env, redeemer } = createEnv();
     redeemer.redeem.mockRejectedValueOnce(new Error('down'));
@@ -289,14 +312,5 @@ describe('UTS stream and terminal entry tickets', () => {
     expect((await fetchWorker(streamRequest(redeemer.mint(streamTarget)), unbound)).status).toBe(
       503
     );
-  });
-
-  it('keeps UTS tickets on the legacy path while the selector is off', async () => {
-    const { env, redeemer, doFetch } = createEnv(null);
-    const response = await fetchWorker(streamRequest(redeemer.mint(streamTarget)), env);
-    expect(response.status).toBe(401);
-    expect(await response.text()).toBe('Invalid ticket signature');
-    expect(redeemer.redeem).not.toHaveBeenCalled();
-    expect(doFetch).not.toHaveBeenCalled();
   });
 });

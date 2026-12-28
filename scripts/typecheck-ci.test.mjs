@@ -4196,49 +4196,324 @@ test('the Chrome e2e shards install the extension closure and run four shards', 
   assert.match(run.run, /"--shard=\$SHARD\/4"/);
 });
 
-// The account database job runs the root `drizzle` script, which executes
-// drizzle-kit inside packages/db, and one session-sync suite whose workspace
-// imports are @kilocode/db and @kilocode/worker-utils, both declared by the
-// service. The install names those closures, and packages/db stays listed
-// because the migrate step resolves drizzle-kit there. A step that starts
-// reading another workspace widens the filter; it does not restore the full
+// The account database job runs both Postgres suites: the root `drizzle`
+// script executes drizzle-kit inside packages/db, session-sync's workspace
+// imports are @kilocode/db and @kilocode/worker-utils, and the auto-routing
+// label store test imports @kilocode/db, @kilocode/worker-utils and its two
+// contracts packages. The install names both closures and the database
+// closure the migrate step resolves in packages/db. The session suite keeps
+// the default `postgres` database; the label store gets its own migrated
+// `manual_request_labels_test` database through a step-scoped URL. The
+// database root imports reach app-shared, its transitive workspace packages
+// and the other lookup contracts, while the migration command and CI inputs
+// live at the root. Those paths are all part of the label store selector.
+// Widen a filter when a step reads another workspace; do not restore the full
 // install.
 const sessionSyncPostgresInstall =
-  "pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+  "pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo";
+const autoRoutingFilterPaths = [
+  'services/auto-routing/**',
+  'packages/db/**',
+  'packages/ai-gateway-secure-proxy-contracts/**',
+  'packages/app-shared/**',
+  'packages/auto-routing-contracts/**',
+  'packages/kiloclaw-instance-tiers/**',
+  'packages/organization-entitlement/**',
+  'packages/session-ingest-contracts/**',
+  'packages/usage-contracts/**',
+  'packages/worker-utils/**',
+  '.github/actions/pnpm-store/**',
+  '.github/workflows/ci.yml',
+  '.nvmrc',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'patches/**',
+];
 
-test('the session-sync Postgres job installs the closure its steps read', () => {
+test('the shared Postgres job selects each suite from its own paths and database', () => {
   const job = ciJobs['session-sync-postgres'];
+  assert.equal(
+    job.if,
+    "needs.changes.outputs.session_sync == 'true' || needs.changes.outputs.auto_routing_postgres == 'true'",
+    'the shared job runs for either filter'
+  );
   const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
     [sessionSyncPostgresInstall],
-    'one install links the session-sync closure, the database closure and the root project'
+    'one install links both closures, the database closure and the root project'
   );
   assert.equal(
     job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}"
+    "${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}"
+  );
+  const postgresImage = String(job.services.postgres.image);
+  assert.match(
+    postgresImage,
+    /^\$\{\{ \(needs\.changes\.outputs\.auto_routing_postgres == 'true' \|\| !\(/,
+    'label tests always launch the job-owned PG16 service container'
   );
   assert.match(
-    String(job.services.postgres.image),
-    /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\) && 'pgvector\/pgvector@sha256:[0-9a-f]+' \|\| '' \}\}$/,
-    'the warm-postgres sidecar serves the warm branch and the service launches off it'
+    postgresImage,
+    /KWF_WARM_RUNNER_LABEL, 'kwf-'\)\) \|\| \(github\.event_name == 'pull_request'.*KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\)\)\)\) && 'pgvector\/pgvector@sha256:[0-9a-f]+' \|\| '' \}\}$/,
+    'the session-only warm sidecar keeps the empty warm image'
   );
   assert.equal(
     job.steps.find(step => step.name === 'Fast warm checkout')?.if,
-    "${{ startsWith(runner.name, 'kwf-spot-') }}",
+    "${{ needs.changes.outputs.auto_routing_postgres != 'true' && startsWith(runner.name, 'kwf-spot-') }}",
     'the warm branch checks out from the host mirror'
   );
   assert.equal(
     job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if,
-    "${{ !startsWith(runner.name, 'kwf-spot-') }}",
+    "${{ needs.changes.outputs.auto_routing_postgres == 'true' || !startsWith(runner.name, 'kwf-spot-') }}",
     'the Blacksmith fallback checks out only off warm hosts'
   );
-  const run = job.steps.find(step => step.name === 'Run session-sync account database tests');
+  assert.deepEqual(job.services.postgres.env, { POSTGRES_HOST_AUTH_METHOD: 'trust' });
   assert.equal(
-    run.run,
-    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
-    'the migrate and suite commands are unchanged'
+    job.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/postgres',
+    'the session database stays the job-level target'
   );
+
+  const sessionRun = job.steps.find(
+    step => step.name === 'Run session-sync account database tests'
+  );
+  assert.equal(sessionRun.if, "needs.changes.outputs.session_sync == 'true'");
+  assert.equal(
+    sessionRun.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres',
+    'the session migrate and suite commands are unchanged'
+  );
+
+  const createDatabase = job.steps.find(
+    step => step.name === 'Create the manual request label test database'
+  );
+  assert.equal(createDatabase.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
+  assert.equal(createDatabase.env.POSTGRES_CONTAINER, '${{ job.services.postgres.id }}');
+  assert.equal(
+    createDatabase.run,
+    'docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test',
+    'the label store database is separate from the session database'
+  );
+
+  const autoRoutingRun = job.steps.find(
+    step => step.name === 'Run auto-routing manual request label tests'
+  );
+  assert.equal(autoRoutingRun.if, "needs.changes.outputs.auto_routing_postgres == 'true'");
+  assert.equal(
+    autoRoutingRun.env.POSTGRES_URL,
+    'postgresql://postgres:postgres@localhost:5432/manual_request_labels_test',
+    'only the auto-routing step targets its migrated database'
+  );
+  assert.equal(
+    autoRoutingRun.run,
+    'NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres',
+    'the shared DB change migrates and runs the label store suite'
+  );
+  assert.ok(
+    job.steps.indexOf(sessionRun) < job.steps.indexOf(autoRoutingRun),
+    'shared DB changes run the session suite then the label store suite'
+  );
+
+  assert.equal(ciJobs['auto-routing-postgres'], undefined, 'no separate auto-routing job remains');
+  assert.ok(
+    ciJobs.test.needs.includes('session-sync-postgres'),
+    'either suite failure fails the required test check'
+  );
+  assert.equal(
+    ciJobs.test.needs.includes('auto-routing-postgres'),
+    false,
+    'the removed job is not required'
+  );
+
+  for (const step of [sessionRun, createDatabase, autoRoutingRun]) {
+    assert.notEqual(
+      step['continue-on-error'],
+      true,
+      'either suite or provisioning failure must fail the shared job'
+    );
+  }
+
+  const postgresScenario = ({
+    sessionSync,
+    autoRouting,
+    runner = 'kwf-spot-7',
+    event = 'pull_request',
+    warmLabels = true,
+  }) => {
+    const base = ciJobContext({
+      runner,
+      event,
+      needsChanges: { session_sync: sessionSync, auto_routing_postgres: autoRouting },
+    });
+    const context = {
+      ...base,
+      github: {
+        ...base.github,
+        ref: event === 'push' ? 'refs/heads/main' : 'refs/pull/1/merge',
+        event: { pull_request: { head: { repo: { full_name: 'Kilo-Org/cloud' } } } },
+      },
+      vars: {
+        KWF_WARM_RUNNER_LABEL: warmLabels ? 'kwf-warm-runner' : '',
+        KWF_PR_WARM_RUNNER_LABEL: warmLabels ? 'kwf-pr-warm-runner' : '',
+        RUNNER_MEDIUM_LABEL: 'cold-medium',
+      },
+    };
+    const evaluate = condition => evaluateStepCondition(condition, context);
+    return {
+      runs: evaluate(job.if),
+      runner: renderGha(job['runs-on'], context),
+      image: renderGha(job.services.postgres.image, context),
+      warmCheckout: evaluate(job.steps.find(step => step.name === 'Fast warm checkout')?.if),
+      coldCheckout: evaluate(
+        job.steps.find(step => String(step.uses).startsWith('useblacksmith/checkout@'))?.if
+      ),
+      session: evaluate(sessionRun.if),
+      createDatabase: evaluate(createDatabase.if),
+      autoRouting: evaluate(autoRoutingRun.if),
+    };
+  };
+  const pg16 =
+    'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f';
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'true', autoRouting: 'false' }),
+    {
+      runs: true,
+      runner: 'kwf-pr-warm-runner',
+      image: '',
+      warmCheckout: true,
+      coldCheckout: false,
+      session: true,
+      createDatabase: false,
+      autoRouting: false,
+    },
+    'session-only keeps the warm runner, warm sidecar and warm checkout with no label database'
+  );
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'false', autoRouting: 'true' }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: false,
+      createDatabase: true,
+      autoRouting: true,
+    },
+    'label-only forces the cold runner, job-owned PG16 service and Blacksmith checkout'
+  );
+  assert.deepEqual(
+    postgresScenario({ sessionSync: 'true', autoRouting: 'true' }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: true,
+      createDatabase: true,
+      autoRouting: true,
+    },
+    'combined selectors use the cold job-owned service for both suites sequentially'
+  );
+  assert.deepEqual(
+    postgresScenario({
+      sessionSync: 'true',
+      autoRouting: 'false',
+      runner: 'blacksmith-4vcpu-ubuntu-2404',
+      warmLabels: false,
+    }),
+    {
+      runs: true,
+      runner: 'cold-medium',
+      image: pg16,
+      warmCheckout: false,
+      coldCheckout: true,
+      session: true,
+      createDatabase: false,
+      autoRouting: false,
+    },
+    'ordinary hosted runs keep the cold runner, pinned PG16 service and Blacksmith checkout'
+  );
+  const none = postgresScenario({ sessionSync: 'false', autoRouting: 'false' });
+  assert.equal(none.runs, false, 'no selector keeps the shared job disabled');
+  assert.equal(none.session, false, 'no selector runs no session suite');
+  assert.equal(none.createDatabase, false, 'no selector provisions no label database');
+  assert.equal(none.autoRouting, false, 'no selector runs no label suite');
+
+  const manifestFilters = JSON.parse(
+    readFileSync(new URL('./ci/ci-path-filters.json', import.meta.url), 'utf8')
+  );
+  assert.deepEqual(
+    manifestFilters.auto_routing_postgres,
+    autoRoutingFilterPaths,
+    'the local filter starts the label store suite for the service, the database and the packages it reads'
+  );
+  assert.equal(
+    ciJobs.changes.outputs.auto_routing_postgres,
+    '${{ steps.filters.outputs.auto_routing_postgres }}'
+  );
+  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
+  const sessionPaths = manifestFilters.session_sync;
+  assert.equal(matches(sessionPaths, 'services/session-sync/src/auth.ts'), true);
+  assert.equal(
+    matches(manifestFilters.auto_routing_postgres, 'services/session-sync/src/auth.ts'),
+    false
+  );
+  assert.equal(
+    matches(
+      manifestFilters.auto_routing_postgres,
+      'services/auto-routing/src/manual-request-label-store.ts'
+    ),
+    true
+  );
+  assert.equal(
+    matches(sessionPaths, 'services/auto-routing/src/manual-request-label-store.ts'),
+    false
+  );
+  for (const path of [
+    'packages/db/src/schema.ts',
+    'packages/worker-utils/src/usage-id.ts',
+    '.github/workflows/ci.yml',
+    'pnpm-lock.yaml',
+  ]) {
+    assert.equal(matches(sessionPaths, path), true, `session input: ${path}`);
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      true,
+      `label store input: ${path}`
+    );
+  }
+  for (const path of [
+    'packages/app-shared/package.json',
+    'packages/app-shared/src/moderation/types.ts',
+    'packages/app-shared/src/organizations/index.ts',
+    'packages/ai-gateway-secure-proxy-contracts/src/index.ts',
+    'packages/kiloclaw-instance-tiers/src/catalog.ts',
+    'packages/organization-entitlement/src/index.ts',
+    'packages/session-ingest-contracts/src/index.ts',
+    '.github/actions/pnpm-store/action.yml',
+    '.nvmrc',
+    'package.json',
+    'pnpm-workspace.yaml',
+    'patches/example.patch',
+  ]) {
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      true,
+      `label store closure input: ${path}`
+    );
+  }
+  for (const path of ['apps/web/src/app/page.tsx', 'packages/trpc/src/index.ts']) {
+    assert.equal(matches(sessionPaths, path), false, `unrelated to session-sync: ${path}`);
+    assert.equal(
+      matches(manifestFilters.auto_routing_postgres, path),
+      false,
+      `unrelated to the label store: ${path}`
+    );
+  }
 });
 
 // The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,

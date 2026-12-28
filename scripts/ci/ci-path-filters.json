@@ -153,6 +153,25 @@
     ".github/workflows/ci.yml",
     "pnpm-lock.yaml"
   ],
+  "auto_routing_postgres": [
+    "services/auto-routing/**",
+    "packages/db/**",
+    "packages/ai-gateway-secure-proxy-contracts/**",
+    "packages/app-shared/**",
+    "packages/auto-routing-contracts/**",
+    "packages/kiloclaw-instance-tiers/**",
+    "packages/organization-entitlement/**",
+    "packages/session-ingest-contracts/**",
+    "packages/usage-contracts/**",
+    "packages/worker-utils/**",
+    ".github/actions/pnpm-store/**",
+    ".github/workflows/ci.yml",
+    ".nvmrc",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "patches/**"
+  ],
   "wiring": [
     ".github/workflows/**",
     ".github/actions/**",

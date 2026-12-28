@@ -46,6 +46,7 @@ jobs:
       uts_migration_gate: ${{ steps.filters.outputs.uts_migration_gate }}
       uts_postgres_suites: ${{ steps.filters.outputs.uts_postgres_suites }}
       sts_db_lease: ${{ steps.filters.outputs.sts_db_lease }}
+      auto_routing_postgres: ${{ steps.filters.outputs.auto_routing_postgres }}
       wiring: ${{ steps.filters.outputs.wiring }}
       test_scripts: ${{ steps.filters.outputs.test_scripts }}
       test_scripts_db: ${{ steps.filters.outputs.test_scripts_db }}
@@ -3005,16 +3006,20 @@ jobs:
 
   session-sync-postgres:
     needs: changes
-    if: needs.changes.outputs.session_sync == 'true'
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
+    if: >-
+      needs.changes.outputs.session_sync == 'true' ||
+      needs.changes.outputs.auto_routing_postgres == 'true'
+    runs-on: ${{ needs.changes.outputs.auto_routing_postgres == 'true' && (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') || ((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404')) }}
     timeout-minutes: 15
 
     # Warm GCE Spot hosts pre-start an ephemeral tmpfs Postgres with pgvector
     # on `localhost:5432`; an empty image string skips launching a duplicate
-    # GitHub service container on warm hosts.
+    # GitHub service container on warm hosts. Label tests always select the
+    # cold runner and job-owned PG16 service so the dedicated label database
+    # has a container id for provisioning.
     services:
       postgres:
-        image: ${{ !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
+        image: ${{ (needs.changes.outputs.auto_routing_postgres == 'true' || !(((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-')))) && 'pgvector/pgvector@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f' || '' }} # pgvector/pgvector:pg16
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         options: >-
@@ -3031,7 +3036,7 @@ jobs:
 
     steps:
       - name: Fast warm checkout
-        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        if: ${{ needs.changes.outputs.auto_routing_postgres != 'true' && startsWith(runner.name, 'kwf-spot-') }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -3087,7 +3092,7 @@ jobs:
           touch "$CACHE/.ready"
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
-        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
+        if: ${{ needs.changes.outputs.auto_routing_postgres == 'true' || !startsWith(runner.name, 'kwf-spot-') }}
         with:
           persist-credentials: false
 
@@ -3102,19 +3107,36 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # Only the session-sync closure, the database closure the root `drizzle`
-      # script executes in packages/db, and the root project are installed:
-      # every step below runs `pnpm drizzle` or `pnpm --filter
-      # cloudflare-session-sync`, and its suite imports @kilocode/db and
-      # @kilocode/worker-utils, both declared. Widen the filter when a step
-      # here imports a workspace outside the closure.
+      # Only the session-sync and auto-routing closures, the database closure
+      # the root `drizzle` script executes in packages/db, and the root project
+      # are installed: every step below runs `pnpm drizzle` or a filtered
+      # package suite, and both suites' workspace imports are declared. Widen
+      # the filter when a step here imports a workspace outside the closure.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter '@kilocode/db...' --filter kilocode-monorepo
+        run: pnpm install --frozen-lockfile --filter 'cloudflare-session-sync...' --filter 'auto-routing...' --filter '@kilocode/db...' --filter kilocode-monorepo
 
       # The exchange suite reads the real account tables. Avoid the Jest worker
       # suffix that computeDatabaseUrl adds whenever NODE_ENV=test.
       - name: Run session-sync account database tests
+        if: needs.changes.outputs.session_sync == 'true'
         run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-sync test:postgres
+
+      # The store suite requires its own disposable database so migrate and the
+      # label fixtures never touch the session-sync account database.
+      - name: Create the manual request label test database
+        if: needs.changes.outputs.auto_routing_postgres == 'true'
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: docker exec "$POSTGRES_CONTAINER" createdb -U postgres manual_request_labels_test
+
+      # NODE_ENV=development avoids the Jest worker suffix that
+      # computeDatabaseUrl adds whenever NODE_ENV=test. The step-scoped URL
+      # migrates only the label test database.
+      - name: Run auto-routing manual request label tests
+        if: needs.changes.outputs.auto_routing_postgres == 'true'
+        env:
+          POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/manual_request_labels_test
+        run: NODE_ENV=development pnpm drizzle migrate && pnpm --filter auto-routing test:postgres
 
   # The Rust core of the local SSH module. Its own filter gates it, so a mobile
   # JavaScript change pays neither job, and the required `test` job needs both

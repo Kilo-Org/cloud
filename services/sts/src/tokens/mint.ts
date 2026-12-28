@@ -114,9 +114,15 @@ export async function serveMint(
     request: unknown;
     waitUntil: (promise: Promise<unknown>) => void;
     authority: MintAuthority;
+    /**
+     * Synchronous gate evaluated after the request is valid, allowed by policy, and within the
+     * mint rate limit, immediately before the signer hop. A non-null result refuses the call
+     * without minting; `invalid_request` refusals record no policy denials.
+     */
+    beforeSign?: () => MintResult | null;
   }
 ): Promise<MintResult> {
-  const { caller, request, waitUntil, authority } = input;
+  const { caller, request, waitUntil, authority, beforeSign } = input;
   const parsed = MintRequestSchema.safeParse(request);
   if (!parsed.success) return { status: 'invalid_request' };
 
@@ -145,6 +151,15 @@ export async function serveMint(
       // The policy refusals of this call are still audited, as on a failed signer hop.
       recordRefusals(env, config, caller, decisions, waitUntil);
       return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
+    }
+    if (beforeSign !== undefined) {
+      const refusal = beforeSign();
+      if (refusal !== null) {
+        if (refusal.status !== 'invalid_request') {
+          recordRefusals(env, config, caller, decisions, waitUntil);
+        }
+        return refusal;
+      }
     }
     const shard = pickTokenSignerShard();
     const started = performance.now();

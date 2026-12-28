@@ -1,4 +1,17 @@
+import { brokerProofFromEnv, workerSecretsFor } from '@kilocode/secrets-client';
 import type { KiloClawEnv } from './types';
+
+export async function readNextAuthSecret(env: KiloClawEnv): Promise<string | undefined> {
+  if (!env.STS) return env.NEXTAUTH_SECRET;
+  const brokerProof = brokerProofFromEnv(
+    env,
+    'kiloclaw',
+    env.WORKER_ENV === 'development' ? 'development' : 'production'
+  );
+  // An older broker can serve an empty bundle. Never downgrade on a failed read.
+  const { values } = await workerSecretsFor(env.STS, { brokerProof }).getMany(['NEXTAUTH_SECRET']);
+  return values.NEXTAUTH_SECRET ?? env.NEXTAUTH_SECRET;
+}
 
 /**
  * Every provider credential this Worker reads. KiloClaw stays frozen on the wire: it reads each

@@ -125,7 +125,7 @@ function safeClose(ws: WebSocket, code: number, reason: string): void {
  */
 function validateRequiredEnv(env: KiloClawEnv): string[] {
   const missing: string[] = [];
-  if (!env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
+  if (!env.STS && !env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
   if (!env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
   // Per-instance virtual-hosting config. Canonical values live in
   // wrangler.jsonc `vars`; when unset (e.g. a misconfigured preview),
@@ -329,7 +329,7 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
   if (isPlatformRoute(c)) {
     const missing: string[] = [];
     if (!c.env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
-    if (!c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
+    if (!c.env.STS && !c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
     if (!c.env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
     if (missing.length > 0) {
       console.error('[CONFIG] Platform route missing bindings:', missing.join(', '));

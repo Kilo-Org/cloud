@@ -228,7 +228,7 @@ export async function policyIdentityDigest(policy: Policy): Promise<string> {
 }
 
 /**
- * Service-token mint-fence digest: includes `requireRefProtected` so tightening protected-ref
+ * Service-token mint-fence digest: includes runner and protected-ref pins so tightening
  * enforcement immediately fences draining HTTP isolates on `TokenSignerDO.mint`, while leaving
  * `policyIdentityDigest` stable for live deploy-token / GitHub-app sweeps.
  */
@@ -240,7 +240,7 @@ export async function mintPolicyIdentityDigest(policy: Policy): Promise<string> 
   return digest;
 }
 
-function canonicalIdentity(policy: Policy, includeRequireRefProtected = false): string {
+function canonicalIdentity(policy: Policy, includeAttestationPins = false): string {
   const identity = policy.identity;
   switch (identity.kind) {
     case 'worker-binding':
@@ -269,8 +269,12 @@ function canonicalIdentity(policy: Policy, includeRequireRefProtected = false): 
       // revoke live deploy tokens on DeployTokenDO's sweep, but included in `mintPolicyIdentityDigest`
       // so TokenSignerDO fences draining isolates against a protected-ref tightening.
       const refProtected =
-        includeRequireRefProtected && identity.requireRefProtected === true ? '|ref-protected' : '';
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${refProtected}${repoContextRef}${callerWorkflowRefs}${overrides}`;
+        includeAttestationPins && identity.requireRefProtected === true ? '|ref-protected' : '';
+      const runners =
+        includeAttestationPins && identity.runnerEnvironments !== undefined
+          ? `|runners:${sortedList(identity.runnerEnvironments)}`
+          : '';
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${refProtected}${runners}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments)}`;

@@ -867,6 +867,7 @@ describe('GitHub protected-ref pin', () => {
     event_name: 'workflow_dispatch',
     job_workflow_ref: PROTECTED_WORKFLOW,
     workflow_ref: PROTECTED_WORKFLOW,
+    runner_environment: 'github-hosted',
     run_id: '9001',
   };
 
@@ -878,6 +879,9 @@ describe('GitHub protected-ref pin', () => {
 
   it.each([
     ['an unprotected ref', { ref_protected: 'false' }],
+    ['an unlisted runner', { runner_environment: 'self-hosted' }],
+    ['a missing runner', { runner_environment: undefined }],
+    ['a non-string runner', { runner_environment: ['github-hosted'] }],
     ['a missing claim', { ref_protected: undefined }],
     ['a boolean claim', { ref_protected: true }],
     ['another spelling', { ref_protected: 'TRUE' }],

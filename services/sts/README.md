@@ -85,6 +85,22 @@ signed key-set snapshot), `GET /.well-known/oauth-authorization-server` (RFC 841
 (Infisical `secrets.modified`). Production is `https://sts.kilo-sts.dev`; a local run is
 `http://localhost:8825`.
 
+## Moving ingest and code review off workers.dev
+
+The three Workers already declare both hostnames. Keep `workers_dev: true` during expansion.
+
+1. **Expand and migrate callers.** Verify TLS and authenticated delivery on `code-review.kiloapps.io`,
+   `model-eval-ingest.kiloapps.io` and `usage-ingest.kiloapps.io` before moving traffic. Deploy
+   receiver support for both exact resource origins first if required. Keep token audiences and
+   scopes unchanged. Move publishers in `config/env/vercel.yaml` and `config/env/workers.yaml`,
+   retaining `/usage`, only after the receivers are live. Verify challenges and retries on both
+   names. Roll callers back first if a probe fails.
+2. **Contract after drain.** Confirm no old traffic, queued retries or rollback releases depend on
+   the old names. Set the three production origins in `packages/sts-contracts/src/scopes.ts` and
+   model-eval-ingest's `STS_RESOURCE_ORIGIN` to the custom names, remove old-origin acceptance and
+   disable `workers_dev` in `services/{code-review-infra,model-eval-ingest,usage-ingest}/wrangler.jsonc`.
+   Verify authenticated requests on the custom domains and that the old endpoints are closed.
+
 ## Service tokens
 
 A workload asks for up to 8 tokens in one call, one per audience, each with exactly one scope of
@@ -923,7 +939,7 @@ Workloads with a policy, all over `worker-binding`:
 | `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; production reads the STS bundle only; the retained `INTERNAL_API_SECRET_PROD` and `BOT_TOKEN_MINT_SECRET` bindings are rollback copies and serve no read. The non-production legacy gateway arm reads `INTERNAL_API_SECRET` and the non-production legacy Web mint reads `BOT_TOKEN_MINT_SECRET` from their local STS bundle, and a shared-key rollback must restore and deploy the grants first |
 | `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; production reads the STS bundle only |
 | `kiloclaw-billing` | production | `services/kiloclaw-billing/wrangler.jsonc`; reads the STS bundle only |
-| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; binds STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`, `secrets: []`) only to mint its web internal scopes; provider credentials still come from its own deployed Worker secrets |
+| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; mints web and chat tokens and reads `/shared/NEXTAUTH_SECRET` over STS. Keep the Worker secret through rollout for older bundles and rollback. Provider credentials remain Worker secrets. |
 | `cloudflare-gmail-push` | production | `services/gmail-push/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
 | `kiloclaw-inbound-email` | production | `services/kiloclaw-inbound-email/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
 | `event-service` | production | `services/event-service/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
@@ -1317,6 +1333,9 @@ How a token finds its policy, in this order:
 
 Rules the loader enforces:
 
+- `runnerEnvironments`, when present, requires the signed `runner_environment` claim to
+  match a listed value (`github-hosted` or `self-hosted`). Omit the list to leave runners
+  unrestricted. Check all jobs, including rollback jobs, before adding a pin.
 - `jobWorkflowRefs` lists every workflow file whose jobs may use the policy, each as
   `<owner>/<repo>/.github/workflows/<file>@<ref>` with a ref from `refs`, all in the policy's own
   repository, with no wildcard. A token's `job_workflow_ref` must equal an entry whose ref equals the

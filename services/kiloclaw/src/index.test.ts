@@ -95,7 +95,7 @@ describe('platform route env validation', () => {
       {
         WORKER_ENV: 'development',
         HYPERDRIVE: { connectionString: 'postgresql://fake' },
-        NEXTAUTH_SECRET: 'nextauth-secret',
+        STS: { getBundle: vi.fn() },
         GATEWAY_TOKEN_SECRET: 'gateway-secret',
         KILOCLAW_INSTANCE_HOST_SUFFIX: '.kiloclaw.ai',
         KILOCLAW_INSTANCE_URL_SCHEME: 'https',

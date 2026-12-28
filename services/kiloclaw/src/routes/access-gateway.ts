@@ -1,6 +1,7 @@
 import { type Context, Hono } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import type { AppEnv } from '../types';
+import { readNextAuthSecret } from '../secrets';
 import {
   KILOCLAW_AUTH_COOKIE,
   KILOCLAW_AUTH_COOKIE_MAX_AGE,
@@ -349,7 +350,7 @@ async function redeemCodeAndSetCookie(
     return { error: 'Server configuration error.', status: 500 };
   }
 
-  const secret = c.env.NEXTAUTH_SECRET;
+  const secret = await readNextAuthSecret(c.env);
   if (!secret) {
     console.error('[access-gateway] NEXTAUTH_SECRET not configured');
     return { error: 'Server configuration error.', status: 500 };
@@ -457,7 +458,7 @@ accessGatewayRoutes.get('/kilo-access-gateway', async c => {
   const instanceId = c.req.query('instanceId') || undefined;
 
   // If the user already has a valid cookie, derive the gateway token and redirect
-  const secret = c.env.NEXTAUTH_SECRET;
+  const secret = await readNextAuthSecret(c.env);
   if (secret) {
     const cookie = getCookie(c, KILOCLAW_AUTH_COOKIE);
     if (await hasValidCookie(cookie, userId, secret, c.env.WORKER_ENV)) {

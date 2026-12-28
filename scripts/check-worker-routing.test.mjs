@@ -409,7 +409,6 @@ test('the deploy guard allows unchanged routing and names Worker, field and next
   withFixture(SINGLE_WORKER, root => {
     const policyPath = join(root, 'approved-worker-routing.json');
     writeFileSync(policyPath, formatSnapshot(snapshotFor(root, ['services/sts/wrangler.jsonc'])));
-    const workerDir = join(root, 'services/sts');
     assert.deepEqual(
       checkDeploymentRouting(guardArgs(root, policyPath)),
       normalizeWorkerRouting(STS_CONFIG, 'production', 'services/sts/wrangler.jsonc')

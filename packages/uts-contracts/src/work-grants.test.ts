@@ -1,12 +1,23 @@
 import { describe, expect, it } from 'vitest';
+import { KILO_GATEWAY_INFERENCE_SCOPE } from './gateway-scopes';
 import {
+  CLOUD_AGENT_TERMINAL_TICKET_SCOPE,
   isRuntimeDelegationScopePair,
+  KILO_API_AUTO_ROUTING_READ_SCOPE,
+  KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
   UTS_EXCHANGE_POLICY,
   UTS_RUNTIME_DELEGATION_SCOPES,
   UTS_SCOPE_REGISTRY,
   utsWorkGrantActorForScope,
   utsWorkGrantScopesForPurpose,
 } from './scopes';
+import { UTS_TICKET_SCOPE_MAPPING } from './signin';
 import {
   BOT_INFERENCE_SCOPES,
   BOT_LAUNCH_PURPOSES,
@@ -298,6 +309,41 @@ describe('runtime delegation and automation scope contracts', () => {
     }
     expect(utsWorkGrantActorForScope('cloud-agent-next:unknown')).toBeNull();
     expect(utsWorkGrantActorForScope('kilo-api:profile.read')).toBeNull();
+  });
+});
+
+describe('consolidated scope constants', () => {
+  it('keeps the canonical API scope constants aligned with the scope map and registry', () => {
+    expect(KILO_API_UTS_SCOPES.profileRead).toBe(KILO_API_PROFILE_READ_SCOPE);
+    expect(KILO_API_UTS_SCOPES.autoRoutingRead).toBe(KILO_API_AUTO_ROUTING_READ_SCOPE);
+    expect(KILO_API_UTS_SCOPES.autoRoutingWrite).toBe(KILO_API_AUTO_ROUTING_WRITE_SCOPE);
+    expect(KILO_API_UTS_SCOPES.cloudAgentSessionsRead).toBe(
+      KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE
+    );
+    expect(KILO_API_UTS_SCOPES.cloudAgentSessionsWrite).toBe(
+      KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE
+    );
+    for (const scope of [
+      KILO_API_PROFILE_READ_SCOPE,
+      KILO_API_AUTO_ROUTING_READ_SCOPE,
+      KILO_API_AUTO_ROUTING_WRITE_SCOPE,
+      KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+      KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
+      KILO_GATEWAY_INFERENCE_SCOPE,
+    ]) {
+      expect(UTS_SCOPE_REGISTRY[scope]).toBeDefined();
+    }
+    expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe(UTS_RUNTIME_DELEGATION_SCOPES.targetScope);
+  });
+
+  it('derives grant, ticket, and extension scopes from the shared session write constant', () => {
+    expect(KILO_EXTENSION_ORG_AGENT_SCOPES).toContain(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE);
+    expect(KILO_EXTENSION_ORG_AGENT_LEGACY_SCOPES).toContain(
+      KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE
+    );
+    expect(UTS_TICKET_SCOPE_MAPPING[CLOUD_AGENT_TERMINAL_TICKET_SCOPE]?.grant?.scope).toBe(
+      KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE
+    );
   });
 });
 

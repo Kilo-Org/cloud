@@ -3,6 +3,8 @@ import {
   type UtsEnvironment,
   type WorkGrantExchangeRule,
   orgMemberRoleAllowsScope,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
+  UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   utsExchangeRules,
   utsScopeEntry,
   utsWorkGrantActorForScope,
@@ -50,7 +52,7 @@ export async function automationRuntimePurpose(
   source: AutomationRuntimeSource,
   authorities: AutomationAuthorities
 ) {
-  if (source.scope === 'cloud-agent-next:review-session.resume') return null;
+  if (source.scope === UTS_REVIEW_SESSION_RESUME_SCOPE) return null;
   const actor = utsWorkGrantActorForScope(source.scope);
   if (actor === null) return null;
   const rule = utsExchangeRules(actor).find(
@@ -176,7 +178,7 @@ export async function automationRuntimePurpose(
       )
         return null;
       break;
-    case 'cloud-agent-next:security-analysis.control':
+    case UTS_SECURITY_ANALYSIS_CONTROL_SCOPE:
       if (org !== null) {
         if (!workSourceRoleAllowed(role, rule.principal, source.scope, false) || !activePrincipal)
           return null;

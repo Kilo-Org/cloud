@@ -24,6 +24,7 @@ import { organizationWorkflowGitHubConnectionSql, unblockedAccountSql } from '@k
 import {
   type AutomationRuntimeAdmissionSchema,
   INTERNAL_BOT_ORGANIZATION_ROLES,
+  UTS_REVIEW_SESSION_RESUME_SCOPE,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { alias } from 'drizzle-orm/pg-core';
@@ -269,7 +270,7 @@ export async function activeReview(
   const attemptId = input.target.slice('review-attempt:'.length);
   const bound =
     runtime === undefined
-      ? input.scope === 'cloud-agent-next:review-session.resume'
+      ? input.scope === UTS_REVIEW_SESSION_RESUME_SCOPE
       : runtime.phase !== 'prepare' && runtime.phase !== 'lease';
   const [match] = await db
     .select({

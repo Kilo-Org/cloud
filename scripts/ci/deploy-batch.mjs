@@ -270,9 +270,12 @@ export async function fetchWorkflowRuns({
     if (runs.length >= totalCount) break;
     if (parsed.workflow_runs.length === 0) break;
   }
-  return {
-    runs,
-    totalCount,
-    historyState: runs.length >= totalCount ? 'ok' : 'recent-gap',
-  };
+  const uniqueIds = new Set(runs.map(run => run.id));
+  const historyState =
+    uniqueIds.size !== runs.length || runs.length > totalCount
+      ? 'ambiguous'
+      : runs.length === totalCount
+        ? 'ok'
+        : 'recent-gap';
+  return { runs, totalCount, historyState };
 }

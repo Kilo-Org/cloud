@@ -33,7 +33,16 @@ const CANDIDATE = {
 };
 
 let nextJobId = 1;
-function job(name, conclusion = 'success', steps = [], overrides = {}) {
+function job(name, conclusion = 'success', steps = null, overrides = {}) {
+  if (steps === null) {
+    steps = name.startsWith('web-test (')
+      ? [['Run web tests']]
+      : name.startsWith('test-scripts (')
+        ? [['Run script tests']]
+        : name.startsWith('mobile-test (') || /mobile-test \(\d/.test(name)
+          ? [['Test']]
+          : [];
+  }
   return {
     id: nextJobId++,
     run_id: 4242,
@@ -1255,14 +1264,14 @@ test('an unconfigured firewall check is excluded, recorded, and must stay skippe
     stdout: { write: () => {} },
   });
   assert.equal(missingFlag.verdict, 'inconclusive');
-  assert.match(missingFlag.reasons.join(','), /firewall-configured/);
+  assert.match(missingFlag.reasons.join(','), /error:firewall-flag/);
   const badValue = await runFullVerdictCli({
     argv: ['--run-id', '4242', '--tree', TREE, '--firewall-configured', 'yes'],
     env: {},
     stdout: { write: () => {} },
   });
   assert.equal(badValue.verdict, 'inconclusive');
-  assert.match(badValue.reasons.join(','), /firewall-configured/);
+  assert.match(badValue.reasons.join(','), /error:firewall-flag/);
 });
 
 test('cli usage carries the enforcing contract and help needs no run', async () => {
@@ -1398,7 +1407,7 @@ test('carried-over jobs from an earlier attempt of the same run keep their recor
   nextJobId = 3600;
   const candidate = { ...CANDIDATE, runAttempt: '2' };
   const inventory = miniInventory({ web: ['web-shard-1'] });
-  const carried = job('web-test (1/1)', 'success', [], {
+  const carried = job('web-test (1/1)', 'success', null, {
     run_attempt: 2,
     started_at: '2026-12-28T13:03:56Z',
   });
@@ -1411,7 +1420,7 @@ test('carried-over jobs from an earlier attempt of the same run keep their recor
     },
   });
   assert.equal(verdict.verdict, 'complete-green');
-  const startedInAttempt = job('web-test (1/1)', 'success', [], {
+  const startedInAttempt = job('web-test (1/1)', 'success', null, {
     run_attempt: 2,
     started_at: '2026-12-28T13:13:00Z',
   });
@@ -1424,7 +1433,7 @@ test('carried-over jobs from an earlier attempt of the same run keep their recor
     },
   });
   assert.equal(strict.verdict, 'inconclusive');
-  const futureAttempt = job('web-test (1/1)', 'success', [], {
+  const futureAttempt = job('web-test (1/1)', 'success', null, {
     run_attempt: 2,
     started_at: '2026-12-28T13:03:56Z',
   });
@@ -1503,15 +1512,19 @@ test('checkout matching requires the exact head and tree', () => {
     () => assertCheckoutMatches({ headSha: head, tree, cwd: dir, strictHead: true }),
     /does not match/
   );
-  assert.throws(
-    () => assertCheckoutMatches({ headSha: head, tree, cwd: dir }),
-    /does not match/
-  );
-  git(['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'three']);
-  assert.throws(
-    () => assertCheckoutMatches({ headSha: head, tree, cwd: dir }),
-    /does not match/
-  );
+  assert.throws(() => assertCheckoutMatches({ headSha: head, tree, cwd: dir }), /does not match/);
+  git([
+    '-c',
+    'user.name=T',
+    '-c',
+    'user.email=t@example.invalid',
+    'commit',
+    '-q',
+    '--allow-empty',
+    '-m',
+    'three',
+  ]);
+  assert.throws(() => assertCheckoutMatches({ headSha: head, tree, cwd: dir }), /does not match/);
   assert.throws(
     () => assertCheckoutMatches({ headSha: head, tree: 'd'.repeat(40), cwd: dir }),
     /does not match/
@@ -1520,7 +1533,8 @@ test('checkout matching requires the exact head and tree', () => {
     () => assertCheckoutMatches({ headSha: 'e'.repeat(40), tree, cwd: dir }),
     /cannot be verified|does not match/
   );
-  assertCheckoutMatches({ headSha: 'e'.repeat(40), tree, cwd: dir, trustTree: true });
+  const headTree = git(['rev-parse', 'HEAD^{tree}']);
+  assertCheckoutMatches({ headSha: 'e'.repeat(40), tree: headTree, cwd: dir, trustTree: true });
 });
 
 test('pagination fails when the page limit leaves rows unread', async () => {
@@ -1654,18 +1668,26 @@ function spawnCli(dir, tree, extra = []) {
     process.execPath,
     [
       join(process.cwd(), 'scripts/ci/full-verdict.mjs'),
-      '--run-id', '4242',
-      '--attempt', '1',
+      '--run-id',
+      '4242',
+      '--attempt',
+      '1',
       '--tree',
       tree,
-      '--mode', 'replay',
-      '--firewall-configured', 'true',
-      '--mobile-qualifier', 'mobile-full',
+      '--mode',
+      'replay',
+      '--firewall-configured',
+      'true',
+      '--mobile-qualifier',
+      'mobile-full',
       '--extension-qualifier',
       'extension-full',
-      '--jobs-file', join(dir, 'jobs.json'),
-      '--run-file', join(dir, 'run.json'),
-      '--logs-dir', join(dir, 'logs'),
+      '--jobs-file',
+      join(dir, 'jobs.json'),
+      '--run-file',
+      join(dir, 'run.json'),
+      '--logs-dir',
+      join(dir, 'logs'),
       ...extra,
     ],
     { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: join(dir, 'summary.md') } }
@@ -1759,15 +1781,33 @@ test('an unavailable cloud agent log is inconclusive', () => {
   assert.equal(verdict.verdict, 'inconclusive');
 });
 
+test('the live cli path binds the run to the Actions environment', async () => {
+  const verdict = await runFullVerdictCli({
+    argv: ['--run-id', '9999', '--tree', TREE, '--firewall-configured', 'true'],
+    env: { GITHUB_RUN_ID: '4242' },
+    stdout: { write: () => {} },
+  });
+  assert.equal(verdict.verdict, 'inconclusive');
+  assert.match(verdict.reasons.join(','), /error:environment-mismatch/);
+});
+
 test('the live cli path rejects replay-only flags', async () => {
   const chunks = [];
   const verdict = await runFullVerdictCli({
-    argv: ['--run-id', '4242', '--tree', TREE, '--trust-tree=true'],
+    argv: [
+      '--run-id',
+      '4242',
+      '--tree',
+      TREE,
+      '--firewall-configured',
+      'true',
+      '--trust-tree=true',
+    ],
     env: {},
     stdout: { write: text => chunks.push(text) },
   });
   assert.equal(verdict.verdict, 'inconclusive');
-  assert.match(verdict.reasons.join(','), /require --jobs-file/);
+  assert.match(verdict.reasons.join(','), /error:mode-mismatch/);
   assert.match(chunks.join(''), /^full-verdict \{/);
 });
 
@@ -1797,7 +1837,12 @@ test('record frames, wrapper attempts, execution steps, and one run attempt per 
           status: 'failed',
           failureFingerprint: 'c'.repeat(64),
         },
-        { ...passedFile('apps/web/src/a.test.ts'), attempt: 2, status: 'skipped', recovery: 'inconclusive' },
+        {
+          ...passedFile('apps/web/src/a.test.ts'),
+          attempt: 2,
+          status: 'skipped',
+          recovery: 'inconclusive',
+        },
         { ...passedFile('apps/web/src/a.test.ts'), attempt: 3, recovery: 'recovered' },
       ],
     })
@@ -1805,18 +1850,31 @@ test('record frames, wrapper attempts, execution steps, and one run attempt per 
   assert.equal(attempt3.verdict, 'inconclusive');
   const noStep = run(good, [['Run web tests', 'skipped']]);
   assert.equal(noStep.verdict, 'incomplete');
-  const twoAttempts = run(
-    `${webLog(1)}\n${recordLog({
-      job: 'web-test',
-      shard: '1',
-      project: 'apps/web',
-      runner: 'jest',
-      commandId: 'web-test:apps/web:1:attempt2',
-      runAttempt: '2',
-      rows: [passedFile('apps/web/src/other.test.ts')],
-    })}`
-  );
+  const carriedWeb = job('web-test (1/1)', 'success', null, {
+    run_attempt: 2,
+    started_at: '2026-12-28T13:03:56Z',
+  });
+  const twoAttempts = observe({
+    inventory,
+    candidate: { ...CANDIDATE, runAttempt: '2' },
+    jobs: [carriedWeb],
+    logs: {
+      [carriedWeb.id]: {
+        available: true,
+        text: `${webLog(1, { runAttempt: '1' })}\n${recordLog({
+          job: 'web-test',
+          shard: '1',
+          project: 'apps/web',
+          runner: 'jest',
+          commandId: 'web-test:apps/web:1:attempt2',
+          runAttempt: '2',
+          rows: [passedFile('apps/web/src/other.test.ts')],
+        })}`,
+      },
+    },
+  });
   assert.equal(twoAttempts.verdict, 'inconclusive');
+  assert.match(twoAttempts.samples.inconclusive.items.join(','), /record-run-attempt-mixed/);
   const failedWins = () => {
     const web = job('web-test (1/1)', 'success', [['Run web tests']]);
     return observe({
@@ -1929,7 +1987,9 @@ test('job log redirect carries no token and the byte cap holds', async () => {
       return {
         status: 302,
         ok: false,
-        headers: new Headers({ location: 'https://pipelines.actions.githubusercontent.com/log.txt' }),
+        headers: new Headers({
+          location: 'https://pipelines.actions.githubusercontent.com/log.txt',
+        }),
       };
     }
     return { status: 200, ok: true, headers: new Headers(), body: bigBody };

@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "activeUsers": "Aktív felhasználók",
+    "activeBots": "Aktív botok",
+    "activeBotsSubtext_one": "+ {{displayCount}} darab bot",
+    "activeBotsSubtext_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrációk",

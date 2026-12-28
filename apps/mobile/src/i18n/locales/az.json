@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "activeUsers": "Aktiv istifadəçilər",
+    "activeBots": "Aktiv botlar",
+    "activeBotsSubtext_one": "+ {{displayCount}} ədəd bot",
+    "activeBotsSubtext_other": "+ {{displayCount}} ədəd bot"
   },
   "integrations": {
     "title": "İnteqrasiyalar",

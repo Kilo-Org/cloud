@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Top-Projekte",
     "topUsers": "Top-Nutzer",
-    "unattributed": "Nicht zugeordnet"
+    "unattributed": "Nicht zugeordnet",
+    "activeUsers": "Aktive Nutzer",
+    "activeBots": "Aktive Bots",
+    "activeBotsSubtext_one": "+ {{displayCount}} Bot",
+    "activeBotsSubtext_other": "+ {{displayCount}} Bots"
   },
   "integrations": {
     "title": "Integrationen",

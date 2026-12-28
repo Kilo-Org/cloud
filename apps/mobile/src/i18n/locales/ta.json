@@ -5038,7 +5038,11 @@
     },
     "topProjects": "முன்னணி திட்டங்கள்",
     "topUsers": "முன்னணி பயனர்கள்",
-    "unattributed": "ஒதுக்கப்படாதது"
+    "unattributed": "ஒதுக்கப்படாதது",
+    "activeUsers": "செயலில் உள்ள பயனர்கள்",
+    "activeBots": "செயலில் உள்ள பாட்கள்",
+    "activeBotsSubtext_one": "+ {{displayCount}} பாட்",
+    "activeBotsSubtext_other": "+ {{displayCount}} பாட்கள்"
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",

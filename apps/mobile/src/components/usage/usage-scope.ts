@@ -261,6 +261,14 @@ export function scopeIncludesUserDimension(scope: UsageScope): boolean {
   return scope.kind === 'organization' && scope.orgWide;
 }
 
+/**
+ * Whether the scope reports aggregate usage across an organization or several,
+ * which shows the Active users summary tile without enabling user filters.
+ */
+export function isOrgWideUsageScope(scope: UsageScope): boolean {
+  return scope.kind === 'all-organizations' || (scope.kind === 'organization' && scope.orgWide);
+}
+
 /** The single organization whose members label user filters, when one applies. */
 export function singleOrgIdForUserLabels(scope: UsageScope): string | null {
   return scope.kind === 'organization' && scope.orgWide ? scope.organizationId : null;

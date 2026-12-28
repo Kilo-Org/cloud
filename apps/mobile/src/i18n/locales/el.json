@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Κορυφαία έργα",
     "topUsers": "Κορυφαίοι χρήστες",
-    "unattributed": "Χωρίς απόδοση"
+    "unattributed": "Χωρίς απόδοση",
+    "activeUsers": "Ενεργοί χρήστες",
+    "activeBots": "Ενεργά μποτ",
+    "activeBotsSubtext_one": "+ {{displayCount}} μποτ",
+    "activeBotsSubtext_other": "+ {{displayCount}} μποτ"
   },
   "integrations": {
     "title": "Ενσωματώσεις",

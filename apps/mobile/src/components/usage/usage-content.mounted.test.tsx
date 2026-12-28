@@ -12,7 +12,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { act } from '@/test/renderer';
 import { i18n } from '@/i18n';
 
-import { UsageContent } from './usage-content';
+import { UsageContent, UsageSummaryGrid, UsageSummarySkeleton } from './usage-content';
 
 const usage = vi.hoisted(() => {
   type Entry = { key: string; label: string; value: number; percentage: number };
@@ -23,6 +23,8 @@ const usage = vi.hoisted(() => {
     inputTokens: number;
     outputTokens: number;
     costPerRequest: number;
+    distinctUsers: number;
+    distinctBots: number;
   };
   const summary: Summary = {
     costMicrodollars: 5_000_000,
@@ -31,9 +33,12 @@ const usage = vi.hoisted(() => {
     inputTokens: 2000,
     outputTokens: 400,
     costPerRequest: 2500,
+    distinctUsers: 7,
+    distinctBots: 0,
   };
   return {
     summary: summary as Summary | undefined,
+    initialSummary: summary,
     points: [],
     models: [] as Entry[] | undefined,
     features: [] as Entry[] | undefined,
@@ -102,14 +107,7 @@ const DETAIL = i18n.t('codeReviewer.reviewDetail.tokensInOut', {
 afterEach(() => {
   usage.historyPartial = false;
   usage.coverageStart = null;
-  usage.summary = {
-    costMicrodollars: 5_000_000,
-    requestCount: 12,
-    totalTokens: 2400,
-    inputTokens: 2000,
-    outputTokens: 400,
-    costPerRequest: 2500,
-  };
+  usage.summary = { ...usage.initialSummary };
   usage.models = [];
   usage.features = [];
   usage.projects = [];
@@ -150,6 +148,58 @@ describe('Usage totals grid accessibility', () => {
     expect(labels[2]).toContain(DETAIL);
     expect(labels[3]).not.toContain(DETAIL);
     unmount();
+  });
+
+  it('adds the Active users tile for single org-wide and all-organizations scopes only', async () => {
+    const scopes = [
+      { kind: 'organization' as const, organizationId: 'org-1', orgWide: true },
+      { kind: 'all-organizations' as const, organizationIds: ['org-1', 'org-child-1'] },
+    ];
+    for (const scope of scopes) {
+      // eslint-disable-next-line no-await-in-loop -- each scope renders once to check the active users tile gate
+      const { renderer, unmount } = await renderWithProviders(
+        createElement(UsageContent, { scope })
+      );
+      const tiles = renderer.root
+        .findAllByType('View')
+        .filter(node => node.props.accessible === true);
+      expect(tiles).toHaveLength(5);
+      expect(tiles[4]?.props.accessibilityLabel).toBe(`${i18n.t('usage.activeUsers')}, 7`);
+      unmount();
+    }
+
+    const hiddenScopes = [
+      { kind: 'personal' as const },
+      { kind: 'personal' as const, includeOrgs: true, organizationId: 'org-1' },
+      { kind: 'organization' as const, organizationId: 'org-1', orgWide: false },
+    ];
+    for (const scope of hiddenScopes) {
+      // eslint-disable-next-line no-await-in-loop -- each scope renders once to check the active users tile gate
+      const { renderer, unmount } = await renderWithProviders(
+        createElement(UsageContent, { scope })
+      );
+      expect(
+        renderer.root.findAllByType('View').filter(node => node.props.accessible === true)
+      ).toHaveLength(4);
+      unmount();
+    }
+  });
+
+  it('matches the loaded org-wide height with a fifth skeleton row while totals load', async () => {
+    usage.summary = undefined;
+    const personal = await renderWithProviders(
+      createElement(UsageContent, { scope: { kind: 'personal' } })
+    );
+    const personalSkeletonCount = personal.renderer.root.findAllByType('Skeleton').length;
+    personal.unmount();
+
+    const orgWide = await renderWithProviders(
+      createElement(UsageContent, {
+        scope: { kind: 'organization', organizationId: 'org-1', orgWide: true },
+      })
+    );
+    expect(orgWide.renderer.root.findAllByType('Skeleton')).toHaveLength(personalSkeletonCount + 3);
+    orgWide.unmount();
   });
 
   it('leaves no painted line of a tile in either accessibility tree', async () => {
@@ -207,6 +257,137 @@ describe('Usage totals grid accessibility', () => {
     const text = renderer.root.findAllByType('Text').map(node => node.props.children);
     expect(text).not.toContain(i18n.t('usage.historyPartialNotice', { date: 'date:2026-11-10' }));
     unmount();
+  });
+});
+
+describe('UsageSummaryGrid', () => {
+  it('shows four tiles without active users and adds a full-width fifth tile when enabled', async () => {
+    const hidden = await renderWithProviders(
+      createElement(UsageSummaryGrid, {
+        summary: usage.initialSummary,
+        showActiveUsers: false,
+      })
+    );
+    expect(
+      hidden.renderer.root.findAllByType('View').filter(node => node.props.accessible === true)
+    ).toHaveLength(4);
+    hidden.unmount();
+
+    const shown = await renderWithProviders(
+      createElement(UsageSummaryGrid, {
+        summary: usage.initialSummary,
+        showActiveUsers: true,
+      })
+    );
+    const tiles = shown.renderer.root
+      .findAllByType('View')
+      .filter(node => node.props.accessible === true);
+    expect(tiles).toHaveLength(5);
+    expect(tiles[4]?.props.accessibilityLabel).toBe(`${i18n.t('usage.activeUsers')}, 7`);
+    const fullWidthRows = shown.renderer.root.findAll(
+      node => String(node.type) === 'View' && node.props.className === 'flex-row'
+    );
+    expect(fullWidthRows).toHaveLength(1);
+    expect(
+      fullWidthRows[0]?.findAll(
+        node => String(node.type) === 'View' && node.props.accessible === true
+      )
+    ).toHaveLength(1);
+    shown.unmount();
+  });
+
+  it('splits bots from people and handles bots-only, single-bot and zero-bot scopes', async () => {
+    const renderGrid = (distinctUsers: number, distinctBots: number) =>
+      renderWithProviders(
+        createElement(UsageSummaryGrid, {
+          summary: { ...usage.initialSummary, distinctUsers, distinctBots },
+          showActiveUsers: true,
+        })
+      );
+    const activeTiles = (renderer: Awaited<ReturnType<typeof renderWithProviders>>['renderer']) =>
+      renderer.root.findAllByType('View').filter(node => node.props.accessible === true);
+
+    const mixed = await renderGrid(16, 2);
+    const mixedTiles = activeTiles(mixed.renderer);
+    expect(mixedTiles[4]?.props.accessibilityLabel).toBe(
+      `${i18n.t('usage.activeUsers')}, 14, ${i18n.t('usage.activeBotsSubtext', {
+        count: 2,
+        displayCount: '2',
+      })}`
+    );
+    const mixedLines = mixedTiles[4]?.findAllByType('Text') ?? [];
+    expect(mixedLines.map(line => line.props.children)).toEqual([
+      '14',
+      i18n.t('usage.activeUsers'),
+      '+ 2 bots',
+    ]);
+    for (const line of mixedLines) {
+      expect(line.props.accessible).toBe(false);
+      expect(line.props.importantForAccessibility).toBe('no');
+    }
+    mixed.unmount();
+
+    const oneBot = await renderGrid(5, 1);
+    expect(activeTiles(oneBot.renderer)[4]?.props.accessibilityLabel).toBe(
+      `${i18n.t('usage.activeUsers')}, 4, + 1 bot`
+    );
+    oneBot.unmount();
+
+    const zeroBots = await renderGrid(7, 0);
+    const zeroBotsTiles = activeTiles(zeroBots.renderer);
+    expect(zeroBotsTiles[4]?.props.accessibilityLabel).toBe(`${i18n.t('usage.activeUsers')}, 7`);
+    expect(zeroBotsTiles[4]?.findAllByType('Text')).toHaveLength(2);
+    zeroBots.unmount();
+
+    const botsOnly = await renderGrid(2, 2);
+    const botsOnlyTiles = activeTiles(botsOnly.renderer);
+    expect(botsOnlyTiles[4]?.props.accessibilityLabel).toBe(`${i18n.t('usage.activeBots')}, 2`);
+    expect(botsOnlyTiles[4]?.findAllByType('Text')).toHaveLength(2);
+    botsOnly.unmount();
+  });
+});
+
+describe('UsageSummarySkeleton', () => {
+  it('renders the fifth full-width row only when active users are shown', async () => {
+    const plain = await renderWithProviders(
+      createElement(UsageSummarySkeleton, { showActiveUsers: false })
+    );
+    const plainSkeletons = plain.renderer.root.findAllByType('Skeleton');
+    expect(plainSkeletons).toHaveLength(9);
+    expect(
+      plainSkeletons.every(node => String(node.props.className ?? '').includes('bg-muted-soft'))
+    ).toBe(true);
+    expect(
+      plain.renderer.root.findAll(
+        node =>
+          String(node.type) === 'View' && String(node.props.className ?? '').startsWith('flex-row')
+      )
+    ).toHaveLength(2);
+    plain.unmount();
+
+    const withActive = await renderWithProviders(
+      createElement(UsageSummarySkeleton, { showActiveUsers: true })
+    );
+    const activeSkeletons = withActive.renderer.root.findAllByType('Skeleton');
+    expect(activeSkeletons).toHaveLength(12);
+    expect(
+      activeSkeletons.every(node => String(node.props.className ?? '').includes('bg-muted-soft'))
+    ).toBe(true);
+    const rows = withActive.renderer.root.findAll(
+      node =>
+        String(node.type) === 'View' && String(node.props.className ?? '').startsWith('flex-row')
+    );
+    expect(rows).toHaveLength(3);
+    const activeRow = rows[2];
+    expect(activeRow?.props.className).toBe('flex-row');
+    expect(activeRow?.findAllByType('Skeleton')).toHaveLength(3);
+    expect(
+      activeRow?.findAll(
+        node =>
+          String(node.type) === 'View' && String(node.props.className ?? '').includes('rounded-xl')
+      )
+    ).toHaveLength(1);
+    withActive.unmount();
   });
 });
 

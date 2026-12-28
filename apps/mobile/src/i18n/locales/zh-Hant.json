@@ -4951,7 +4951,10 @@
     },
     "topProjects": "最常用專案",
     "topUsers": "最常使用者",
-    "unattributed": "未歸屬"
+    "unattributed": "未歸屬",
+    "activeUsers": "活躍使用者",
+    "activeBots": "活躍機器人",
+    "activeBotsSubtext_other": "+ {{displayCount}} 個機器人"
   },
   "integrations": {
     "title": "整合",

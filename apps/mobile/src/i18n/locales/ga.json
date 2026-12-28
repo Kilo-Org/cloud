@@ -5320,7 +5320,14 @@
     },
     "topProjects": "Tionscadail is mó úsáid",
     "topUsers": "Úsáideoirí is mó úsáid",
-    "unattributed": "Neamhshannta"
+    "unattributed": "Neamhshannta",
+    "activeUsers": "Úsáideoirí gníomhacha",
+    "activeBots": "Botaí gníomhacha",
+    "activeBotsSubtext_one": "+ {{displayCount}} bota",
+    "activeBotsSubtext_two": "+ {{displayCount}} botaí",
+    "activeBotsSubtext_few": "+ {{displayCount}} botaí",
+    "activeBotsSubtext_many": "+ {{displayCount}} botaí",
+    "activeBotsSubtext_other": "+ {{displayCount}} botaí"
   },
   "integrations": {
     "title": "Comhtháthuithe",

@@ -4958,7 +4958,10 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "activeUsers": "Àwọn olùmúlò tó ń ṣiṣẹ́",
+    "activeBots": "Àwọn bọ́ọ̀tù tó ń ṣiṣẹ́",
+    "activeBotsSubtext_other": "+ {{displayCount}} bọ́ọ̀tù"
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

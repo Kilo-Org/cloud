@@ -5226,7 +5226,13 @@
     },
     "topProjects": "Najpoužívanejšie projekty",
     "topUsers": "Najaktívnejší používatelia",
-    "unattributed": "Nepriradené"
+    "unattributed": "Nepriradené",
+    "activeUsers": "Aktívni používatelia",
+    "activeBots": "Aktívni boti",
+    "activeBotsSubtext_one": "+ {{displayCount}} chatbot",
+    "activeBotsSubtext_few": "+ {{displayCount}} boti",
+    "activeBotsSubtext_many": "+ {{displayCount}} botov",
+    "activeBotsSubtext_other": "+ {{displayCount}} botov"
   },
   "integrations": {
     "title": "Integrácie",

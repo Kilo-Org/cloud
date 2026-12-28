@@ -49,7 +49,7 @@ import {
 import { UsageFiltersBar } from './usage-filters-bar';
 import { formatUsageCost, formatUsageCostPrecise } from './usage-format';
 import { projectDisplayLabel, projectDisplayLabels } from './usage-project-labels';
-import { scopeIncludesUserDimension } from './usage-scope';
+import { isOrgWideUsageScope, scopeIncludesUserDimension } from './usage-scope';
 
 const VIEW_OPTIONS = [
   { value: 'usage', labelKey: 'usage.title' },
@@ -128,6 +128,144 @@ function StatTile({
   );
 }
 
+type UsageSummary = NonNullable<ReturnType<typeof useUsageAnalytics>['summary']>;
+
+type UsageSummaryGridProps = Readonly<{
+  summary: Pick<
+    UsageSummary,
+    | 'costMicrodollars'
+    | 'requestCount'
+    | 'totalTokens'
+    | 'inputTokens'
+    | 'outputTokens'
+    | 'costPerRequest'
+    | 'distinctUsers'
+    | 'distinctBots'
+  >;
+  showActiveUsers: boolean;
+}>;
+
+/**
+ * The totals grid: four usage tiles, plus the Active users tile when the scope
+ * spans an organization or several. Bots are separated from people the way
+ * web's usage summary splits them, and a bots-only scope names the bots.
+ */
+export function UsageSummaryGrid({ summary, showActiveUsers }: UsageSummaryGridProps) {
+  const { t, i18n } = useTranslation();
+  const bots = summary.distinctBots;
+  const onlyBots = bots > 0 && bots === summary.distinctUsers;
+  const activeUsers = summary.distinctUsers - bots;
+  const activeLabel = onlyBots ? t('usage.activeBots') : t('usage.activeUsers');
+  const activeValue = onlyBots ? bots : activeUsers;
+  const activeSubtext =
+    !onlyBots && bots > 0
+      ? t('usage.activeBotsSubtext', {
+          count: bots,
+          displayCount: formatNumber(bots, i18n.language),
+        })
+      : undefined;
+
+  return (
+    <View className="gap-3">
+      <View className="flex-row gap-3">
+        <StatTile
+          label={t('common.cost')}
+          value={isolateLtrBidiText(formatUsageCost(summary.costMicrodollars, i18n.language))}
+        />
+        <StatTile
+          label={t('organization.usageStats.requests')}
+          value={formatNumber(summary.requestCount, i18n.language)}
+        />
+      </View>
+      <View className="flex-row gap-3">
+        <StatTile
+          label={t('codeReviewer.reviewDetail.tokens')}
+          value={formatNumber(summary.totalTokens, i18n.language, {
+            notation: 'compact',
+            maximumFractionDigits: 1,
+          })}
+          subtext={t('codeReviewer.reviewDetail.tokensInOut', {
+            input: formatNumber(summary.inputTokens, i18n.language, {
+              notation: 'compact',
+              maximumFractionDigits: 1,
+            }),
+            output: formatNumber(summary.outputTokens, i18n.language, {
+              notation: 'compact',
+              maximumFractionDigits: 1,
+            }),
+          })}
+        />
+        <StatTile
+          label={t('usage.avgCostPerRequest')}
+          value={isolateLtrBidiText(formatUsageCostPrecise(summary.costPerRequest, i18n.language))}
+        />
+      </View>
+      {showActiveUsers && (
+        <View className="flex-row">
+          <StatTile
+            label={activeLabel}
+            value={formatNumber(activeValue, i18n.language)}
+            subtext={activeSubtext}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/**
+ * The summary grid at its loaded size: four tiles, plus the full-width Active
+ * users tile row when the scope shows it, so loading and loaded heights align
+ * without a layout shift.
+ *
+ * The bars sit on `bg-muted-soft` because the default `bg-skeleton-fill`
+ * equals the card's own light-mode fill, leaving the placeholder blank.
+ */
+export function UsageSummarySkeleton({
+  showActiveUsers,
+}: Readonly<{
+  showActiveUsers: boolean;
+}>) {
+  return (
+    <View className="gap-3">
+      <View className="flex-row gap-3">
+        <Card className="flex-1">
+          <Skeleton className="h-6 w-16 bg-muted-soft" />
+          <Skeleton className="h-3 w-20 bg-muted-soft" />
+        </Card>
+        <Card className="flex-1">
+          <Skeleton className="h-6 w-16 bg-muted-soft" />
+          <Skeleton className="h-3 w-20 bg-muted-soft" />
+        </Card>
+      </View>
+      <View className="flex-row gap-3">
+        <Card className="flex-1">
+          <Skeleton className="h-6 w-16 bg-muted-soft" />
+          <Skeleton className="h-3 w-20 bg-muted-soft" />
+          <View className="min-h-8">
+            <Skeleton className="h-3 w-20 bg-muted-soft" />
+          </View>
+        </Card>
+        <Card className="flex-1">
+          <Skeleton className="h-6 w-16 bg-muted-soft" />
+          <Skeleton className="h-3 w-20 bg-muted-soft" />
+        </Card>
+      </View>
+      {showActiveUsers && (
+        <View className="flex-row">
+          <Card className="flex-1">
+            <Skeleton className="h-6 w-16 bg-muted-soft" />
+            <Skeleton className="h-3 w-20 bg-muted-soft" />
+            <View className="min-h-8">
+              <Skeleton className="h-3 w-20 bg-muted-soft" />
+            </View>
+          </Card>
+        </View>
+      )}
+    </View>
+  );
+}
+
 /**
  * The usage screen's body for one scope. Totals, a daily chart and the cost
  * leaders per model, feature and project — plus per user for an org-wide
@@ -200,6 +338,7 @@ export function UsageContent({
   const seriesErrorView =
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
   const showsUsers = scopeIncludesUserDimension(scope);
+  const showActiveUsers = isOrgWideUsageScope(scope);
   const projectLabels = useMemo(
     () =>
       projectDisplayLabels(
@@ -287,35 +426,11 @@ export function UsageContent({
           )}
 
           {loading && (
-            // The four tiles and the chart at their loaded size: a tile is a
-            // `Card` stack of a figure line, the tokens tile's caption and the
+            // The summary tiles and the chart at their loaded size: a tile is
+            // a `Card` stack of a figure line, the tokens tile's caption and the
             // label line, so the skeleton prints the same bars in the same order.
             <View className="gap-6">
-              <View className="gap-3">
-                <View className="flex-row gap-3">
-                  <Card className="flex-1">
-                    <Skeleton className="h-6 w-16" />
-                    <Skeleton className="h-3 w-20" />
-                  </Card>
-                  <Card className="flex-1">
-                    <Skeleton className="h-6 w-16" />
-                    <Skeleton className="h-3 w-20" />
-                  </Card>
-                </View>
-                <View className="flex-row gap-3">
-                  <Card className="flex-1">
-                    <Skeleton className="h-6 w-16" />
-                    <Skeleton className="h-3 w-20" />
-                    <View className="min-h-8">
-                      <Skeleton className="h-3 w-20" />
-                    </View>
-                  </Card>
-                  <Card className="flex-1">
-                    <Skeleton className="h-6 w-16" />
-                    <Skeleton className="h-3 w-20" />
-                  </Card>
-                </View>
-              </View>
+              <UsageSummarySkeleton showActiveUsers={showActiveUsers} />
               <Card>
                 <Skeleton className="h-32 w-full rounded-lg" />
               </Card>
@@ -341,45 +456,7 @@ export function UsageContent({
 
           {!loading && !failed && summary !== undefined && !empty && (
             <>
-              <View className="gap-3">
-                <View className="flex-row gap-3">
-                  <StatTile
-                    label={t('common.cost')}
-                    value={isolateLtrBidiText(
-                      formatUsageCost(summary.costMicrodollars, i18n.language)
-                    )}
-                  />
-                  <StatTile
-                    label={t('organization.usageStats.requests')}
-                    value={formatNumber(summary.requestCount, i18n.language)}
-                  />
-                </View>
-                <View className="flex-row gap-3">
-                  <StatTile
-                    label={t('codeReviewer.reviewDetail.tokens')}
-                    value={formatNumber(summary.totalTokens, i18n.language, {
-                      notation: 'compact',
-                      maximumFractionDigits: 1,
-                    })}
-                    subtext={t('codeReviewer.reviewDetail.tokensInOut', {
-                      input: formatNumber(summary.inputTokens, i18n.language, {
-                        notation: 'compact',
-                        maximumFractionDigits: 1,
-                      }),
-                      output: formatNumber(summary.outputTokens, i18n.language, {
-                        notation: 'compact',
-                        maximumFractionDigits: 1,
-                      }),
-                    })}
-                  />
-                  <StatTile
-                    label={t('usage.avgCostPerRequest')}
-                    value={isolateLtrBidiText(
-                      formatUsageCostPrecise(summary.costPerRequest, i18n.language)
-                    )}
-                  />
-                </View>
-              </View>
+              <UsageSummaryGrid summary={summary} showActiveUsers={showActiveUsers} />
 
               <View className="gap-3">
                 <SegmentedControl

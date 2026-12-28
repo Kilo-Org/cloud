@@ -5132,7 +5132,12 @@
     },
     "topProjects": "Proyectos principales",
     "topUsers": "Usuarios principales",
-    "unattributed": "Sin atribuir"
+    "unattributed": "Sin atribuir",
+    "activeUsers": "Usuarios activos",
+    "activeBots": "Bots activos",
+    "activeBotsSubtext_one": "+ {{displayCount}} bot activo",
+    "activeBotsSubtext_many": "+ {{displayCount}} bots activos",
+    "activeBotsSubtext_other": "+ {{displayCount}} bots activos"
   },
   "integrations": {
     "title": "Integraciones",

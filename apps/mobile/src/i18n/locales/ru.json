@@ -5226,7 +5226,13 @@
     },
     "topProjects": "Топ проектов",
     "topUsers": "Топ пользователей",
-    "unattributed": "Не отнесено"
+    "unattributed": "Не отнесено",
+    "activeUsers": "Активные пользователи",
+    "activeBots": "Активные боты",
+    "activeBotsSubtext_one": "+ {{displayCount}} бот",
+    "activeBotsSubtext_few": "+ {{displayCount}} бота",
+    "activeBotsSubtext_many": "+ {{displayCount}} ботов",
+    "activeBotsSubtext_other": "+ {{displayCount}} бота"
   },
   "integrations": {
     "title": "Интеграции",

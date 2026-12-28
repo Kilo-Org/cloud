@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Dự án hàng đầu",
     "topUsers": "Người dùng hàng đầu",
-    "unattributed": "Chưa được phân bổ"
+    "unattributed": "Chưa được phân bổ",
+    "activeUsers": "Người dùng hoạt động",
+    "activeBots": "Bot hoạt động",
+    "activeBotsSubtext_other": "+ {{displayCount}} bot",
+    "activeBotsSubtext_one": "+ {{displayCount}} rô-bốt"
   },
   "integrations": {
     "title": "Tích hợp",

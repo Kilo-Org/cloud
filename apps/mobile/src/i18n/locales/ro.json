@@ -5132,7 +5132,12 @@
     },
     "topProjects": "Proiecte principale",
     "topUsers": "Utilizatori principali",
-    "unattributed": "Neatribuit"
+    "unattributed": "Neatribuit",
+    "activeUsers": "Utilizatori activi",
+    "activeBots": "Roboți activi",
+    "activeBotsSubtext_one": "+ {{displayCount}} robot",
+    "activeBotsSubtext_few": "+ {{displayCount}} roboți",
+    "activeBotsSubtext_other": "+ {{displayCount}} de roboți"
   },
   "integrations": {
     "title": "Integrări",

@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
-    "unattributed": "Kāore i whakatauhia"
+    "unattributed": "Kāore i whakatauhia",
+    "activeUsers": "Ngā kaiwhakamahi hohe",
+    "activeBots": "Ngā karetao hohe",
+    "activeBotsSubtext_one": "+ {{displayCount}} karetao",
+    "activeBotsSubtext_other": "+ {{displayCount}} karetao"
   },
   "integrations": {
     "title": "Ngā Tūhononga",

@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Их ашигласан төслүүд",
     "topUsers": "Их ашигласан хэрэглэгчид",
-    "unattributed": "Хуваарилагдаагүй"
+    "unattributed": "Хуваарилагдаагүй",
+    "activeUsers": "Идэвхтэй хэрэглэгчид",
+    "activeBots": "Идэвхтэй ботууд",
+    "activeBotsSubtext_one": "+ {{displayCount}} бот",
+    "activeBotsSubtext_other": "+ {{displayCount}} бот"
   },
   "integrations": {
     "title": "Интеграцууд",

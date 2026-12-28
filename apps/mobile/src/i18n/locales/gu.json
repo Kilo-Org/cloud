@@ -5038,7 +5038,11 @@
     },
     "topProjects": "ટોચના પ્રોજેક્ટ્સ",
     "topUsers": "ટોચના વપરાશકર્તાઓ",
-    "unattributed": "અશ્રેય"
+    "unattributed": "અશ્રેય",
+    "activeUsers": "સક્રિય વપરાશકર્તાઓ",
+    "activeBots": "સક્રિય બોટ્સ",
+    "activeBotsSubtext_one": "+ {{displayCount}} બોટ",
+    "activeBotsSubtext_other": "+ {{displayCount}} બોટ્સ"
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

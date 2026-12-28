@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Topprojekte",
     "topUsers": "Topgebruikers",
-    "unattributed": "Nie toegeskryf nie"
+    "unattributed": "Nie toegeskryf nie",
+    "activeUsers": "Aktiewe gebruikers",
+    "activeBots": "Aktiewe botte",
+    "activeBotsSubtext_one": "+ {{displayCount}} KI-bot",
+    "activeBotsSubtext_other": "+ {{displayCount}} botte"
   },
   "integrations": {
     "title": "Integrasies",

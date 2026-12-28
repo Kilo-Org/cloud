@@ -5320,7 +5320,14 @@
     },
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
-    "unattributed": "Mhux attribwit"
+    "unattributed": "Mhux attribwit",
+    "activeUsers": "Utenti attivi",
+    "activeBots": "Robots attivi",
+    "activeBotsSubtext_one": "+ {{displayCount}} robot",
+    "activeBotsSubtext_two": "+ {{displayCount}} robots",
+    "activeBotsSubtext_few": "+ {{displayCount}} robots",
+    "activeBotsSubtext_many": "+ {{displayCount}} robots",
+    "activeBotsSubtext_other": "+ {{displayCount}} robots"
   },
   "integrations": {
     "title": "Integrazzjonijiet",

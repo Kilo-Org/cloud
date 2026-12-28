@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Mest notuðu verkefni",
     "topUsers": "Mest notuðu notendur",
-    "unattributed": "Óúthlutað"
+    "unattributed": "Óúthlutað",
+    "activeUsers": "Virkir notendur",
+    "activeBots": "Virkir botar",
+    "activeBotsSubtext_one": "+ {{displayCount}} boti",
+    "activeBotsSubtext_other": "+ {{displayCount}} botar"
   },
   "integrations": {
     "title": "Samþættingar",

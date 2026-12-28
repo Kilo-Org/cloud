@@ -5038,7 +5038,11 @@
     },
     "topProjects": "پڕۆژە سەرەکییەکان",
     "topUsers": "بەکارهێنەرە سەرەکییەکان",
-    "unattributed": "دیاری نەکراو"
+    "unattributed": "دیاری نەکراو",
+    "activeUsers": "بەکارهێنەرانی چالاک",
+    "activeBots": "بۆتە چالاکەکان",
+    "activeBotsSubtext_one": "+ {{displayCount}} بۆت",
+    "activeBotsSubtext_other": "+ {{displayCount}} بۆت"
   },
   "integrations": {
     "title": "یەکخستنەکان",

@@ -5038,7 +5038,11 @@
     },
     "topProjects": "مخکښ پروژې",
     "topUsers": "مخکښ کاروونکي",
-    "unattributed": "نه منسوب شوی"
+    "unattributed": "نه منسوب شوی",
+    "activeUsers": "فعال کاروونکي",
+    "activeBots": "فعال بوټان",
+    "activeBotsSubtext_one": "+ {{displayCount}} بوټ",
+    "activeBotsSubtext_other": "+ {{displayCount}} بوټان"
   },
   "integrations": {
     "title": "ادغامونه",

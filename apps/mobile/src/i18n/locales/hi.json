@@ -5039,7 +5039,11 @@
     },
     "topProjects": "शीर्ष परियोजनाएँ",
     "topUsers": "शीर्ष उपयोगकर्ता",
-    "unattributed": "श्रेय नहीं दिया गया"
+    "unattributed": "श्रेय नहीं दिया गया",
+    "activeUsers": "सक्रिय उपयोगकर्ता",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsSubtext_one": "+ {{displayCount}} बॉट",
+    "activeBotsSubtext_other": "+ {{displayCount}} बॉट"
   },
   "integrations": {
     "title": "इंटीग्रेशन",

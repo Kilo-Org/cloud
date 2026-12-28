@@ -4956,7 +4956,10 @@
     },
     "topProjects": "Ọrụ a kacha eji",
     "topUsers": "Ndị ọrụ a kacha eji",
-    "unattributed": "Ekenyeghị"
+    "unattributed": "Ekenyeghị",
+    "activeUsers": "Ndị ọrụ na-arụ ọrụ",
+    "activeBots": "Bọọt na-arụ ọrụ",
+    "activeBotsSubtext_other": "+ bọọt {{displayCount}}"
   },
   "integrations": {
     "title": "Njikọ",

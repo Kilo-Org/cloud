@@ -7,6 +7,7 @@ import { ScreenHeader } from '@/components/screen-header';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 import { UsageBreakdownList } from './usage-breakdown-list';
+import { UsageSummaryGrid, UsageSummarySkeleton } from './usage-content';
 import { projectDisplayLabels } from './usage-project-labels';
 
 const STATES = ['happy', 'loading', 'empty', 'error'] as const;
@@ -55,6 +56,17 @@ const USER_ENTRIES: readonly FixtureEntry[] = [
 
 const NO_ENTRIES: readonly FixtureEntry[] = [];
 
+const FIXTURE_SUMMARY = {
+  costMicrodollars: 5_300_000,
+  requestCount: 23,
+  totalTokens: 3_200_000,
+  inputTokens: 2_600_000,
+  outputTokens: 600_000,
+  costPerRequest: 230_435,
+  distinctUsers: 4,
+  distinctBots: 1,
+};
+
 function normalizeState(state: string | undefined): FixtureState {
   return STATES.find(candidate => candidate === state) ?? 'happy';
 }
@@ -88,6 +100,8 @@ export function UsageBreakdownsFixture({ state }: Readonly<{ state?: string }>) 
         showsVerticalScrollIndicator={false}
       >
         <View className="gap-6">
+          {active === 'happy' && <UsageSummaryGrid summary={FIXTURE_SUMMARY} showActiveUsers />}
+          {loading && <UsageSummarySkeleton showActiveUsers />}
           <UsageBreakdownList
             title={t('usage.topModels')}
             entries={fixtureEntries(active, MODEL_ENTRIES)}

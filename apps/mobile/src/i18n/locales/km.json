@@ -4951,7 +4951,10 @@
     },
     "topProjects": "គម្រោងកំពូល",
     "topUsers": "អ្នកប្រើប្រាស់កំពូល",
-    "unattributed": "មិនបានកំណត់ប្រភព"
+    "unattributed": "មិនបានកំណត់ប្រភព",
+    "activeUsers": "អ្នកប្រើប្រាស់សកម្ម",
+    "activeBots": "បុតសកម្ម",
+    "activeBotsSubtext_other": "+ {{displayCount}} បុត"
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

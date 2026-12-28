@@ -4950,7 +4950,10 @@
     },
     "topProjects": "常用项目",
     "topUsers": "常用用户",
-    "unattributed": "未归属"
+    "unattributed": "未归属",
+    "activeUsers": "活跃用户",
+    "activeBots": "活跃机器人",
+    "activeBotsSubtext_other": "+ {{displayCount}} 个机器人"
   },
   "integrations": {
     "title": "集成",

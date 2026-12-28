@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Tetikasa be ampiasaina",
     "topUsers": "Mpampiasa ambony",
-    "unattributed": "Tsy voatondro"
+    "unattributed": "Tsy voatondro",
+    "activeUsers": "Mpampiasa mavitrika",
+    "activeBots": "Bota mavitrika",
+    "activeBotsSubtext_one": "+ {{displayCount}} bota",
+    "activeBotsSubtext_other": "+ {{displayCount}} bota"
   },
   "integrations": {
     "title": "Fampifandraisana",

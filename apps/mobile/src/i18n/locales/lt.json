@@ -5226,7 +5226,13 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "activeUsers": "Aktyvūs naudotojai",
+    "activeBots": "Aktyvūs botai",
+    "activeBotsSubtext_one": "+ {{displayCount}} botas",
+    "activeBotsSubtext_few": "+ {{displayCount}} botai",
+    "activeBotsSubtext_many": "+ {{displayCount}} botų",
+    "activeBotsSubtext_other": "+ {{displayCount}} botų"
   },
   "integrations": {
     "title": "Integracijos",

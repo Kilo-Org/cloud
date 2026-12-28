@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Proiektu erabilienak",
     "topUsers": "Erabiltzaile nagusiak",
-    "unattributed": "Esleitu gabea"
+    "unattributed": "Esleitu gabea",
+    "activeUsers": "Erabiltzaile aktiboak",
+    "activeBots": "Bot aktiboak",
+    "activeBotsSubtext_one": "+ {{displayCount}} bot aktibo",
+    "activeBotsSubtext_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrazioak",

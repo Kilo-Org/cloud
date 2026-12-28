@@ -5040,7 +5040,11 @@
     },
     "topProjects": "అగ్ర ప్రాజెక్ట్‌లు",
     "topUsers": "అగ్ర వినియోగదారులు",
-    "unattributed": "ఆపాదించబడని"
+    "unattributed": "ఆపాదించబడని",
+    "activeUsers": "క్రియాశీల వినియోగదారులు",
+    "activeBots": "క్రియాశీల బాట్‌లు",
+    "activeBotsSubtext_one": "+ {{displayCount}} బాట్",
+    "activeBotsSubtext_other": "+ {{displayCount}} బాట్‌లు"
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

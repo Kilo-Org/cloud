@@ -5226,7 +5226,13 @@
     },
     "topProjects": "Principais projetos",
     "topUsers": "Principais usuários",
-    "unattributed": "Não atribuído"
+    "unattributed": "Não atribuído",
+    "activeUsers": "Usuários ativos",
+    "activeBots": "Bots ativos",
+    "activeBotsSubtext_one": "+ {{displayCount}} robô",
+    "activeBotsSubtext_many": "+ {{displayCount}} robôs",
+    "activeBotsSubtext_other": "+ {{displayCount}} robôs",
+    "activeBotsSubtext_zero": "+ {{displayCount}} robôs"
   },
   "integrations": {
     "title": "Integrações",

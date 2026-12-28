@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Най-използвани проекти",
     "topUsers": "Най-активни потребители",
-    "unattributed": "Невъзложени"
+    "unattributed": "Невъзложени",
+    "activeUsers": "Активни потребители",
+    "activeBots": "Активни ботове",
+    "activeBotsSubtext_one": "+ {{displayCount}} бот",
+    "activeBotsSubtext_other": "+ {{displayCount}} бота"
   },
   "integrations": {
     "title": "Интеграции",

@@ -5038,7 +5038,11 @@
     },
     "topProjects": "En çok kullanılan projeler",
     "topUsers": "En çok kullanılan kullanıcılar",
-    "unattributed": "Atfedilmemiş"
+    "unattributed": "Atfedilmemiş",
+    "activeUsers": "Aktif kullanıcılar",
+    "activeBots": "Aktif botlar",
+    "activeBotsSubtext_one": "+ {{displayCount}} adet bot",
+    "activeBotsSubtext_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Entegrasyonlar",

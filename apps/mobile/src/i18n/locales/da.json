@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
-    "unattributed": "Ikke tildelt"
+    "unattributed": "Ikke tildelt",
+    "activeUsers": "Aktive brugere",
+    "activeBots": "Aktive bots",
+    "activeBotsSubtext_one": "+ {{displayCount}} robot",
+    "activeBotsSubtext_other": "+ {{displayCount}} botter"
   },
   "integrations": {
     "title": "Integrationer",

@@ -5226,7 +5226,13 @@
     },
     "topProjects": "Топ праектаў",
     "topUsers": "Топ карыстальнікаў",
-    "unattributed": "Без прызначэння"
+    "unattributed": "Без прызначэння",
+    "activeUsers": "Актыўныя карыстальнікі",
+    "activeBots": "Актыўныя боты",
+    "activeBotsSubtext_one": "+ {{displayCount}} бот",
+    "activeBotsSubtext_few": "+ {{displayCount}} боты",
+    "activeBotsSubtext_many": "+ {{displayCount}} ботаў",
+    "activeBotsSubtext_other": "+ {{displayCount}} бота"
   },
   "integrations": {
     "title": "Інтэграцыі",

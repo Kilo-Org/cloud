@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Nangungunang mga proyekto",
     "topUsers": "Nangungunang mga user",
-    "unattributed": "Hindi nakatalaga"
+    "unattributed": "Hindi nakatalaga",
+    "activeUsers": "Mga aktibong user",
+    "activeBots": "Mga aktibong bot",
+    "activeBotsSubtext_one": "+ {{displayCount}} na bot",
+    "activeBotsSubtext_other": "+ {{displayCount}} mga bot"
   },
   "integrations": {
     "title": "Mga Integration",

@@ -5038,7 +5038,11 @@
     },
     "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
     "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
-    "unattributed": "ଅଣ-ଆରୋପିତ"
+    "unattributed": "ଅଣ-ଆରୋପିତ",
+    "activeUsers": "ସକ୍ରିୟ ବ୍ୟବହାରକାରୀ",
+    "activeBots": "ସକ୍ରିୟ ବଟ୍",
+    "activeBotsSubtext_one": "+ {{displayCount}} ବଟ୍",
+    "activeBotsSubtext_other": "+ {{displayCount}} ବଟ୍"
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

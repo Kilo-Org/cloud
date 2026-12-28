@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Најкористени проекти",
     "topUsers": "Најкористени корисници",
-    "unattributed": "Недоделено"
+    "unattributed": "Недоделено",
+    "activeUsers": "Активни корисници",
+    "activeBots": "Активни ботови",
+    "activeBotsSubtext_one": "+ {{displayCount}} бот",
+    "activeBotsSubtext_other": "+ {{displayCount}} ботови"
   },
   "integrations": {
     "title": "Интеграции",

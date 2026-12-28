@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Projektet kryesore",
     "topUsers": "Përdoruesit kryesorë",
-    "unattributed": "Pa atribuim"
+    "unattributed": "Pa atribuim",
+    "activeUsers": "Përdorues aktivë",
+    "activeBots": "Botë aktivë",
+    "activeBotsSubtext_one": "+ {{displayCount}} bot aktiv",
+    "activeBotsSubtext_other": "+ {{displayCount}} botë aktivë"
   },
   "integrations": {
     "title": "Integrimet",

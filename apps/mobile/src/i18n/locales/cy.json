@@ -5414,7 +5414,15 @@
     },
     "topProjects": "Prif brosiectau",
     "topUsers": "Prif ddefnyddwyr",
-    "unattributed": "Heb ei briodoli"
+    "unattributed": "Heb ei briodoli",
+    "activeUsers": "Defnyddwyr gweithredol",
+    "activeBots": "Botiau gweithredol",
+    "activeBotsSubtext_zero": "+ {{displayCount}} botiau",
+    "activeBotsSubtext_one": "+ {{displayCount}} bot gweithredol",
+    "activeBotsSubtext_two": "+ {{displayCount}} botiau",
+    "activeBotsSubtext_few": "+ {{displayCount}} botiau",
+    "activeBotsSubtext_many": "+ {{displayCount}} botiau",
+    "activeBotsSubtext_other": "+ {{displayCount}} botiau"
   },
   "integrations": {
     "title": "Integreiddiadau",

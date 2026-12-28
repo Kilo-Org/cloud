@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  isOrgWideUsageScope,
   ORG_SCOPE_ALL_ORGS,
   ORG_SCOPE_SELF,
   orgScopeOptions,
@@ -261,6 +262,30 @@ describe('scope dimension and label helpers', () => {
         organizationIds: ['org-1', 'org-child-1'],
       })
     ).toBe(false);
+  });
+
+  it('treats single org-wide and all-organizations scopes as org-wide', () => {
+    expect(isOrgWideUsageScope({ kind: 'personal' })).toBe(false);
+    expect(isOrgWideUsageScope({ kind: 'personal', includeOrgs: true })).toBe(false);
+    expect(
+      isOrgWideUsageScope({
+        kind: 'personal',
+        includeOrgs: true,
+        organizationId: 'org-1',
+      })
+    ).toBe(false);
+    expect(
+      isOrgWideUsageScope({ kind: 'organization', organizationId: 'org-1', orgWide: false })
+    ).toBe(false);
+    expect(
+      isOrgWideUsageScope({ kind: 'organization', organizationId: 'org-1', orgWide: true })
+    ).toBe(true);
+    expect(
+      isOrgWideUsageScope({
+        kind: 'all-organizations',
+        organizationIds: ['org-1', 'org-child-1'],
+      })
+    ).toBe(true);
   });
 
   it('resolves member labels from one org only and disables all-organizations lookups', () => {

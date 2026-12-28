@@ -5038,7 +5038,11 @@
     },
     "topProjects": "ტოპ პროექტები",
     "topUsers": "ტოპ მომხმარებლები",
-    "unattributed": "მიუკუთვნებელი"
+    "unattributed": "მიუკუთვნებელი",
+    "activeUsers": "აქტიური მომხმარებლები",
+    "activeBots": "აქტიური ბოტები",
+    "activeBotsSubtext_one": "+ {{displayCount}} ბოტი",
+    "activeBotsSubtext_other": "+ {{displayCount}} ბოტი"
   },
   "integrations": {
     "title": "ინტეგრაციები",

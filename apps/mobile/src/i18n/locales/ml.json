@@ -5038,7 +5038,11 @@
     },
     "topProjects": "മുൻനിര പ്രോജക്റ്റുകൾ",
     "topUsers": "മുൻനിര ഉപയോക്താക്കൾ",
-    "unattributed": "ആരോപിക്കപ്പെടാത്തത്"
+    "unattributed": "ആരോപിക്കപ്പെടാത്തത്",
+    "activeUsers": "സജീവ ഉപയോക്താക്കൾ",
+    "activeBots": "സജീവ ബോട്ടുകൾ",
+    "activeBotsSubtext_one": "+ {{displayCount}} ബോട്ട്",
+    "activeBotsSubtext_other": "+ {{displayCount}} ബോട്ടുകൾ"
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

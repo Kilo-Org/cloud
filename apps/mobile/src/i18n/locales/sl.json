@@ -5226,7 +5226,13 @@
     },
     "topProjects": "Najpogostejši projekti",
     "topUsers": "Najpogostejši uporabniki",
-    "unattributed": "Nedodeljeno"
+    "unattributed": "Nedodeljeno",
+    "activeUsers": "Aktivni uporabniki",
+    "activeBots": "Aktivni boti",
+    "activeBotsSubtext_one": "+ {{displayCount}} robot",
+    "activeBotsSubtext_two": "+ {{displayCount}} bota",
+    "activeBotsSubtext_few": "+ {{displayCount}} boti",
+    "activeBotsSubtext_other": "+ {{displayCount}} botov"
   },
   "integrations": {
     "title": "Integracije",

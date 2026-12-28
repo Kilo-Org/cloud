@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Pwojè ki pi itilize",
     "topUsers": "Itilizatè ki pi itilize",
-    "unattributed": "Pa atribiye"
+    "unattributed": "Pa atribiye",
+    "activeUsers": "Itilizatè aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsSubtext_one": "+ {{displayCount}} bot la",
+    "activeBotsSubtext_other": "+ {{displayCount}} bot yo"
   },
   "integrations": {
     "title": "Entegrasyon",

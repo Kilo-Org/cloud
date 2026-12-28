@@ -5132,7 +5132,12 @@
     },
     "topProjects": "פרויקטים מובילים",
     "topUsers": "משתמשים מובילים",
-    "unattributed": "לא מיוחס"
+    "unattributed": "לא מיוחס",
+    "activeUsers": "משתמשים פעילים",
+    "activeBots": "בוטים פעילים",
+    "activeBotsSubtext_one": "+ {{displayCount}} בוט",
+    "activeBotsSubtext_two": "+ {{displayCount}} בוטים",
+    "activeBotsSubtext_other": "+ {{displayCount}} בוטים"
   },
   "integrations": {
     "title": "אינטגרציות",

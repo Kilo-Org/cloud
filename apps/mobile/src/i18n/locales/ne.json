@@ -5038,7 +5038,11 @@
     },
     "topProjects": "शीर्ष परियोजनाहरू",
     "topUsers": "शीर्ष प्रयोगकर्ताहरू",
-    "unattributed": "नतोकिएको"
+    "unattributed": "नतोकिएको",
+    "activeUsers": "सक्रिय प्रयोगकर्ताहरू",
+    "activeBots": "सक्रिय बोटहरू",
+    "activeBotsSubtext_one": "+ {{displayCount}} बोट",
+    "activeBotsSubtext_other": "+ {{displayCount}} बोटहरू"
   },
   "integrations": {
     "title": "एकीकरणहरू",

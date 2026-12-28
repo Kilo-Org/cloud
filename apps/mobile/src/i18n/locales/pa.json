@@ -5038,7 +5038,11 @@
     },
     "topProjects": "ਪ੍ਰਮੁੱਖ ਪ੍ਰੋਜੈਕਟ",
     "topUsers": "ਪ੍ਰਮੁੱਖ ਉਪਭੋਗਤਾ",
-    "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ"
+    "unattributed": "ਬਿਨਾਂ ਨਿਰਧਾਰਤ",
+    "activeUsers": "ਸਰਗਰਮ ਵਰਤੋਂਕਾਰ",
+    "activeBots": "ਸਰਗਰਮ ਬੌਟ",
+    "activeBotsSubtext_one": "+ {{displayCount}} ਬੌਟ",
+    "activeBotsSubtext_other": "+ {{displayCount}} ਬੌਟ"
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

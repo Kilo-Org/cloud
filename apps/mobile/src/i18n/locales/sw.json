@@ -5038,7 +5038,11 @@
     },
     "topProjects": "Miradi inayoongoza",
     "topUsers": "Watumiaji wanaoongoza",
-    "unattributed": "Bila kuhusishwa"
+    "unattributed": "Bila kuhusishwa",
+    "activeUsers": "Watumiaji hai",
+    "activeBots": "Boti hai",
+    "activeBotsSubtext_one": "+ boti {{displayCount}}",
+    "activeBotsSubtext_other": "+ boti {{displayCount}}"
   },
   "integrations": {
     "title": "Miunganisho",

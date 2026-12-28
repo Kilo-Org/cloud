@@ -5132,7 +5132,12 @@
     },
     "topProjects": "Populārākie projekti",
     "topUsers": "Populārākie lietotāji",
-    "unattributed": "Nav attiecināts"
+    "unattributed": "Nav attiecināts",
+    "activeUsers": "Aktīvie lietotāji",
+    "activeBots": "Aktīvie boti",
+    "activeBotsSubtext_zero": "+ {{displayCount}} botu",
+    "activeBotsSubtext_one": "+ {{displayCount}} bots",
+    "activeBotsSubtext_other": "+ {{displayCount}} boti"
   },
   "integrations": {
     "title": "Integrācijas",

@@ -83,6 +83,7 @@ describe('organization audit log detail email indexes', () => {
       'IDX_organization_audit_logs_created_at',
       'IDX_organization_audit_logs_details_email',
       'IDX_organization_audit_logs_details_emails',
+      'IDX_organization_audit_logs_organization_id_created_at',
     ]);
     for (const name of [
       'IDX_organization_audit_logs_organization_id',

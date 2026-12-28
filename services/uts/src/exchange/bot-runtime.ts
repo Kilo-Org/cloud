@@ -5,7 +5,6 @@ import {
   type AutomationRuntimeSource,
   BOT_LAUNCH_PURPOSES,
   BOT_RUNTIME_PROVIDER_BY_PURPOSE,
-  BotRuntimePurposeSchema,
   BotRuntimeIssueSchema,
   BotRuntimeLinkSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -18,6 +17,7 @@ import {
   UTS_REVIEW_SESSION_RESUME_SCOPE,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UtsAccessTokenClaimsSchema,
+  UtsWorkflowPurposeSchema,
   type BotRuntimeLink,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -93,10 +93,7 @@ const Issued = z.object({
   grant_id: z.uuid(),
   subject: z.string(),
   organization_id: z.uuid().nullable(),
-  purpose: z.union([
-    BotRuntimePurposeSchema,
-    z.enum(['security-auto-analysis', 'code-review', 'webhook-trigger']),
-  ]),
+  purpose: UtsWorkflowPurposeSchema,
   token_id: z.uuid(),
   lifetime_seconds: z.number().int().positive(),
 });

@@ -14,12 +14,12 @@ import { constants as osConstants, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  RECORD_WRITE_TIMEOUT_MS,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
   executionFileFor,
   executionRecordsEnabled,
   executionStatusOfEntry,
+  flushOutput,
   normalizeExecutionReport,
   redactSensitiveText,
   warnExecutionRecord,
@@ -274,6 +274,19 @@ function log(message) {
   process.stderr.write(`[flake-telemetry] ${message}\n`);
 }
 
+function restoreStdioBlocking() {
+  try {
+    process.stdout?._handle?.setBlocking?.(false);
+  } catch {
+    // Stdio may be a file or closed stream; nothing to restore.
+  }
+  try {
+    process.stderr?._handle?.setBlocking?.(false);
+  } catch {
+    // Stdio may be a file or closed stream; nothing to restore.
+  }
+}
+
 export function resolveFlakeReportPath(env = process.env) {
   return nonEmptyEnv(env, 'CI_FLAKE_REPORT_PATH', DEFAULT_FLAKE_REPORT_PATH);
 }
@@ -498,6 +511,7 @@ export async function runWithFlakeTelemetry({
       env,
       stdio: 'inherit',
     });
+    restoreStdioBlocking();
     const elapsed1Ms = Math.max(0, Math.round(Date.now() - startedAt1));
     const exit1 = exitCodeOf(result1);
     const report = parseRunnerReportFile(reportPath);
@@ -583,6 +597,7 @@ export async function runWithFlakeTelemetry({
       env: rerunEnv,
       stdio: 'inherit',
     });
+    restoreStdioBlocking();
     const rerunElapsedMs = Math.max(0, Math.round(Date.now() - startedAt));
     const attempt2DurationMs = rerunElapsedMs;
     const exit2 = exitCodeOf(result2);
@@ -758,34 +773,10 @@ function isMainModule() {
   }
 }
 
-function flushOutput(stream) {
-  if (!stream || typeof stream.write !== 'function') return Promise.resolve();
-  return new Promise(resolve => {
-    let settled = false;
-    let timer = null;
-    let onError = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (onError !== null && typeof stream.off === 'function') stream.off('error', onError);
-      resolve();
-    };
-    onError = () => finish();
-    timer = setTimeout(finish, RECORD_WRITE_TIMEOUT_MS);
-    try {
-      if (typeof stream.once === 'function') stream.once('error', onError);
-      stream.write('', () => finish());
-    } catch {
-      finish();
-    }
-  });
-}
-
 // Exit invariant: every wait on an output stream on this path is bounded by a
-// timer (record writes and the stderr flush use RECORD_WRITE_TIMEOUT_MS); after
-// the bound the process exits explicitly with the computed status, so nothing
-// here can wait without a bound.
+// timer (record writes: 2,000 ms; stderr flush: 2,000 ms without progress,
+// 30,000 ms overall); after the bound the process exits explicitly with the
+// computed status, so nothing here can wait without a bound.
 if (isMainModule()) {
   const recordWriteState = { pending: false };
   const outcome = await main(process.argv.slice(2), { recordWriteState });

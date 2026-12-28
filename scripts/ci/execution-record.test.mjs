@@ -192,7 +192,10 @@ function fakeTimers() {
   };
 }
 
-function makeFakeRunner(t, { runner = 'jest', reports, exitCodes }) {
+function makeFakeRunner(
+  t,
+  { runner = 'jest', reports, exitCodes, stderrFillBytes = 0, stderrFillCall = null }
+) {
   const repoRoot = mkdtempSync(join(tmpdir(), `ci-exec-record-${runner}-`));
   const project = runner === 'jest' ? 'apps/web' : 'apps/mobile';
   const root = join(repoRoot, project);
@@ -200,7 +203,10 @@ function makeFakeRunner(t, { runner = 'jest', reports, exitCodes }) {
   mkdirSync(binDir, { recursive: true });
   const binary = join(binDir, runner);
   const statePath = join(repoRoot, 'runner-state.json');
-  writeFileSync(statePath, JSON.stringify({ calls: [], envs: [], reports, exitCodes }));
+  writeFileSync(
+    statePath,
+    JSON.stringify({ calls: [], envs: [], reports, exitCodes, stderrFillBytes, stderrFillCall })
+  );
   writeFileSync(
     binary,
     `#!/usr/bin/env node
@@ -222,6 +228,21 @@ if (report !== null && report !== undefined) {
   }
 }
 fs.writeFileSync(statePath, JSON.stringify(state));
+const fillBytes =
+  state.stderrFillCall === null || state.stderrFillCall === index
+    ? Number(state.stderrFillBytes ?? 0)
+    : 0;
+if (fillBytes > 0) {
+  try { process.stderr._handle?.setBlocking?.(false); } catch {}
+  let remaining = fillBytes;
+  const chunk = 'e'.repeat(8192);
+  while (remaining > 0) {
+    try {
+      const written = fs.writeSync(2, chunk.slice(0, Math.min(chunk.length, remaining)));
+      remaining -= written;
+    } catch { break; }
+  }
+}
 const exitCode = state.exitCodes[Math.min(index, state.exitCodes.length - 1)];
 process.exit(exitCode);
 `,
@@ -1366,7 +1387,7 @@ async function waitForStderrEnd(child) {
   await new Promise(resolve => child.stderr.once('end', resolve));
 }
 
-function waitForChildEvent(child, event, timeoutMs = 10_000) {
+function waitForChildEvent(child, event, timeoutMs = 60_000) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -1425,13 +1446,13 @@ test('wrapper exits with child status when the record write stalls on an unread 
     child.stderr.on('data', chunk => {
       stderr += String(chunk);
     });
-    const result = await waitForChildEvent(child, 'exit', 10_000);
+    const result = await waitForChildEvent(child, 'exit', 60_000);
     child.stdout.destroy();
     await waitForStderrEnd(child);
     child.stderr.destroy();
     assert.equal(result.signal, null);
     assert.equal(result.code, exitCode, stderr);
-    assert.match(stderr, /record write exceeded 2000 ms/);
+    assert.doesNotMatch(stderr, /\[execution-record\] warning:/);
   }
   const fixture = makeFixture(0);
   const child = spawnWrapper(fixture);
@@ -1443,7 +1464,7 @@ test('wrapper exits with child status when the record write stalls on an unread 
   child.stderr.on('data', chunk => {
     stderr += String(chunk);
   });
-  const result = await waitForChildEvent(child, 'close', 10_000);
+  const result = await waitForChildEvent(child, 'close', 60_000);
   assert.equal(result.code, 0, stderr);
   const decoded = decodeExecutionRecordLines(stdout);
   assert.equal(decoded.records.length, fileCount);
@@ -1453,7 +1474,7 @@ test('wrapper exits with child status when the record write stalls on an unread 
   for (const exitCode of [0, 7]) {
     const bothUnreadFixture = makeFixture(exitCode);
     const bothUnreadChild = spawnWrapper(bothUnreadFixture);
-    const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 10_000);
+    const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 60_000);
     bothUnreadChild.stdout.destroy();
     bothUnreadChild.stderr.destroy();
     assert.equal(bothUnreadResult.signal, null);
@@ -1461,59 +1482,128 @@ test('wrapper exits with child status when the record write stalls on an unread 
   }
 });
 
+test('wrapper exits when the child fills stderr and both pipes are unread, including rerun', async t => {
+  const fileCount = 1_000;
+  const passedReport = fixture =>
+    jsonReport(
+      Array.from({ length: fileCount }, (_value, index) =>
+        reportEntry(fixture.file(`src/file-${index}.test.ts`), 'passed', [
+          passedAssertion('passes'),
+        ])
+      )
+    );
+  const makeFixture = ({
+    reportsFor,
+    exitCodes,
+    stderrFillBytes = 200_000,
+    stderrFillCall = null,
+  }) => {
+    const fixture = makeFakeRunner(t, { runner: 'jest', reports: [], exitCodes });
+    writeFileSync(
+      fixture.statePath,
+      JSON.stringify({
+        calls: [],
+        envs: [],
+        reports: reportsFor(fixture),
+        exitCodes,
+        stderrFillBytes,
+        stderrFillCall,
+      })
+    );
+    fixture.env.CI_EXECUTION_RECORDS = '1';
+    return fixture;
+  };
+  const spawnWrapper = fixture =>
+    spawn(
+      process.execPath,
+      [WRAPPER_CLI, '--runner', 'jest', '--root', fixture.root, '--', fixture.binary],
+      {
+        cwd: fixture.repoRoot,
+        env: fixture.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+  const runBothUnread = async fixture => {
+    const child = spawnWrapper(fixture);
+    const result = await waitForChildEvent(child, 'exit', 60_000);
+    child.stdout.destroy();
+    child.stderr.destroy();
+    assert.equal(result.signal, null);
+    return result.code;
+  };
+  assert.equal(await runBothUnread(makeFixture({ reportsFor: passedReport, exitCodes: [0] })), 0);
+  assert.equal(await runBothUnread(makeFixture({ reportsFor: passedReport, exitCodes: [7] })), 7);
+  const rerunFixture = makeFixture({
+    reportsFor: fixture => {
+      const attempt1 = jsonReport(
+        [
+          reportEntry(fixture.file('src/file-0.test.ts'), 'failed', [
+            failedAssertion('fails first', 'Error: first'),
+          ]),
+          ...Array.from({ length: fileCount - 1 }, (_value, index) =>
+            reportEntry(fixture.file(`src/file-${index + 1}.test.ts`), 'passed', [
+              passedAssertion('passes'),
+            ])
+          ),
+        ],
+        { failed: 1 }
+      );
+      const attempt2 = jsonReport([
+        reportEntry(fixture.file('src/file-0.test.ts'), 'passed', [passedAssertion('fails first')]),
+      ]);
+      return [attempt1, attempt2];
+    },
+    exitCodes: [1, 0],
+    stderrFillCall: 1,
+  });
+  assert.equal(await runBothUnread(rerunFixture), 0);
+});
+
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report', async () => {
   const moduleUrl = pathToFileURL(join(REPO_ROOT, 'scripts', 'ci', 'run-test-scripts.mjs')).href;
-  const makeScript = suites =>
+  const makeScript = suitesCode =>
     [
       `import { runTestScriptsCli } from ${JSON.stringify(moduleUrl)};`,
-      `await runTestScriptsCli({ suites: ${JSON.stringify(suites)} });`,
+      `await runTestScriptsCli({ suites: ${suitesCode} });`,
     ].join('\n');
-  const passingSuites = Array.from({ length: 160 }, (_value, index) => [
-    `pass-${index}`,
-    [process.execPath, '-e', 'process.exit(0)'],
-  ]);
+  const passingSuitesCode =
+    "Array.from({ length: 28 }, (_, i) => ['pass-' + i + '-' + 'x'.repeat(8192), ['true']])";
   const failureOutput =
     "require('node:fs').writeSync(1, 'FAIL_REPORT_START\\n' + 'x'.repeat(200000) + '\\nFAIL_REPORT_END_MARKER\\n'); process.exit(7)";
-  const failingSuites = [
-    ...Array.from({ length: 159 }, (_value, index) => [
-      `pass-${index}`,
-      [process.execPath, '-e', 'process.exit(0)'],
-    ]),
-    ['fail-suite', [process.execPath, '-e', failureOutput]],
-  ];
+  const failingSuitesCode = `[...Array.from({ length: 27 }, (_, i) => ['pass-' + i + '-' + 'x'.repeat(8192), ['true']]), ['fail-suite', [process.execPath, '-e', ${JSON.stringify(failureOutput)}]]]`;
   const env = { ...process.env, CI_EXECUTION_RECORDS: '1' };
   delete env.AXIOM_API_TOKEN;
   delete env.AXIOM_CI_FLAKES_DATASET;
   delete env.AXIOM_API_URL;
-  const spawnScripts = suites =>
-    spawn(process.execPath, ['--input-type=module', '--eval', makeScript(suites)], {
+  const spawnScripts = suitesCode =>
+    spawn(process.execPath, ['--input-type=module', '--eval', makeScript(suitesCode)], {
       cwd: REPO_ROOT,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   for (const [suites, expected] of [
-    [passingSuites, 0],
-    [failingSuites, 1],
+    [passingSuitesCode, 0],
+    [failingSuitesCode, 1],
   ]) {
     const child = spawnScripts(suites);
     let stderr = '';
     child.stderr.on('data', chunk => {
       stderr += String(chunk);
     });
-    const result = await waitForChildEvent(child, 'exit', 10_000);
+    const result = await waitForChildEvent(child, 'exit', 60_000);
     child.stdout.destroy();
     await waitForStderrEnd(child);
     child.stderr.destroy();
     assert.equal(result.signal, null);
     assert.equal(result.code, expected, stderr);
-    assert.match(stderr, /record write exceeded 2000 ms/);
+    assert.doesNotMatch(stderr, /\[execution-record\] warning:/);
     if (expected === 1) {
       assert.match(stderr, /--- FAILED: fail-suite ---/);
       assert.match(stderr, /FAIL_REPORT_START/);
       assert.match(stderr, /FAIL_REPORT_END_MARKER/);
     }
   }
-  const child = spawnScripts(passingSuites);
+  const child = spawnScripts(passingSuitesCode);
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', chunk => {
@@ -1522,19 +1612,19 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
   child.stderr.on('data', chunk => {
     stderr += String(chunk);
   });
-  const result = await waitForChildEvent(child, 'close', 10_000);
+  const result = await waitForChildEvent(child, 'close', 60_000);
   assert.equal(result.code, 0, stderr);
   const decoded = decodeExecutionRecordLines(stdout);
-  assert.equal(decoded.records.length, 160);
+  assert.equal(decoded.records.length, 28);
   assert.equal(decoded.complete, true);
   assert.equal(decoded.orphanCount, 0);
   assert.equal(decoded.unparsedMarkerLines, 0);
   for (const [suites, expected] of [
-    [passingSuites, 0],
-    [failingSuites, 1],
+    [passingSuitesCode, 0],
+    [failingSuitesCode, 1],
   ]) {
     const bothUnreadChild = spawnScripts(suites);
-    const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 10_000);
+    const bothUnreadResult = await waitForChildEvent(bothUnreadChild, 'exit', 60_000);
     bothUnreadChild.stdout.destroy();
     bothUnreadChild.stderr.destroy();
     assert.equal(bothUnreadResult.signal, null);
@@ -2434,7 +2524,7 @@ test('decoder reports a batch as incomplete when the writer stops before its tra
   const pending = emitter.emit(records);
   timers.advance(2_000);
   await pending;
-  assert.equal(warnings.length, 1);
+  assert.equal(warnings.length, 0);
   assert.equal(accepted.endsWith('\n'), true);
   const decoded = decodeExecutionRecordLines(accepted);
   assert.equal(decoded.records.length, 2);
@@ -2678,8 +2768,7 @@ test('emitter stops at the write limit when a stream callback never fires and ke
   assert.equal(result.status, 0, result.stderr);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.writes, 1);
-  assert.equal(summary.warnings.length, 1);
-  assert.match(summary.warnings[0], /exceeded 2000 ms/);
+  assert.equal(summary.warnings.length, 0);
   assert.equal(summary.firstResult.emitted, 1);
   assert.equal(summary.secondResult.emitted, 0);
   assert.equal(summary.secondResult.dropped, 1);
@@ -2808,8 +2897,7 @@ test('emitter keeps its error listener until a timed-out write fails with EPIPE'
   assert.equal(summary.afterSecond, 1);
   assert.equal(summary.afterLate, 0);
   assert.equal(summary.writes, 1);
-  assert.equal(summary.warnings.length, 1);
-  assert.match(summary.warnings[0], /exceeded 2000 ms/);
+  assert.equal(summary.warnings.length, 0);
   assert.equal(summary.secondResult.emitted, 0);
 });
 

@@ -1,6 +1,5 @@
 import { spawnSync as spawnSyncProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { writeSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 export const EXECUTION_RECORD_SCHEMA = 'ci-execution-record-v1';
@@ -11,6 +10,7 @@ export const EXECUTION_RECORD_MARKER = '[execution-record]';
 export const EXECUTION_RECORDS_ENV = 'CI_EXECUTION_RECORDS';
 export const DEFAULT_MAX_JOB_RECORD_BYTES = 524_288;
 export const RECORD_WRITE_TIMEOUT_MS = 2_000;
+export const RECORD_FLUSH_MAX_MS = 30_000;
 export const MAX_REDACTION_INPUT_CHARS = 8_192;
 
 const MAX_FILE_CHARS = 512;
@@ -668,11 +668,87 @@ export function executionRecordsEnabled(env = process.env) {
 
 export function warnExecutionRecord(error) {
   const message = error instanceof Error ? error.message : String(error);
+  let onError = null;
   try {
-    writeSync(2, `${EXECUTION_RECORD_MARKER} warning: ${message}\n`);
+    onError = () => {};
+    process.stderr.once('error', onError);
+    process.stderr.write(`${EXECUTION_RECORD_MARKER} warning: ${message}\n`, () => {
+      queueMicrotask(() => process.stderr.off?.('error', onError));
+    });
   } catch {
+    if (onError !== null) process.stderr.off?.('error', onError);
     // A failed warning is dropped silently and never changes the exit status.
   }
+}
+
+export function flushOutput(stream) {
+  if (!stream || typeof stream.write !== 'function') return Promise.resolve();
+  return new Promise(resolve => {
+    let settled = false;
+    let idleTimer = null;
+    let overallTimer = null;
+    let progressTimer = null;
+    let onError = null;
+    let onDrain = null;
+    let lastLength = stream.writableLength ?? 0;
+    let lastBytes = stream.bytesWritten ?? 0;
+    const finish = (removeErrorListener = true) => {
+      if (settled) {
+        if (removeErrorListener && onError !== null && typeof stream.off === 'function') {
+          stream.off('error', onError);
+        }
+        return;
+      }
+      settled = true;
+      clearTimeout(idleTimer);
+      clearTimeout(overallTimer);
+      clearInterval(progressTimer);
+      if (removeErrorListener && onError !== null && typeof stream.off === 'function') {
+        stream.off('error', onError);
+      }
+      if (onDrain !== null && typeof stream.off === 'function') stream.off('drain', onDrain);
+      resolve();
+    };
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(finish, RECORD_WRITE_TIMEOUT_MS);
+    };
+    onError = () => {
+      if (settled) {
+        if (typeof stream.off === 'function') stream.off('error', onError);
+        return;
+      }
+      finish();
+    };
+    onDrain = () => armIdle();
+    overallTimer = setTimeout(finish, RECORD_FLUSH_MAX_MS);
+    progressTimer = setInterval(() => {
+      const length = stream.writableLength ?? 0;
+      const bytes = stream.bytesWritten ?? 0;
+      if (length < lastLength || bytes > lastBytes) {
+        lastLength = length;
+        lastBytes = bytes;
+        armIdle();
+      }
+    }, 100);
+    armIdle();
+    try {
+      if (typeof stream.once === 'function') stream.once('error', onError);
+      if (typeof stream.on === 'function') stream.on('drain', onDrain);
+      stream.write('', error => {
+        if (error) {
+          queueMicrotask(() => {
+            if (typeof stream.off === 'function') stream.off('error', onError);
+          });
+          finish(false);
+        } else {
+          finish();
+        }
+      });
+    } catch {
+      finish();
+    }
+  });
 }
 
 function lineFor(message) {
@@ -1016,7 +1092,7 @@ export function createExecutionRecordEmitter({
         else if (deferDetach) queueMicrotask(detachError);
         else detachError();
         stopped = true;
-        reportFailure(error);
+        if (!keepListener) reportFailure(error);
         resolve(false);
       };
       const arm = () => {

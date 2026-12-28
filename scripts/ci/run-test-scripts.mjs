@@ -5,12 +5,12 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  RECORD_WRITE_TIMEOUT_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
   decodeScriptOutput,
   executionRecordsEnabled,
+  flushOutput,
   warnExecutionRecord,
 } from './execution-record.mjs';
 
@@ -217,38 +217,15 @@ function isMainModule() {
   }
 }
 
-function flushOutput(stream) {
-  if (!stream || typeof stream.write !== 'function') return Promise.resolve();
-  return new Promise(resolve => {
-    let settled = false;
-    let timer = null;
-    let onError = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (onError !== null && typeof stream.off === 'function') stream.off('error', onError);
-      resolve();
-    };
-    onError = () => finish();
-    timer = setTimeout(finish, RECORD_WRITE_TIMEOUT_MS);
-    try {
-      if (typeof stream.once === 'function') stream.once('error', onError);
-      stream.write('', () => finish());
-    } catch {
-      finish();
-    }
-  });
-}
-
 // Exit invariant: every wait on an output stream on this path is bounded by a
-// timer (record writes and the stderr flush use RECORD_WRITE_TIMEOUT_MS); after
-// the bound the process exits explicitly with the computed status, so nothing
-// here can wait without a bound.
+// timer (record writes: 2,000 ms; stderr flush: 2,000 ms without progress,
+// 30,000 ms overall); after the bound the process exits explicitly with the
+// computed status, so nothing herein can wait without a bound. The failure
+// path always takes the bounded flush + explicit exit branch.
 export async function runTestScriptsCli(options = {}) {
   const recordWriteState = { pending: false };
   const status = await runTestScripts({ ...options, recordWriteState });
-  if (recordWriteState.pending) {
+  if (recordWriteState.pending || status !== 0) {
     await flushOutput(process.stderr);
     process.exit(status);
   }

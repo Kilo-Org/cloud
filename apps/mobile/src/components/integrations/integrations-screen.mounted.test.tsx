@@ -191,7 +191,10 @@ vi.mock('@/components/ui/configure-row', () => ({
     title?: string;
     subtitle?: string;
     trailing?: ReactNode;
+    titleBadge?: ReactNode;
     onPress?: () => void;
+    pressTarget?: 'row' | 'content';
+    contentAccessibilityLabel?: string;
     accessibilityLabel?: string;
   }) =>
     createElement(
@@ -200,11 +203,15 @@ vi.mock('@/components/ui/configure-row', () => ({
         title: props.title,
         subtitle: props.subtitle,
         onPress: props.onPress,
+        pressTarget: props.pressTarget,
+        contentAccessibilityLabel: props.contentAccessibilityLabel,
         accessibilityLabel: props.accessibilityLabel,
       },
+      props.titleBadge ?? null,
       props.trailing ?? null
     ),
 }));
+vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
 vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   Check: 'Check',
@@ -638,6 +645,60 @@ describe('IntegrationsScreen', () => {
     expect(header?.props.title).toBe('Integrations');
     expect(header?.props.subtitle).toBe('Acme');
   });
+
+  it.each([
+    {
+      name: 'personal',
+      organizationId: undefined,
+      role: undefined,
+      handoff: { page: 'integration', platform: 'github' },
+    },
+    {
+      name: 'organization',
+      organizationId: 'org-1',
+      role: 'owner',
+      handoff: { page: 'integration', platform: 'github', organizationId: 'org-1' },
+    },
+  ])(
+    'opens GitHub management from the installed $name row body while keeping Disconnect separate',
+    ({ organizationId, role, handoff }) => {
+      state.role = role;
+      state.statuses.data = [
+        { platform: 'github', installed: true, installation: { accountLogin: 'acme' } },
+      ];
+      state.githubConnections = { data: [GITHUB_CONNECTION], isPending: false };
+      const root = mount(organizationId).root;
+      const row = rowTitled(root, 'GitHub');
+
+      expect(row.props.pressTarget).toBe('content');
+      expect(row.props.contentAccessibilityLabel).toBe(
+        [i18n.t('common.manageOnWeb'), 'GitHub', 'Connected to acme'].join(
+          i18n.t('common.sentenceJoiner')
+        )
+      );
+      expect(row.findAllByType('RowChevron')).toHaveLength(1);
+
+      press(row);
+      expect(calls.handoff).toHaveBeenCalledWith(handoff);
+      expect(calls.confirm).not.toHaveBeenCalled();
+      expect(calls.disconnect).not.toHaveBeenCalled();
+
+      const disconnect = actionOf(row);
+      expect(disconnect?.props.accessibilityLabel).toBe('GitHub, Disconnect');
+      expect(disconnect?.findAllByType('RowChevron')).toHaveLength(0);
+      press(disconnect);
+      expect(calls.handoff).toHaveBeenCalledTimes(1);
+      expect(calls.confirm).toHaveBeenCalledTimes(1);
+      const request = calls.confirm.mock.calls[0]?.[0];
+      act(() => {
+        request?.onConfirm();
+      });
+      expect(calls.disconnect).toHaveBeenCalledWith({
+        provider: 'github',
+        integrationId: 'gh-1',
+      });
+    }
+  );
 
   it('waits for an installed GitHub row’s connection list before choosing its action', () => {
     state.statuses.data = [

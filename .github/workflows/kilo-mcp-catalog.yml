@@ -584,13 +584,176 @@ jobs:
             exit 1
           fi
 
+  # Keep the original push base, successful catalog check and push-only identity.
+  # The writer repeats the stale-catalog check after waiting and taking its lock.
+  catalog-index-admission:
+    needs: catalog-merge
+    if: >-
+      !cancelled() && needs.catalog-merge.result == 'success' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (vars.CI_DEPLOY_GATE == 'enforce' || vars.CI_DEPLOY_GATE == 'hold')
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 40
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      upsert: ${{ steps.index_gate.outputs.needs_upsert }}
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/ci/deploy-candidate.mjs
+
+      - &catalog-index-decision
+        name: Decide whether the Vectorize index needs an upsert
+        id: index_gate
+        env:
+          INDEX_INPUTS: &index-inputs services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          GH_TOKEN: ${{ (vars.CI_DEPLOY_GATE == 'enforce' || vars.CI_DEPLOY_GATE == 'hold') && github.token || '' }}
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          read -ra inputs <<< "$INDEX_INPUTS"
+          emit() {
+            # Every write, including a full rebuild, must still match main.
+            if [[ "$2" == true && ( "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ) ]]; then
+              git fetch --no-tags --filter=blob:none origin main || exit 1
+              tip=$(git rev-parse --verify FETCH_HEAD) || exit 1
+              if [[ "$tip" != "$GITHUB_SHA" ]]; then
+                set -- "Only the current main push can write the index." false
+              fi
+              for input in "${inputs[@]}"; do
+                latest=$(git rev-parse --verify "FETCH_HEAD:$input") || exit 1
+                current=$(git rev-parse --verify "HEAD:$input") || exit 1
+                if [[ "$latest" != "$current" ]]; then
+                  set -- "Index input $input has changed on main; skipping stale upsert." false
+                  break
+                fi
+              done
+            fi
+            echo "::notice::$1"
+            echo "needs_upsert=$2" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          base="${BASE_SHA:-}"
+          if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
+            # A green workflow (or even a green writer) can have skipped the
+            # upsert. Only a completed write is a baseline. Bound the history
+            # scan; a missing receipt means rebuild, never assume up to date.
+            api="repos/$GITHUB_REPOSITORY/actions"
+            runs=$(gh api "$api/workflows/kilo-mcp-catalog.yml/runs?event=push&branch=main&per_page=30" |
+              jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] |
+                select(.event == "push" and .head_branch == "main" and .head_repository.full_name == $repo) |
+                [.id, .head_sha] | @tsv')
+            if ! grep -Fxq -- "$GITHUB_RUN_ID"$'\t'"$GITHUB_SHA" <<< "$runs"; then
+              emit "Run outside the 30-push receipt window; skipping upsert." false
+            fi
+            # Rechecks under the writer lock use the latest actual write, not
+            # the enclosing job's cleanup result or just its last attempt.
+            # Truncation, a tie, or a partial last write forces a full rebuild.
+            base=$(
+              while read -r id sha; do
+                gh api "$api/runs/$id/jobs?filter=all&per_page=100" --paginate |
+                  jq -sc --arg sha "$sha" '
+                    [.[].jobs[]] as $jobs |
+                    if length == 0 or any(.[]; .total_count != ($jobs | length)) then {}
+                    else $jobs[] | select(.name == "catalog Vectorize index (main)") |
+                      (if .status == "completed" then .completed_at else null end) as $job_end |
+                      .steps[]? |
+                      select(.name == "Upsert Vectorize index and prune removed procedures" and
+                        .conclusion != "skipped" and (.started_at != null or .conclusion != null)) |
+                      {sha: $sha, at: (.completed_at // $job_end), outcome: .conclusion}
+                    end' || exit 1
+              done <<< "$runs" | jq -sr '
+                if any(.[]; .at == null) then empty
+                else group_by(.at) | last | select(length == 1) | .[0] |
+                  select(.outcome == "success") | .sha // empty
+                end'
+            )
+            if [ -z "$base" ]; then
+              base=$(git hash-object -w -t tree /dev/null)
+            elif [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+              echo '::error::Invalid catalog writer SHA' >&2
+              exit 1
+            fi
+          fi
+          if [ -z "$base" ]; then
+            emit "No usable push base SHA; failing closed and upserting the catalog index." true
+          fi
+          case "$base" in
+            *[!0]*) ;;
+            *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
+          esac
+          if ! git rev-parse --verify "${base}^{tree}" > /dev/null 2>&1; then
+            git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
+              || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
+            git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
+              || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
+          fi
+          if ! changed="$(git diff --name-only "$base" HEAD -- "${inputs[@]}")"; then
+            emit "Could not diff index inputs against $base; failing closed and upserting the catalog index." true
+          fi
+          if [ -z "$changed" ]; then
+            emit "Index inputs unchanged since $base; skipping STS mint and Vectorize upsert." false
+          fi
+          if [[ "$CI_DEPLOY_GATE" != enforce && "$CI_DEPLOY_GATE" != hold ]]; then
+            if git fetch --no-tags --filter=blob:none origin main > /dev/null 2>&1; then
+              latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
+              current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
+              if [ "$latest" != "$current" ]; then
+                emit "main moved past this run's services/kilo-mcp/catalog.json; skipping STS mint and stale Vectorize upsert because the newer push owns the latest catalog." false
+              fi
+            else
+              echo "::warning::Could not fetch main for the stale-catalog check; failing closed and upserting."
+            fi
+          fi
+          emit "Index inputs changed and the catalog is latest on main; upserting the catalog index." true
+
+      - name: Wait for this push to pass CI
+        if: steps.index_gate.outputs.needs_upsert == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          set -euo pipefail
+          errors=0
+          for attempt in {1..60}; do
+            status=0
+            reason=$(node scripts/ci/deploy-candidate.mjs require --sha "$GITHUB_SHA" 2>&1 >/dev/null) || status=$?
+            if [ "$status" = 0 ]; then exit 0; fi
+            echo "$reason" >&2
+            if [ "$status" = 2 ]; then
+              errors=$((errors + 1))
+              if [ "$errors" -gt 2 ]; then exit 2; fi
+            elif [ "$status" = 1 ] && [ "$reason" = 'held: main-run-pending' ]; then
+              errors=0
+            else
+              exit "$status"
+            fi
+            if [ "$attempt" = 60 ]; then echo '::error::Timed out waiting for CI'; exit 1; fi
+            sleep 30
+          done
+
   # The index mints a scoped token over GitHub OIDC (policy ci-deploy-cloud-mcp-catalog: Vectorize
   # and Workers AI Read / Write); it reads no stored CLOUDFLARE_API_TOKEN. It runs after
-  # catalog-merge passed on the same commit, so the index never takes a stale catalog.
+  # catalog-merge passed on this push. Recovery indexes the committed Worker
+  # catalog even if an earlier push failed drift validation and this push skipped regeneration.
   catalog-index-sts:
     name: catalog Vectorize index (main)
-    needs: catalog-merge
-    if: needs.catalog-merge.outputs.catalog == 'true'
+    needs: [catalog-merge, catalog-index-admission]
+    if: >-
+      !cancelled() && needs.catalog-merge.result == 'success' &&
+      ((needs.catalog-index-admission.result == 'skipped' && needs.catalog-merge.outputs.catalog == 'true' &&
+      vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold') ||
+      (needs.catalog-index-admission.result == 'success' && needs.catalog-index-admission.outputs.upsert == 'true'))
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     concurrency:
       group: ${{ github.workflow }}-index-${{ github.ref }}
@@ -600,9 +763,41 @@ jobs:
     # The policy binds this GitHub environment, which admits main only.
     environment: production
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ github.sha }}
+
       # Full commit history for the id walk, but blobless so checkout skips the
       # 50,000 unrelated file versions; the id collection fetches only the
       # historical catalog.json blobs in one batch.
@@ -619,48 +814,7 @@ jobs:
       # them, and the STS policy caps mints per hour, so decide before minting:
       # unchanged inputs or a catalog main has already moved past skip both the
       # STS mint and the upsert. An unusable push base fails closed (upsert).
-      - name: Decide whether the Vectorize index needs an upsert
-        id: index_gate
-        env:
-          BASE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          emit() {
-            echo "::notice::$1"
-            echo "needs_upsert=$2" >> "$GITHUB_OUTPUT"
-            exit 0
-          }
-          base="${BASE_SHA:-}"
-          if [ -z "$base" ]; then
-            emit "No usable push base SHA; failing closed and upserting the catalog index." true
-          fi
-          case "$base" in
-            *[!0]*) ;;
-            *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
-          esac
-          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
-            git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
-              || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
-            git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
-              || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
-          fi
-          inputs=(services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts)
-          if ! changed="$(git diff --name-only "$base" HEAD -- "${inputs[@]}")"; then
-            emit "Could not diff index inputs against $base; failing closed and upserting the catalog index." true
-          fi
-          if [ -z "$changed" ]; then
-            emit "Index inputs unchanged since $base; skipping STS mint and Vectorize upsert." false
-          fi
-          if git fetch --no-tags --filter=blob:none origin main > /dev/null 2>&1; then
-            latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
-            current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
-            if [ "$latest" != "$current" ]; then
-              emit "main moved past this run's services/kilo-mcp/catalog.json; skipping STS mint and stale Vectorize upsert because the newer push owns the latest catalog." false
-            fi
-          else
-            echo "::warning::Could not fetch main for the stale-catalog check; failing closed and upserting."
-          fi
-          emit "Index inputs changed and the catalog is latest on main; upserting the catalog index." true
+      - *catalog-index-decision
 
       - name: Setup Node
         if: steps.index_gate.outputs.needs_upsert == 'true'
@@ -786,8 +940,29 @@ jobs:
 
       - name: Upsert Vectorize index and prune removed procedures
         if: steps.index_gate.outputs.needs_upsert == 'true'
-        run: node services/kilo-mcp/scripts/embed-catalog.ts upsert
+        run: |
+          set -euo pipefail
+          if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
+            git fetch --no-tags --filter=blob:none origin main
+            tip=$(git rev-parse --verify FETCH_HEAD)
+            if [[ "$tip" != "$GITHUB_SHA" ]]; then
+              echo '::error::Main moved during index preparation' >&2
+              exit 1
+            fi
+            read -ra inputs <<< "$INDEX_INPUTS"
+            for input in "${inputs[@]}"; do
+              latest=$(git rev-parse --verify "FETCH_HEAD:$input")
+              current=$(git hash-object --no-filters -- "$input")
+              if [[ "$latest" != "$current" ]]; then
+                echo "::error::Index input $input changed during preparation" >&2
+                exit 1
+              fi
+            done
+          fi
+          node services/kilo-mcp/scripts/embed-catalog.ts upsert
         env:
+          INDEX_INPUTS: *index-inputs
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
           VECTORIZE_INDEX_NAME: kilo-mcp-catalog

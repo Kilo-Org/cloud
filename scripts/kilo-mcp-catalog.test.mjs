@@ -429,7 +429,7 @@ function embedRuntimeInputs() {
 }
 
 /**
- * The files listed in the Vectorize index gate's `inputs=(...)` diff.
+ * The files watched by the index decision and final write.
  */
 function indexGateInputs(workflow) {
   const step = findStep(
@@ -437,9 +437,7 @@ function indexGateInputs(workflow) {
     candidate => candidate.id === 'index_gate',
     `${stsIndexJobName} index gate`
   );
-  const match = /(?:^|\s)inputs=\(([^)]*)\)/.exec(step.run ?? '');
-  assert.ok(match, `${stsIndexJobName}: index gate declares its watched inputs`);
-  return match[1].trim().split(/\s+/);
+  return step.env.INDEX_INPUTS.split(/\s+/);
 }
 
 /**
@@ -474,8 +472,16 @@ function webTestFilterPaths() {
 function validate(workflow) {
   assert.deepEqual(
     Object.keys(workflow.jobs),
-    [detectJobName, prJobName, prResultJobName, prepareJobName, mergeJobName, stsIndexJobName],
-    'exactly the fast detection job, the PR jobs, preparation, merge job and the index job'
+    [
+      detectJobName,
+      prJobName,
+      prResultJobName,
+      prepareJobName,
+      mergeJobName,
+      'catalog-index-admission',
+      stsIndexJobName,
+    ],
+    'exactly the fast detection job, the PR jobs, preparation, merge job, index admission and the index job'
   );
   const detect = workflow.jobs[detectJobName];
   const pr = workflow.jobs[prJobName];
@@ -825,7 +831,7 @@ function validate(workflow) {
     'merge skill regeneration is gated on catalog-relevant changes'
   );
   assert.ok(
-    merge.steps.every(step => step.run !== embedCommand),
+    merge.steps.every(step => !step.run?.includes(embedCommand)),
     'the merge job verifies the catalog; only the index jobs upsert it'
   );
   assert.equal(
@@ -856,19 +862,19 @@ function validate(workflow) {
   const indexJob = workflow.jobs[stsIndexJobName];
   // Needing the merge job means a failed drift check (or dump) skips the upsert, so the index
   // never takes a catalog the Worker bundle does not carry.
-  assert.equal(
+  assert.deepEqual(
     indexJob.needs,
-    mergeJobName,
+    [mergeJobName, 'catalog-index-admission'],
     `${stsIndexJobName} runs only after the merge job passed`
   );
   assert.equal(
     indexJob.if,
-    "needs.catalog-merge.outputs.catalog == 'true'",
+    "!cancelled() && needs.catalog-merge.result == 'success' && ((needs.catalog-index-admission.result == 'skipped' && needs.catalog-merge.outputs.catalog == 'true' && vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold') || (needs.catalog-index-admission.result == 'success' && needs.catalog-index-admission.outputs.upsert == 'true'))",
     `${stsIndexJobName} runs on catalog-relevant main pushes`
   );
   const upsert = findStep(
     indexJob,
-    step => step.run === embedCommand,
+    step => step.run?.includes(embedCommand),
     `${stsIndexJobName} upserts Vectorize`
   );
   const indexGate = findStep(
@@ -881,18 +887,13 @@ function validate(workflow) {
     indexJob.steps.indexOf(indexGate) < indexJob.steps.indexOf(upsert),
     `${stsIndexJobName}: index gate runs before the Vectorize upsert`
   );
-  for (const input of [
+  assert.deepEqual(indexGateInputs(workflow), [
     'services/kilo-mcp/catalog.json',
     'services/kilo-mcp/scripts/embed-catalog.ts',
     'services/kilo-mcp/src/embedding.ts',
-  ]) {
-    assert.ok(
-      (indexGate.run ?? '').includes(`inputs=(${input} `) ||
-        (indexGate.run ?? '').includes(`${input})`) ||
-        (indexGate.run ?? '').includes(` ${input}`),
-      `${stsIndexJobName}: index gate diffs ${input}`
-    );
-  }
+  ]);
+  assert.equal(upsert.env.INDEX_INPUTS, indexGate.env.INDEX_INPUTS);
+  assert.equal(upsert.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
   assert.match(
     indexGate.run ?? '',
     /git diff --name-only "\$base" HEAD -- "\$\{inputs\[@\]\}"/,
@@ -982,7 +983,9 @@ function validate(workflow) {
   // The history walk needs commit and tree objects, not unrelated historical
   // blobs; the collection fetches the catalog blobs in one batch.
   const checkout = indexJob.steps.find(
-    step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
+    step =>
+      !step.with?.path &&
+      step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
   );
   assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '', 'index checkout stays mirror-free');
   assert.equal(
@@ -1015,7 +1018,11 @@ function validate(workflow) {
     '${{ steps.prune_ids.outputs.file }}',
     'the upsert prunes from the collected id list'
   );
-  assert.deepEqual(indexJob.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.deepEqual(indexJob.permissions, {
+    actions: 'read',
+    contents: 'read',
+    'id-token': 'write',
+  });
   assert.equal(
     indexJob.environment,
     'production',
@@ -1320,7 +1327,7 @@ for (const [name, defect] of [
   ],
   [
     'STS index upsert removed',
-    workflow => dropStep(workflow, stsIndexJobName, step => step.run === embedCommand),
+    workflow => dropStep(workflow, stsIndexJobName, step => step.run?.includes(embedCommand)),
   ],
   [
     'index upsert ahead of the merge job',
@@ -1331,7 +1338,9 @@ for (const [name, defect] of [
   [
     'STS index reading the stored token',
     workflow => {
-      const step = workflow.jobs[stsIndexJobName].steps.find(item => item.run === embedCommand);
+      const step = workflow.jobs[stsIndexJobName].steps.find(item =>
+        item.run?.includes(embedCommand)
+      );
       step.env.CLOUDFLARE_API_TOKEN = '${{ secrets.CLOUDFLARE_API_TOKEN }}';
     },
   ],
@@ -1591,6 +1600,237 @@ function detectCatalog(change, damage = () => {}) {
     rmSync(repo, { recursive: true, force: true });
   }
 }
+
+test('the first green unrelated push repairs a held catalog once, including a newer red before admission', () => {
+  const jobs = readWorkflow().jobs;
+  const before = jobs['catalog-index-admission'].steps.find(step => step.id === 'index_gate');
+  const locked = jobs[stsIndexJobName].steps.find(step => step.id === 'index_gate');
+  const repo = mkdtempSync(join(tmpdir(), 'catalog-recovery-'));
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))),
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+    GITHUB_OUTPUT: join(repo, 'output'),
+  };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.name', 'test');
+    git('config', 'user.email', 'test@example.com');
+    git('remote', 'add', 'origin', '.');
+    mkdirSync(join(repo, 'services/kilo-mcp'), { recursive: true });
+    const commit = (file, body) => {
+      writeFileSync(join(repo, file), body);
+      git('add', file);
+      git('commit', '-qm', body);
+      return git('rev-parse', 'HEAD');
+    };
+    for (const dir of ['scripts', 'src']) mkdirSync(join(repo, 'services/kilo-mcp', dir));
+    const inputs = [
+      'services/kilo-mcp/catalog.json',
+      'services/kilo-mcp/scripts/embed-catalog.ts',
+      'services/kilo-mcp/src/embedding.ts',
+    ];
+    for (const input of inputs.slice(1)) commit(input, 'unchanged');
+    const base = commit('services/kilo-mcp/catalog.json', 'before');
+    const x = commit('services/kilo-mcp/catalog.json', 'after');
+    const y = commit('unrelated', 'red');
+    const z = commit('unrelated', 'fixed');
+    const check = (step, history, mode = 'enforce', currentRun = true) => {
+      const head = git('rev-parse', 'HEAD');
+      if (currentRun === true) history = [[head], ...history];
+      const runs = history.map(([head_sha], id) => ({
+        id,
+        event: 'push',
+        head_branch: 'main',
+        head_sha,
+        head_repository: { full_name: env.GITHUB_REPOSITORY },
+      }));
+      const receipts = history.map(([head_sha, ...attempts], i) => ({
+        total_count: attempts.length + (attempts.includes('truncated') ? 1 : 0),
+        jobs: attempts.map((result, attempt) => {
+          const outcome = ['running', 'abandoned'].includes(result)
+            ? null
+            : result === 'truncated'
+              ? 'skipped'
+              : result === 'cleanup-failure'
+                ? 'success'
+                : result;
+          const at = new Date(100000 - i * 1000 + attempt * 100).toISOString();
+          return {
+            head_sha,
+            name: 'catalog Vectorize index (main)',
+            status: result === 'running' ? 'in_progress' : 'completed',
+            completed_at: result === 'running' ? null : at,
+            conclusion: result === 'cleanup-failure' ? 'failure' : result,
+            steps: [
+              {
+                name: 'Upsert Vectorize index and prune removed procedures',
+                conclusion: outcome,
+                started_at: at,
+                completed_at: outcome === null ? null : at,
+              },
+            ],
+          };
+        }),
+      }));
+      writeFileSync(env.GITHUB_OUTPUT, '');
+      execFileSync(
+        'bash',
+        [
+          '-c',
+          `
+        gh(){
+          [[ "$CI_DEPLOY_GATE" == enforce ]] || return 9
+          case "$2" in
+            */workflows/kilo-mcp-catalog.yml/runs*per_page=30) echo "$RUNS";;
+            */runs/*/jobs*filter=all*)
+              local id=\${2#*/runs/}
+              jq -c --argjson id "\${id%%/*}" --arg option "\${3:-}" '.[$id] |
+                if (.jobs | length) <= 1 then .
+                elif $option == "--paginate" then (.jobs[] as $job | .jobs = [$job])
+                else .jobs = [.jobs[0]] end' <<< "$RECEIPTS";;
+            *) return 8;;
+          esac
+        }
+        ${step.run}
+      `,
+        ],
+        {
+          cwd: repo,
+          env: {
+            ...env,
+            BASE_SHA: y,
+            GITHUB_SHA: head,
+            INDEX_INPUTS: step.env.INDEX_INPUTS,
+            GITHUB_RUN_ID:
+              typeof currentRun === 'number' ? String(currentRun) : currentRun ? '0' : '9999',
+            CI_DEPLOY_GATE: mode,
+            RUNS: JSON.stringify({ workflow_runs: runs }),
+            RECEIPTS: JSON.stringify(receipts),
+          },
+          stdio: 'pipe',
+        }
+      );
+      return readFileSync(env.GITHUB_OUTPUT, 'utf8').trim();
+    };
+    for (const held of [
+      [[x, 'failure']],
+      [
+        [y, 'failure'],
+        [x, 'skipped'],
+      ],
+    ]) {
+      const history = [...held, [base, 'success']];
+      assert.equal(check(before, history), 'needs_upsert=true');
+      assert.equal(check(locked, history), 'needs_upsert=true');
+      assert.equal(check(locked, [[z, 'success'], ...history]), 'needs_upsert=false');
+    }
+    assert.equal(check(before, []), 'needs_upsert=true');
+    assert.equal(check(locked, [], 'shadow'), 'needs_upsert=false');
+    assert.equal(check(locked, [[base, 'success']], 'enforce', false), 'needs_upsert=false');
+    assert.equal(check(locked, [[z, 'skipped', 'success']]), 'needs_upsert=false');
+    const revert = commit('services/kilo-mcp/catalog.json', 'before');
+    for (const writes of [
+      [x, 'cleanup-failure'],
+      [x, 'success', 'skipped'],
+      [x, 'failure'],
+      [x, 'cancelled'],
+      [x, 'running'],
+      [x, 'abandoned'],
+    ]) {
+      const history = [writes, [base, 'success']];
+      assert.equal(check(before, history), 'needs_upsert=true');
+      assert.equal(check(locked, history), 'needs_upsert=true');
+      assert.equal(
+        check(locked, [[revert, 'success'], ...history]),
+        writes[1] === 'running' ? 'needs_upsert=true' : 'needs_upsert=false'
+      );
+    }
+    assert.equal(
+      check(locked, [
+        [x, 'truncated'],
+        [base, 'success'],
+      ]),
+      'needs_upsert=true'
+    );
+    assert.equal(
+      check(locked, [
+        [x, 'skipped'],
+        [base, 'success'],
+      ]),
+      'needs_upsert=false'
+    );
+    for (const input of inputs) {
+      const old = git('rev-parse', 'HEAD');
+      commit(input, 'changed');
+      git('switch', '--detach', '-q', old);
+      assert.equal(check(locked, []), 'needs_upsert=false', input);
+      assert.equal(check(locked, [[x, 'success']]), 'needs_upsert=false', input);
+      git('switch', '-q', 'main');
+    }
+    const writer = jobs[stsIndexJobName].steps.find(step => step.run?.includes(embedCommand));
+    const write = (sha, mode = 'enforce') =>
+      execFileSync(
+        'bash',
+        [
+          '-c',
+          `node(){ echo written >> "$GITHUB_OUTPUT"; }
+${writer.run}`,
+        ],
+        {
+          cwd: repo,
+          env: {
+            ...env,
+            GITHUB_SHA: sha,
+            CI_DEPLOY_GATE: mode,
+            INDEX_INPUTS: writer.env.INDEX_INPUTS,
+          },
+          stdio: 'pipe',
+        }
+      );
+    // B and C have identical input blobs but only C can supersede A's receipt.
+    const b = commit(inputs[2], 'B');
+    const a = commit(inputs[2], 'A');
+    const c = commit(inputs[2], 'B');
+    git('switch', '--detach', '-q', b);
+    const between = Array.from({ length: 27 }, () => [a, 'skipped']);
+    const window = [[c], ...between, [a, 'success'], [b]];
+    assert.equal(check(locked, window, 'enforce', 29), 'needs_upsert=false');
+    git('switch', '-q', 'main');
+    assert.equal(check(locked, window, 'enforce', 0), 'needs_upsert=true');
+    write(c);
+    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+    const d = commit(inputs[2], 'A');
+    assert.equal(
+      check(locked, [[d], [c, 'success'], ...between, [a, 'success']], 'enforce', 0),
+      'needs_upsert=true'
+    );
+    // The main ref moves between the locked decision and the actual write.
+    commit(inputs[2], 'B');
+    git('switch', '--detach', '-q', d);
+    assert.throws(() => write(d), /Command failed/);
+    assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+    git('switch', '-q', 'main');
+    for (const input of inputs) {
+      const previous = readFileSync(join(repo, input), 'utf8');
+      writeFileSync(join(repo, input), 'local drift');
+      assert.throws(() => write(git('rev-parse', 'HEAD')), /Command failed/);
+      assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+      writeFileSync(join(repo, input), previous);
+    }
+    git('remote', 'remove', 'origin');
+    assert.throws(() => write(git('rev-parse', 'HEAD')), /Command failed/);
+    assert.doesNotMatch(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+    write(d, 'shadow');
+    assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
+    assert.throws(() => check(locked, []), /Command failed/);
+    assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
 
 test('change detection skips the catalog work for an unrelated change', () => {
   assert.equal(

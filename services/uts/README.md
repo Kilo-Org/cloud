@@ -3286,7 +3286,10 @@ failed apply fails CI, and with it the deploy.
   applied checksum against this checkout.
 
 Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
-ledger, or `mode: apply` to apply everything pending. A manual single-Worker deploy
+ledger. If a failed migration made main red, fix the cause and rerun the failed
+`uts-migrations` job in that commit's CI run. It applies the remaining migrations
+before the verdict. Manual `mode: apply` requires an admitted commit when enforcement
+is active and cannot repair its own failed verdict. A manual single-Worker deploy
 (`Deploy Cloudflare Workers` dispatch) bypasses CI; run it only for a commit whose CI is green, so
 its migrations are already applied.
 

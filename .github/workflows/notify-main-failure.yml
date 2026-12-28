@@ -23,6 +23,8 @@ permissions: {}
 
 jobs:
   notify:
+    permissions:
+      actions: read
     # An interrupted scheduled history scan also needs attention: unlike a
     # superseded push, it has no replacement run until the next schedule.
     if: >-
@@ -30,7 +32,11 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (
         (github.event.workflow_run.event == 'push' &&
-         github.event.workflow_run.conclusion == 'failure') ||
+         (github.event.workflow_run.conclusion == 'failure' ||
+          (vars.CI_DEPLOY_GATE == 'enforce' && github.event.workflow_run.name == 'CI' &&
+           (github.event.workflow_run.conclusion == 'cancelled' ||
+            github.event.workflow_run.conclusion == 'timed_out' ||
+            github.event.workflow_run.conclusion == 'startup_failure')))) ||
         (github.event.workflow_run.event == 'schedule' && (
           (github.event.workflow_run.conclusion == 'failure' &&
            (github.event.workflow_run.name == 'kilo-app Release' ||
@@ -54,6 +60,21 @@ jobs:
         with:
           script: |
             const run = context.payload.workflow_run;
+            const enforcing = run.name === 'CI' && process.env.CI_DEPLOY_GATE === 'enforce';
+            if (run.event === 'push' && run.conclusion !== 'failure') {
+              if (!enforcing) return;
+              if (run.conclusion === 'cancelled') {
+                const jobs = await github.paginate(
+                  'GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
+                  { ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100 }
+                );
+                // Match the reader: superseded pushes can be cancelled before any job starts.
+                const started = jobs.some(job => job.status === 'in_progress' || job.runner_id > 0 ||
+                  job.steps.some(step => step.status === 'in_progress' ||
+                    (step.conclusion !== 'skipped' && (step.started_at != null || step.status === 'completed'))));
+                if (!started) return;
+              }
+            }
             const commitUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/commit/${run.head_sha}`;
             const payload = {
               text: `bot: ${run.name} failed on main: ${run.html_url}`,
@@ -80,7 +101,7 @@ jobs:
                 },
               ],
             };
-            if (run.name === 'CI' && process.env.CI_DEPLOY_GATE === 'enforce') {
+            if (enforcing) {
               const message = 'Production deployments are held until main is green.';
               payload.text += ' ' + message;
               payload.blocks.push({ type: 'section', text: { type: 'plain_text', text: message } });
@@ -88,6 +109,7 @@ jobs:
             core.setOutput('payload', JSON.stringify(payload));
 
       - name: Notify Slack
+        if: steps.payload.outputs.payload != ''
         uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
         with:
           webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL }}

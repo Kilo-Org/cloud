@@ -96,22 +96,31 @@ runs:
           args=(--entry "${args[@]}")
         fi
         cd "$trusted_root"
-        for attempt in 1 2 3; do
+        pending_retry=false
+        errors=0
+        while :; do
           status=0
           result=$("$node_bin" scripts/ci/deploy-candidate.mjs "${args[@]}") || status=$?
           if [[ "$status" == 0 ]]; then
+            [[ "$result" == "$INPUT_SHA" ]]
             if [[ "$SCHEDULED_ENTRY" == true ]]; then
-              [[ "$result" == "$INPUT_SHA" ]]
               echo 'admitted=true' >> "$GITHUB_OUTPUT"
             fi
             exit 0
           fi
           if [[ "$status" == 1 && "$SCHEDULED_ENTRY" == true ]] &&
-            jq -se 'length == 1 and (.[0] | .kind == "held" and (.sha | test("^[0-9a-f]{40}$")) and (.reason | test("^[a-z-]+$")))' <<< "$result" >/dev/null; then
+            reason=$(jq -serf scripts/ci/deploy-hold.jq <<< "$result"); then
+            if [[ "$reason" == verdict-pending && "$pending_retry" == false ]]; then
+              pending_retry=true
+              : > "$GITHUB_STEP_SUMMARY"
+              sleep 900
+              continue
+            fi
             echo 'admitted=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "$status" != 2 || "$attempt" == 3 ]]; then
+          errors=$((errors + 1))
+          if [[ "$status" != 2 || "$errors" == 3 ]]; then
             exit "$status"
           fi
           sleep 1

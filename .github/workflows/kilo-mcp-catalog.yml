@@ -782,7 +782,9 @@ jobs:
           filter: blob:none
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: /scripts/ci/deploy-candidate.mjs
+          sparse-checkout: |
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-hold.jq
 
       - name: Wait for this push to pass CI
         id: poll
@@ -801,11 +803,14 @@ jobs:
             elif [[ "$status" == 2 ]]; then
               errors=$((errors + 1))
               if [[ "$errors" -gt 2 || "$attempt" == 60 ]]; then exit 2; fi
-            elif [[ "$status" == 1 ]] && jq -se 'length == 1 and (.[0] | .kind == "held" and (.sha | test("^[0-9a-f]{40}$")) and (.reason | test("^[a-z-]+$")))' <<< "$answer" >/dev/null; then
-              reason=$(jq -er '.reason' <<< "$answer")
-              if [[ "$reason" != verdict-pending || "$attempt" == 60 || "$SECONDS" -ge 1800 ]]; then
+            elif [[ "$status" == 1 ]] && reason=$(jq -serf scripts/ci/deploy-hold.jq <<< "$answer"); then
+              if [[ "$reason" != verdict-pending ]]; then
                 echo 'admitted=false' >> "$GITHUB_OUTPUT"
                 exit 0
+              fi
+              if [[ "$attempt" == 60 || "$SECONDS" -ge 1800 ]]; then
+                echo '::error::Timed out waiting for CI before the required catalog update' >&2
+                exit 1
               fi
               : > "$GITHUB_STEP_SUMMARY"
               errors=0

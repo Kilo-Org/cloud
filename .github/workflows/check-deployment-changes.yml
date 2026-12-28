@@ -133,15 +133,20 @@ jobs:
           }
 
           run_deploy_gate() {
-            local answer status=0
-            answer=$(node scripts/ci/deploy-candidate.mjs --entry "$@") || status=$?
+            local answer status attempt
+            for attempt in 1 2 3; do
+              status=0
+              answer=$(node scripts/ci/deploy-candidate.mjs --entry "$@") || status=$?
+              if [[ "$status" != 2 || "$attempt" == 3 ]]; then break; fi
+              sleep 1
+            done
             if [[ "$status" == 0 && "$answer" =~ ^[0-9a-f]{40}$ ]]; then
               if [[ "$1" == latest || "$answer" == "$target_sha" ]]; then
                 target_sha="$answer"
                 return 0
               fi
             elif [[ "$status" == 1 && "$GITHUB_EVENT_NAME" == schedule ]] &&
-              jq -se 'length == 1 and (.[0] | .kind == "held" and (.sha | test("^[0-9a-f]{40}$")) and (.reason | test("^[a-z-]+$")))' <<< "$answer" >/dev/null; then
+              jq -serf scripts/ci/deploy-hold.jq <<< "$answer" >/dev/null; then
               skip_deploy
             fi
             echo "::error::Deploy gate refused or returned invalid evidence (status $status)" >&2

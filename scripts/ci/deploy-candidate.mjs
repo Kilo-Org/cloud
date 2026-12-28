@@ -572,6 +572,13 @@ export function parseCliArgs(argv) {
 // Only entry points can turn a hold into a no-op. A recheck can follow real writes.
 function entryDecision(decision, parsed, evidence, triggerSha) {
   if (decision.kind === 'error') return decision;
+  const cutoff = Date.now() - 120 * 60_000;
+  for (const run of evidence?.runs ?? []) {
+    if (!ACTIVE.has(run.status)) continue;
+    const created = Date.parse(run.created_at);
+    if (!Number.isFinite(created)) return error('invalid-pending-run-age');
+    if (created < cutoff) return error('verdict-pending-too-long');
+  }
   if (
     decision.kind === 'admitted' &&
     (parsed.command !== 'latest' || decision.sha !== parsed.baselineSha)
@@ -583,6 +590,9 @@ function entryDecision(decision, parsed, evidence, triggerSha) {
     return error('entry-evidence-invalid');
   const sha = parsed.sha ?? evidence.firstParentChain[0];
   const matching = evidence.runs.filter(run => run.head_sha === sha);
+  if (matching.length === 0 && decision.kind === 'admitted') {
+    return { kind: 'held', reason: 'no-new-admitted-commit', sha: decision.sha, runId: decision.runId };
+  }
   if (matching.length !== 1) return error('entry-run-missing-or-ambiguous');
   const [run] = matching;
   const reason = ACTIVE.has(run.status)

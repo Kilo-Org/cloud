@@ -24,7 +24,7 @@ jobs:
     # Release notes and build admission run only on trusted main.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 10
+    timeout-minutes: ${{ github.event_name == 'schedule' && vars.CI_DEPLOY_GATE == 'enforce' && 30 || 10 }}
     environment:
       name: release-catalog-notes
       deployment: false

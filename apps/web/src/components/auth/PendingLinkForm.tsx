@@ -31,10 +31,8 @@ import {
 
 // UTS owns provider selection and Turnstile. The app's after-sign-in page validates
 // the pending link destination because the issuer cannot return directly to an API.
-const SIGN_IN_TO_COMPLETE_URL = utsStartPath(
-  { callbackPath: '/api/auth/pending-link/complete' },
-  null
-);
+const COMPLETE_URL = '/api/auth/pending-link/complete';
+const SIGN_IN_TO_COMPLETE_URL = utsStartPath({ callbackPath: COMPLETE_URL }, null);
 const {
   accountAlreadyLinked,
   providerAlreadyLinked,

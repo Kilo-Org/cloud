@@ -708,7 +708,9 @@ function resolveScopedRoute(input: {
         : operationRouteName(kiloApiBaseRoute, kiloApiClaimsOrg !== undefined);
     if (kiloApiRoute !== null) {
       const relayOrganization =
-        kiloApiBaseRoute === 'sessions.read' || kiloApiBaseRoute === 'sessions.write';
+        kiloApiBaseRoute === 'sessions.read' ||
+        kiloApiBaseRoute === 'sessions.write' ||
+        kiloApiBaseRoute === 'sessions.prepare';
       return routePlan({
         gate: {
           name: 'kilo-api',
@@ -716,7 +718,7 @@ function resolveScopedRoute(input: {
           requestOrg: kiloApiRoute.endsWith('.org') ? kiloApiClaimsOrg : undefined,
         },
         observeRoute: kiloApiRoute,
-        // Only forwarded read/write session operations select the request's organization.
+        // Only forwarded read/write/prepare session operations select the request's organization.
         ssoOrganizationId: callerOrg =>
           relayOrganization ? (callerOrg ?? requestOrg ?? null) : callerOrg,
         // A personal header-selected preview read defers its SSO decision to the handler.

@@ -1655,6 +1655,81 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     expect((await ask(await mint())).status).toBe(403);
   });
 
+  it('relays the header organization and answers SSO policy for a personal write grant preparing a session', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const handler = vi.fn();
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c => {
+      handler();
+      return c.json({
+        scoped: c.get('utsSessionReaderUserId'),
+        organization: c.get('utsSessionReaderOrganizationId'),
+        prepare: c.get('utsPrepareBearer') !== undefined,
+        write: c.get('utsWriteBearer') !== undefined,
+      });
+    });
+    const ask = async (token: string, headers: Record<string, string> = {}) => {
+      const pending: Promise<unknown>[] = [];
+      const response = await app.request(
+        '/trpc/prepareSession',
+        { method: 'POST', headers: { authorization: `Bearer ${token}`, ...headers } },
+        {
+          NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+          HYPERDRIVE: { connectionString: 'fixture-connection' },
+          ENVIRONMENT: 'development',
+          UTS_FEED: (await fixture).feed,
+        } as Env,
+        {
+          waitUntil: promise => void pending.push(promise),
+          props: {},
+          passThroughOnException() {},
+        }
+      );
+      await Promise.allSettled(pending);
+      return response;
+    };
+
+    const personalWrite = await mint(writeClaims);
+    const withoutHeader = await ask(personalWrite);
+    expect(withoutHeader.status).toBe(200);
+    expect(await withoutHeader.json()).toEqual({
+      scoped: readClaims.sub,
+      prepare: true,
+      write: false,
+    });
+    expect(admitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+
+    const admitted = await ask(personalWrite, { 'x-kilocode-organizationid': organization });
+    expect(admitted.status).toBe(200);
+    expect(await admitted.json()).toEqual({
+      scoped: readClaims.sub,
+      organization,
+      prepare: true,
+      write: false,
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    handler.mockClear();
+    const refusedSso = await ask(personalWrite, { 'x-kilocode-organizationid': organization });
+    expect(refusedSso.status).toBe(403);
+    expect(refusedSso.headers.get('cache-control')).toBe('no-store');
+    expect(handler).not.toHaveBeenCalled();
+
+    const read = await mint(readClaims);
+    expect((await ask(read, { 'x-kilocode-organizationid': organization })).status).toBe(403);
+
+    const boundWrite = await mint({ ...writeClaims, org: organization });
+    const mismatched = await ask(boundWrite, {
+      'x-kilocode-organizationid': '33333333-3333-4333-8333-333333333333',
+    });
+    expect(mismatched.status).toBe(403);
+  });
+
   it('lets a write grant use the model lookup but not preparation history', async () => {
     const write = await mint(writeClaims);
     expect((await request(write, { path: '/trpc/getSession' })).status).toBe(200);

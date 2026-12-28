@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { effectiveRoutes } from '../deploy-bundle.mjs';
 import { jsoncToJson } from '../jsonc.mjs';
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const NON_ASCII = /[^\x00-\x7f]/;
+const isNonAscii = value => [...value].some(char => char.charCodeAt(0) > 0x7f);
 export const normalizeHost = pattern =>
   String(pattern ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split('/')[0]
     .toLowerCase().replace(/\.+$/, '');
@@ -38,7 +38,7 @@ export function checkWorkerRouting(repoRoot = REPO_ROOT) {
       for (const entry of routes) {
         const host = normalizeHost(typeof entry === 'string' ? entry : entry?.pattern);
         if (!host) continue;
-        if (NON_ASCII.test(host)) {
+        if (isNonAscii(host)) {
           const message = `Worker ${worker} (${file}): non-ASCII host ${host}; write it in punycode in wrangler.jsonc`;
           throw new Error(message);
         }

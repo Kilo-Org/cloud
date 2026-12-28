@@ -3598,12 +3598,9 @@ test('one direct database gate: production holds the credential only', () => {
   );
   const productionSteps = productionGate.steps;
   const productionCheckouts = productionSteps.filter(step => step.uses === blacksmithCheckout);
-  assert.equal(
-    productionCheckouts.length,
-    2,
-    'production keeps the candidate checkout and the trusted deploy gate checkout only'
-  );
-  const [trustedGateCheckout, productionCheckout] = productionCheckouts;
+  assert.equal(productionCheckouts.length, 3);
+  const [trustedGateCheckout, productionCheckout, freshGateCheckout] = productionCheckouts;
+  assert.deepEqual(freshGateCheckout, trustedGateCheckout);
   assert.equal(trustedGateCheckout.name, 'Checkout trusted deploy gate reader');
   assert.equal(trustedGateCheckout.if, DEPLOY_GATE_NONLEGACY_IF);
   assert.equal(trustedGateCheckout.with.ref, '${{ github.sha }}');

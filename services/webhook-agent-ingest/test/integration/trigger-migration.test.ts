@@ -3,6 +3,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it } from 'vitest';
 import migrations from '../../drizzle/migrations';
+import { triggerConfig } from '../../src/db/sqlite-schema';
 import { sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 const legacyTriggerConfig = sqliteTable('trigger_config', {
@@ -74,6 +75,14 @@ describe('trigger config migrations', () => {
         githubRepo: 'owner/repo',
         skipIfRunning: false,
       });
+      const savedRow = drizzle(state.storage)
+        .select({
+          registryRowId: triggerConfig.registry_row_id,
+          registryCreatedAtMs: triggerConfig.registry_created_at_ms,
+        })
+        .from(triggerConfig)
+        .get();
+      expect(savedRow).toEqual({ registryRowId: null, registryCreatedAtMs: null });
       expect(await instance.getRequest('saved-request')).toMatchObject({
         body: ' preserved body ',
         processStatus: 'captured',

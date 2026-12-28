@@ -465,15 +465,27 @@ describe('callbackAuth', () => {
     });
   });
 
-  it('mints for the configured local review origin only in development', async () => {
+  it.each([
+    ['the configured origin', 'http://localhost:3000', 'http://localhost:3000'],
+    [
+      'a configured URL with a path',
+      'https://backend.trycloudflare.com/base/',
+      'https://backend.trycloudflare.com',
+    ],
+    [
+      'loopback while a tunnel is configured',
+      'https://backend.trycloudflare.com',
+      'http://localhost:3000',
+    ],
+  ])('mints for %s only in development', async (_label, configured, origin) => {
     const STS = mintBinding();
     const env = {
       STS,
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
-      KILOCODE_BACKEND_BASE_URL: 'http://localhost:3000',
+      KILOCODE_BACKEND_BASE_URL: configured,
     };
     const target = {
-      url: `${env.KILOCODE_BACKEND_BASE_URL}${new URL(REVIEW_URL).pathname}`,
+      url: `${origin}${new URL(REVIEW_URL).pathname}`,
       headers: { 'X-Code-Review-Attempt-Proof': 'proof' },
     };
     expect(await callbackAuth({ ...env, ENVIRONMENT: 'production' }, target)).toEqual({
@@ -490,6 +502,29 @@ describe('callbackAuth', () => {
         Authorization: `Bearer ${MINTED}`,
       },
     });
+  });
+
+  it('mints nothing for another origin in development', async () => {
+    const STS = mintBinding();
+    const target = {
+      url: `https://other.trycloudflare.com${new URL(REVIEW_URL).pathname}`,
+      headers: { 'X-Code-Review-Attempt-Proof': 'proof' },
+    };
+    expect(
+      await callbackAuth(
+        {
+          STS,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          ENVIRONMENT: 'development',
+          KILOCODE_BACKEND_BASE_URL: 'https://backend.trycloudflare.com',
+        },
+        target
+      )
+    ).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json', ...target.headers },
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
   });
 
   it('reports a missing binding and a denial without a token', async () => {

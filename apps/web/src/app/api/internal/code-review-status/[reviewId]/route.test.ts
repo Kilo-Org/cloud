@@ -449,6 +449,17 @@ jest.mock('@/lib/integrations/core/constants', () => ({
 
 const CALLBACK_SECRET = 'test-callback-token-secret';
 const REVIEW_ID = '00000000-0000-0000-0000-000000000001';
+const STS_REVIEW_ID = '00000000-0000-4000-8000-000000000701';
+const STS_ATTEMPT_ID = '00000000-0000-4000-8000-000000000702';
+
+async function makeStsProof(reviewId: string, attemptId: string): Promise<string> {
+  return deriveCallbackToken({
+    secret: CALLBACK_SECRET,
+    scope: 'code-review-attempt-proof',
+    resourceParts: [reviewId, attemptId],
+  });
+}
+
 /** A genuine GitLab summary note; fake adapter evidence returns it by default. */
 const VERIFIED_GITLAB_NOTE_BODY =
   '<!-- kilo-review -->\n## Code Review Summary\n\n**Status:** No Issues Found';
@@ -951,17 +962,6 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
   );
 
   describe('STS callback reads', () => {
-    const STS_REVIEW_ID = '00000000-0000-4000-8000-000000000701';
-    const STS_ATTEMPT_ID = '00000000-0000-4000-8000-000000000702';
-
-    async function makeStsProof(reviewId: string, attemptId: string): Promise<string> {
-      return deriveCallbackToken({
-        secret: CALLBACK_SECRET,
-        scope: 'code-review-attempt-proof',
-        resourceParts: [reviewId, attemptId],
-      });
-    }
-
     it('starts the proof attempt, review and latest attempt reads concurrently', async () => {
       const proofAttemptGate = Promise.withResolvers<CloudAgentCodeReviewAttempt | null>();
       const proofAttemptStarted = Promise.withResolvers<void>();
@@ -5939,66 +5939,59 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       return call?.[4]?.conclusion as string | undefined;
     };
 
-    it('returns 503 without persisting a result when the derivation value is unavailable', async () => {
-      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
-      const previousRead = globalThis.__kilocodeServerSecretRead;
-      let callbackSecretReads = 0;
-      installServerSecretRead(async (name, fallback) => {
-        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
-        callbackSecretReads += 1;
-        if (callbackSecretReads === 1) return fallback;
-        throw Object.assign(new Error('synthetic secret outage'), {
-          name: 'SecretUnavailableError',
-        });
-      });
-      try {
-        const response = await POST(
-          makeRequest({
-            status: 'completed',
-            lastAssistantMessageText: councilManifest([
-              { specialistId: 'security', findings: [] },
-              { specialistId: 'performance', findings: [] },
-            ]),
-          }),
-          makeParams(REVIEW_ID)
+    // The authorizer reads the secret first to verify the attempt proof; the council manifest
+    // nonce reads it second.
+    it.each([
+      ['attempt proof', 1],
+      ['council manifest nonce', 2],
+    ])(
+      'returns 503 without persisting a result when the %s secret read fails',
+      async (_label, failingRead) => {
+        mockAuthState.credential = { credential: 'sts', scope: 'web:code-review.status-callback' };
+        mockGetCodeReviewAttemptForReview.mockResolvedValue(
+          makeAttempt({ id: STS_ATTEMPT_ID, code_review_id: STS_REVIEW_ID })
         );
-
-        expect(response.status).toBe(503);
-        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
-        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
-      } finally {
-        globalThis.__kilocodeServerSecretRead = previousRead;
-      }
-    });
-
-    it('returns 503 without persisting a result when the callback value cannot be read', async () => {
-      mockGetCodeReviewById.mockResolvedValue(makeCouncilReview('unanimous'));
-      const previousRead = globalThis.__kilocodeServerSecretRead;
-      installServerSecretRead(async (name, fallback) => {
-        if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
-        throw Object.assign(new Error('synthetic secret outage'), {
-          name: 'SecretUnavailableError',
-        });
-      });
-      try {
-        const response = await POST(
-          makeRequest({
-            status: 'completed',
-            lastAssistantMessageText: councilManifest([
-              { specialistId: 'security', findings: [] },
-              { specialistId: 'performance', findings: [] },
-            ]),
-          }),
-          makeParams(REVIEW_ID)
+        mockGetCodeReviewById.mockResolvedValue(
+          makeCouncilReview('unanimous', { id: STS_REVIEW_ID })
         );
+        const proof = await makeStsProof(STS_REVIEW_ID, STS_ATTEMPT_ID);
+        const previousRead = globalThis.__kilocodeServerSecretRead;
+        let callbackSecretReads = 0;
+        installServerSecretRead(async (name, fallback) => {
+          if (name !== 'CALLBACK_TOKEN_SECRET') return fallback;
+          callbackSecretReads += 1;
+          if (callbackSecretReads < failingRead) return fallback;
+          throw Object.assign(new Error('synthetic secret outage'), {
+            name: 'SecretUnavailableError',
+          });
+        });
+        try {
+          const response = await POST(
+            makeRequest(
+              {
+                status: 'completed',
+                lastAssistantMessageText: councilManifest(
+                  [
+                    { specialistId: 'security', findings: [] },
+                    { specialistId: 'performance', findings: [] },
+                  ],
+                  deriveCouncilManifestNonce(STS_REVIEW_ID, CALLBACK_SECRET)
+                ),
+              },
+              { reviewId: STS_REVIEW_ID, attemptId: STS_ATTEMPT_ID, callbackToken: null, proof }
+            ),
+            makeParams(STS_REVIEW_ID)
+          );
 
-        expect(response.status).toBe(503);
-        expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
-        expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
-      } finally {
-        globalThis.__kilocodeServerSecretRead = previousRead;
+          expect(response.status).toBe(503);
+          expect(callbackSecretReads).toBe(failingRead);
+          expect(mockSetCodeReviewCouncilResult).not.toHaveBeenCalled();
+          expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousRead;
+        }
       }
-    });
+    );
 
     it('reports a block decision but does NOT gate a manual council run (check stays green)', async () => {
       // Council is manual-only today, so a council review is always a manual run. Manual runs never

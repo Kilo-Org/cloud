@@ -24,7 +24,6 @@ import {
   backfillCodeReviewUsage,
   type CommittedCodeReviewUsage,
   getCodeReviewById,
-  getCodeReviewAttemptForReview,
   getSessionUsageFromBilling,
   transitionCodeReviewCallback,
   type CodeReviewCallbackTransitionResult,

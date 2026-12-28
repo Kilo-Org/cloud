@@ -11,6 +11,7 @@ import {
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
 } from '@kilocode/sts-contracts';
 import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
+import { isLocalWebOrigin } from '@kilocode/worker-utils/web-internal-credential';
 import {
   CALLBACK_CAPABILITY_EXPIRY_HEADER,
   CALLBACK_CAPABILITY_HEADER,
@@ -110,6 +111,21 @@ export function callbackRouteOf(url: string, developmentWebOrigin?: string): Cal
   );
 }
 
+/**
+ * The origin of `url` when it is the local web app, in development only: a loopback origin, or the
+ * origin of `KILOCODE_BACKEND_BASE_URL`. Public tunnels rewrite that variable to the tunnel URL
+ * while the Review Worker still builds its callback targets from the loopback one.
+ */
+function developmentWebOriginOf(env: CallbackSenderAuthEnv, url: string): string | undefined {
+  if (env.ENVIRONMENT !== 'development' || !URL.canParse(url)) return undefined;
+  const { origin } = new URL(url);
+  const configured = env.KILOCODE_BACKEND_BASE_URL;
+  const isWebApp =
+    isLocalWebOrigin(url) ||
+    (configured !== undefined && URL.canParse(configured) && new URL(configured).origin === origin);
+  return isWebApp ? origin : undefined;
+}
+
 function isLegacySecurityCallback(url: string): boolean {
   let parsed: URL;
   try {
@@ -188,8 +204,7 @@ export async function callbackAuth(
   pinnedWebhookAuth?: CallbackJob['webhookAuth']
 ): Promise<CallbackAuth> {
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
-  const developmentWebOrigin =
-    env.ENVIRONMENT === 'development' ? env.KILOCODE_BACKEND_BASE_URL : undefined;
+  const developmentWebOrigin = developmentWebOriginOf(env, target.url);
   const route = callbackRouteOf(target.url, developmentWebOrigin);
   const production = env.ENVIRONMENT === 'production';
   if (route === null) {
@@ -199,9 +214,7 @@ export async function callbackAuth(
     return { kind: 'headers', headers: stored };
   }
   const isDevelopmentReviewCallback =
-    developmentWebOrigin !== undefined &&
-    route.scope === STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope &&
-    new URL(target.url).origin === developmentWebOrigin;
+    developmentWebOrigin !== undefined && route.scope === STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope;
   const isWebhook = route.webhook;
   // Production cannot deliver a webhook job without an STS pin. Local jobs can still drain
   // a stored legacy pin using their original HMAC.

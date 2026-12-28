@@ -276,17 +276,30 @@ async function mapWithConcurrency<T, R>(
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let nextIndex = 0;
+  let aborted = false;
   const workerCount = Math.min(Math.max(1, concurrency), items.length);
-  await Promise.all(
+  // Stop handing out new items as soon as any worker rejects, and wait for
+  // in-flight workers to finish so no work outlives the failed call.
+  const settled = await Promise.allSettled(
     Array.from({ length: workerCount }, async () => {
       for (;;) {
+        if (aborted) return;
         const index = nextIndex;
         nextIndex += 1;
         if (index >= items.length) return;
-        results[index] = await worker(items[index]);
+        try {
+          results[index] = await worker(items[index]);
+        } catch (error) {
+          aborted = true;
+          throw error;
+        }
       }
     })
   );
+  const failure = settled.find(
+    (result): result is PromiseRejectedResult => result.status === 'rejected'
+  );
+  if (failure) throw failure.reason;
   return results;
 }
 

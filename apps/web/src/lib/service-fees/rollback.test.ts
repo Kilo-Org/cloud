@@ -445,7 +445,7 @@ describe('executeServiceFeeRollbackBatch', () => {
         active += 1;
         peak = Math.max(peak, active);
         if (active >= SERVICE_FEE_ROLLBACK_CONCURRENCY) releaseGate();
-        await Promise.race([gate, new Promise(resolve => setTimeout(resolve, 100))]);
+        await gate;
         await new Promise(resolve =>
           setTimeout(resolve, completionDelays.get(params.charge ?? '') ?? 0)
         );
@@ -471,6 +471,127 @@ describe('executeServiceFeeRollbackBatch', () => {
       seeded.map(fee => fee.assessmentKey)
     );
     expect(stripe.creates).toHaveLength(8);
+  });
+
+  test('stops dispatching and drains in-flight workers when a claim fails', async () => {
+    const stripe = createFakeStripe();
+    const seeded: { assessmentKey: string; chargeId: string }[] = [];
+    for (let i = 0; i < 8; i++) {
+      const seededFee = await seedChargedFee({ kiloUserId: customerId, stripe });
+      await db
+        .update(stripe_service_fee_assessments)
+        .set({ created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString() })
+        .where(eq(stripe_service_fee_assessments.assessment_key, seededFee.assessmentKey));
+      seeded.push(seededFee);
+    }
+
+    const failingKey = seeded[0].assessmentKey;
+    const startedInserts: string[] = [];
+    let inFlightInserts = 0;
+
+    const wrapInsertBuilder = (builder: object, assessmentKey: string): object =>
+      new Proxy(builder, {
+        get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (prop === 'then') {
+            return (resolve: (value: unknown) => void, reject: (reason: unknown) => void) => {
+              inFlightInserts += 1;
+              let settled = false;
+              const done = () => {
+                if (settled) return;
+                settled = true;
+                inFlightInserts -= 1;
+              };
+              if (assessmentKey === failingKey) {
+                done();
+                reject(new Error('simulated claim insert failure'));
+                return;
+              }
+              // Hold sibling workers in flight long enough for a rejecting
+              // worker to settle first if dispatch does not abort.
+              setTimeout(() => {
+                const query = value.call(
+                  target,
+                  (result: unknown) => {
+                    done();
+                    resolve(result);
+                  },
+                  (error: unknown) => {
+                    done();
+                    reject(error);
+                  }
+                );
+                Promise.resolve(query).catch((error: unknown) => {
+                  done();
+                  reject(error);
+                });
+              }, 25);
+            };
+          }
+          if (typeof value === 'function') {
+            return (...args: unknown[]) => {
+              const result = value.apply(target, args);
+              return result && typeof result === 'object' && 'then' in result
+                ? wrapInsertBuilder(result, assessmentKey)
+                : result;
+            };
+          }
+          return value;
+        },
+      });
+
+    const trackingDb = new Proxy(db, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop, target);
+        if (prop === 'insert') {
+          return (table: Parameters<typeof target.insert>[0]) => {
+            const builder = target.insert(table);
+            if (table !== service_fee_rollback_refunds) return builder;
+            return new Proxy(builder, {
+              get(builderTarget, builderProp) {
+                const builderValue = Reflect.get(builderTarget, builderProp, builderTarget);
+                if (builderProp === 'values') {
+                  return (values: { assessment_key: string }) => {
+                    startedInserts.push(values.assessment_key);
+                    return wrapInsertBuilder(
+                      builderValue.call(builderTarget, values),
+                      values.assessment_key
+                    );
+                  };
+                }
+                if (typeof builderValue === 'function') {
+                  return (...args: unknown[]) => builderValue.apply(builderTarget, args);
+                }
+                return builderValue;
+              },
+            });
+          };
+        }
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    await expect(
+      executeServiceFeeRollbackBatch({
+        database: trackingDb as typeof db,
+        stripe: stripe.client,
+        adminKiloUserId: adminId,
+        limit: 10,
+      })
+    ).rejects.toThrow('simulated claim insert failure');
+
+    expect(startedInserts).toEqual(
+      seeded.slice(0, SERVICE_FEE_ROLLBACK_CONCURRENCY).map(fee => fee.assessmentKey)
+    );
+    expect(inFlightInserts).toBe(0);
+    expect(stripe.creates).toHaveLength(SERVICE_FEE_ROLLBACK_CONCURRENCY - 1);
+    expect(await claimFor(failingKey)).toBeUndefined();
+    for (const fee of seeded.slice(1, SERVICE_FEE_ROLLBACK_CONCURRENCY)) {
+      expect(await claimFor(fee.assessmentKey)).toMatchObject({ status: 'succeeded' });
+    }
+    for (const fee of seeded.slice(SERVICE_FEE_ROLLBACK_CONCURRENCY)) {
+      expect(await claimFor(fee.assessmentKey)).toBeUndefined();
+    }
   });
 });
 
@@ -682,7 +803,7 @@ describe('reconcileStaleServiceFeeRollbackClaims', () => {
         peak = Math.max(peak, active);
         if (active >= SERVICE_FEE_ROLLBACK_CONCURRENCY) releaseGate();
         try {
-          await Promise.race([gate, new Promise(resolve => setTimeout(resolve, 100))]);
+          await gate;
           if (params.charge && chargeToKey.get(params.charge) === changedElsewhere.assessmentKey) {
             await db
               .update(service_fee_rollback_refunds)

@@ -144,42 +144,70 @@ describe('postWeb cancellation', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('aborts a pending fetch with a timeout when the caller signal aborts', async () => {
-    const fetchCalled = Promise.withResolvers<void>();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
-      const signal = init?.signal;
-      fetchCalled.resolve();
-      return new Promise<Response>((_resolve, reject) => {
-        if (signal?.aborted) {
-          reject(signal.reason);
-          return;
-        }
-        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+  it('aborts a pending fetch promptly with a timeout when the caller signal aborts', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchCalled = Promise.withResolvers<void>();
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+        const signal = init?.signal;
+        fetchCalled.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          if (signal?.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
       });
-    });
-    const controller = new AbortController();
-    const pending = postWeb(sts(), config, ctx, call({ signal: controller.signal }));
-    await fetchCalled.promise;
-    controller.abort();
-    expect(await pending).toEqual({ status: 'request_failed', reason: 'timeout' });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const controller = new AbortController();
+      let result: Awaited<ReturnType<typeof postWeb>> | undefined;
+      const pending = postWeb(sts(), config, ctx, call({ signal: controller.signal })).then(
+        answer => {
+          result = answer;
+          return answer;
+        }
+      );
+      await vi.advanceTimersByTimeAsync(10);
+      await fetchCalled.promise;
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toEqual({ status: 'request_failed', reason: 'timeout' });
+      await expect(pending).resolves.toEqual({ status: 'request_failed', reason: 'timeout' });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('returns a timeout without fetching when the signal aborts during the STS mint', async () => {
-    const mintCalled = Promise.withResolvers<void>();
-    const binding = {
-      mintTokens: vi.fn(async () => {
-        mintCalled.resolve();
-        return await new Promise<MintResult>(() => undefined);
-      }),
-    };
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
-    const controller = new AbortController();
-    const pending = postWeb(binding, config, ctx, call({ signal: controller.signal }));
-    await mintCalled.promise;
-    controller.abort();
-    expect(await pending).toEqual({ status: 'request_failed', reason: 'timeout' });
-    expect(fetchSpy).not.toHaveBeenCalled();
+  it('returns a timeout promptly without fetching when the signal aborts during the STS mint', async () => {
+    vi.useFakeTimers();
+    try {
+      const mintCalled = Promise.withResolvers<void>();
+      const binding = {
+        mintTokens: vi.fn(async () => {
+          mintCalled.resolve();
+          return await new Promise<MintResult>(() => undefined);
+        }),
+      };
+      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const controller = new AbortController();
+      let result: Awaited<ReturnType<typeof postWeb>> | undefined;
+      const pending = postWeb(binding, config, ctx, call({ signal: controller.signal })).then(
+        answer => {
+          result = answer;
+          return answer;
+        }
+      );
+      await vi.advanceTimersByTimeAsync(10);
+      await mintCalled.promise;
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toEqual({ status: 'request_failed', reason: 'timeout' });
+      await expect(pending).resolves.toEqual({ status: 'request_failed', reason: 'timeout' });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

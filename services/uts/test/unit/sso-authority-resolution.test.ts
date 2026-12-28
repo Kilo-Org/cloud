@@ -931,6 +931,7 @@ describe('stsSsoAuthority cancellation', () => {
   });
 
   it('aborts a stalled Web request promptly on the caller signal without logging a failure', async () => {
+    vi.useFakeTimers();
     const sts = binding();
     const fetchCalled = Promise.withResolvers<AbortSignal | undefined>();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
@@ -953,23 +954,32 @@ describe('stsSsoAuthority cancellation', () => {
         ctx,
         BROKER_PROOF
       );
+      let result: Awaited<ReturnType<typeof authority>> | undefined;
       const pending = authority(
         { kind: 'domain', domain: DOMAIN },
         { signal: controller.signal, timeoutMs: 5_000 }
-      );
+      ).then(answer => {
+        result = answer;
+        return answer;
+      });
+      await vi.advanceTimersByTimeAsync(10);
       const webSignal = await fetchCalled.promise;
       expect(webSignal).toBeInstanceOf(AbortSignal);
       controller.abort();
-      expect(await pending).toEqual({ outcome: 'retry' });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toEqual({ outcome: 'retry' });
+      await expect(pending).resolves.toEqual({ outcome: 'retry' });
       expect(webSignal?.aborted).toBe(true);
       expect(errorSpy).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
       fetchSpy.mockRestore();
       errorSpy.mockRestore();
     }
   });
 
   it('propagates timeoutMs so a stalled Web request aborts at the caller deadline', async () => {
+    vi.useFakeTimers();
     const sts = binding();
     const fetchCalled = Promise.withResolvers<AbortSignal | undefined>();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
@@ -991,10 +1001,23 @@ describe('stsSsoAuthority cancellation', () => {
         ctx,
         BROKER_PROOF
       );
-      const pending = authority({ kind: 'domain', domain: DOMAIN }, { timeoutMs: 25 });
+      let result: Awaited<ReturnType<typeof authority>> | undefined;
+      const pending = authority({ kind: 'domain', domain: DOMAIN }, { timeoutMs: 25 }).then(
+        answer => {
+          result = answer;
+          return answer;
+        }
+      );
+      await vi.advanceTimersByTimeAsync(10);
       const webSignal = await fetchCalled.promise;
       expect(webSignal).toBeInstanceOf(AbortSignal);
-      expect(await pending).toEqual({ outcome: 'retry' });
+      const fetchStartedAt = Date.now();
+      await vi.advanceTimersByTimeAsync(24);
+      expect(Date.now() - fetchStartedAt).toBe(24);
+      expect(result).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toEqual({ outcome: 'retry' });
+      await expect(pending).resolves.toEqual({ outcome: 'retry' });
       expect(webSignal?.aborted).toBe(true);
       expect(errorSpy).toHaveBeenCalledTimes(1);
       expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toMatchObject({
@@ -1003,6 +1026,7 @@ describe('stsSsoAuthority cancellation', () => {
         error: 'timeout',
       });
     } finally {
+      vi.useRealTimers();
       fetchSpy.mockRestore();
       errorSpy.mockRestore();
     }

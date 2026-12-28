@@ -450,15 +450,21 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
   it('keeps queued intent when deliver outlives the 2 s transport deadline', async () => {
     const { stub, peer } = await setup();
     peer.prepareView = peer.view('ready');
-    peer.deliverDelayMs = 2_500;
+    // The gate holds the delivery open past the deadline however slow the
+    // runner is: `send` can only return via the transport deadline, and the
+    // ordering assertion below replaces an elapsed-time window.
+    const gate = Promise.withResolvers<void>();
+    peer.deliverGate = gate.promise;
+    try {
+      await stub.send(promptPayload('m1'));
 
-    const started = Date.now();
-    await stub.send(promptPayload('m1'));
-
-    expect(Date.now() - started).toBeGreaterThanOrEqual(2_000);
-    expect(Date.now() - started).toBeLessThan(2_400);
-    expect(await messageStatus(stub, 'm1')).toBe('queued');
-    expect(peer.deliverCalls).toHaveLength(1);
+      expect(peer.deliverReturned).toBe(false);
+      expect(await messageStatus(stub, 'm1')).toBe('queued');
+      expect(peer.deliverCalls).toHaveLength(1);
+    } finally {
+      gate.resolve();
+    }
+    await waitFor(() => expect(peer.deliverReturned).toBe(true));
   });
 
   it('keeps the stored route view and an open preparation row when prepare fails', async () => {

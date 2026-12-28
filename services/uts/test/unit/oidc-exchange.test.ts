@@ -40,6 +40,7 @@ import {
   policyAllowsWorkloadScope,
 } from '../../src/oidc-exchange/endpoint';
 import { handleWorkloadOidcGrant } from '../../src/oidc-exchange/http-handler';
+import { parseOidcScopeClaim } from '../../src/oidc-exchange/scopes';
 import { paramsOf } from '../../src/oauth/params';
 import {
   decodeUnverifiedOidcIssuer,
@@ -1551,6 +1552,46 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       expect(result).toMatchObject({ ok: true, scope: KILO_MCP_CATALOG_READ_SCOPE });
     }
   );
+
+  it('rejects a mixed-type scope claim array against a matching Kilo policy pin', async () => {
+    clearOidcJwksCache();
+    const issuer = 'https://oidc-mixed-scope-claim.example.com';
+    const { keyPair, publicJwk } = await generateSigningKey('k1');
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signJwt({
+      keyPair,
+      kid: 'k1',
+      issuer,
+      subject: 'repo:acme/app:main',
+      audience: utsIssuer,
+      now,
+      extraClaims: { scope: ['openid', KILO_MCP_CATALOG_READ_SCOPE, 123] },
+    });
+    const { fetcher } = fetcherForJwks(issuer, () => [publicJwk]);
+
+    const result = await mintForTrustPolicies({
+      store: fakeMintStore(),
+      utsIssuer,
+      token,
+      serviceAccountId: botUserId,
+      policies: [
+        makePolicy({
+          id: 'pol-mixed-scope-claim',
+          issuer,
+          extraClaims: { scope: `openid ${KILO_MCP_CATALOG_READ_SCOPE}` },
+        }),
+      ],
+      environment: 'production',
+      grantType: 'token_exchange',
+      verify: { requireIat: true },
+      targetScope: KILO_MCP_CATALOG_READ_SCOPE,
+      signInferenceToken: async () => ({ status: 'signed', token: 'minted-jwt' }),
+      isServiceAccountActive: async () => 'active',
+      fetchImpl: fetcher,
+    });
+
+    expect(result).toMatchObject({ ok: false });
+  });
 
   it('verifies each distinct expected audience independently', async () => {
     clearOidcJwksCache();
@@ -3791,6 +3832,18 @@ describe('workload OIDC scope constants and policy pins', () => {
   it('derives the workload scope and audience from uts-contracts', () => {
     expect(WORKLOAD_OIDC_ALLOWED_SCOPE).toBe(KILO_GATEWAY_INFERENCE_SCOPE);
     expect(WORKLOAD_OIDC_AUDIENCE).toBe(KILO_GATEWAY_AUDIENCE);
+  });
+
+  it('fails closed on a mixed-type scope claim array', () => {
+    expect(parseOidcScopeClaim(['openid', KILO_MCP_CATALOG_READ_SCOPE, 123])).toEqual([]);
+    expect(parseOidcScopeClaim(['openid', null, true])).toEqual([]);
+  });
+
+  it('returns a fresh array copy for an all-string scope claim array', () => {
+    const claim = ['openid', KILO_MCP_CATALOG_READ_SCOPE];
+    const parsed = parseOidcScopeClaim(claim);
+    expect(parsed).toEqual(claim);
+    expect(parsed).not.toBe(claim);
   });
 
   it('parses whitespace-delimited policy pins and keeps non-Kilo pins inference-only', () => {

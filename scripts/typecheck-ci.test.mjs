@@ -9424,18 +9424,43 @@ test('packed commands and install filters match the legacy workflow steps', () =
     [{ name: '@kilocode/db', dir: 'packages/db' }, 'Run tests'],
     [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'mint' }, 'Run STS mint tests'],
     [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'rest-12' }, 'Run remaining STS tests'],
-    [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-2' }, 'Run STS repo and runtime tests'],
-    [{ name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-12' }, 'Run UTS Worker test shards'],
-    [{ name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' }, 'Run UTS repo, script, and unit tests'],
-    [{ name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'vitest-4' }, 'Run auto-routing-benchmark vitest tests'],
-    [{ name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'deploy' }, 'Run auto-routing-benchmark deploy tests'],
+    [
+      { name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-2' },
+      'Run STS repo and runtime tests',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-12' },
+      'Run UTS Worker test shards',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' },
+      'Run UTS repo, script, and unit tests',
+    ],
+    [
+      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'vitest-4' },
+      'Run auto-routing-benchmark vitest tests',
+    ],
+    [
+      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'deploy' },
+      'Run auto-routing-benchmark deploy tests',
+    ],
     [{ name: 'kilo-chat', dir: 'services/kilo-chat', suite: 'shard-3' }, 'Run kilo-chat tests'],
-    [{ name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'shard-2' }, 'Run session-sync vitest shards'],
-    [{ name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'scripts' }, 'Run session-sync script tests'],
+    [
+      { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'shard-2' },
+      'Run session-sync vitest shards',
+    ],
+    [
+      { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'scripts' },
+      'Run session-sync script tests',
+    ],
   ];
   for (const [member, stepName] of cases) {
     const legacy = runStep(stepName, { WORKSPACE: member.name, SUITE: member.suite ?? '' });
-    assert.deepEqual(legacy, commandFor(member), `${member.name}#${member.suite ?? ''} via ${stepName}`);
+    assert.deepEqual(
+      legacy,
+      commandFor(member),
+      `${member.name}#${member.suite ?? ''} via ${stepName}`
+    );
   }
   // Suite expansion in the changes step must match the planner's table.
   const detect = ciJobs.changes.steps.find(s => s.id === 'workspaces');
@@ -9450,12 +9475,25 @@ test('packed commands and install filters match the legacy workflow steps', () =
   }
   // Install filters: the legacy case statement, executed with a stub pnpm.
   for (const name of [
-    'auto-routing', 'kilo-code-review-worker', 'kiloclaw', 'kilo-mcp', 'cloudflare-o11y',
-    'cloudflare-session-ingest', 'cloudflare-sts', '@kilocode/uts-contracts', 'cloudflare-uts',
-    'cloudflare-uts-feed', '@kilocode/db',
+    'auto-routing',
+    'kilo-code-review-worker',
+    'kiloclaw',
+    'kilo-mcp',
+    'cloudflare-o11y',
+    'cloudflare-session-ingest',
+    'cloudflare-sts',
+    '@kilocode/uts-contracts',
+    'cloudflare-uts',
+    'cloudflare-uts-feed',
+    '@kilocode/db',
   ]) {
     const legacy = runStep('Install dependencies', { WORKSPACE: name });
-    const expected = ['pnpm', 'install', '--frozen-lockfile', ...installFiltersFor([name]).flatMap(f => ['--filter', f])];
+    const expected = [
+      'pnpm',
+      'install',
+      '--frozen-lockfile',
+      ...installFiltersFor([name]).flatMap(f => ['--filter', f]),
+    ];
     assert.deepEqual(legacy, expected, `install filters for ${name}`);
   }
   rmSync(stubDir, { recursive: true, force: true });

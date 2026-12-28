@@ -129,7 +129,8 @@ export const WEIGHTS = {};
     pages: 2,
     'pages-output': 1,
     'pages-prod': 1,
-  })) put(name, null, s);
+  }))
+    put(name, null, s);
 }
 
 export function logicalId(member) {

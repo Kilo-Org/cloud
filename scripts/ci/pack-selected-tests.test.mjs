@@ -164,9 +164,27 @@ test('push and disabled packing preserve the original expanded matrix', () => {
 test('full mode never packs, whatever the event or variable', () => {
   const rows = broad();
   for (const env of [
-    { CI_PACK_TESTS: 'on', GITHUB_EVENT_NAME: 'push', FORCE_FULL: 'true', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
-    { CI_PACK_TESTS: 'on', GITHUB_EVENT_NAME: 'pull_request', FORCE_FULL: 'true', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
-    { CI_PACK_TESTS: 'on', GITHUB_EVENT_NAME: 'merge_group', FORCE_FULL: 'true', RUNNER_MEDIUM: MED, RUNNER_DEFAULT: DEF },
+    {
+      CI_PACK_TESTS: 'on',
+      GITHUB_EVENT_NAME: 'push',
+      FORCE_FULL: 'true',
+      RUNNER_MEDIUM: MED,
+      RUNNER_DEFAULT: DEF,
+    },
+    {
+      CI_PACK_TESTS: 'on',
+      GITHUB_EVENT_NAME: 'pull_request',
+      FORCE_FULL: 'true',
+      RUNNER_MEDIUM: MED,
+      RUNNER_DEFAULT: DEF,
+    },
+    {
+      CI_PACK_TESTS: 'on',
+      GITHUB_EVENT_NAME: 'merge_group',
+      FORCE_FULL: 'true',
+      RUNNER_MEDIUM: MED,
+      RUNNER_DEFAULT: DEF,
+    },
   ]) {
     const out = planFromEnv(rows, env, () => {});
     assert.equal(JSON.stringify(out.matrix), JSON.stringify(rows));
@@ -284,7 +302,10 @@ test('selections below the packing threshold keep their parallel jobs', () => {
   assert.deepEqual(below.expected, {});
   const ten = broad().slice(0, 10);
   const at = packMatrix(ten, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
-  assert.ok(at.matrix.some(r => r.bin), 'ten eligible rows pack');
+  assert.ok(
+    at.matrix.some(r => r.bin),
+    'ten eligible rows pack'
+  );
   assert.deepEqual(ids(flat(at.matrix)), ids(ten));
 });
 

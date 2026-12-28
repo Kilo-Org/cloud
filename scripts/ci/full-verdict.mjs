@@ -746,11 +746,7 @@ export function reconcileFullRun(rawObservation) {
       provenanceProblems.push(`job-provenance:${job.name}`);
       continue;
     }
-    if (
-      job.name === firewallCaller &&
-      job.status === 'completed' &&
-      job.conclusion === 'skipped'
-    ) {
+    if (job.name === firewallCaller && job.status === 'completed' && job.conclusion === 'skipped') {
       skippedFirewallCallers += 1;
       continue;
     }
@@ -1225,8 +1221,7 @@ export async function collectObservation({
       firewallConfigured: firewallConfigured ?? true,
     });
     const targets = jobs.filter(
-      job =>
-        bearing.has(job.name) && job.status === 'completed' && job.conclusion !== 'skipped'
+      job => bearing.has(job.name) && job.status === 'completed' && job.conclusion !== 'skipped'
     );
     const queue = [...targets];
     const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
@@ -1367,8 +1362,7 @@ function errorVerdict(error, mode) {
 
 function writeOutputs(verdict, args, env) {
   try {
-    if (args['summary-file'])
-      writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
+    if (args['summary-file']) writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
     if (args['verdict-file'])
       writeFileSync(args['verdict-file'], `${JSON.stringify(verdict, null, 2)}\n`);
     if (env.GITHUB_STEP_SUMMARY)

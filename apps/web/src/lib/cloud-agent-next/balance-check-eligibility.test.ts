@@ -668,6 +668,68 @@ describe('computeCloudAgentNextBalanceCheckEligibility', () => {
 
       expect(await eligibility()).toEqual({ isFree: false, hasUserByokAvailable: false });
     });
+
+    it('does not count the key when organization policy denies the model', async () => {
+      mockCanRouteToVercel.mockResolvedValue(true);
+      mockGetEffectiveModelDecision.mockResolvedValue({
+        allowed: false,
+        denialSource: 'organization_provider',
+      });
+
+      expect(await eligibility()).toEqual({ isFree: false, hasUserByokAvailable: false });
+      expect(mockCanRouteToVercel).not.toHaveBeenCalled();
+    });
+
+    it('does not count the key for a virtual-only provider allow-list', async () => {
+      mockCanRouteToVercel.mockResolvedValue(true);
+      mockGetEffectiveModelDecision.mockResolvedValue({
+        allowed: true,
+        eligibleProviderRoutes: new Set(['virtual']),
+      });
+
+      expect(await eligibility()).toEqual({ isFree: false, hasUserByokAvailable: false });
+      expect(mockCanRouteToVercel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('organization OpenRouter key', () => {
+    beforeEach(() => {
+      mockGetModelUserByokProviders.mockResolvedValue(['openrouter']);
+      mockGetEnabledByokProviders.mockResolvedValue([
+        { providerId: 'openrouter', serveCatalogModels: false },
+      ]);
+    });
+
+    async function eligibility() {
+      return computeCloudAgentNextBalanceCheckEligibility({
+        fromDb: fakeDb,
+        user: fakeUser,
+        modelId: PAID_MODEL,
+        organizationId: 'org-1',
+      });
+    }
+
+    it('counts the key when providers are unrestricted', async () => {
+      expect(await eligibility()).toEqual({ isFree: false, hasUserByokAvailable: true });
+    });
+
+    it('does not count the key when organization policy denies the model', async () => {
+      mockGetEffectiveModelDecision.mockResolvedValue({
+        allowed: false,
+        denialSource: 'organization_provider',
+      });
+
+      expect(await eligibility()).toEqual({ isFree: false, hasUserByokAvailable: false });
+    });
+
+    it('does not count the key for a virtual-only provider allow-list', async () => {
+      mockGetEffectiveModelDecision.mockResolvedValue({
+        allowed: true,
+        eligibleProviderRoutes: new Set(['virtual']),
+      });
+
+      expect(await eligibility()).toEqual({ isFree: false, hasUserByokAvailable: false });
+    });
   });
 
   describe('organization provider key sent through Vercel', () => {

@@ -53,6 +53,18 @@ jobs:
       - name: Verify main branch
         run: test "$GITHUB_REF" = refs/heads/main
 
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo 'gate=legacy' >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
+            *) echo '::error::Invalid CI_DEPLOY_GATE' >&2; exit 1 ;;
+          esac
+
       # Full history so the merge-base and the deploy-input diff below resolve
       # the last deployed sha against the CI-green candidate, and no blobs up
       # front: both compare trees only.
@@ -74,6 +86,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: ${{ inputs.workflow_file }}
+          DEPLOY_GATE_PATH: ${{ steps.deploy_gate_mode.outputs.gate }}
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
         run: |
           set -euo pipefail
@@ -124,14 +137,7 @@ jobs:
             return "$status"
           }
 
-          deploy_gate_legacy() {
-            case "${CI_DEPLOY_GATE:-}" in
-              ''|off|shadow) return 0 ;;
-              *) return 1 ;;
-            esac
-          }
-
-          if deploy_gate_legacy; then
+          if [ "$DEPLOY_GATE_PATH" = legacy ]; then
             if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
               exit 1
             fi
@@ -195,7 +201,7 @@ jobs:
             exit 1
           fi
 
-          if ! deploy_gate_legacy && [ "$base_sha" != "$(git hash-object -t tree /dev/null)" ]; then
+          if [ "$DEPLOY_GATE_PATH" = on ] && [ "$base_sha" != "$(git hash-object -t tree /dev/null)" ]; then
             if run_deploy_gate require --sha "$target_sha" --baseline "$base_sha" > /dev/null; then
               :
             else

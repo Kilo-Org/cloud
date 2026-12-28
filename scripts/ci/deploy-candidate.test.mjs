@@ -484,6 +484,7 @@ test('job pagination rejects changing totals, mixed attempts and repeated IDs ac
 test('request cap and total deadline stop unbounded evidence collection', async () => {
   const api = adapter([run(D, null, { status: 'queued' })], () => ({ total_count: 0, workflow_runs: [] }), { total: 1000 });
   const chain = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(40, '0'));
+  chain.push(D);
   await assert.rejects(api.collect({ firstParentChain: chain, deadline: 0 }), /deadline/);
   assert.equal(api.calls.length, 0);
   await assert.rejects(api.collect({ firstParentChain: chain }), /request-limit/);

@@ -157,7 +157,10 @@ test('strict JSON rejects escaped duplicates, controls and unsafe integers', () 
 
   const unsafe =
     '{"resource":"long-retention","attribute":"settings.delivery_delay","from":0,"to":9007199254740992}';
-  assert.match(admit({ head: unsafe, policy: queuePolicy }).error, /whole numbers/);
+  assert.match(admit({ head: unsafe, policy: queuePolicy }).error, /not a safe integer/);
+  assert.match(parseStrictJson('{"a":1.5}').error, /not a safe integer/);
+  assert.match(parseStrictJson('{"a\\bb":1}').error, /control character/);
+  assert.match(parseStrictJson('{"long":1}', { maxStringLength: 3 }).error, /too long/);
   assert.equal(parseStrictJson('{"a":1,"a":2}').ok, false);
   assert.equal(parseStrictJson('{"a":"\\t"}').ok, false);
   assert.equal(parseStrictJson('01').ok, false);

@@ -45,7 +45,7 @@ export function isPlainObject(value) {
 const containsControl = value => {
   if (typeof value === 'string') return /[\u0000-\u001f\u007f]/.test(value);
   if (Array.isArray(value)) return value.some(containsControl);
-  if (isPlainObject(value)) return Object.values(value).some(containsControl);
+  if (isPlainObject(value)) return Object.entries(value).flat().some(containsControl);
   return false;
 };
 
@@ -57,10 +57,13 @@ const parseLimitError = (root, maxDepth, maxStringLength) => {
     if (typeof value === 'string' && value.length > maxStringLength) {
       return 'JSON string is too long.';
     }
+    if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+      return 'JSON number is not a safe integer.';
+    }
     if (Array.isArray(value)) {
       for (const item of value) stack.push([item, depth + 1]);
     } else if (isPlainObject(value)) {
-      for (const item of Object.values(value)) stack.push([item, depth + 1]);
+      for (const item of Object.entries(value).flat()) stack.push([item, depth + 1]);
     }
   }
   return null;

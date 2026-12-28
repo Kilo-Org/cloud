@@ -443,7 +443,15 @@
       "mappingGatewayModel": "Slug modelu brány",
       "mappingCustomModel": "Název nasazení",
       "addMapping": "Přidat mapování",
-      "removeMapping": "Odebrat mapování {{number}}"
+      "removeMapping": "Odebrat mapování {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Záložní použití kreditů Kilo",
+        "descriptionEnabled": "Požadavky, které klíče BYOK organizace, připojení ChatGPT členů nebo propojení Claude nedokážou obsloužit (kvůli limitu rychlosti, vyčerpané kvótě nebo chybě), pokračují u vlastních poskytovatelů Kilo a hradí se z kreditů Kilo organizace.",
+        "descriptionDisabled": "Požadavky, které klíče BYOK organizace, připojení ChatGPT členů nebo propojení Claude nedokážou obsloužit (kvůli limitu rychlosti, vyčerpané kvótě nebo chybě), místo toho skončí chybou. Kredity Kilo organizace se pro ně nikdy nepoužijí.",
+        "scopeNote": "Požadavky na modely bez trasy BYOK nebo s odpojenými či zcela vypnutými klíči a připojeními vždy používají kredity Kilo. Automatické modely vždy přejdou na kredity Kilo.",
+        "readOnly": "Toto nastavení mohou změnit pouze vlastníci a správci organizace.",
+        "loadFailed": "Toto nastavení se nepodařilo načíst."
+      }
     },
     "dataExport": {
       "title": "Vaše data",

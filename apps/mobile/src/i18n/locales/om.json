@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Slug moodeela gateway",
       "mappingCustomModel": "Maqaa deployment",
       "addMapping": "Walqabsiisa dabaladhu",
-      "removeMapping": "Walqabsiisa {{number}} haqi"
+      "removeMapping": "Walqabsiisa {{number}} haqi",
+      "kiloCreditsFallback": {
+        "title": "Gara kiriiditii Kilootti deebi'i",
+        "descriptionEnabled": "Gaaffiin furtuu BYOK dhaabbataa, walitti hidhamiinsa ChatGPT miseensotaa yookaan hidhannaa Claude tajaajiluu hin dandeenye (sadarkaan daangeffame, kuwootaa dhumte, yookaan kufe) dhiyeessitoota Kiloo mataa isaatiin itti fufa; kiriiditii Kiloo dhaabbataa irrattis gaafatama.",
+        "descriptionDisabled": "Gaaffiin furtuu BYOK dhaabbataa, walitti hidhamiinsa ChatGPT miseensotaa yookaan hidhannaa Claude tajaajiluu hin dandeenye (sadarkaan daangeffame, kuwootaa dhumte, yookaan kufe) dogoggoraan kufa. Kiriiditii Kiloo dhaabbataa isaaniif gonkumaa hin oolu.",
+        "scopeNote": "Gaaffiin moodeelota karaa BYOK hin qabneef, yookaan furtuu fi walitti hidhamiinsi isaanii addaan cite yookaan guutumaan guutuutti dhaamneef, yeroo hunda kiriiditii Kiloo fayyadama. Moodeelonni ofumaa yeroo hunda gara kiriiditii Kilootti deebi'u.",
+        "readOnly": "Abbootii dhaabbataa fi bulchitoota qofaatu qindaa'ina kana jijjiiruu danda'u.",
+        "loadFailed": "Qindaa'inni kun fe'amuu hin danda'amne."
+      }
     },
     "dataExport": {
       "title": "Daataa kee",

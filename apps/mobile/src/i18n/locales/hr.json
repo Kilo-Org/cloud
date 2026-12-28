@@ -442,7 +442,15 @@
       "mappingGatewayModel": "Slug gateway modela",
       "mappingCustomModel": "Naziv implementacije",
       "addMapping": "Dodaj mapiranje",
-      "removeMapping": "Ukloni mapiranje {{number}}"
+      "removeMapping": "Ukloni mapiranje {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Prelazak na Kilo kredite",
+        "descriptionEnabled": "Zahtjevi koje ključevi BYOK organizacije, ChatGPT veze članova ili Claude veza ne mogu poslužiti (ograničena brzina, iskorištena kvota ili pogreška) nastavljaju se na vlastitim Kilo pružateljima usluga i naplaćuju se iz Kilo kredita organizacije.",
+        "descriptionDisabled": "Zahtjevi koje ključevi BYOK organizacije, ChatGPT veze članova ili Claude veza ne mogu poslužiti (ograničena brzina, iskorištena kvota ili pogreška) umjesto toga završavaju pogreškom. Kilo krediti organizacije nikada se ne koriste za njih.",
+        "scopeNote": "Zahtjevi za modele bez BYOK rute ili čiji su ključevi i veze odspojeni ili svi isključeni uvijek koriste Kilo kredite. Automatski modeli uvijek prelaze na Kilo kredite.",
+        "readOnly": "Samo vlasnici i administratori organizacije mogu promijeniti ovu postavku.",
+        "loadFailed": "Nije moguće učitati ovu postavku."
+      }
     },
     "dataExport": {
       "title": "Tvoji podaci",

@@ -440,7 +440,15 @@
       "mappingGatewayModel": "网关模型 slug",
       "mappingCustomModel": "部署名称",
       "addMapping": "添加映射",
-      "removeMapping": "移除映射 {{number}}"
+      "removeMapping": "移除映射 {{number}}",
+      "kiloCreditsFallback": {
+        "title": "回退到 Kilo 额度",
+        "descriptionEnabled": "组织 BYOK 密钥、成员的 ChatGPT 连接或 Claude 关联无法服务的请求（受到速率限制、配额用尽或失败）将继续由 Kilo 自有提供商处理，并从组织的 Kilo 额度中扣费。",
+        "descriptionDisabled": "组织 BYOK 密钥、成员的 ChatGPT 连接或 Claude 关联无法服务的请求（受到速率限制、配额用尽或失败）将改为返回错误。此类请求绝不会使用组织的 Kilo 额度。",
+        "scopeNote": "对于没有 BYOK 路由的模型，或其密钥与连接已断开或全部关闭的模型，请求始终使用 Kilo 额度。自动模型始终回退到 Kilo 额度。",
+        "readOnly": "只有组织所有者和管理员可以更改此设置。",
+        "loadFailed": "无法加载此设置。"
+      }
     },
     "dataExport": {
       "title": "你的数据",

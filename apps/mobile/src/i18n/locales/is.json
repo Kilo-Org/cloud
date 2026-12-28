@@ -441,7 +441,15 @@
       "mappingGatewayModel": "Auðkenni gáttarlíkans",
       "mappingCustomModel": "Heiti uppsetningar",
       "addMapping": "Bæta við vörpun",
-      "removeMapping": "Fjarlægja vörpun {{number}}"
+      "removeMapping": "Fjarlægja vörpun {{number}}",
+      "kiloCreditsFallback": {
+        "title": "Nota Kilo-inneign sem varaleið",
+        "descriptionEnabled": "Beiðnir sem BYOK-lyklar félagsins, ChatGPT-tengingar meðlima eða Claude-tengill geta ekki þjónað (vegna hraðatakmarkana, uppurnins kvóta eða bilunar) halda áfram hjá eigin þjónustuveitum Kilo og eru gjaldfærðar á Kilo-inneign félagsins.",
+        "descriptionDisabled": "Beiðnir sem BYOK-lyklar félagsins, ChatGPT-tengingar meðlima eða Claude-tengill geta ekki þjónað (vegna hraðatakmarkana, uppurnins kvóta eða bilunar) mistakast í staðinn með villu. Kilo-inneign félagsins er aldrei notuð fyrir þær.",
+        "scopeNote": "Beiðnir fyrir líkön án BYOK-leiðar, eða þar sem lyklar og tengingar eru aftengd eða öll slökkt, nota alltaf Kilo-inneign. Sjálfvirk líkön falla alltaf aftur á Kilo-inneign.",
+        "readOnly": "Aðeins eigendur og stjórnendur félagsins geta breytt þessari stillingu.",
+        "loadFailed": "Ekki tókst að hlaða þessari stillingu."
+      }
     },
     "dataExport": {
       "title": "Gögnin þín",

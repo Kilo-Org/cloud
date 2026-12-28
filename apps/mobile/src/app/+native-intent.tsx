@@ -6,6 +6,7 @@ import { takeMobileUtsRedirect } from '@/lib/auth/uts-browser';
 import { takeRemoteMcpRedirect } from '@/lib/chat/remote-mcp-oauth-browser';
 import { contextPickerFixtureRoute } from '@/lib/context-picker-fixture';
 import { redirectSystemPath as mapWebPath } from '@/lib/deep-link-handler';
+import { designGateFixtureRoute } from '@/lib/design-gate-fixture-route';
 import { applyForceStatePath } from '@/lib/force-state-fixture';
 import { handleGlanceableFixturePath } from '@/lib/glanceable/fixture-harness';
 import { handleHomeFixturePath } from '@/lib/home-fixture';
@@ -371,14 +372,12 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
-    const usageScopeFixture = /dev\/usage-scope-fixture\/([^/?#]+)/.exec(path);
+    // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
+    // `dev/org-auto-routing-fixture/<state>` and
+    // `dev/byok-kilo-credits-fallback-fixture/<state>`).
+    const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (usageScopeFixture) return `/(auth)/usage-scope-fixture?state=${usageScopeFixture[1]}`;
-    // Dev-only organization Auto routing handoff states
-    // (`kiloapp:///dev/org-auto-routing-fixture/<state>`).
-    const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
-    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+    if (designGateFixture) return designGateFixture;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

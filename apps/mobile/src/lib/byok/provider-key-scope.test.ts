@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  canEditKiloCreditsFallback,
   providerKeyAddHref,
   providerKeyNewHref,
   providerKeyPermissions,
@@ -62,5 +63,21 @@ describe('providerKeyPermissions', () => {
     expect(
       providerKeyPermissions({ kind: 'organization', organizationId: 'org_1' }, undefined)
     ).toEqual({ canEdit: false });
+  });
+});
+
+describe('canEditKiloCreditsFallback', () => {
+  it('lets organization owners and admins change the fallback setting', () => {
+    expect(canEditKiloCreditsFallback('owner')).toBe(true);
+    expect(canEditKiloCreditsFallback('admin')).toBe(true);
+  });
+
+  it('keeps billing managers and members read-only', () => {
+    expect(canEditKiloCreditsFallback('billing_manager')).toBe(false);
+    expect(canEditKiloCreditsFallback('member')).toBe(false);
+  });
+
+  it('offers no change to an unresolved role', () => {
+    expect(canEditKiloCreditsFallback(undefined)).toBe(false);
   });
 });

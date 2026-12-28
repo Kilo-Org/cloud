@@ -306,7 +306,7 @@ export function packMatrix(
   }));
   // predictedSeconds is a planner aid; the workflow matrix keeps it harmless.
   const matrix = [...packed, ...isolated];
-  const flat = matrix.flatMap(r => (r.bin ? r.members.map(({ lane, ...m }) => m) : [r]));
+  const flat = matrix.flatMap(r => (r.bin ? r.members.map(({ lane: _lane, ...m }) => m) : [r]));
   const canon = list =>
     list.map(m => JSON.stringify(Object.fromEntries(Object.entries(m).sort()))).sort();
   if (JSON.stringify(canon(flat)) !== JSON.stringify(canon(rows)))

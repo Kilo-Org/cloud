@@ -146,7 +146,9 @@ export async function runPacked({
     } catch {
       try {
         child.kill(signal);
-      } catch {}
+      } catch {
+        /* best effort */
+      }
     }
   };
   const handleSignal = signal => {
@@ -326,7 +328,9 @@ export async function runPacked({
       try {
         mkdirSync(join(cwd, '.ci-check-cache'), { recursive: true });
         writeFileSync(join(cwd, '.ci-check-cache', `${keys[i].key}.pass`), '');
-      } catch {}
+      } catch {
+        /* best effort */
+      }
     }
   }
   const lines = ['| workspace | status | duration | cache |', '| --- | --- | ---: | --- |'];
@@ -342,7 +346,9 @@ export async function runPacked({
   if (summaryPath) {
     try {
       appendFileSync(summaryPath, `### Packed bin ${row.bin}\n${lines.join('\n')}\n`);
-    } catch {}
+    } catch {
+      /* best effort */
+    }
   }
   const outputs = [];
   ordered.forEach((r, i) =>
@@ -353,7 +359,9 @@ export async function runPacked({
   if (outputPath) {
     try {
       appendFileSync(outputPath, outputs.join('\n') + '\n');
-    } catch {}
+    } catch {
+      /* best effort */
+    }
   } else stdout.write(outputs.join('\n') + '\n');
   await flushOutput([stdout, stderr]).catch(() => {});
   const exitCode =

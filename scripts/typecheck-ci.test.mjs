@@ -1109,7 +1109,7 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
     '.github/actions/harness-sdk-build',
   ]);
   assert.equal(
-    ciJobs['workspace-tests'].steps.find(step => step.uses?.startsWith('actions/cache/save@')).if,
+    ciJobs['workspace-tests'].steps.find(step => step.name === 'Save compiler plugins').if,
     "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
     'the two savers must not both save in one run'
   );
@@ -1576,16 +1576,24 @@ test('the required mobile test check passes skips and rejects failures', t => {
 
 test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (guards, results) =>
+  const aggregate = (guards, results, workspace = {}) =>
     spawnSync('bash', ['-c', step.run], {
       env: {
         ...process.env,
         REPO_GUARDS_RESULT: guards,
         RESULTS: results,
+        WORKSPACE_MATRIX: workspace.matrix ?? '[]',
+        WORKSPACE_RESULT: workspace.result ?? 'skipped',
+        WORKSPACE_EXPECTED: workspace.expected ?? '{}',
+        WORKSPACE_COMPLETED: workspace.completed ?? '{}',
       },
     }).status;
 
   assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  // Packed bins fail closed: a missing receipt or a skipped selected matrix fails.
+  assert.equal(aggregate('success', '["success"]', { matrix: '[{"name":"packed-01","bin":1}]', result: 'success', expected: '{"bin_01":"a,b"}', completed: '{"bin_01":"a,b"}' }), 0);
+  assert.notEqual(aggregate('success', '["success"]', { matrix: '[{"name":"packed-01","bin":1}]', result: 'success', expected: '{"bin_01":"a,b"}', completed: '{}' }), 0);
+  assert.notEqual(aggregate('success', '["success","skipped"]', { matrix: '[{"name":"x"}]', result: 'skipped', expected: '{}', completed: '{}' }), 0);
   for (const guards of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
@@ -6191,11 +6199,11 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   const steps = ciJobs['workspace-tests'].steps;
   assert.equal(
     steps.find(step => step.name === 'Install dependencies').if,
-    `(${gate}) && ${cached}`
+    `!matrix.workspace.bin && (${gate}) && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
@@ -6914,9 +6922,9 @@ test('the local checks restore and save a content-addressed check cache', () => 
     assert.equal(restore.with.path, markerPath);
     assert.equal(restore.with.key, keyExpr);
     assert.equal(restore.with['restore-keys'], undefined, `${name} restores the exact key only`);
-    const install = steps.find(step =>
-      /(?:^|\n)\s*pnpm install --frozen-lockfile\b/.test(step.run ?? '')
-    );
+    const install =
+      steps.find(step => step.name === 'Install dependencies') ??
+      steps.find(step => /(?:^|\n)\s*pnpm install --frozen-lockfile\b/.test(step.run ?? ''));
     assert.ok(install, `${name} installs dependencies`);
     assert.ok((install.if ?? '').includes(miss), `${name} install is gated on a cache miss`);
     assert.ok(

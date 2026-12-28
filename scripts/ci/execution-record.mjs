@@ -671,44 +671,58 @@ export function flushOutput(streams = [process.stdout, process.stderr]) {
     stream => stream && typeof stream.write === 'function'
   );
   if (list.length === 0) return Promise.resolve();
-  const drained = () => list.every(stream => (stream.writableLength ?? 0) === 0);
-  if (drained()) return Promise.resolve();
+  const isDrained = stream => (stream.writableLength ?? 0) === 0 || stream.destroyed === true;
+  if (list.every(isDrained)) return Promise.resolve();
   return new Promise(resolve => {
-    let settled = false;
-    let pending = list.length;
+    let finished = false;
+    let timer = null;
+    const states = list.map(() => ({
+      settled: false,
+      onDrain: null,
+      onError: null,
+      onClose: null,
+    }));
     const finish = () => {
-      if (settled) return;
-      settled = true;
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
-      for (const stream of list) {
-        if (typeof stream.off === 'function') {
-          stream.off('drain', onDrain);
-          stream.off('error', onError);
-        }
-      }
+      list.forEach((stream, index) => {
+        if (typeof stream.off !== 'function') return;
+        const state = states[index];
+        if (state.onDrain !== null) stream.off('drain', state.onDrain);
+        if (state.onError !== null) stream.off('error', state.onError);
+        if (state.onClose !== null) stream.off('close', state.onClose);
+      });
       resolve();
     };
-    const check = () => {
-      pending -= 1;
-      if (pending <= 0 && drained()) finish();
-    };
-    const onDrain = () => {
-      if (drained()) finish();
-    };
-    const onError = () => finish();
-    const timer = setTimeout(finish, RECORD_FLUSH_MAX_MS);
-    for (const stream of list) {
-      if (typeof stream.on === 'function') stream.on('drain', onDrain);
-      if (typeof stream.once === 'function') stream.once('error', onError);
+    list.forEach((stream, index) => {
+      const state = states[index];
+      const settle = () => {
+        if (state.settled) return;
+        state.settled = true;
+        if (states.every(item => item.settled)) finish();
+      };
+      const check = () => {
+        if (!state.settled && isDrained(stream)) settle();
+      };
+      state.onDrain = () => check();
+      state.onError = () => settle();
+      state.onClose = () => settle();
+      if (typeof stream.on === 'function') stream.on('drain', state.onDrain);
+      if (typeof stream.once === 'function') stream.once('error', state.onError);
+      if (typeof stream.once === 'function') stream.once('close', state.onClose);
+      check();
+      if (state.settled) return;
       try {
         stream.write('', error => {
-          if (error) queueMicrotask(() => check());
+          if (error) queueMicrotask(() => settle());
           else check();
         });
       } catch {
-        check();
+        settle();
       }
-    }
+    });
+    timer = setTimeout(finish, RECORD_FLUSH_MAX_MS);
   });
 }
 

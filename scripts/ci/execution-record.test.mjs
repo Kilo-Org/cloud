@@ -1559,6 +1559,9 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
   const slowFailureOutput =
     "require('node:fs').writeSync(1, 'FAIL_REPORT_START\\n' + 'x'.repeat(600000) + '\\nFAIL_REPORT_END_MARKER\\n'); process.exit(7)";
   const slowFailingSuitesCode = `[...Array.from({ length: 27 }, (_, i) => ['pass-' + i + '-' + 'x'.repeat(8192), ['true']]), ['fail-suite', [process.execPath, '-e', ${JSON.stringify(slowFailureOutput)}]]]`;
+  const closedStdoutFailureOutput =
+    "require('node:fs').writeSync(1, 'FAIL_REPORT_START\\n' + 'x'.repeat(600000) + '\\nFAIL_REPORT_END_MARKER\\n'); process.exit(7)";
+  const closedStdoutFailingSuitesCode = `[...Array.from({ length: 27 }, (_, i) => ['pass-' + i + '-' + 'x'.repeat(8192), ['true']]), ['fail-suite', [process.execPath, '-e', ${JSON.stringify(closedStdoutFailureOutput)}]]]`;
   const env = { ...process.env, CI_EXECUTION_RECORDS: '1' };
   delete env.AXIOM_API_TOKEN;
   delete env.AXIOM_CI_FLAKES_DATASET;
@@ -1627,6 +1630,41 @@ test('run-test-scripts exits when records stall on an unread pipe and flushes fa
   assert.ok(slowStderr.length > 500_000);
   assert.match(slowStderr, /--- FAILED: fail-suite ---/);
   assert.match(slowStderr, /FAIL_REPORT_END_MARKER/);
+  const closedStdoutChild = spawnScripts(closedStdoutFailingSuitesCode);
+  let closedStdoutStderr = '';
+  let closedStdoutBuffered = 0;
+  let closedStdoutTimer = null;
+  closedStdoutChild.stderr.on('data', chunk => {
+    closedStdoutBuffered += chunk.length;
+    closedStdoutStderr += String(chunk);
+    if (closedStdoutTimer === null) {
+      closedStdoutTimer = setTimeout(() => closedStdoutChild.stdout.destroy(), 300);
+    }
+    if (closedStdoutBuffered >= 50 * 1024) {
+      closedStdoutBuffered = 0;
+      closedStdoutChild.stderr.pause();
+      setTimeout(() => closedStdoutChild.stderr.resume(), 200);
+    }
+  });
+  const closedStdoutResult = await waitForChildEvent(closedStdoutChild, 'exit', 60_000);
+  await waitForStderrEnd(closedStdoutChild);
+  closedStdoutChild.stderr.destroy();
+  assert.equal(closedStdoutResult.signal, null);
+  assert.equal(closedStdoutResult.code, 1);
+  assert.ok(closedStdoutStderr.length > 500_000);
+  assert.match(closedStdoutStderr, /--- FAILED: fail-suite ---/);
+  assert.match(closedStdoutStderr, /FAIL_REPORT_END_MARKER/);
+  const closedStderrChild = spawnScripts(passingSuitesCode);
+  closedStderrChild.stderr.destroy();
+  let closedStderrStdout = '';
+  closedStderrChild.stdout.on('data', chunk => {
+    closedStderrStdout += String(chunk);
+  });
+  const closedStderrResult = await waitForChildEvent(closedStderrChild, 'close', 60_000);
+  assert.equal(closedStderrResult.code, 0);
+  const closedStderrDecoded = decodeExecutionRecordLines(closedStderrStdout);
+  assert.equal(closedStderrDecoded.records.length, 28);
+  assert.equal(closedStderrDecoded.complete, true);
   for (const [suites, expected] of [
     [passingSuitesCode, 0],
     [failingSuitesCode, 1],

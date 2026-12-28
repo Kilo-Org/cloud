@@ -10,6 +10,7 @@ import {
 } from '@kilocode/app-shared/universal-links';
 import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  BENCHMARK_BOT,
   BENCHMARK_BOT_SCOPES,
   BITBUCKET_CODE_REVIEW_SCOPES,
   SANDBOX_V1_SCOPES,
@@ -1002,11 +1003,19 @@ describe('the UTS configs themselves', () => {
       ])
     );
     const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
-    const devPolicies = botTokenPolicies(VarsSchema.parse(dev).vars ?? {}, utsScopeEntry);
+    const devVars = VarsSchema.parse(dev).vars ?? {};
+    expect(devVars.BOT_TOKEN_POLICIES).toBe('bundled:development');
+    const devPolicies = botTokenPolicies(devVars, utsScopeEntry);
     if (devPolicies.status !== 'on') throw new Error(`development: ${devPolicies.status}`);
-    expect(
-      devPolicies.policies.find(policy => policy.workload === 'auto-routing-benchmark')?.scopes
-    ).toEqual(Object.values(BENCHMARK_BOT_SCOPES));
+    expect(devPolicies.policies).toEqual([
+      {
+        workload: BENCHMARK_BOT.workload,
+        account: BENCHMARK_BOT.userId,
+        org: BENCHMARK_BOT.organizationId,
+        scopes: Object.values(BENCHMARK_BOT_SCOPES),
+        lifetimeSeconds: BENCHMARK_BOT.maxLifetimeSeconds,
+      },
+    ]);
     const testConfig = experimental_readRawConfig({
       config: join(repoRoot, MINT_TEST_CONFIG),
     }).rawConfig;

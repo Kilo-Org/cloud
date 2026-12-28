@@ -38,6 +38,10 @@ import {
 } from '@/lib/auto-routing-custom-routers';
 import * as z from 'zod';
 
+const OrganizationIdInput = z.object({
+  organizationId: canonicalOrganizationIdSchema,
+});
+
 const UpdateAutoRoutingModeInput = z.object({
   organizationId: canonicalOrganizationIdSchema,
   mode: AutoRoutingModeSchema.nullable(),
@@ -144,7 +148,12 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 export async function loadOrganizationAutoRouting(input: { organizationId: string }) {
-  const auth = await authorizeOrganization(input.organizationId);
+  const parsed = OrganizationIdInput.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false as const, error: 'Invalid organization ID.' };
+  }
+
+  const auth = await authorizeOrganization(parsed.data.organizationId);
   if (!auth.ok) return auth;
 
   const { context } = auth;
@@ -169,7 +178,12 @@ export async function loadOrganizationAutoRouting(input: { organizationId: strin
 }
 
 export async function refreshOrganizationCustomRouters(input: { organizationId: string }) {
-  const auth = await authorizeOrganization(input.organizationId);
+  const parsed = OrganizationIdInput.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false as const, error: 'Invalid organization ID.' };
+  }
+
+  const auth = await authorizeOrganization(parsed.data.organizationId);
   if (!auth.ok) return auth;
 
   const { context } = auth;

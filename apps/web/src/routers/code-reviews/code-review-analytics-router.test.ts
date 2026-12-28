@@ -1,5 +1,10 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, organizations, platform_integrations } from '@kilocode/db/schema';
+import {
+  cloud_agent_code_review_attempts,
+  kilocode_users,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import {
   CodeReviewAnalyticsClassificationConfidence,
   CodeReviewAnalyticsImpactLevel,
@@ -9,6 +14,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   buildCodeReviewAnalyticsImpactScoringSql,
   finalizeCompletedCodeReviewWithAnalytics,
+  getCodeReviewAnalyticsDashboard,
 } from '@/lib/code-reviews/analytics/db';
 import { setReviewAnalyticsEnabled } from '@/lib/code-reviews/analytics/settings';
 import {
@@ -154,6 +160,44 @@ describe('Code Reviewer analytics router', () => {
       sourceAttemptId: attempt.id,
       completedAt: new Date(),
       capture: { status: 'captured', manifest: input.analyticsManifest },
+    });
+    return reviewId;
+  }
+
+  async function createReviewWithAttempts(input: {
+    repository: string;
+    attempts: Array<{
+      status: 'completed' | 'failed' | 'running' | 'pending';
+      analyticsEnabledAtDispatch?: boolean | null;
+      completedAt?: Date | null;
+    }>;
+    reviewStatus?: 'completed' | 'running';
+  }) {
+    const reviewId = await createCodeReview({
+      owner: { type: 'org', id: organizationId, userId: ownerId },
+      platformIntegrationId: organizationIntegrationId,
+      repoFullName: input.repository,
+      prNumber: 1,
+      prUrl: `https://github.com/${input.repository}/pull/1`,
+      prTitle: 'Attempt ordering test',
+      prAuthor: 'octocat',
+      prAuthorGithubId: '1234',
+      baseRef: 'main',
+      headRef: `feature-${crypto.randomUUID()}`,
+      headSha: randomSha(),
+      platform: 'github',
+    });
+    await db.insert(cloud_agent_code_review_attempts).values(
+      input.attempts.map((attempt, index) => ({
+        code_review_id: reviewId,
+        attempt_number: index + 1,
+        status: attempt.status,
+        analytics_enabled_at_dispatch: attempt.analyticsEnabledAtDispatch ?? true,
+        completed_at: attempt.completedAt?.toISOString() ?? null,
+      }))
+    );
+    await updateCodeReviewStatus(reviewId, input.reviewStatus ?? 'completed', {
+      completedAt: new Date(),
     });
     return reviewId;
   }
@@ -426,6 +470,150 @@ describe('Code Reviewer analytics router', () => {
     });
     expect(dashboard.repositoryOptions).toContain(repository);
     expect(dashboard.modelBreakdown).toEqual([]);
+  });
+
+  it('excludes superseded earlier completed enrolled attempts', async () => {
+    const repository = `analytics/superseded-${crypto.randomUUID()}`;
+    const inWindow = new Date(Date.now() - 60_000);
+    const outsideWindow = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+
+    await createReviewWithAttempts({
+      repository,
+      attempts: [
+        { status: 'completed', completedAt: inWindow },
+        { status: 'failed', completedAt: inWindow },
+      ],
+    });
+    await createReviewWithAttempts({
+      repository,
+      attempts: [
+        { status: 'completed', completedAt: inWindow },
+        { status: 'running', completedAt: null },
+      ],
+    });
+    await createReviewWithAttempts({
+      repository,
+      attempts: [
+        { status: 'completed', completedAt: inWindow },
+        { status: 'completed', analyticsEnabledAtDispatch: false, completedAt: inWindow },
+      ],
+    });
+    await createReviewWithAttempts({
+      repository,
+      attempts: [
+        { status: 'completed', completedAt: inWindow },
+        { status: 'completed', completedAt: outsideWindow },
+      ],
+    });
+    await createReviewWithAttempts({
+      repository,
+      attempts: [
+        { status: 'completed', completedAt: inWindow },
+        { status: 'completed', completedAt: inWindow },
+      ],
+    });
+
+    const memberCaller = await createCallerForUser(memberId);
+    const dashboard = await memberCaller.codeReviews.analytics.getDashboard({
+      organizationId,
+      platform: 'github',
+      periodDays: 7,
+      repository,
+    });
+
+    expect(dashboard.coverage).toEqual({
+      enrolledCompletedReviews: 1,
+      captured: 0,
+      missing: 1,
+      invalid: 0,
+      omitted: 0,
+      capturePercentage: 0,
+    });
+  });
+
+  it('enrolls a review by its latest attempt while keeping repository options unscoped', async () => {
+    const filteredRepository = `analytics/latest-${crypto.randomUUID()}`;
+    const otherRepository = `analytics/other-${crypto.randomUUID()}`;
+    const inWindow = new Date(Date.now() - 60_000);
+
+    await createReviewWithAttempts({
+      repository: filteredRepository,
+      attempts: [
+        { status: 'completed', analyticsEnabledAtDispatch: false, completedAt: inWindow },
+        { status: 'completed', analyticsEnabledAtDispatch: true, completedAt: inWindow },
+      ],
+    });
+    await createReviewWithAttempts({
+      repository: filteredRepository,
+      attempts: [{ status: 'completed', completedAt: inWindow }],
+      reviewStatus: 'running',
+    });
+    await createReviewWithAttempts({
+      repository: otherRepository,
+      attempts: [{ status: 'completed', completedAt: inWindow }],
+    });
+
+    const memberCaller = await createCallerForUser(memberId);
+    const dashboard = await memberCaller.codeReviews.analytics.getDashboard({
+      organizationId,
+      platform: 'github',
+      periodDays: 7,
+      repository: filteredRepository,
+    });
+
+    expect(dashboard.coverage).toEqual({
+      enrolledCompletedReviews: 1,
+      captured: 0,
+      missing: 1,
+      invalid: 0,
+      omitted: 0,
+      capturePercentage: 0,
+    });
+    expect(dashboard.repositoryOptions).toEqual(
+      expect.arrayContaining([filteredRepository, otherRepository])
+    );
+  });
+
+  it('applies inclusive start and exclusive end bounds to the latest attempt completion', async () => {
+    const repository = `analytics/bounds-${crypto.randomUUID()}`;
+    const startDate = new Date('2026-01-10T00:00:00.000Z');
+    const endDate = new Date('2026-01-17T00:00:00.000Z');
+
+    await createReviewWithAttempts({
+      repository,
+      attempts: [{ status: 'completed', completedAt: startDate }],
+    });
+    await createReviewWithAttempts({
+      repository,
+      attempts: [{ status: 'completed', completedAt: endDate }],
+    });
+    await createReviewWithAttempts({
+      repository,
+      attempts: [{ status: 'completed', completedAt: new Date(startDate.getTime() - 1) }],
+    });
+    await createReviewWithAttempts({
+      repository,
+      attempts: [{ status: 'completed', completedAt: new Date(endDate.getTime() - 1) }],
+    });
+
+    const dashboard = await getCodeReviewAnalyticsDashboard({
+      db,
+      owner: { type: 'org', id: organizationId },
+      platform: 'github',
+      startDate: startDate.toISOString(),
+      endDate: endDate.toISOString(),
+      repository,
+      canManage: false,
+    });
+
+    expect(dashboard.coverage).toEqual({
+      enrolledCompletedReviews: 2,
+      captured: 0,
+      missing: 2,
+      invalid: 0,
+      omitted: 0,
+      capturePercentage: 0,
+    });
   });
 
   it('requires organization scope for reads and settings changes', async () => {

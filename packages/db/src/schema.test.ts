@@ -1283,6 +1283,94 @@ it('migration 0608 adds retry-safe concurrent partial indexes for service fee ro
   });
 });
 
+const AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_INDEX = 'agent_briefing_snapshots_generation_id';
+const AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_PREDICATE =
+  '"agent_briefing_snapshots"."generation_id" is not null';
+
+it('migration 0609 adds a retry-safe concurrent partial generation_id index on agent_briefing_snapshots', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0609_agent_briefing_snapshots_generation_id_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_INDEX}" ON "agent_briefing_snapshots" USING btree ("generation_id") WHERE ${AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_PREDICATE};`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  const indexesFor = (table: PgTable) =>
+    new Map(
+      getTableConfig(table).indexes.map(index => [
+        index.config.name,
+        {
+          columns: index.config.columns.map(column => {
+            const name = (column as { name?: unknown }).name;
+            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
+          }),
+          unique: index.config.unique,
+          concurrently: index.config.concurrently,
+          where: index.config.where ? dialect.sqlToQuery(index.config.where).sql : null,
+        },
+      ])
+    );
+  const indexes = indexesFor(schema.agent_briefing_snapshots);
+  expect(indexes.get(AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_INDEX)).toEqual({
+    columns: ['generation_id'],
+    unique: false,
+    concurrently: true,
+    where: AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_PREDICATE,
+  });
+  expect(indexes.has('agent_briefing_snapshots_window')).toBe(true);
+  expect(indexes.has('agent_briefing_snapshots_user_history')).toBe(true);
+  expect(indexes.has('agent_briefing_snapshots_job_due')).toBe(true);
+  expect(indexes.has('agent_briefing_snapshots_expiry')).toBe(true);
+  expect(indexes.has('agent_briefing_snapshots_charge_due')).toBe(true);
+  expect(indexes.has('agent_briefing_snapshots_notification_due')).toBe(true);
+  expect(indexes.has('agent_briefing_snapshots_running_deadline')).toBe(true);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0609_agent_briefing_snapshots_generation_id_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(609);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0608_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0609_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  expect(
+    currentSnapshot.tables['public.agent_briefing_snapshots']?.indexes[
+      AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_INDEX
+    ]
+  ).toMatchObject({
+    name: AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_INDEX,
+    columns: [{ expression: 'generation_id', isExpression: false, asc: true, nulls: 'last' }],
+    isUnique: false,
+    concurrently: true,
+    where: AGENT_BRIEFING_SNAPSHOTS_GENERATION_ID_PREDICATE,
+  });
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

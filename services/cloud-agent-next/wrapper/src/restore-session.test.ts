@@ -1357,7 +1357,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     try {
       const startedAt = Date.now();
       const result = await restoreSession(SESSION_ID, workspace, undefined, {
-        idleTimeoutMs: 500,
+        idleTimeoutMs: 60_000,
         downloadTimeoutMs: 50,
       });
 
@@ -1406,8 +1406,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
 
     try {
       const result = await restoreSession(SESSION_ID, workspace, undefined, {
-        idleTimeoutMs: 500,
-        downloadTimeoutMs: 500,
+        idleTimeoutMs: 60_000,
+        downloadTimeoutMs: 60_000,
       });
 
       expect(result).toEqual({
@@ -1433,7 +1433,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
           new ReadableStream<Uint8Array>({
             pull(controller) {
               controller.enqueue(new Uint8Array(1));
-              return new Promise<void>(resolve => setTimeout(resolve, 20));
+              return new Promise<void>(resolve => setTimeout(resolve, 5));
             },
           }),
           { status: 200 }
@@ -1445,8 +1445,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
 
     try {
       const result = await restoreSession(SESSION_ID, workspace, undefined, {
-        idleTimeoutMs: 100,
-        downloadTimeoutMs: 400,
+        idleTimeoutMs: 750,
+        downloadTimeoutMs: 1_500,
       });
 
       expect(result).toEqual({
@@ -1456,14 +1456,14 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         step: 'download',
       });
       expect(errorSpy.mock.calls.map(args => String(args[0]))).toContain(
-        'restore-session: snapshot download timed out timeoutMs=400'
+        'restore-session: snapshot download timed out timeoutMs=1500'
       );
       expect(fs.existsSync(capturePath)).toBe(false);
       expect(snapshotDirectories()).toEqual([]);
     } finally {
       errorSpy.mockRestore();
     }
-  }, 2_000);
+  }, 10_000);
 
   it('restarts the idle deadline before a slow accepted write', async () => {
     const snapshot = makeSnapshot([
@@ -1482,7 +1482,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
                   setTimeout(() => {
                     controller.enqueue(bytes);
                     resolve();
-                  }, 70)
+                  }, 1_500)
                 );
               }
               controller.close();
@@ -1514,7 +1514,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         ) => {
           if (firstWrite) {
             firstWrite = false;
-            await new Promise<void>(resolve => setTimeout(resolve, 60));
+            await new Promise<void>(resolve => setTimeout(resolve, 1_500));
           }
           return handle.write(buffer, offset ?? null, length ?? null, position ?? null);
         },
@@ -1524,8 +1524,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
 
     try {
       const result = await restoreSession(SESSION_ID, workspace, undefined, {
-        idleTimeoutMs: 100,
-        downloadTimeoutMs: 2_000,
+        idleTimeoutMs: 2_000,
+        downloadTimeoutMs: 20_000,
       });
 
       expect(result).toEqual({
@@ -1538,7 +1538,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     } finally {
       open.mockRestore();
     }
-  }, 3_000);
+  }, 10_000);
 
   it('times out when the fetch never settles even after its signal aborts', async () => {
     globalThis.fetch = asFetch(() => new Promise<Response>(() => {}));
@@ -1547,7 +1547,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
 
     const result = await restoreSession(SESSION_ID, workspace, undefined, {
       downloadTimeoutMs: 50,
-      idleTimeoutMs: 500,
+      idleTimeoutMs: 60_000,
     });
 
     expect(result).toEqual({
@@ -1568,8 +1568,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     const controller = new AbortController();
     const restoring = restoreSession(SESSION_ID, workspace, undefined, {
       signal: controller.signal,
-      downloadTimeoutMs: 5_000,
-      idleTimeoutMs: 500,
+      downloadTimeoutMs: 60_000,
+      idleTimeoutMs: 60_000,
     });
 
     try {
@@ -1611,21 +1611,21 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
                     setTimeout(() => {
                       controller.enqueue(bytes);
                       controller.close();
-                    }, 50);
+                    }, 1_500);
                   },
                 }),
                 { status: 200 }
               )
             );
-          }, 70);
+          }, 1_500);
         })
     );
     const capturePath = path.join(tmpDir, 'import-input.json');
     writeCapturingMockKilo(binDir, capturePath);
 
     const result = await restoreSession(SESSION_ID, workspace, undefined, {
-      idleTimeoutMs: 100,
-      downloadTimeoutMs: 2_000,
+      idleTimeoutMs: 2_000,
+      downloadTimeoutMs: 20_000,
     });
 
     expect(result).toEqual({
@@ -1635,7 +1635,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       diffs: { applied: 1, skipped: 0, total: 1 },
     });
     expect(JSON.parse(fs.readFileSync(capturePath, 'utf8'))).toEqual(JSON.parse(snapshot));
-  }, 3_000);
+  }, 10_000);
 
   it('treats a null body as zero bytes and continues into validation', async () => {
     const response = {

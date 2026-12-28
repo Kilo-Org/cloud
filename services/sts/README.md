@@ -2244,7 +2244,7 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
-| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 30/h |
+| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 45 min, 1 active, 30/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 | `ci-cloud-self-serve-create` | production | `production-infra-apply` | `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
 
@@ -2271,9 +2271,10 @@ workflow; changing a credential selector does not affect them.
 - **R2.** The Cloud Agent runtime jobs take temporary S3 credentials for the runtime bucket from
   the token (`scripts/ci/r2-temp-credentials.sh`, `POST /accounts/<account>/r2/temp-access-credentials`,
   prefix `runtime-artifacts/v1/`, 1 hour), derived from the R2 API token whose access key id is
-  the repository variable `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID`. R2 Storage Write reaches
-  every bucket for the token's hour, as a Worker binding deployed with Workers Scripts Write already
-  does (Q65).
+  the repository variable `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID`. The publisher token itself
+  lives 45 minutes (the `publish-sts` job timeout), while the derived temporary S3 credentials keep
+  their independent 1-hour lifetime. R2 Storage Write reaches every bucket for the token's lifetime,
+  as a Worker binding deployed with Workers Scripts Write already does (Q65).
 - **Before a switch becomes `sts`:** the repository variable
   `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID` is set, and the `cloud-agent-runtime-publication`
   GitHub environment admits `main` only. Done 2026-11-27: the five new group ids match Cloudflare's

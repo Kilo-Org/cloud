@@ -256,6 +256,7 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     'kilo-app-ci.yml:mobile-test-result',
     'extension-ci.yml:e2e-chrome',
     'kilo-mcp-catalog.yml:catalog-pr-result',
+    'ci.yml:deploy-gate',
   ]);
   const fastAggregatorRunner =
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}";
@@ -1783,12 +1784,14 @@ const exemptions = {
   'byoc-proxy-release/release:recover':
     'Restore the signed prior journal without promoting new bytes',
   'uts-production-migrations/migrate:ci-or-status':
-    'CI migrations precede their own verdict; status only reads the ledger',
+    'From CI the caller gates it (direct before any verdict outside enforce and hold, gated after the verdict); status only reads the ledger; a manual apply carries the admission pair',
   'reconcile-env-vars/reconcile':
     'Fixed external caller ceiling; code owners review configuration and the workflow verifies manifest ancestry',
   'check-vercel-firewall-rules/verify': 'Read-only firewall comparison',
   'ci/vercel-firewall-rules': 'Read-only firewall comparison',
   'ci/uts-migrations': 'Automatic migrations are part of CI itself, before the verdict',
+  'ci/uts-migrations-gated':
+    'Runs only after the verdict of the same run and attempt; the reader requires the gate job that waits for it',
   'decide-vercel-apps/verify': 'Reads deployment metadata only',
   'deploy-ai-gateway-secure-proxy/sync-vercel-env':
     'Uses the shared manifest reconciler with ancestry checks',
@@ -2069,6 +2072,9 @@ test('every privileged workflow job admits its source or has a current exemption
                   'deploy-production/deploy-github-app-relay',
                 ].includes(key)
                   ? ['Check reader destination']
+                  : []),
+                ...(key === 'uts-production-migrations/migrate'
+                  ? ['Refuse an automatic apply under a production hold']
                   : []),
                 'Verify main branch',
                 'Authorize pinned deployment operator',

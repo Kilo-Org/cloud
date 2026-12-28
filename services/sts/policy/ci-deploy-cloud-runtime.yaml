@@ -2,8 +2,14 @@
 # cloud-agent-runtime-publish.yml in GitHub environment cloud-agent-runtime-publication, when the
 # repository variable DEPLOY_TOKEN_SOURCE_RUNTIME is `sts` (README "Cloudflare deploy tokens"). It deploys no
 # Worker: Containers Write pushes the runtime base image, and R2 Storage Write only asks R2 for
-# temporary credentials on the runtime bucket. workflow_run with workflow_dispatch in production
-# relies on the Q71 carve-out (Q71b, decided by Igor 2026-11-27; Q71_CLOUDFLARE_DEPLOY_CARVE_OUT).
+# temporary credentials on the runtime bucket. Both groups are account-scoped because Cloudflare's
+# permission catalog exposes no per-container or per-bucket token scope for them; the runtime's
+# derived S3 credentials are narrowed to its bucket and prefix.
+# ttlSeconds is 2700 (45 minutes) to match the publish-sts job's timeout-minutes: 45 in
+# cloud-agent-runtime-publish.yml; the token is minted after that job starts. The derived R2
+# temporary S3 credentials keep their independent 3600-second TTL (scripts/ci/r2-temp-credentials.sh).
+# workflow_run with workflow_dispatch in production relies on the Q71 carve-out (Q71b, decided by
+# the policy owner 2026-11-27; Q71_CLOUDFLARE_DEPLOY_CARVE_OUT).
 workload: ci-deploy-cloud-runtime
 environments: [production]
 identity:
@@ -25,6 +31,6 @@ dynamic:
       - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
       - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
     intendedScripts: []
-    ttlSeconds: 3600
+    ttlSeconds: 2700
     maxActive: 1
     maxPerHour: 30

@@ -8,6 +8,7 @@ import type { Env, UtsConfig } from '../../src/env';
 import * as webInternal from '../../src/web-internal';
 import {
   SSO_DOMAIN_SET_FRESH_MS,
+  SSO_DOMAIN_SET_REFRESH_BACKOFF_MS,
   SSO_DOMAIN_SET_STALE_MS,
   resetSsoDomainSetCache,
   stsSsoAuthority,
@@ -146,5 +147,114 @@ describe('stsSsoAuthority domain-set cache', () => {
       await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
     ).toEqual({ outcome: 'retry' });
     expect(postSpy.mock.calls.some(c => c[3].path === UTS_SSO_RESOLVE_PATH)).toBe(true);
+  });
+
+  it('backs off failed bootstrap domain-set fetches and retries after the backoff elapses', async () => {
+    let domainsStatus = 503;
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          if (domainsStatus !== 200) {
+            return { status: 'sent', response: new Response('down', { status: domainsStatus }) };
+          }
+          return {
+            status: 'sent',
+            response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+          };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+
+    const domainsCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH).length;
+    const resolveCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_RESOLVE_PATH).length;
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+
+    // First failed bootstrap fetch falls through to live resolve and fails closed.
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(1);
+
+    // Within backoff, no second bootstrap fetch; still falls through to resolve.
+    vi.advanceTimersByTime(SSO_DOMAIN_SET_REFRESH_BACKOFF_MS - 1);
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(1);
+    expect(resolveCalls()).toBe(2);
+
+    // After backoff elapses, the next lookup retries and repopulates the cache.
+    vi.advanceTimersByTime(1);
+    domainsStatus = 200;
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toBe(2);
+    expect(resolveCalls()).toBe(2);
+  });
+
+  it('backs off failed expired domain-set fetches and retries after the backoff elapses', async () => {
+    let domainsStatus = 200;
+    const postSpy = vi
+      .spyOn(webInternal, 'postWeb')
+      .mockImplementation(async (_b, _c, _ctx, call) => {
+        if (call.path === UTS_SSO_DOMAINS_PATH) {
+          if (domainsStatus !== 200) {
+            return { status: 'sent', response: new Response('down', { status: domainsStatus }) };
+          }
+          return {
+            status: 'sent',
+            response: Response.json({ outcome: 'ok', domains: ['corp.example'] }),
+          };
+        }
+        if (call.path === UTS_SSO_RESOLVE_PATH) {
+          return { status: 'sent', response: new Response('down', { status: 503 }) };
+        }
+        throw new Error(`unexpected path: ${call.path}`);
+      });
+
+    const domainsCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_DOMAINS_PATH).length;
+    const resolveCalls = () =>
+      postSpy.mock.calls.filter(c => c[3].path === UTS_SSO_RESOLVE_PATH).length;
+    const sso = stsSsoAuthority(binding, config, context, brokerProof);
+
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toBe(1);
+
+    // Expire the cache, then fail the refresh.
+    domainsStatus = 503;
+    vi.advanceTimersByTime(SSO_DOMAIN_SET_STALE_MS + 1_000);
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(2);
+    expect(resolveCalls()).toBe(1);
+
+    // Within backoff, no second expired-cache fetch; still falls through to resolve.
+    vi.advanceTimersByTime(SSO_DOMAIN_SET_REFRESH_BACKOFF_MS - 1);
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
+    expect(domainsCalls()).toBe(2);
+    expect(resolveCalls()).toBe(2);
+
+    // After backoff elapses, the next lookup retries and repopulates the cache.
+    vi.advanceTimersByTime(1);
+    domainsStatus = 200;
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
+    expect(domainsCalls()).toBe(3);
+    expect(resolveCalls()).toBe(2);
   });
 });

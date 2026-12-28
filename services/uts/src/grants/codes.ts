@@ -31,6 +31,7 @@ import { isExtensionOrgAgentScopeSet } from '../scopes/policy';
 import type { OrgBinding } from '../sso-authority/prefetch';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
+import { browserSessionLivenessSql } from '../subjects/predicates';
 import {
   serviceAccountDelegationAdmitted,
   type ServiceAccountMembership,
@@ -312,19 +313,53 @@ export async function issueCode(
   return { outcome: 'issued', orgRole: role };
 }
 
-type BrowserSessionOrigin = {
+export type BrowserSessionOrigin = {
   ssoOrganizationId: string | null;
   providerIssuer: string | null;
   providerClientId: string | null;
   providerSid: string | null;
 };
 
-const EMPTY_BROWSER_ORIGIN: BrowserSessionOrigin = {
+export const EMPTY_BROWSER_ORIGIN: BrowserSessionOrigin = {
   ssoOrganizationId: null,
   providerIssuer: null,
   providerClientId: null,
   providerSid: null,
 };
+
+/**
+ * The share-locked issuing browser session's WorkOS organization and upstream OIDC session
+ * binding. A code or device approval is only as live as the session that rendered it, so an
+ * ended, expired, or subject-revoked session has no origin (`null`); a null session id has none.
+ */
+export async function lockedLiveBrowserSessionOrigin(
+  tx: UtsDb,
+  browserSessionId: string | null
+): Promise<BrowserSessionOrigin | null> {
+  if (browserSessionId === null) return EMPTY_BROWSER_ORIGIN;
+  const [liveSession] = await tx
+    .select({
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
+      providerIssuer: browserSessions.providerIssuer,
+      providerClientId: browserSessions.providerClientId,
+      providerSid: browserSessions.providerSid,
+    })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.id, browserSessionId),
+        browserSessionLivenessSql({
+          status: browserSessions.status,
+          idleExpiresAt: browserSessions.idleExpiresAt,
+          expiresAt: browserSessions.expiresAt,
+          accountId: browserSessions.accountId,
+          issuedAt: browserSessions.createdAt,
+        })
+      )
+    )
+    .for('share');
+  return liveSession ?? null;
+}
 
 async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<boolean> {
   const updated = await tx
@@ -491,26 +526,9 @@ export async function exchangeCode(
   // grant inherits; an MCP code already locked that live row through its SSO proof.
   let browserOrigin = EMPTY_BROWSER_ORIGIN;
   if (code.browserSessionId !== null && !sessionLockedBySsoCheck) {
-    const [liveSession] = await tx
-      .select({
-        id: browserSessions.id,
-        ssoOrganizationId: browserSessions.ssoOrganizationId,
-        providerIssuer: browserSessions.providerIssuer,
-        providerClientId: browserSessions.providerClientId,
-        providerSid: browserSessions.providerSid,
-      })
-      .from(browserSessions)
-      .where(
-        and(
-          eq(browserSessions.id, code.browserSessionId),
-          eq(browserSessions.status, 'active'),
-          gt(browserSessions.expiresAt, sql`now()`),
-          gt(browserSessions.idleExpiresAt, sql`now()`)
-        )
-      )
-      .for('share');
-    if (!liveSession) return { outcome: 'invalid_grant', feedEntries: [] };
-    browserOrigin = liveSession;
+    const origin = await lockedLiveBrowserSessionOrigin(tx, code.browserSessionId);
+    if (origin === null) return { outcome: 'invalid_grant', feedEntries: [] };
+    browserOrigin = origin;
   }
   // A personal code re-checks its stored proof against the original connection and the
   // account's primary-email domain before copying that proof into the grant.

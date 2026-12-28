@@ -11,7 +11,6 @@ import { IdentityStoreError, type UtsDb } from '../../db/client';
 import {
   accounts,
   authMethod,
-  browserSessions,
   deviceCodes,
   deviceSessions,
   dpopProofs,
@@ -21,7 +20,12 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../../db/schema';
-import { subjectIsUnrevoked } from '../../grants/codes';
+import {
+  EMPTY_BROWSER_ORIGIN,
+  lockedLiveBrowserSessionOrigin,
+  subjectIsUnrevoked,
+  type BrowserSessionOrigin,
+} from '../../grants/codes';
 import {
   noPersonalGrantSso,
   personalGrantSsoAllows,
@@ -67,20 +71,6 @@ const DeviceAuthoritySchema = z.object({
   amr: z.array(z.enum(authMethod.enumValues)).min(1),
 });
 
-type GatePassOrigin = {
-  ssoOrganizationId: string | null;
-  providerIssuer: string | null;
-  providerClientId: string | null;
-  providerSid: string | null;
-};
-
-const EMPTY_GATE_PASS_ORIGIN: GatePassOrigin = {
-  ssoOrganizationId: null,
-  providerIssuer: null,
-  providerClientId: null,
-  providerSid: null,
-};
-
 function retryableTransaction(): IdentityStoreError {
   return new IdentityStoreError('retryable', {
     sqlState: '40001',
@@ -91,55 +81,24 @@ function retryableTransaction(): IdentityStoreError {
 }
 
 /**
- * The WorkOS organization and upstream OIDC session binding the browser session behind the
- * approving gate pass proved. The device session the exchange writes inherits both.
+ * The share-locked browser session behind the approving gate pass, carrying the WorkOS
+ * organization and upstream OIDC session binding the device session inherits. As
+ * `grants/codes.ts` asks of an authorization code's issuing session, a pass approved just
+ * before that session ended (sign-out, Apple consent revocation) or subject revocation must not
+ * redeem into a new long-lived grant. A pass with no browser session (a device-session approval)
+ * has no session to lose and answers the empty origin.
  */
-async function gatePassOrigin(tx: UtsDb, gatePassId: string | null): Promise<GatePassOrigin> {
-  if (gatePassId === null) return EMPTY_GATE_PASS_ORIGIN;
-  const [row] = await tx
-    .select({
-      ssoOrganizationId: browserSessions.ssoOrganizationId,
-      providerIssuer: browserSessions.providerIssuer,
-      providerClientId: browserSessions.providerClientId,
-      providerSid: browserSessions.providerSid,
-    })
-    .from(gatePasses)
-    .innerJoin(browserSessions, eq(browserSessions.id, gatePasses.browserSessionId))
-    .where(eq(gatePasses.id, gatePassId));
-  return row ?? EMPTY_GATE_PASS_ORIGIN;
-}
-
-/**
- * Whether the browser session behind the approving gate pass is still live, as
- * `grants/codes.ts` asks of an authorization code's issuing session: a code approved just
- * before that session ended (sign-out, Apple consent revocation) must not redeem into a new
- * long-lived grant. A pass with no browser session (a device-session approval) has no session
- * to lose. The share lock is taken after the subject lock and the code row, exactly where
- * `grants/codes.ts` takes its issuing-session share lock, before any grant row is written.
- */
-async function gatePassBrowserSessionIsLive(
+async function lockedGatePassBrowserOrigin(
   tx: UtsDb,
   gatePassId: string | null
-): Promise<boolean> {
-  if (gatePassId === null) return true;
+): Promise<BrowserSessionOrigin | null> {
+  if (gatePassId === null) return EMPTY_BROWSER_ORIGIN;
   const [pass] = await tx
     .select({ browserSessionId: gatePasses.browserSessionId })
     .from(gatePasses)
     .where(eq(gatePasses.id, gatePassId));
-  if (pass === undefined || pass.browserSessionId === null) return true;
-  const [liveSession] = await tx
-    .select({ id: browserSessions.id })
-    .from(browserSessions)
-    .where(
-      and(
-        eq(browserSessions.id, pass.browserSessionId),
-        eq(browserSessions.status, 'active'),
-        gt(browserSessions.expiresAt, sql`now()`),
-        gt(browserSessions.idleExpiresAt, sql`now()`)
-      )
-    )
-    .for('share');
-  return liveSession !== undefined;
+  if (pass === undefined || pass.browserSessionId === null) return EMPTY_BROWSER_ORIGIN;
+  return await lockedLiveBrowserSessionOrigin(tx, pass.browserSessionId);
 }
 
 /**
@@ -440,9 +399,8 @@ export async function exchangeDeviceCode(
   }
 
   // The exchange mints a long-lived grant, so the approving browser session must still be live.
-  if (!(await gatePassBrowserSessionIsLive(tx, stored.gatePassId))) {
-    return { outcome: 'invalid_grant', feedEntries: [] };
-  }
+  const origin = await lockedGatePassBrowserOrigin(tx, stored.gatePassId);
+  if (origin === null) return { outcome: 'invalid_grant', feedEntries: [] };
   if (proofRejected || !(await consumeProof(tx, proof)))
     return { outcome: 'dpop_replay', feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
@@ -521,7 +479,6 @@ export async function exchangeDeviceCode(
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
-  const origin = await gatePassOrigin(tx, stored.gatePassId);
   const ssoOrganizationId = origin.ssoOrganizationId;
   if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
     return { outcome: 'grant_limit', feedEntries: [] };
@@ -655,7 +612,7 @@ async function exchangeThirdPartyDeviceCode(
   if (accountId === null) return { outcome: 'invalid_grant', feedEntries: [] };
   // The exchange mints a long-lived third-party grant, so the approving browser session must
   // still be live.
-  if (!(await gatePassBrowserSessionIsLive(tx, gatePassId))) {
+  if ((await lockedGatePassBrowserOrigin(tx, gatePassId)) === null) {
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (personal.bindingMissing === true) {

@@ -2381,6 +2381,22 @@ test('the affected detector reads the resolved base SHA from the base step', () 
   }
 });
 
+test('the full-inventory shadow step stays isolated and lets the script judge the gate value', () => {
+  const steps = ciJobs.changes.steps;
+  const step = steps.find(candidate => candidate.name === 'Compute full inventory in shadow');
+  assert.ok(step, 'changes: full-inventory shadow step is missing');
+  assert.equal(
+    step,
+    steps.at(-1),
+    'the shadow step must stay last so it can delay nothing upstream'
+  );
+  assert.equal(step.if, "${{ vars.CI_DEPLOY_GATE != '' }}");
+  assert.equal(step['continue-on-error'], true, 'shadow compute must never fail the run');
+  assert.equal(step['timeout-minutes'], 1);
+  assert.equal(step.id, undefined, 'no change output may read the shadow step');
+  assert.match(step.run, /timeout 30 node scripts\/ci\/full-inventory\.mjs/);
+});
+
 // The matrix step reuses the document the detector step published: dropping the
 // env makes scripts/changed-workspaces.sh select the repository a second time.
 test('the matrix step decides from the document the affected step published', () => {

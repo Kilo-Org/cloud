@@ -61,6 +61,11 @@ vars:
     production: '1'
     targets:
       - github:repo
+  CI_DEPLOY_GATE:
+    description: Full-inventory deploy gate mode for CI selection ('off' disables; 'shadow' computes and prints the full inventory only; 'enforce' and 'hold' are reserved).
+    production: 'off'
+    targets:
+      - github:repo
   CI_EXECUTION_RECORDS:
     description: Emit bounded per-file CI execution records to job logs ('0' disables).
     production: '1'

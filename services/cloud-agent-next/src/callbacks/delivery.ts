@@ -65,7 +65,8 @@ const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 function callbackErrorName(error: unknown): string {
   if (!(error instanceof Error)) return 'unknown';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+  const name: unknown = error.name;
+  return typeof name === 'string' && ERROR_NAME_PATTERN.test(name) ? name : 'Error';
 }
 
 function ignoreBodyCancellation(): void {}

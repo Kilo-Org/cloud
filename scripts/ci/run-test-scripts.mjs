@@ -63,6 +63,8 @@ const SUITES = [
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
   ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
   ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
+  ['full-verdict', ['node', '--test', 'scripts/ci/full-verdict.test.mjs']],
+  ['deploy-batch', ['node', '--test', 'scripts/ci/deploy-batch.test.mjs']],
 ];
 
 const executionTreeFor = createExecutionTreeResolver();
@@ -93,6 +95,18 @@ function parseShard(argv) {
   return { shard, total };
 }
 
+export function selectScriptPartition(suites, shard) {
+  if (!shard) return suites;
+  return [...suites]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .filter((_, index) => index % shard.total === shard.shard - 1);
+}
+
+export function expectedScriptCommands(shardValue, suites = SUITES) {
+  const shard = shardValue == null ? null : parseShard(['--shard', shardValue]);
+  return selectScriptPartition(suites, shard).map(([name]) => name);
+}
+
 export async function runTestScripts({
   argv = process.argv.slice(2),
   env = process.env,
@@ -101,11 +115,7 @@ export async function runTestScripts({
   suites = SUITES,
 } = {}) {
   const shard = parseShard(argv);
-  const selected = shard
-    ? [...suites]
-        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-        .filter((_, index) => index % shard.total === shard.shard - 1)
-    : suites;
+  const selected = selectScriptPartition(suites, shard);
   if (shard && selected.length === 0 && suites.length > 0) {
     stderr.write(`[test:scripts] shard ${shard.shard}/${shard.total} matched no suites\n`);
     return 1;

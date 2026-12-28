@@ -37,6 +37,7 @@ import {
   DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
   DEFAULT_OUTBOX_MAX_ATTEMPTS,
   DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_PURGE_LIMIT,
   DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS,
   outboxClaimFence,
   outboxDeliveredSet,
@@ -68,6 +69,14 @@ export const INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS = DEFAULT_OUTBOX_STALE_
 /** Retry backoff constants (same shape as the analytics outbox drainer). */
 export const INVITE_EMAIL_OUTBOX_INITIAL_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS;
 export const INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS;
+
+/** Retention windows for terminal and stale pending side-effect outbox rows. */
+export const EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS = 7;
+export const EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS = 30;
+export const EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS = 30;
+
+/** Maximum rows deleted per retention branch in one maintenance pass. */
+export const EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
 
 // ----- connection types ------------------------------------------------------
 
@@ -481,6 +490,105 @@ export async function cleanupInviteEmailOutbox(
     deleted: deleted.length,
     redacted: redacted.length,
     failed: failed.length,
+  };
+}
+
+export type ExternalSideEffectOutboxPurgeResult = {
+  delivered: number;
+  failed: number;
+  pending: number;
+};
+
+/**
+ * Bounded retention sweep run by the cron drainer:
+ * - deletes `delivered` rows older than
+ *   `EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS` by `delivered_at`;
+ * - deletes `failed` rows older than
+ *   `EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS` by `created_at` when
+ *   they belong to `send_org_invite_email` or are malformed erasure markers;
+ * - deletes stale `pending` `send_org_invite_email` rows older than
+ *   `EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS` by `created_at`.
+ *
+ * Retryable non-malformed failed and pending erasure rows are never deleted so
+ * GDPR/account/organization deletion retries stay durable. Every branch is
+ * locked with `FOR UPDATE SKIP LOCKED` and bounded by the clamped limit.
+ */
+export async function purgeExpiredExternalSideEffectOutbox(
+  database: SideEffectOutboxDatabase,
+  limit: number = EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT
+): Promise<ExternalSideEffectOutboxPurgeResult> {
+  const boundedLimit = Number.isFinite(limit)
+    ? Math.min(Math.max(0, Math.floor(limit)), EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT)
+    : 0;
+  if (boundedLimit === 0) {
+    return { delivered: 0, failed: 0, pending: 0 };
+  }
+
+  const delivered = await database
+    .delete(external_side_effect_outbox)
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.status} = 'delivered'
+          AND ${external_side_effect_outbox.delivered_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS})
+        ORDER BY ${external_side_effect_outbox.delivered_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  const failed = await database
+    .delete(external_side_effect_outbox)
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.status} = 'failed'
+          AND ${external_side_effect_outbox.created_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS})
+          AND (
+            ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+            OR (
+              ${external_side_effect_outbox.operation} = 'purge_bot_identity_links'
+              AND ${external_side_effect_outbox.last_error} = 'bot_identity_purge_malformed'
+            )
+            OR (
+              ${external_side_effect_outbox.operation} = 'purge_webhook_triggers'
+              AND ${external_side_effect_outbox.last_error} = 'webhook_trigger_erasure_malformed'
+            )
+            OR (
+              ${external_side_effect_outbox.operation} = 'purge_kfactory_organization'
+              AND ${external_side_effect_outbox.last_error} = 'kfactory_organization_erasure_malformed'
+            )
+          )
+        ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  const pending = await database
+    .delete(external_side_effect_outbox)
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.status} = 'pending'
+          AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+          AND ${external_side_effect_outbox.created_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS})
+        ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  return {
+    delivered: delivered.length,
+    failed: failed.length,
+    pending: pending.length,
   };
 }
 

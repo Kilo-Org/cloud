@@ -5,7 +5,9 @@ import {
 } from '@/lib/integrations/core/types';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
+import { isValidGitLabProjectPath, isValidGitLabUsername } from '@/lib/integrations/core/schemas';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
+import { normalizeTimestamp } from '@/lib/byok/format-date';
 import { renderBoundedRepositoryList } from './repository-prompt-budget';
 
 export type GitLabRepositoryContext = {
@@ -59,23 +61,41 @@ function describeInstance(url: string): string {
 
 export function formatGitLabRepositoriesForPrompt(context: GitLabRepositoryContext): string {
   const headerLines: string[] = ['\n\nGitLab repository context for this workspace:'];
+  const safeScalar = /^[A-Za-z0-9_.:+-]+$/;
+  const accountLogin = isValidGitLabUsername(context.accountLogin) ? context.accountLogin : null;
+  const repositoryAccess =
+    context.repositoryAccess && safeScalar.test(context.repositoryAccess)
+      ? context.repositoryAccess
+      : null;
+  const normalizedSyncedAt = context.repositoriesSyncedAt
+    ? normalizeTimestamp(context.repositoriesSyncedAt)
+    : null;
+  const repositoriesSyncedAt =
+    normalizedSyncedAt &&
+    safeScalar.test(normalizedSyncedAt) &&
+    !Number.isNaN(new Date(normalizedSyncedAt).getTime())
+      ? normalizedSyncedAt
+      : null;
+  const repositories = (context.repositories ?? []).filter(
+    repo => Number.isSafeInteger(repo.id) && isValidGitLabProjectPath(repo.full_name)
+  );
 
-  if (context.accountLogin) {
-    headerLines.push(`- Account: ${context.accountLogin}`);
+  if (accountLogin) {
+    headerLines.push(`- Account: ${accountLogin}`);
   }
   if (context.instanceUrl) {
     headerLines.push(`- Instance: ${describeInstance(context.instanceUrl)}`);
   }
-  if (context.repositoryAccess) {
-    headerLines.push(`- Repository access: ${context.repositoryAccess}`);
+  if (repositoryAccess) {
+    headerLines.push(`- Repository access: ${repositoryAccess}`);
   }
-  if (context.repositoriesSyncedAt) {
-    headerLines.push(`- Repositories synced at: ${context.repositoriesSyncedAt}`);
+  if (repositoriesSyncedAt) {
+    headerLines.push(`- Repositories synced at: ${repositoriesSyncedAt}`);
   }
 
   const header = headerLines.join('\n');
 
-  if (!context.repositories || context.repositories.length === 0) {
+  if (repositories.length === 0) {
     if (context.repositoryAccess === 'all') {
       return `${header}
 - Repository list: not stored for "all" access (no repo list to show without extra requests).
@@ -88,7 +108,7 @@ When the user asks you to work on a GitLab project, ask them to specify the proj
   }
 
   const repoList = renderBoundedRepositoryList(
-    context.repositories.map(
+    repositories.map(
       repo => `- ${repo.full_name}${repo.private ? ' (private)' : ''} [id: ${repo.id}]`
     ),
     omitted =>

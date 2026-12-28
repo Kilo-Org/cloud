@@ -9,6 +9,7 @@ import {
 } from '@kilocode/app-shared/code-review';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { isValidGitLabProjectPath, isValidGitLabUsername } from '@/lib/integrations/core/schemas';
 import type { PlatformRepository } from '@/lib/integrations/core/types';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -771,6 +772,9 @@ export async function fetchGitLabUser(
     }
 
     const user = await readGitLabObject<GitLabUser>(response, 'user fetch');
+    if (!isValidGitLabUsername(user.username)) {
+      throw new Error('GitLab user fetch returned an invalid username');
+    }
     if (generation === gitLabUserCacheGeneration) {
       gitLabUserCache.delete(key);
       gitLabUserCache.set(key, { user, expiresAt: Date.now() + GITLAB_USER_CACHE_TTL_MS });
@@ -882,12 +886,20 @@ export async function fetchGitLabProjects(
       return {
         nextPage: parseNextGitLabPage(response.headers.get('x-next-page'), page),
         totalPages: parseTotalGitLabPages(response.headers.get('x-total-pages')),
-        projects: data.filter(isActiveGitLabProject).map(project => ({
-          id: project.id,
-          name: project.name,
-          full_name: project.path_with_namespace,
-          private: project.visibility === 'private',
-        })),
+        projects: data
+          .filter(
+            project =>
+              isActiveGitLabProject(project) &&
+              Number.isSafeInteger(project.id) &&
+              typeof project.name === 'string' &&
+              isValidGitLabProjectPath(project.path_with_namespace)
+          )
+          .map(project => ({
+            id: project.id,
+            name: project.name,
+            full_name: project.path_with_namespace,
+            private: project.visibility === 'private',
+          })),
       };
     };
 

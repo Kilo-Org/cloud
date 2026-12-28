@@ -13,9 +13,11 @@ import * as z from 'zod';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
   AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
+  AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
   OrgAutoTopUpAmountCentsSchema,
   OrgAutoTopUpThresholdCentsSchema,
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
+  isAutoTopUpDisputeDisabled,
   isValidOrgAutoTopUpSettings,
   parseOrgAutoTopUpThresholdCents,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
@@ -133,6 +135,32 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           .where(eq(organizations.id, organizationId));
         return { enabled: false } as const;
       } else {
+        // Validate settings and check the dispute lock before asking Bouncer or touching Stripe.
+        const existingConfig = await db.query.auto_top_up_configs.findFirst({
+          where: eq(auto_top_up_configs.owned_by_organization_id, organizationId),
+        });
+        const precheckAmount =
+          amountCents ?? existingConfig?.amount_cents ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
+        const precheckThreshold =
+          thresholdCents ?? parseOrgAutoTopUpThresholdCents(existingConfig?.threshold_cents);
+        assertValidSettings(precheckAmount, precheckThreshold);
+
+        if (isAutoTopUpDisputeDisabled(existingConfig?.disabled_reason)) {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
+          });
+        }
+
+        // Ask Bouncer before entering the row-locking transaction or creating a Stripe customer.
+        await assertChargeAllowed({
+          userId: ctx.user.id,
+          organizationId,
+          flow: 'auto_topup',
+          ip: ctx.ip,
+          ja4: ja4FromHeaders(ctx.headersList),
+        });
+
         // Enabling auto-top-up: lock the owner before the config row, then lock
         // the config row so re-enabling cannot clear an active in-flight attempt
         // lock and permit duplicate charges. Account deletion uses the same order.
@@ -150,6 +178,14 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
             .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId))
             .for('update')
             .limit(1);
+
+          // Re-check under the lock so a concurrent accepted dispute cannot be cleared.
+          if (isAutoTopUpDisputeDisabled(config?.disabled_reason)) {
+            throw new TRPCError({
+              code: 'FORBIDDEN',
+              message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
+            });
+          }
 
           const selectedAmount =
             amountCents ?? config?.amount_cents ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
@@ -191,14 +227,6 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           const { selectedAmount, selectedThreshold } = enableState;
           // No payment method - redirect to Stripe checkout
           const stripeCustomerId = await getOrCreateStripeCustomerIdForOrganization(organizationId);
-
-          await assertChargeAllowed({
-            userId: ctx.user.id,
-            organizationId,
-            flow: 'auto_topup',
-            ip: ctx.ip,
-            ja4: ja4FromHeaders(ctx.headersList),
-          });
 
           await reportOrgAutoTopUpAttempt({
             organizationId,

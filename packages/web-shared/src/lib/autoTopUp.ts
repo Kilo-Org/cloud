@@ -29,13 +29,20 @@ import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enu
 
 import {
   AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
+  AUTO_TOP_UP_DISPUTE_DISABLED_REASON_PREFIX,
+  AUTO_TOP_UP_DISPUTE_REASON,
   AUTO_TOP_UP_METADATA_TYPE,
   AUTO_TOP_UP_THRESHOLD_DOLLARS,
   MAX_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
   ORG_AUTO_TOP_UP_METADATA_TYPE,
+  isAutoTopUpDisputeDisabled,
   parseOrgAutoTopUpThresholdCents,
   SYSTEM_AUTO_TOP_UP_USER_ID,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
+import {
+  CHARGE_GATE_BLOCKED_MESSAGE,
+  decideCheckoutCharge,
+} from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import {
   attachPreparedAutoTopUpInvoiceFee,
   mergeServiceFeeCommercialMetadata,
@@ -305,6 +312,7 @@ async function performAutoTopUpForEntity(
       stripe_payment_method_id: auto_top_up_configs.stripe_payment_method_id,
       amount_cents: auto_top_up_configs.amount_cents,
       threshold_cents: auto_top_up_configs.threshold_cents,
+      disabled_reason: auto_top_up_configs.disabled_reason,
       attempt_started_at: auto_top_up_configs.attempt_started_at,
       created_by_user_id: auto_top_up_configs.created_by_user_id,
     });
@@ -327,6 +335,12 @@ async function performAutoTopUpForEntity(
   // `invoice.paid` webhook posts the credits.
   let holdAttemptLock = false;
   try {
+    // An accepted dispute locks auto-top-up even if the account was re-enabled concurrently.
+    if (isAutoTopUpDisputeDisabled(config.disabled_reason)) {
+      await disableAutoTopUpAccountForEntity(entity);
+      return failureResult(config.disabled_reason);
+    }
+
     // Re-check under the lock: another request may have funded the account.
     const {
       currentBalance_USD,
@@ -354,16 +368,33 @@ async function performAutoTopUpForEntity(
         ? entity.user.id
         : (config.created_by_user_id ?? SYSTEM_AUTO_TOP_UP_USER_ID);
     const bouncerOrgId = entity.type === 'organization' ? entity.organization.id : undefined;
-    // The off-session invoice is the most frequent organization charge, so its metadata names the
-    // family root too. A failed read leaves the field out rather than failing the top-up.
+    // The off-session invoice is the most frequent organization charge, so its metadata and charge
+    // gate share one payer-family read. A failed read leaves the field out rather than failing the
+    // top-up.
+    const payerFamily =
+      entity.type === 'organization'
+        ? await findOrganizationPayerFamily(db, entity.organization.id).catch(() => null)
+        : undefined;
     const rootOrganizationId =
       entity.type === 'organization'
-        ? ((await findOrganizationPayerFamily(db, entity.organization.id).catch(() => null))
-            ?.payerRootOrganizationId ?? entity.organization.id)
+        ? (payerFamily?.payerRootOrganizationId ?? entity.organization.id)
         : undefined;
     // Read before the charge's try: a failed secret read is not a declined card, so it must not
     // disable the entity's auto top-up.
     const client = await getStripeClient();
+
+    const chargeVerdict = await decideCheckoutCharge({
+      userId: bouncerUserId,
+      organizationId: bouncerOrgId,
+      flow: 'auto_topup',
+      payerFamily,
+    });
+    if (chargeVerdict?.enforced) {
+      await disableAutoTopUpForEntity(entity, 'charge_gate_blocked', {
+        preserveDisputeDisabledReason: true,
+      });
+      return failureResult('charge_gate_blocked');
+    }
 
     try {
       // Create a proper invoice (with PDF) and pay it off-session.
@@ -548,6 +579,7 @@ const failureReasonMessages = {
   // Internal reasons
   no_payment_method_saved: 'No payment method is saved for auto-top-up.',
   unexpected_invoice_status: 'The payment requires additional verification.',
+  charge_gate_blocked: CHARGE_GATE_BLOCKED_MESSAGE,
   unknown_error: '',
   // Stripe decline codes (observed in production)
   insufficient_funds: 'Your card has insufficient funds.',
@@ -579,10 +611,28 @@ function resolveFailureReason(reason: string): { message: string; isUnmappedCode
     : { message: failureReasonMessages.unknown_error, isUnmappedCode: true };
 }
 
+async function disableAutoTopUpAccountForEntity(entity: AutoTopUpEntity): Promise<void> {
+  if (entity.type === 'user') {
+    await db
+      .update(kilocode_users)
+      .set({ auto_top_up_enabled: false })
+      .where(eq(kilocode_users.id, entity.user.id));
+  } else {
+    await db
+      .update(organizations)
+      .set({ auto_top_up_enabled: false })
+      .where(eq(organizations.id, entity.organization.id));
+  }
+}
+
 /**
  * Disable auto-top-up for an entity (user or organization).
  */
-async function disableAutoTopUpForEntity(entity: AutoTopUpEntity, reason: string): Promise<void> {
+async function disableAutoTopUpForEntity(
+  entity: AutoTopUpEntity,
+  reason: string,
+  options?: { preserveDisputeDisabledReason?: boolean }
+): Promise<void> {
   const { message, isUnmappedCode } = resolveFailureReason(reason);
   const { ownerColumn, ownerId, label: entityLabel } = entityIdentity(entity);
 
@@ -594,25 +644,24 @@ async function disableAutoTopUpForEntity(entity: AutoTopUpEntity, reason: string
   await db
     .update(auto_top_up_configs)
     .set({ disabled_reason: reason })
-    .where(eq(ownerColumn, ownerId));
+    .where(
+      options?.preserveDisputeDisabledReason
+        ? and(
+            eq(ownerColumn, ownerId),
+            sql`(${auto_top_up_configs.disabled_reason} IS NULL OR (${auto_top_up_configs.disabled_reason} <> ${AUTO_TOP_UP_DISPUTE_REASON} AND ${auto_top_up_configs.disabled_reason} NOT LIKE ${`${AUTO_TOP_UP_DISPUTE_DISABLED_REASON_PREFIX}%`}))`
+          )
+        : eq(ownerColumn, ownerId)
+    );
+
+  await disableAutoTopUpAccountForEntity(entity);
 
   if (entity.type === 'user') {
-    await db
-      .update(kilocode_users)
-      .set({ auto_top_up_enabled: false })
-      .where(eq(kilocode_users.id, entity.user.id));
-
     // Send email notification for users
     const user = await findUserById(entity.user.id);
     if (user?.google_user_email) {
       await sendAutoTopUpFailedEmail(user.google_user_email, { reason: message });
     }
   } else {
-    await db
-      .update(organizations)
-      .set({ auto_top_up_enabled: false })
-      .where(eq(organizations.id, entity.organization.id));
-
     // Send email notification to org owners and billing managers
     const members = await getOrganizationMembers(entity.organization.id);
     const ownerEmails = members

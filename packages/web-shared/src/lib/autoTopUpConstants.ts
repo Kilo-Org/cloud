@@ -54,3 +54,15 @@ export const AUTO_TOP_UP_SETUP_METADATA_TYPE = 'auto-topup-setup';
 export const ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE = 'org-auto-topup-setup';
 export const AUTO_TOP_UP_METADATA_TYPE = 'auto-topup';
 export const ORG_AUTO_TOP_UP_METADATA_TYPE = 'org-auto-topup';
+
+export const AUTO_TOP_UP_DISPUTE_REASON = 'stripe_dispute_accepted';
+export const AUTO_TOP_UP_DISPUTE_DISABLED_REASON_PREFIX = `${AUTO_TOP_UP_DISPUTE_REASON}:`;
+export const AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE =
+  'Auto top-up is unavailable after an accepted payment dispute. Contact support.';
+
+export function isAutoTopUpDisputeDisabled(reason: string | null | undefined): reason is string {
+  return (
+    reason === AUTO_TOP_UP_DISPUTE_REASON ||
+    (reason?.startsWith(AUTO_TOP_UP_DISPUTE_DISABLED_REASON_PREFIX) ?? false)
+  );
+}
